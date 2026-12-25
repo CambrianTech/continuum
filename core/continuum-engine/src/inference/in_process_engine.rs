@@ -18,7 +18,7 @@ use std::sync::{Arc, OnceLock};
 use async_trait::async_trait;
 
 use crate::ai::adapter::AIProviderAdapter;
-use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Started, Work};
+use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Incarnation, Started, Work};
 use crate::inference::llama_server::{
     LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
@@ -61,11 +61,63 @@ struct Loaded {
     started: Started,
 }
 
+/// Which watchdog bound applies to this node's launch. The backends THIS build carries are a
+/// compile fact (features — not OS branches in logic); the chip and GPU it actually runs on come
+/// from the hardware probe, classified by the governor's own bridge (classify_silicon, whose #52
+/// fix separates Intel Macs that also report Metal via the platform string's arch hint).
+fn detect_device_class() -> crate::inference::micro_batch_sizing::DeviceClass {
+    use crate::inference::micro_batch_sizing::DeviceClass;
+    let profile = crate::inference_capability::hw_probe::probe_hardware_profile();
+    if cfg!(feature = "metal") && profile.has_metal {
+        return match crate::governor::types::classify_silicon(&profile) {
+            crate::governor::types::TargetSilicon::MacIntelMetal => DeviceClass::MetalIntelMac,
+            _ => DeviceClass::MetalAppleSilicon,
+        };
+    }
+    if cfg!(feature = "cuda") && profile.has_cuda {
+        return DeviceClass::Cuda;
+    }
+    // No Metal/CUDA backend this build carries on hardware that has one: nothing to bound.
+    DeviceClass::Cpu
+}
+
 /// The Core's micro-batch for `model`: the engine's own batch ([`crate::inference::lane_args::micro_batch`]), lowered (never raised) by the model's own
-/// catalog ceiling. Zero allows no batch, and the launch refuses it.
+/// catalog ceiling, and then by this node's command-buffer watchdog bound (card 42b8c483): on a device class with a MEASURED buffer timeout,
+/// the ubatch is sized so one ggml-metal command buffer stays inside it. Zero allows no batch, and the launch refuses it.
 pub fn micro_batch(model: &crate::model_registry::types::Model) -> u32 {
     let batch = crate::inference::lane_args::micro_batch();
-    model.serving.max_ubatch.map_or(batch, |cap| cap.min(batch)) // map_or: no catalog ceiling lowers nothing
+    let batch = model.serving.max_ubatch.map_or(batch, |cap| cap.min(batch)); // map_or: no catalog ceiling lowers nothing
+    watchdog_lowered(batch, &model.id)
+}
+
+/// The device-class watchdog bound on `batch`, inside the one owner — everything that asks for the micro-batch gets the same answer.
+/// Only THIS model's own measured rate bounds it, fresh or stale (a stale point of the same model still ranks above having none);
+/// another model's conservative curve is not this model's measurement. With no own rate at all, a class with a measured watchdog
+/// starts from the batch MEASURED to pass there ([`crate::inference::micro_batch_sizing::safe_start_batch`]), never from the ceiling:
+/// a cold start is when the 12-05 IntelMac timeout happened, and a rate that only switches on after four fresh samples cannot save it.
+/// Classes without a measured bound take `batch` unchanged — and consult no rate AT ALL for them (card dcbcb741):
+/// [`crate::inference::prefill_rate::measured_rate_for`] lazily loads the persisted-rate file on first call and takes its mutex,
+/// work that is thrown away at once on a class whose bound is `None`.
+fn watchdog_lowered(batch: u32, model_id: &str) -> u32 {
+    watchdog_lowered_with(batch, detect_device_class(), || {
+        let rate = crate::inference::prefill_rate::measured_rate_for(model_id);
+        match rate.source {
+            crate::inference::prefill_rate::RateSource::Fresh | crate::inference::prefill_rate::RateSource::Stale => rate.tps,
+            _ => None, // Conservative is another model's curve; None is no evidence — both fall to the safe start
+        }
+    })
+}
+
+/// The same lowering with this node's device class and the model's own-rate lookup injected: the class gate runs FIRST, so a class
+/// without a measured command-buffer bound never touches the rate store (card dcbcb741). Pure seam — both halves are pinned below.
+fn watchdog_lowered_with<F>(batch: u32, device_class: crate::inference::micro_batch_sizing::DeviceClass, own_rate: F) -> u32
+where
+    F: FnOnce() -> Option<f64>,
+{
+    if crate::inference::micro_batch_sizing::watchdog_bound_secs(device_class).is_none() {
+        return batch; // no measured command-buffer watchdog on this class: the ceiling governs, and the rate store is not touched at all
+    }
+    crate::inference::micro_batch_sizing::launch_batch_for(batch, own_rate(), device_class)
 }
 
 impl Loaded {
@@ -73,6 +125,38 @@ impl Loaded {
     /// or whose device failed is held by nothing but this slot: serving replaces it.
     fn lives(&self) -> bool {
         self.started.state.now().lives()
+    }
+}
+
+/// The ready engine and its existing per-answer publication. A refusal never closes a turn
+/// window (driver::ending), so a failed request cannot wake itself by failing.
+#[derive(Clone)]
+pub struct ReadyEngine {
+    pub incarnation: Incarnation,
+    answers: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
+}
+
+impl ReadyEngine {
+    /// Arm at refusal, before the waiter is spawned. Older answers are already accounted for.
+    pub fn since_now(&self) -> Self {
+        let mut armed = self.clone();
+        armed.answers.borrow_and_update();
+        armed
+    }
+
+    /// An engine that went away cannot answer. Its replacement is announced by the ready owner.
+    pub async fn answered(mut self) {
+        if self.answers.changed().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn fixture(n: u64) -> (Self, impl Fn()) {
+        let (tx, answers) = tokio::sync::watch::channel(continuum_persona_engine::protocol::EngineSnapshot {
+            incarnation: n, frame: 0, observed_at_ms: 0, gpu_busy_permille: 0, longest_idle_ms: 0, minds: Vec::new(),
+        });
+        (Self { incarnation: Incarnation::fixture(n), answers }, move || tx.send_modify(|snapshot| snapshot.frame += 1))
     }
 }
 
@@ -95,6 +179,9 @@ pub struct InProcessEngine {
     /// The engine serving now (its `engine/state` and `engine/work` topics), readable without awaiting the load lock:
     /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
     serving: parking_lot::RwLock<Option<Started>>,
+    /// The newest engine that became ready here. Each publication identifies a replacement
+    /// ([`Self::became_ready`]) without reading geometry (a replacement can have the same) or an ended engine's state.
+    ready: tokio::sync::watch::Sender<Option<ReadyEngine>>,
 }
 
 static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
@@ -141,6 +228,11 @@ impl InProcessEngine {
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
     pub fn adapter(&self) -> Option<Arc<dyn AIProviderAdapter>> {
         self.published.read().clone()
+    }
+
+    /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.
+    pub fn became_ready(&self) -> tokio::sync::watch::Receiver<Option<ReadyEngine>> {
+        self.ready.subscribe()
     }
 
     /// The geometry the engine's context measured, while it serves.
@@ -232,6 +324,18 @@ impl InProcessEngine {
 
 #[async_trait]
 impl LlamaServerControl for InProcessEngine {
+    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat {
+        use crate::inference::llama_server::Heartbeat;
+        let serving = self.serving.read();
+        let Some(engine) = serving.as_ref() else { return Heartbeat::Unpublished };
+        let state = engine.state.now();
+        if state.ready().is_none() {
+            return Heartbeat::Unpublished;
+        }
+        let progress = *engine.progress.borrow();
+        Heartbeat::Published { incarnation: state.incarnation(), work: *engine.work.now(), progress }
+    }
+
     fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
         crate::inference::llama_server::StreamLayout::PersonaScheduler
     }
@@ -279,6 +383,13 @@ impl LlamaServerControl for InProcessEngine {
         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
         // stopped" until an operator restart.
         *self.serving.write() = Some(loaded.started.clone());
+        self.ready.send_if_modified(|newest| {
+            let later = Some(state.incarnation()) > newest.as_ref().map(|engine| engine.incarnation);
+            if later {
+                *newest = Some(ReadyEngine { incarnation: state.incarnation(), answers: loaded.started.answers.clone() });
+            }
+            later
+        });
         *guard = Some(loaded);
         Ok(())
     }
@@ -351,5 +462,41 @@ impl crate::inference::learning::LearnPort for InProcessEngine {
             Some(port) => port.tell(learning),
             None => Err(crate::inference::learning::Unavailable { returned: learning }),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::watchdog_lowered_with;
+    use crate::inference::micro_batch_sizing::DeviceClass;
+
+    // what this catches: the rate store being consulted for a class that has no bound to impose (card dcbcb741) —
+    // measured_rate_for lazily loads the persisted-rate file on first call and takes its mutex, work launch_batch_for
+    // would discard at once. If the gate is ever reordered back behind the lookup, the flag fires here.
+    #[test]
+    fn a_class_without_a_bound_never_consults_the_rate() {
+        for class in [DeviceClass::MetalAppleSilicon, DeviceClass::Cuda, DeviceClass::Cpu] {
+            let consulted = std::cell::Cell::new(false);
+            let batch = watchdog_lowered_with(2048, class, || {
+                consulted.set(true);
+                Some(20.0) // a rate that WOULD bound the batch if the gate ever ran
+            });
+            assert_eq!(batch, 2048, "the ceiling governs unchanged on {class:?}");
+            assert!(!consulted.get(), "the rate store was touched for a class with no measured bound ({class:?})");
+        }
+    }
+
+    // what this catches: the early return swallowing a BOUNDED class — IntelMac's own-rate formula must still lower.
+    #[test]
+    fn a_class_with_a_bound_still_lowers_by_its_own_rate() {
+        let batch = watchdog_lowered_with(2048, DeviceClass::MetalIntelMac, || Some(20.0));
+        assert_eq!(batch, 977, "floor(44 / (0.9 * 0.05)) — the number micro_batch_sizing's own tests pin");
+    }
+
+    // what this catches: a cold bounded start reading absence as "ceiling governs" — the 12-05 IntelMac timeout's shape.
+    #[test]
+    fn a_class_with_a_bound_and_no_rate_starts_at_the_safe_start() {
+        let batch = watchdog_lowered_with(2048, DeviceClass::MetalIntelMac, || None);
+        assert_eq!(batch, 512, "the batch measured to pass governs first launches");
     }
 }

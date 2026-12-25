@@ -110,21 +110,6 @@ mod tests {
     use crate::cognition::conversation::transcript_reader::AircTranscriptReader;
     use crate::persona::awareness::{fold, ActivityLine};
 
-    struct NoopEmbedder;
-
-    #[async_trait]
-    impl crate::ai::embedding::EmbeddingProvider for NoopEmbedder {
-        fn id(&self) -> &str {
-            "noop"
-        }
-        fn dim(&self) -> usize {
-            1
-        }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
-            vec![0.0]
-        }
-    }
-
     /// Her room's transcript, counting each page: a page is a build.
     struct Room {
         events: Vec<TranscriptEvent>,
@@ -221,7 +206,7 @@ mod tests {
         let mut presence = bus.reader::<Presence>(PRESENCE, presence_key("channel-digest"));
         let digest = Digest {
             persona,
-            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new(Arc::new(NoopEmbedder))))),
+            builder: Arc::new(ChannelDigestBuilder::new(Arc::new(ChannelElementCache::new()))),
             personas: Arc::new(Channels { persona, room: room.as_uuid(), reader: reader.clone() }),
             digests: digests.clone(),
             built: LastSeen::default(),

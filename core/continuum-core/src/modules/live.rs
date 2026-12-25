@@ -7,12 +7,10 @@
 //!          voice/test-audio-generate,
 //!          voice/inject-audio, voice/ambient-add, voice/ambient-inject,
 //!          voice/ambient-remove, voice/poll-transcriptions,
-//!          voice/set-cognitive-state,
-//!          voice/snapshot-room, voice/snapshot-participant
+//!          voice/set-cognitive-state
 //!
 //! Priority: Realtime — voice operations are time-critical.
 
-use continuum_base::time::EpochMs;
 use crate::live::audio::buffer::AudioBufferPool;
 use crate::live::audio::resource_lifecycle::AudioResourceLifecycle;
 use crate::live::session::voice_service::VoiceService;
@@ -31,6 +29,8 @@ use std::sync::Arc;
 mod voice_response_field_responder_ids;
 pub use voice_response_field_responder_ids::*;
 mod voice_module;
+pub mod perception;
+pub mod rooms;
 
 #[cfg(test)]
 mod tests;

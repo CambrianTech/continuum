@@ -89,6 +89,8 @@ fn the_lane_demand_follows_the_live_roster_above_the_boot_floor() {
     assert_eq!(resident_lane_demand(0, 0, false), 1);
 }
 
+// what this catches: the pin's three verdicts. A model with a footprint is planned, refused or fit, with its real
+// weights; a model with none is NoFootprint and carries no weight at all (it used to read 0 bytes beside plan None).
 #[test]
 fn pin_swap_down_credits_the_evicted_incumbents_weights() {
     let base = HostBudget {
@@ -106,24 +108,27 @@ fn pin_swap_down_credits_the_evicted_incumbents_weights() {
     let candidate = footprint("devstral-24b", 14, 8);
     let incumbent = footprint("qwen-32b", 20, 10);
 
-    // No incumbent credited → the 14GB candidate does NOT fit the raw 12GB budget.
-    let no_credit = pin_fit_decision(base, Some(candidate.clone()), None);
-    assert!(
-        no_credit.plan.map(|p| !p.fits_on_gpu).unwrap_or(true),
-        "candidate must not fit the raw 12GB budget"
-    );
+    // No incumbent credited → the 14GB candidate is planned and refused: the raw 12GB budget
+    // holds no lane for it.
+    match pin_fit_decision(base, Some(&candidate), None) {
+        PinFit::Evaluated { plan, weights_bytes, budget_bytes } => {
+            assert!(!plan.fits_on_gpu, "candidate must not fit the raw 12GB budget");
+            assert_eq!((weights_bytes, budget_bytes), (14 * GB, 12 * GB));
+        }
+        other => panic!("a model with a footprint is evaluated, got {other:?}"),
+    }
 
     // Crediting the evicted 20GB incumbent lifts the budget to 32GB → it fits.
-    let credited = pin_fit_decision(base, Some(candidate), Some(&incumbent));
-    assert_eq!(
-        credited.budget_bytes,
-        12 * GB + 20 * GB,
-        "the evicted incumbent's weights are credited back into the pin budget"
-    );
-    assert!(
-        credited.plan.expect("a plan is produced").fits_on_gpu,
-        "candidate must fit its lane once the incumbent is evicted"
-    );
+    match pin_fit_decision(base, Some(&candidate), Some(&incumbent)) {
+        PinFit::Evaluated { plan, budget_bytes, .. } => {
+            assert_eq!(budget_bytes, 12 * GB + 20 * GB, "the evicted incumbent's weights are credited back into the pin budget");
+            assert!(plan.fits_on_gpu, "candidate must fit its lane once the incumbent is evicted");
+        }
+        other => panic!("a model with a footprint is evaluated, got {other:?}"),
+    }
+
+    // No footprint (nothing on disk): no plan and no weights to report, never a 0-byte model.
+    assert_eq!(pin_fit_decision(base, None, Some(&incumbent)), PinFit::NoFootprint { budget_bytes: 32 * GB });
 }
 
 // what this catches: a machine-specific constant sizing every plan. The plan fills the mode's

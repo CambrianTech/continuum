@@ -211,10 +211,27 @@ pub enum EngineRetirementError {
 }
 
 
+/// Evidence for periodic observation. Startup still exercises the real decode path.
+#[derive(Debug, Clone, Copy)]
+pub enum Heartbeat {
+    /// Only a process outside this runtime needs a synthetic request on a quiet lane.
+    External,
+    /// No running engine has published a ready state. This is not evidence of progress.
+    Unpublished,
+    /// Same incarnation, two existing observations. Waiting is distinct from a long step.
+    Published {
+        incarnation: crate::inference::backends::persona_scheduler::Incarnation,
+        work: crate::inference::backends::persona_scheduler::Work,
+        progress: Option<crate::inference::backends::persona_scheduler::Progress>,
+    },
+}
+
 /// The serving-control seam. `LlamaServerProcess` is the real impl; tests use a
 /// fake to exercise the pure reconcile decision without a live process.
 #[async_trait]
 pub trait LlamaServerControl: Send + Sync {
+    /// Read existing scheduler evidence without starting an engine operation.
+    fn heartbeat(&self) -> Heartbeat;
     fn stream_layout(&self) -> StreamLayout;
 
     /// Scoped physical paging uncertainty requires the normal owned-engine

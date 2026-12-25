@@ -27,6 +27,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some(active.to_string()),
@@ -154,6 +155,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             ready_verified_at_ms: Some(1_000),
             active_model: Some("qwen3.8-27b".into()),
             ready: true,
@@ -313,6 +315,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some("coder-14b".into()),
@@ -429,6 +432,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some(active.to_string()),

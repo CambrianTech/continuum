@@ -294,7 +294,11 @@ impl LlmDeliberationFaculty {
                             stops.extend(super::super::super::deliberation_budget::reserved_marker_stop_sequences());
                             (!stops.is_empty()).then_some(stops)
                         },
-                        Some(ws.room_id),
+                        // The stream her act continues is her activity's (`mind_room::Stream::of`): her view is kept
+                        // by activity, so the engine holds each activity's prompt whole. The wake room named a stream
+                        // her view was not on whenever she worked a card of another room (the M5, 2026-12-25
+                        // 01:24-04:20Z: 34 of 184 acts).
+                        Some(ws.activity_room_id),
                         kind,
                     );
 
@@ -319,15 +323,18 @@ impl LlmDeliberationFaculty {
             let tried = crate::ai::fresh_provenance::Attempt::after(attempt, request.request_id);
             attempt = Some(tried);
             let activity = crate::cognition::context_streams::activity::of_step(ws);
-            request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view) });
+            request.fresh = Some(crate::ai::fresh_provenance::FreshProvenance { activity, attempt: tried, decided: self.view_decided(activity, &view), attributed: self.view_attributed(activity, &view) });
             // Each act's seams as cognition sends them, so a missing one names its cause per act: no view laid (`view_len`
             // 0), or a view whose settled front is 0 (`settled_len`).
+            let hands = super::super::prompt::surface_receipt::Carried::of(&mut self.hands_seen.lock(), &request);
             continuum_base::probe!(class = "delib.prompt.seams", request = %request.request_id, persona = ?request.persona_id,
                 messages = request.messages.len() as u64, view_messages = ?request.view_messages, settled_messages = ?request.settled_messages,
                 view_len = view.refit.view_len as u64, settled_len = view.refit.settled_len as u64,
                 shown_epoch = ?request.shown.as_ref().map(|shown| shown.epoch), shown_new = ?request.shown.as_ref().map(|shown| shown.new.len()),
                 shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered),
+                hands = ?hands.set, hands_head = hands.head as u64, hands_tail = hands.tail as u64, hands_spelled = ?hands.spelled,
                 activity = %activity.0, first_request = %tried.first, attempt = tried.ordinal, decided = ?request.fresh.as_ref().and_then(|fresh| fresh.decided.as_ref()),
+                attributed = ?request.fresh.as_ref().and_then(|fresh| fresh.attributed.as_ref()).map(continuum_context::view::Attributed::counts),
                 "the seams this act's prompt carries");
             // The allowance belongs to THIS view, refreshed on every refit: the template
             // is built once, and a template's `max_tokens` from an earlier plan would

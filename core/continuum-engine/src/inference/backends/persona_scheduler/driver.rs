@@ -1,7 +1,7 @@
-//! The driver thread: a frame loop over one context of one sequence (CONTINUUM-ENGINE 4.15). One mind is
-//! on the Core at a time, with the whole window: each frame advances her generation by one step (a prefill
-//! chunk or a token) until it ends, and only then is the next mind swapped in. Minds' tokens never
-//! alternate, and no step decodes two minds.
+//! The driver thread: a frame loop over one context with a stream for each bound mind, each at her whole window
+//! (CONTINUUM-ENGINE 4.15; THE-LANE-ON-SAGE.md, open question 1). Each frame the lane picks the mind that leads
+//! the step (a prefill chunk or a token), and every mind bound beside her mid-decode steps her own token in it
+//! (driver/batch_step.rs). A mind's tokens are only ever in her own stream.
 
 use std::collections::{HashMap, HashSet};
 use tokio::sync::mpsc::UnboundedReceiver as Receiver;
@@ -108,12 +108,41 @@ type Mind = PersonaUnit<Blocks, History, Basis, (), Tenure>;
 /// Her parts, as the active mind's record is changed in place.
 type Parts = PersonaParts<Blocks, History, Basis, (), Tenure>;
 
-/// How long she stays: a resident is parked between turns and preserved at a stop; a one-off (no
-/// persona) is dropped, blocks and all, when her turn ends.
+/// How long she stays: a resident is parked between turns and preserved at a stop; an external session
+/// (DRIVER-GATEWAY.md, "G2") is parked between its calls so the next one prefills only what changed, and is nothing
+/// more (never preserved, hosted, learned from or given a view: evicted, or after a restart, its next call starts
+/// cold); a one-off (no persona, no session) is dropped, blocks and all, when her turn ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Tenure {
     Resident,
+    External,
     OneOff,
+}
+
+impl Tenure {
+    /// Whether her blocks outlive her turn: what parks her between turns and makes her prefill resumable.
+    fn kept(self) -> bool {
+        match self {
+            Self::Resident | Self::External => true,
+            Self::OneOff => false,
+        }
+    }
+
+    /// Whether this is a resident's act. Everything a mind is owed (learning, a view, fairness among minds, her
+    /// footprint under her name, a place in the run's account of minds) asks this, never "not a one-off".
+    fn resident(self) -> bool {
+        self == Self::Resident
+    }
+}
+
+impl From<super::TurnStream> for Tenure {
+    fn from(stream: super::TurnStream) -> Self {
+        match stream {
+            super::TurnStream::Resident(_) => Self::Resident,
+            super::TurnStream::External(_) => Self::External,
+            super::TurnStream::OneOff => Self::OneOff,
+        }
+    }
 }
 
 mod arrival;
@@ -139,6 +168,8 @@ mod switch;
 mod turn;
 mod residents;
 mod residency;
+#[cfg(test)]
+pub(in crate::inference::backends) use residency::limit_parked_room;
 mod recover;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
@@ -168,7 +199,12 @@ fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis) -> reuse::Decision {
 }
 
 fn resident(her: &Mind) -> bool {
-    her.parts().decode == Tenure::Resident
+    her.parts().decode.resident()
+}
+
+/// Whether her blocks are kept past her turn (a resident's, or an external session's).
+fn kept(her: &Mind) -> bool {
+    her.parts().decode.kept()
 }
 
 /// The driver's state: the model, the one engine over the one context, and every mind not active.
@@ -305,6 +341,8 @@ pub(super) struct Start {
     pub(super) requests: Receiver<Submission>,
     /// The queue, held weakly, that the residents' need registry wakes.
     pub(super) wake: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
+    /// The same queue, held weakly, for the stop that suspends this engine once it has started (handoff.rs).
+    pub(super) stop_target: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
     pub(super) emit: StageInput<emit::Out>,
     pub(super) record: StageInput<record::Fact>,
     /// The runtime its stages run on, which a driver with nothing to advance awaits their space on.
@@ -314,7 +352,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut busy, mut requests, wake, emit, record, stages_on } = start;
+    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -378,6 +416,8 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     let mut lane = lane;
     lane.resume(store.dir(), &config.model);
+    // its store is open and this engine is its writer: a stop suspends this one from here (handoff.rs)
+    super::engine_started(stop_target);
     let live = files.dir().to_path_buf();
     // the device at this launch, before any mind binds: a relaunch that kept an earlier context alive shows as
     // `allocated` past this context's own model, context and compute
@@ -400,7 +440,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(files));
     let parked = resume(&mut tier, &mut store, &config.model, &log);
     crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
-    log.info(&format!("persona scheduler ready: {geometry:?} (one mind decodes at a time; {} minds resumed)", parked.len()));
+    log.info(&format!("persona scheduler ready: {geometry:?} ({} streams, bound minds decode in one step; {} minds resumed)", config.streams, parked.len()));
     state.replace(EngineState::Ready(geometry));
     let mut driver = Driver {
         model,
@@ -468,7 +508,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
-            busy.begin(Doing::Waiting);
+            busy.begin(Doing::parked(holding, turns.is_empty()));
             let parked_at = Instant::now();
             let emit_pending = driver.emit.waiting();
             let record_pending = driver.record.waiting();
@@ -587,7 +627,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
         // making room is part of her step: what it refuses, a failed device included, is answered where a step's is
-        let advanced = match driver.make_room(&turns[index], &turns) {
+        let advanced = match driver.make_room(&turns[index]) {
             Ok(arrival::Admit::Go) => driver.step(&mut turns[index]),
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),

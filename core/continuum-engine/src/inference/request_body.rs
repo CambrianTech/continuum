@@ -128,17 +128,7 @@ pub(crate) fn finish_body(
 
             // Add tool_choice if specified
             if let Some(choice) = &request.tool_choice {
-                match choice {
-                    ToolChoice::Mode(mode) => {
-                        body["tool_choice"] = json!(mode);
-                    }
-                    ToolChoice::Specific { name } => {
-                        body["tool_choice"] = json!({
-                            "type": "function",
-                            "function": { "name": name }
-                        });
-                    }
-                }
+                body["tool_choice"] = openai_tool_choice(choice);
             }
         }
     }
@@ -174,6 +164,15 @@ pub(crate) fn finish_body(
 }
 
 // ── the head of assembly (carve 4): messages → base body ─────────────────────────
+
+/// Both HTTP and the in-process template take OpenAI choices. The engine calls a required call "any".
+pub(super) fn openai_tool_choice(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Mode(mode) if mode == "any" => json!("required"),
+        ToolChoice::Mode(mode) => json!(mode),
+        ToolChoice::Specific { name } => json!({"type": "function", "function": {"name": name}}),
+    }
+}
 
 /// The OpenAI `tools` param for a set of tool specs. One mapping: serving sends it,
 /// and the engine trainer sends the same list so a lived turn renders with the tool

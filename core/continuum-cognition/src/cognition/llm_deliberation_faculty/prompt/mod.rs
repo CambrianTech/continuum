@@ -17,6 +17,7 @@ pub(super) use self::fit::*;
 mod segments;
 pub(super) mod newest_result; // pub(super): the faculty owns her Reading (newest_result::Reading)
 mod tools_epoch;
+pub(super) mod surface_receipt;
 mod private_capture;
 mod views;
 pub(super) use views::Views;

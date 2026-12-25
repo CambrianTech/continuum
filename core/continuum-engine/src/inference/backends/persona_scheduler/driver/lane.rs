@@ -1,8 +1,9 @@
 //! The lane on the Core: which mind takes the next step, decided at every step with the mind on the Core
 //! offered as running beside every ready mind (Joel, 2026-12-06: SAGE accounts for every path that can make another
 //! mind wait, "100% coverage"; asked whether a running generation may be switched out, "Let the lane switch"). One
-//! mind is on the Core at a time (Joel, 2026-12-04: "Swap doesn't mix"): the Core's context holds one sequence, so no
-//! step decodes two minds. Whether she keeps the Core for her next step or another mind comes in is the lane's priced
+//! mind leads the Core at a time (Joel, 2026-12-04: "Swap doesn't mix"): every bound mind has a stream of her own, and
+//! the minds bound beside the lead mid-decode step with her (batch_step.rs; THE-LANE-ON-SAGE.md, open question 1).
+//! Whether she keeps the lead for her next step or another mind takes it is the lane's priced
 //! choice, recorded with what it saw; a hold the lane never saw was a wait no owner could act on (the M5, 2026-12-06:
 //! 231 `sage.decide.violated`, waits of 7-439 s behind other minds' whole turns, and no decode step in the lane's
 //! record since 2026-12-04). The next mind is chosen
@@ -19,7 +20,7 @@ use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Seen};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
 use continuum_sage::decide::cases::lane_history::Observation;
-use continuum_sage::decide::{Decider, Unknown};
+use continuum_sage::decide::{Decider, Measured, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
 
 use super::{Driver, Phase, Turn};
@@ -83,6 +84,20 @@ impl SavedState for LearnedLane {
 }
 
 impl Rebuildable for LearnedLane {}
+
+/// When a bound mind steps next, as the lane saw her at its last choice, farthest first. A stream is given up in this
+/// order when every one is bound and a mind is coming (arrival.rs, `leaver`): the lane is the one owner of who steps
+/// next, so who steps last is read from it, never from a second picture of the turns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum NextStep {
+    /// No turn of hers is in flight: nothing says when.
+    NoTurn,
+    /// When she next leads a step: her turn has not begun, or she is prefilling, and only the lead prefills. Beside
+    /// another mind she holds a stream no step uses.
+    WhenLed,
+    /// At every step: she decodes, and every bound mind mid-decode steps in the one batch (batch_step.rs).
+    EveryStep,
+}
 
 /// The lane's state, owned by the driver: the lane's decision path (`LaneCore`, the one owner the replays drive too),
 /// and the map from what it decided to this driver's turns.
@@ -184,6 +199,22 @@ impl Lanes {
         let seen = self.core.situation();
         seen.running.iter().chain(seen.ready.iter()).filter(|other| other.mind != her)
             .filter_map(|other| other.deadline.map(|bound| bound.saturating_sub(other.waited))).min()
+    }
+
+    /// When `mind` steps next and her frames unserved, as the lane saw her at its last choice: her offered turn's
+    /// phase, and the one clock it ages every mind by.
+    pub(super) fn next_step(&self, mind: PersonaId) -> (NextStep, Measured<u64>) {
+        let seen = self.core.situation();
+        match seen.running.iter().chain(seen.ready.iter()).find(|offered| offered.mind == mind) {
+            Some(offered) => {
+                let next = match offered.phase {
+                    lane::Phase::Prefill { .. } => NextStep::WhenLed,
+                    lane::Phase::Decode => NextStep::EveryStep,
+                };
+                (next, offered.unserved)
+            }
+            None => (NextStep::NoTurn, self.core.unserved(&mind)),
+        }
     }
 
     /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
@@ -300,7 +331,8 @@ impl Driver<'_, '_> {
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
             lane::Action::Continue => running,
-            // the Core holds one sequence, so this steps the first ready mind; sage's `Batch` goes with its own deletion
+            // the driver batches every bound decoder with the lead itself (batch_step.rs), so this steps the first ready
+            // mind; sage's `Batch` goes with its own deletion
             lane::Action::Idle | lane::Action::Batch(_) => lanes.slots.first().copied(),
         }
     }
@@ -324,6 +356,31 @@ mod tests {
         // her generation ended (her turn is gone) or nobody is on the Core: free
         assert_eq!(on_core(Some(aiko), [(aris, false)].into_iter()), None);
         assert_eq!(on_core(None, [(aris, false), (aiko, false)].into_iter()), None);
+    }
+
+    // what this catches: who gives up her stream read from a picture the lane never had. A mind decoding read as idle
+    // leaves first and the batch loses her; an idle mind read as at work keeps a stream no step uses (the M5,
+    // 2026-12-25 02:37-02:52Z: four idle minds on four of five streams, the four at work trading the fifth).
+    #[test]
+    fn a_minds_next_step_is_what_the_lane_last_saw_of_her() {
+        let capture = super::super::super::lane_capture::LaneCapture::none();
+        let mut lanes = Lanes::new("cost-model", &capture).expect("test: the algorithm exists"); // expect: the test's own precondition
+        let [decoding, prefilling, leading, idle, never] = [1, 2, 3, 4, 5].map(|n| PersonaId(uuid::Uuid::from_u128(n)));
+        let seen = |mind, phase| Seen { mind, urgency: continuum_sage::component::Urgency::Want, waited: Duration::ZERO, deadline: None, phase, held: Duration::ZERO };
+        // the idle mind stepped once, two frames ago
+        lanes.observe(Observation::Stepped { mind: idle, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
+        lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
+        lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 1, prefill: false, switched: false });
+        lanes.core.begin();
+        lanes.core.offer(seen(leading, lane::Phase::Prefill { remaining: 9, at: 3 }), true);
+        lanes.core.offer(seen(decoding, lane::Phase::Decode), false);
+        lanes.core.offer(seen(prefilling, lane::Phase::Prefill { remaining: 12, at: 12 }), false);
+        assert_eq!(lanes.next_step(decoding).0, NextStep::EveryStep);
+        assert_eq!(lanes.next_step(prefilling).0, NextStep::WhenLed, "a turn not begun, or prefilling beside the lead");
+        assert_eq!(lanes.next_step(leading).0, NextStep::WhenLed, "the mind on the Core mid-prefill");
+        assert_eq!(lanes.next_step(idle), (NextStep::NoTurn, Measured::Value(2)), "no turn offered: her frames unserved are the history's");
+        assert_eq!(lanes.next_step(never), (NextStep::NoTurn, Measured::Unmeasured), "a mind that never stepped here");
+        assert!(NextStep::NoTurn < NextStep::WhenLed && NextStep::WhenLed < NextStep::EveryStep, "farthest first");
     }
 
     // what this catches: the lane's learned state not keeping the saved-state contract (absent, matched,

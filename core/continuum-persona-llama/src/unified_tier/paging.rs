@@ -27,6 +27,11 @@ impl UnifiedTier<'_, '_> {
     /// nothing this start, so all of it is asked for; `None` prices a mind with no blocks yet (her first bind). It
     /// reaches 0 where the device does not view her storage (its memory is the context's own, already allocated).
     pub fn arriving(&self, blocks: Option<&Blocks>, rows: usize) -> Price {
+        // a device that does not view her storage copies her rows into the stream it already holds: nothing of hers
+        // pages there, whatever her storage reports of its own pages (Codex on #6508)
+        if !self.views {
+            return Price { reach: 0, read: None };
+        }
         let reach = reach_bytes(self.storage, self.ctx.n_ctx_seq(), self.page_rows, rows);
         let Some(blocks) = blocks else { return Price { reach, read: None } }; // her first bind: nothing of hers is resident
         match blocks.native.residency().pages() {
@@ -42,18 +47,16 @@ impl UnifiedTier<'_, '_> {
     }
 }
 
-/// The bytes of the pages `rows` reach as the fork measures each (`Page::bytes`): a page her rows have not reached yet
-/// costs the largest page she has, or `estimate`'s share of one where she has none. Pricing a reached page from the
+/// The bytes of the pages `rows` reach as the fork measures each (`Page::bytes`): a page not measured yet costs the
+/// largest page she has; where none is measured, `estimate` whole (split per page it lost its remainder, Codex on #6508). Pricing a reached page from the
 /// whole storage's proportion counted her unpaged state in every page: on the M5 (2026-12-21) every resident read
 /// short 4,136,960 bytes a page she already held, so each of 2,700 binds in 25 minutes waited on the pager's answer
 /// (p50 268 ms) for nothing.
 fn reach_in_pages(pages: &[llama::Page], reached: usize, estimate: u64) -> u64 {
-    let unreached = match (pages.iter().map(|page| page.bytes).max(), u64::try_from(reached)) {
-        (Some(largest), _) if largest > 0 => largest,
-        (_, Ok(count)) if count > 0 => estimate / count,
-        (_, Ok(_) | Err(_)) => return estimate, // no pages reached, or none measured: her storage's own estimate
-    };
-    pages.iter().take(reached).map(|page| if page.bytes > 0 { page.bytes } else { unreached }).sum()
+    match pages.iter().map(|page| page.bytes).max() {
+        Some(largest) if largest > 0 => pages.iter().take(reached).map(|page| if page.bytes > 0 { page.bytes } else { largest }).sum(),
+        Some(_) | None => estimate, // no page of hers measured: her storage's own estimate
+    }
 }
 
 /// The bytes of a `window`-row storage of `storage` bytes that `rows` rows reach: whole pages where it is paged, and at
@@ -207,6 +210,9 @@ mod tests {
         assert_eq!(need(&[true; 6], 400_000), one, "a page not reached yet costs one of hers");
         assert_eq!(need(&[false; 6], 331_635), 6 * one);
         assert_eq!(need(&[false, true], 50_000), one, "a shorter prompt: her cold first page, whatever is resident past it");
+        // what this catches (Codex on #6508): with no page measured the estimate split per page lost its remainder
+        let unmeasured = [llama::Page { bytes: 0, resident: false }; 3];
+        assert_eq!(reach_in_pages(&unmeasured, 3, 10), 10, "nothing measured: the estimate whole, never 3 x (10 / 3)");
         for mask in 0u8..8 {
             let held: [bool; 3] = std::array::from_fn(|p| mask & (1 << p) != 0);
             let cold = held.iter().filter(|resident| !**resident).count() as u64;

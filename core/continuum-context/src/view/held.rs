@@ -57,6 +57,11 @@ impl<T: Block> View<T> {
         &self.epoch.events()[..self.sent_events.min(self.epoch.events().len())]
     }
 
+    /// How many of this epoch's events the engine holds, of how many it has: the events her last sent prompt carried.
+    pub fn held_events(&self) -> (usize, usize) {
+        (self.sent_events().len(), self.epoch.events().len())
+    }
+
     /// What the items this epoch's start collapsed or summarized would add to the view at their
     /// whole level, priced by `cost`: each item's whole less what the view renders for it now
     /// (nothing, for an item that left on collapse). Added to what the view renders, it is what she

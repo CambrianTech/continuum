@@ -8,12 +8,17 @@
 //! background arrival. Other peers wait for the first to be bound or withdrawn.
 //! The M5, 2026-12-18 00:01Z (e2f65df937): with no such question, minds of 224k, 649k and 96k tokens were
 //! bound beside one another, 58.19 GB against a 55.66 GB working set, and the device failed the step.
+//!
+//! A bind needs a stream as well as bytes, and who leaves for the one coming is one rule for both (`leaver`): the
+//! bound mind whose next step is farthest, as the lane saw her at this step. `make_room` asks it with the pager's
+//! hint when she is short of bytes, `a_stream_for` when every stream is bound.
 
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
-use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, Reached, KV_ROOM};
+use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, KV_ROOM};
 use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
 
+use super::lane::NextStep;
 use super::*;
 
 /// What the room's change does to the engine's queue: one submission, so a thread asleep on it looks again.
@@ -73,19 +78,43 @@ enum Leaves {
     Active(PersonaId),
 }
 
-/// Who leaves for the one coming: the pager's hint in its order and then any mind beside it missed (a hint is as old
-/// as the room that said it), preferring one between her turns, then the active mind between hers, then either
-/// mid-turn. `None` only when nobody else is bound.
-fn leaver<B: Iterator<Item = PersonaId>>(hint: &[PersonaId], beside: impl Fn() -> B, active: Option<PersonaId>, between_turns: impl Fn(&PersonaId) -> bool) -> Option<Leaves> {
-    let of_beside = |quiet: bool| {
-        let fits = |mind: &PersonaId| !quiet || between_turns(mind);
-        hint.iter().copied().find(|mind| beside().any(|bound| bound == *mind) && fits(mind)).or_else(|| beside().find(|mind| fits(mind)))
+/// A bound mind as the choice of who leaves reads her: the lane's own picture of her at this step (`Lanes::next_step`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Holder {
+    mind: PersonaId,
+    next: NextStep,
+    unserved: Measured<u64>,
+}
+
+/// Who leaves for the one coming, short of bytes or of a stream: the bound mind whose next step is farthest
+/// ([`NextStep`]: no turn in flight, then a turn waiting to lead, then one decoding, which steps with every batch
+/// while she is bound). Among minds that stand alike, one beside before the active one (she led the last step), then
+/// the pager's hint in its order (a hint is as old as the room that said it, so a mind it missed still leaves), then
+/// the longest unserved on the engine's own clock, a mind that has not stepped in this incarnation first. `None` only
+/// when nobody else is bound.
+fn leaver(hint: &[PersonaId], beside: impl Iterator<Item = Holder>, active: Option<Holder>) -> Option<Leaves> {
+    let order = |holder: &Holder, active: bool| {
+        let hinted = hint.iter().position(|mind| *mind == holder.mind);
+        let unserved = match holder.unserved {
+            Measured::Unmeasured => None, // she has not stepped in this incarnation: before any mind that has
+            Measured::Value(frames) => Some(std::cmp::Reverse(frames)),
+        };
+        (holder.next, active, hinted.is_none(), hinted, unserved)
     };
-    of_beside(true)
-        .map(Leaves::Beside)
-        .or_else(|| active.filter(|active| between_turns(active)).map(Leaves::Active))
-        .or_else(|| of_beside(false).map(Leaves::Beside))
-        .or(active.map(Leaves::Active))
+    beside
+        .map(|holder| (order(&holder, false), Leaves::Beside(holder.mind)))
+        .chain(active.map(|holder| (order(&holder, true), Leaves::Active(holder.mind))))
+        .min_by_key(|(order, _)| *order)
+        .map(|(_, leaves)| leaves)
+}
+
+/// A one-off whose work is not over and whom the lane offers no turn is a lesson's stream between its slices: its
+/// work goes on when learning next leads, so a mind with nothing in flight gives up her stream before it does.
+fn unfinished(seen: NextStep, live_one_off: bool) -> NextStep {
+    match seen {
+        NextStep::NoTurn if live_one_off => NextStep::WhenLed,
+        NextStep::NoTurn | NextStep::WhenLed | NextStep::EveryStep => seen,
+    }
 }
 
 /// What the driver does with a turn whose mind is not bound.
@@ -141,10 +170,10 @@ impl Arrivals {
 }
 
 impl Driver<'_, '_> {
-    /// Whether `turn`'s mind, not bound, is bound now. To make room one bound mind leaves per answer: the pager's
-    /// first choice between her turns, then the active mind between hers, then either mid-turn (her turn resumes at
-    /// her next step, like any switch), so the one coming never waits out another's whole turn.
-    pub(super) fn make_room(&mut self, turn: &Turn, turns: &[Turn]) -> Result<Admit, TurnError> {
+    /// Whether `turn`'s mind, not bound, is bound now. To make room one bound mind leaves per answer: the one whose
+    /// next step is farthest (`leaver`), a mind mid-turn only when every bound mind is (her turn resumes at her next
+    /// step, like any switch), so the one coming never waits out another's whole turn.
+    pub(super) fn make_room(&mut self, turn: &Turn) -> Result<Admit, TurnError> {
         if self.pager.is_none() || self.is_bound(turn.id) {
             return Ok(Admit::Go); // bound already: her step moves nothing
         }
@@ -178,29 +207,71 @@ impl Driver<'_, '_> {
             return Ok(Admit::Go);
         }
         self.retire_previous()?; // a retirement left behind finishes first: one at a time
-        let between_turns = |mind: &PersonaId| !turns.iter().any(|turn| turn.id == *mind && !matches!(turn.phase, Phase::Waiting));
-        let active = self.engine.active().filter(|active| *active != turn.id);
-        let leaves = leaver(&answer.leave, || self.engine.beside(), active, between_turns);
-        let left = match leaves {
-            Some(Leaves::Beside(mind)) => {
-                self.engine.settle()?; // her stream is given up only with no step on the device
-                self.engine.unbind_beside(mind)?;
-                mind
-            }
-            Some(Leaves::Active(mind)) => {
-                match self.engine.retire_active() {
-                    Ok(_) | Err(HandoffError::CopyOut { .. }) => {} // a refused copy-out is retried by the next retirement
-                    Err(refused) => return Err(refused.into()),
-                }
-                mind
-            }
-            // nobody else is bound and every parked mind that could go has gone: binding her would fail the device
-            None => return Err(super::admission::NoRoom { need, short: answer.short }.into()),
-        };
+        // nobody else is bound and every parked mind that could go has gone: binding her would fail the device
+        let Some(leaves) = self.leaves(&answer.leave) else { return Err(super::admission::NoRoom { need, short: answer.short }.into()) };
+        let left = self.leave(leaves)?;
         continuum_base::probe!(class = "persona.engine.left_for", persona = %left.0, coming = %coming.mind.0, need = coming.price.need(), short = answer.short,
             bound = self.bound() as u64, "a bound mind left her stream so the one coming fits");
         self.retire_previous()?; // she parks: the pager hears it, lets her pages go and answers again
         Ok(Admit::Waits)
+    }
+
+    /// `mind`, bound, as the choice of who leaves reads her.
+    fn holder(&self, mind: PersonaId) -> Holder {
+        let (seen, unserved) = self.lane.next_step(mind);
+        Holder { mind, next: unfinished(seen, self.live_one_offs.contains(&mind)), unserved }
+    }
+
+    /// Who leaves for a mind coming in, who is not bound: each bound mind as the lane saw her at this step.
+    fn leaves(&self, hint: &[PersonaId]) -> Option<Leaves> {
+        leaver(hint, self.engine.beside().map(|mind| self.holder(mind)), self.engine.active().map(|mind| self.holder(mind)))
+    }
+
+    /// She leaves: a mind beside gives up her stream once no step is on the device, and the active mind retires. Her
+    /// copy-out is begun here; `retire_previous` parks her when it has landed.
+    fn leave(&mut self, leaves: Leaves) -> Result<PersonaId, TurnError> {
+        match leaves {
+            Leaves::Beside(mind) => {
+                self.engine.settle()?; // her stream is given up only with no step on the device
+                self.engine.unbind_beside(mind)?;
+                Ok(mind)
+            }
+            Leaves::Active(mind) => match self.engine.retire_active() {
+                Ok(_) | Err(HandoffError::CopyOut { .. }) => Ok(mind), // a refused copy-out is retried by the next retirement
+                Err(refused) => Err(refused.into()),
+            },
+        }
+    }
+
+    /// A stream for `coming`, who is not bound, when every one is taken: the bound mind whose next step is farthest
+    /// gives hers up and parks, so the minds at work stay bound together and step as one batch (batch_step.rs). Her
+    /// pages stay hers: whether they stay resident is still the pager's choice. When the mind to leave is the active
+    /// one nothing is done here: the switch takes her out as `coming` comes in, as it does with one stream.
+    ///
+    /// The M5, 2026-12-25 02:37-02:52Z (1bce59ecd3): the switch always took the active mind out. Four idle minds kept
+    /// four of the Core's five streams for the whole window while the four minds at work traded the fifth: 1,130
+    /// `persona.engine.beside_full`, no step carrying two minds, each decoding at 26.1-26.7 ms a token, 38 tok/s in all.
+    pub(super) fn a_stream_for(&mut self, coming: PersonaId) -> Result<(), TurnError> {
+        if self.engine.active().is_none() || self.bound() < self.streams {
+            return Ok(());
+        }
+        let Some(leaves) = self.leaves(&[]) else { return Ok(()) };
+        let (left, beside) = match leaves {
+            Leaves::Beside(mind) => (mind, true),
+            Leaves::Active(mind) => (mind, false),
+        };
+        // one stream is the handoff by design, and probing each of its switches filled the probe file in minutes
+        // (13,450 rows on the M5 2026-12-12, so each file rotated before a fault could be read back)
+        if self.streams > 1 {
+            let Holder { next, unserved, .. } = self.holder(left);
+            continuum_base::probe!(class = "persona.engine.beside_full", persona = %coming.0, left = %left.0, beside = beside, next = ?next, unserved = ?unserved,
+                bound = self.bound() as u64, streams = self.streams as u64, "every stream is bound: the mind whose next step is farthest leaves for the one coming");
+        }
+        if !beside {
+            return Ok(()); // the active mind: the switch takes her out as `coming` comes in
+        }
+        self.leave(leaves)?;
+        self.retire_previous() // she parks, and the pager hears it
     }
 
     /// She is bound: her arrival is over.
@@ -222,6 +293,7 @@ impl Driver<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use continuum_persona_llama::kv_pager::Reached;
 
     fn arrivals(bus: &continuum_sage::component::Bus, said: Option<(Coming, Held)>) -> Arrivals {
         let waker = start(Waker { wake: Box::new(|| true) }, bus, OwnerId(uuid::Uuid::nil()), 0);
@@ -230,22 +302,44 @@ mod tests {
 
     // what this catches (Codex on 08e0e8fbf6): a stale hint that names nobody still bound read as "nobody is bound"
     // while a live mind sits beside (the arrival then bound into a known deficit); a mind mid-turn asked to leave
-    // while one between her turns could; the arriving mind's wait bounded by another's whole turn
+    // while one between her turns could; the arriving mind's wait bounded by another's whole turn. And the M5,
+    // 2026-12-25 02:37-02:52Z (1bce59ecd3): with every stream bound the active mind was always the one taken out, so
+    // four idle minds kept four of five streams while the four at work traded the fifth (1,130
+    // `persona.engine.beside_full`, no step carrying two minds, 38 tok/s in all).
     #[test]
-    fn somebody_bound_always_leaves_and_the_quiet_go_first() {
+    fn the_mind_whose_next_step_is_farthest_leaves() {
         let (hinted, missed, active, gone) = (mind(), mind(), mind(), mind());
-        let quiet = |busy: &'static [usize]| move |who: &[PersonaId; 3], mind: &PersonaId| !busy.iter().any(|at| who[*at] == *mind);
-        let who = [hinted, missed, active];
-        let pick = |hint: &[PersonaId], beside: &[PersonaId], active: Option<PersonaId>, busy: &'static [usize]| {
-            leaver(hint, || beside.iter().copied(), active, |mind| quiet(busy)(&who, mind))
-        };
-        assert_eq!(pick(&[hinted], &[missed, hinted], Some(active), &[]), Some(Leaves::Beside(hinted)), "the pager's choice");
-        assert_eq!(pick(&[gone], &[missed], None, &[]), Some(Leaves::Beside(missed)), "a stale hint: the live mind beside leaves");
-        assert_eq!(pick(&[hinted], &[hinted, missed], Some(active), &[0]), Some(Leaves::Beside(missed)), "the hinted is mid-turn: a quiet one goes");
-        assert_eq!(pick(&[hinted], &[hinted], Some(active), &[0]), Some(Leaves::Active(active)), "then the active mind between her turns");
-        assert_eq!(pick(&[hinted], &[hinted], Some(active), &[0, 2]), Some(Leaves::Beside(hinted)), "everyone mid-turn: the hinted still leaves");
-        assert_eq!(pick(&[], &[], Some(active), &[2]), Some(Leaves::Active(active)), "one stream: the active mind yields mid-turn");
-        assert_eq!(pick(&[gone], &[], None, &[]), None, "alone: nobody to leave, and the caller refuses");
+        let since = |mind, frames| Holder { mind, next: NextStep::NoTurn, unserved: Measured::Value(frames) };
+        let idle = |mind| since(mind, 4);
+        let decoding = |mind| Holder { mind, next: NextStep::EveryStep, unserved: Measured::Value(0) };
+        let to_lead = |mind| Holder { mind, next: NextStep::WhenLed, unserved: Measured::Value(9_000) };
+        let pick = |hint: &[PersonaId], beside: &[Holder], active: Option<Holder>| leaver(hint, beside.iter().copied(), active);
+        assert_eq!(pick(&[hinted], &[idle(missed), idle(hinted)], Some(idle(active))), Some(Leaves::Beside(hinted)), "the pager's choice");
+        assert_eq!(pick(&[gone], &[idle(missed)], None), Some(Leaves::Beside(missed)), "a stale hint: the live mind beside leaves");
+        assert_eq!(pick(&[hinted], &[decoding(hinted), idle(missed)], Some(idle(active))), Some(Leaves::Beside(missed)), "the hinted is mid-turn: a quiet one goes");
+        assert_eq!(pick(&[hinted], &[decoding(hinted)], Some(idle(active))), Some(Leaves::Active(active)), "then the active mind between her turns");
+        assert_eq!(pick(&[hinted], &[decoding(hinted)], Some(decoding(active))), Some(Leaves::Beside(hinted)), "everyone mid-turn: the hinted still leaves");
+        assert_eq!(pick(&[], &[], Some(decoding(active))), Some(Leaves::Active(active)), "one stream: the active mind yields mid-turn");
+        assert_eq!(pick(&[gone], &[], None), None, "alone: nobody to leave, and the caller refuses");
+        // a stream, not bytes, so no hint: the minds at work stay bound together and the mind idle longest goes
+        let (long_idle, lately, waiting, never) = (mind(), mind(), mind(), mind());
+        assert_eq!(
+            pick(&[], &[decoding(missed), since(lately, 40), since(long_idle, 9_000)], Some(decoding(active))),
+            Some(Leaves::Beside(long_idle)),
+            "the mind idle longest gives up her stream; the active mind keeps hers and the one coming steps beside her"
+        );
+        let unstepped = Holder { mind: never, next: NextStep::NoTurn, unserved: Measured::Unmeasured };
+        assert_eq!(pick(&[], &[since(long_idle, 9_000), unstepped], Some(decoding(active))), Some(Leaves::Beside(never)), "a mind that never stepped here before one that did");
+        assert_eq!(pick(&[], &[decoding(missed), to_lead(waiting)], Some(decoding(active))), Some(Leaves::Beside(waiting)), "a turn waiting to lead holds a stream no step uses: she goes before a mind decoding");
+        assert_eq!(pick(&[], &[to_lead(waiting), since(lately, 40)], Some(decoding(active))), Some(Leaves::Beside(lately)), "and after any mind with no turn, however lately she was served");
+        assert_eq!(pick(&[], &[decoding(missed)], Some(to_lead(active))), Some(Leaves::Active(active)), "the active mind mid-prefill before a mind decoding beside her");
+        assert_eq!(pick(&[], &[decoding(missed)], Some(decoding(active))), Some(Leaves::Beside(missed)), "every bound mind decoding: one beside goes, never nobody");
+        // a lesson's stream between its slices: the lane offers it no turn, and an idle mind still goes before it
+        assert_eq!((unfinished(NextStep::NoTurn, true), unfinished(NextStep::NoTurn, false)), (NextStep::WhenLed, NextStep::NoTurn));
+        assert_eq!(unfinished(NextStep::EveryStep, true), NextStep::EveryStep, "a one-off mid-turn stands as the lane saw her");
+        let lesson = Holder { mind: never, next: unfinished(NextStep::NoTurn, true), unserved: Measured::Unmeasured };
+        assert_eq!(pick(&[], &[lesson, since(lately, 40)], Some(decoding(active))), Some(Leaves::Beside(lately)), "an idle mind before a lesson in progress");
+        assert_eq!(pick(&[], &[lesson, to_lead(waiting)], Some(decoding(active))), Some(Leaves::Beside(never)), "and the lesson before a mind whose turn waits");
     }
 
     fn mind() -> PersonaId {

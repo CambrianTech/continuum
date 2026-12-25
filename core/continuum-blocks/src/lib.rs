@@ -10,6 +10,9 @@
 //! A block's bytes are the consumer's native layout. Nothing here reads, copies or encodes them.
 
 mod block;
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixtures; // region sources for tests
+mod hold;
 mod instances;
 mod region;
 mod tier;
@@ -19,6 +22,9 @@ pub mod pager;
 pub mod slab; // many small forms in one region, moved together (UNIFIED-PAGING "Small forms share slabs")
 
 pub use block::{Block, Carried, Flow, Move, Moving, Paged, Paging, Pin, Placement, Way};
+pub use hold::Hold;
 pub use instances::{Instance, Reclaimed};
 pub use region::{Backing, Claim, ClaimRefused, Region, RegionRefusal, Regions};
+/// The file mapping a region may be made over ([`Regions::opened`]); re-exported so a region source names one type.
+pub use continuum_host::mapped_region::MappedRegion;
 pub use tier::TierKind;

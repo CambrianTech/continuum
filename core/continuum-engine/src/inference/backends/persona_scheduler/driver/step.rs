@@ -21,7 +21,7 @@ impl Driver<'_, '_> {
         let switched = self.engine.active() != Some(turn.id);
         if switched {
             let switching = Instant::now();
-            self.switch_to(turn.id, turn.one_off)?;
+            self.switch_to(turn.id, turn.tenure())?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, tokens: 0, frame: self.lane.frame() });
             self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
@@ -107,7 +107,7 @@ impl Driver<'_, '_> {
             self.transition(turn, progress);
         }
         if let Ok(Advanced::Done { .. }) = advanced {
-            self.report_footprint(turn.id, turn.one_off);
+            self.report_footprint(turn.id, turn.tenure());
         }
     }
 
@@ -208,7 +208,7 @@ impl Driver<'_, '_> {
     /// is never resumed, and a turn whose rung was refused takes no more.
     fn rung_due(&mut self, turn: &Turn, end: usize, since: std::time::Duration) -> bool {
         self.model.has_recurrent_state()
-            && !turn.one_off
+            && turn.tenure().kept()
             && self.engine.active_mut().is_some_and(|her| her.parts().tokens.rung_due(end, since, turn.spent.rungs.refused()))
     }
 
@@ -236,7 +236,7 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = !turn.one_off && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
         let learns = match turn.owner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
             Some(_) | None => None,
@@ -292,11 +292,11 @@ impl Driver<'_, '_> {
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
-        if let Some(hers) = turn.req.stream {
+        if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;
-        self.report_footprint(turn.id, turn.one_off);
+        self.report_footprint(turn.id, turn.tenure());
         let pos = Pos::try_from(end).map_err(|_| TurnError::TooLong)?;
         turn.phase = Phase::Decoding { token, pos, generated: turn.emitted_before };
         Ok(())
@@ -305,7 +305,7 @@ impl Driver<'_, '_> {
     /// Once a chunk short of her prompt's end landed (alone or riding a batch): her rows are hers, her checkpoint or
     /// rung is kept where due, and she stands at `end`.
     pub(super) fn chunk_landed(&mut self, turn: &mut Turn, pos: usize, end: usize, labelled: Option<NonZeroU32>, took: Duration) -> Result<(), TurnError> {
-        if let Some(hers) = turn.req.stream {
+        if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(end - pos).map_err(|_| TurnError::TooLong)?, labelled, took);
         }
         self.record(|her| her.tokens.append(&turn.prompt[pos..end]))?;

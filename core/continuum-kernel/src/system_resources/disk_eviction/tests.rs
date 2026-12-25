@@ -51,7 +51,7 @@
     /// outcome — a cut, or a different decline — returns at once and is asserted.
     fn past_spawn_windows<T>(pool: &CargoTargetPool, freed: impl Fn(&T) -> u64, mut op: impl FnMut() -> T) -> T {
         use std::sync::atomic::Ordering::Relaxed;
-        let lock_held = [DeclinedEviction::BuildHoldsRootLock, DeclinedEviction::BuildHoldsDebugLock, DeclinedEviction::BuildHoldsReleaseLock]
+        let lock_held = [DeclinedEviction::BuildHoldsRootLock, DeclinedEviction::BuildHoldsProfileLock { profile: PathBuf::new() }]
             .map(|d| d.discriminant());
         past_a_spawn_window(
             |out| freed(out) == 0 && lock_held.contains(&pool.last_decline.load(Relaxed)),
@@ -167,8 +167,8 @@
             "nothing else is reclaimable: the pool waits on the image and the scanner, reading nothing");
         RUNNING.store(false, Relaxed);
         let freed = past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(u64::MAX));
-        assert!(freed > 0, "its exit reopens the pool at once: decline={} settled_at={} observation={}",
-            pool.last_decline.load(Relaxed), pool.settled_at.load(Relaxed), tracked.observation());
+        assert!(freed > 0, "its exit reopens the pool at once: decline={} settled={:?} observation={}",
+            pool.last_decline.load(Relaxed), pool.settled, tracked.observation());
         assert!(!tmp.path().join("debug/lib.rlib").exists());
         assert_eq!(tracked.observation(), observation, "with no new measurement");
     }
@@ -219,6 +219,69 @@
         // Seed the cached size the way the scanner would.
         tracked.set_bytes(dir_size_bytes(tmp));
         tracked
+    }
+
+    // what this catches (the M5, 2026-12-23, card d1f79005): a volume at High asked cargo-target for
+    // 107 GB and got 0, 32 times, while 17 GB sat under `dev-fast`, a profile this workspace declares
+    // and the ladder's five literal paths never named. A profile found in the tree gives its
+    // incremental state under its own lock. It gives nothing else: holding a `deps/` does not earn
+    // the debug cut. A directory that only looks like a profile, a profile that is a link out of the
+    // tree, and an incremental directory that is one, are never cut; a build holding the found
+    // profile's lock stands the whole tree down, and the lock file is the same file afterwards.
+    // A profile NAMED `tests` (Codex on #6530 5fac0f3e) is a profile, not the loose `tests` output:
+    // cut as loose output it lost its lock file and its deps, and a second build could lock anew.
+    #[cfg(unix)]
+    #[test]
+    fn a_profile_found_in_the_tree_gives_its_incremental_state_and_only_that() {
+        use std::os::unix::fs::MetadataExt;
+        use std::sync::atomic::Ordering::Relaxed;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let outside = tempfile::tempdir().expect("tempdir");
+        let root = tmp.path().canonicalize().unwrap();
+        let file = |path: PathBuf, bytes: usize| {
+            std::fs::create_dir_all(path.parent().unwrap()).expect("mkdir");
+            std::fs::write(&path, vec![0u8; bytes]).expect("write");
+        };
+        file(root.join("dev-fast/.cargo-lock"), 0);
+        file(root.join("dev-fast/incremental/unit/a.o"), 5000);
+        file(root.join("dev-fast/deps/lib.rlib"), 7000);
+        file(root.join("tests/.cargo-lock"), 0);
+        file(root.join("tests/incremental/unit/t.o"), 600);
+        file(root.join("tests/deps/sentinel.rlib"), 3000);
+        // No lock file: not a profile, whatever it holds.
+        file(root.join("lookalike/incremental/b.o"), 900);
+        // A profile that is a link out of the tree, and one whose incremental state is.
+        file(outside.path().join("elsewhere/.cargo-lock"), 0);
+        file(outside.path().join("elsewhere/incremental/c.o"), 800);
+        file(outside.path().join("state/d.o"), 700);
+        std::os::unix::fs::symlink(outside.path().join("elsewhere"), root.join("linked")).unwrap();
+        file(root.join("bench/.cargo-lock"), 0);
+        std::os::unix::fs::symlink(outside.path().join("state"), root.join("bench/incremental")).unwrap();
+        let tracked = TrackedDir::new("cargo-target", tmp.path().canonicalize().expect("the fixture root resolves"));
+        tracked.set_bytes(dir_size_bytes(&root));
+        let pool = fixture_pool(tracked, 1);
+
+        // A build in the found profile owns the whole tree.
+        let lock_path = root.join("dev-fast/.cargo-lock");
+        let inode = std::fs::metadata(&lock_path).unwrap().ino();
+        let tests_inode = std::fs::metadata(root.join("tests/.cargo-lock")).unwrap().ino();
+        let build = continuum_host::durable::lock_path(&lock_path, false).unwrap();
+        assert_eq!(pool.evict_at_least(u64::MAX), 0);
+        assert_eq!(pool.last_decline.load(Relaxed), DeclinedEviction::BuildHoldsProfileLock { profile: root.join("dev-fast") }.discriminant());
+        assert!(root.join("dev-fast/incremental/unit/a.o").exists(), "nothing is cut under a live build");
+        drop(build);
+
+        let freed = past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(u64::MAX));
+        assert_eq!(freed, 5600, "the two found profiles' incremental state, and nothing else in this tree, however much was asked");
+        let tests_lock = root.join("tests/.cargo-lock");
+        assert!(!root.join("tests/incremental").exists() && root.join("tests/deps/sentinel.rlib").exists(), "a profile named tests keeps its outputs");
+        assert!(continuum_host::durable::lock_path(&tests_lock, false).is_ok() && std::fs::metadata(&tests_lock).unwrap().ino() == tests_inode, "and its lock is the file a build would take");
+        assert!(!root.join("dev-fast/incremental").exists());
+        assert!(root.join("dev-fast/deps/lib.rlib").exists(), "an unknown profile's outputs stay");
+        assert_eq!(std::fs::metadata(&lock_path).unwrap().ino(), inode, "the lock a build takes is the same file");
+        assert!(root.join("lookalike/incremental/b.o").exists(), "no lock file, no profile");
+        assert!(outside.path().join("elsewhere/incremental/c.o").exists(), "a linked profile is not followed");
+        assert!(outside.path().join("state/d.o").exists(), "a linked incremental directory reaches nothing outside");
     }
 
     // what this catches: the eviction ladder frees cheapest-regret first
@@ -496,7 +559,7 @@
         let lock_path = release.join(".cargo-lock");
         let build_lock = continuum_host::durable::lock_path(&lock_path, false).unwrap();
         assert_eq!(broker.relieve().bytes_freed, 0, "an active release compiler owns its profile");
-        assert_eq!(pool.last_decline.load(std::sync::atomic::Ordering::Relaxed), DeclinedEviction::BuildHoldsReleaseLock.discriminant(), "the broker reached the real custody guard");
+        assert_eq!(pool.last_decline.load(std::sync::atomic::Ordering::Relaxed), DeclinedEviction::BuildHoldsProfileLock { profile: release.clone() }.discriminant(), "the broker reached the real custody guard");
         assert!(release.join("incremental/unit/derived.o").exists());
         drop(build_lock);
         #[cfg(unix)]
@@ -525,9 +588,9 @@
         active.release(&certified.join("build/input"));
         let remaining = tracked.bytes();
         assert_eq!(past_spawn_windows(&pool, |f| *f, || broker.relieve().bytes_freed), closure_bytes,
-            "release-only intermediate pressure has a real eviction owner: decline={}, observation={}, settled_at={}, active_pin={}",
+            "release-only intermediate pressure has a real eviction owner: decline={}, observation={}, settled={:?}, active_pin={}",
             pool.last_decline.load(std::sync::atomic::Ordering::Relaxed), tracked.observation(),
-            pool.settled_at.load(std::sync::atomic::Ordering::Relaxed), active.protects(&release));
+            pool.settled, active.protects(&release));
         assert_eq!(tracked.bytes(), remaining - closure_bytes);
         for child in custody::CHILDREN { assert!(!certified.join(child).exists()); assert!(unknown.join(child).join("input").exists()); }
         assert!(!cargo_output.exists(), "withdraw Cargo's captured output so missing inputs regenerate");

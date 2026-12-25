@@ -405,7 +405,50 @@ fn live_name(mind: MindId, slab: u32) -> String {
 
 /// A slab's file as a stop leaves it: named for the stop, so no other stop's file is ever taken for it.
 fn kept_name(mind: MindId, generation: u64, slab: u32) -> String {
-    format!("{}.{}.kept.{generation}.{slab}", mind.persona.0, mind.epoch.0)
+    format!("{}", SealedName { persona: mind.persona.0, epoch: mind.epoch.0, generation, slab })
+}
+
+/// The identity a sealed slab's file name carries: whose, of which epoch, left by which stop, which slab. The one
+/// reader and writer of that name, so whoever sweeps the store asks it and never matches a suffix (the M5,
+/// 2026-12-23: a sweep that knew only `.kept` left 538 sealed slabs of 42 stops on flash, 255 GB allocated).
+/// A slab's file while a core runs on it has four parts, never five, and is never one of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SealedName {
+    pub persona: uuid::Uuid,
+    pub epoch: u64,
+    pub generation: u64,
+    pub slab: u32,
+}
+
+impl SealedName {
+    /// The identity `name` carries, when it is exactly a sealed slab's: every part present and whole. Anything else
+    /// (a working slab, a staging file, a name with more or fewer parts) is not one.
+    pub fn parse(name: &str) -> Option<Self> {
+        /// A number as this owner writes one: digits only, no sign, no padding.
+        fn number(part: &str) -> Option<&str> {
+            (part.bytes().all(|b| b.is_ascii_digit()) && (part == "0" || !part.starts_with('0'))).then_some(part)
+        }
+        let mut parts = name.split('.');
+        let hers = parts.next()?;
+        let persona = uuid::Uuid::parse_str(hers).ok()?;
+        let mut written = [0u8; uuid::fmt::Hyphenated::LENGTH];
+        if persona.hyphenated().encode_lower(&mut written) != hers {
+            return None; // another spelling of her id is not a name this owner wrote
+        }
+        let epoch = number(parts.next()?)?.parse().ok()?;
+        if parts.next()? != "kept" {
+            return None;
+        }
+        let generation = number(parts.next()?)?.parse().ok()?;
+        let slab = number(parts.next()?)?.parse().ok()?;
+        parts.next().is_none().then_some(Self { persona, epoch, generation, slab })
+    }
+}
+
+impl std::fmt::Display for SealedName {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}.{}.kept.{}.{}", self.persona, self.epoch, self.generation, self.slab)
+    }
 }
 
 #[cfg(test)]
@@ -582,5 +625,17 @@ mod tests {
         let none = native.hand_over([Leaving { seal: seal_of(mind, 0, 100), rows }], left.path(), 7);
         assert!(none.kept.is_empty());
         assert!(matches!(none.lost.as_slice(), [Lost { why: KeptRefusal::NoFile, .. }]));
+    }
+
+    // what this catches: a working slab's file (four parts), a staging file, a companion record or an altered number
+    // read as a sealed slab, which a store sweep would then delete; or a sealed name this owner writes not read back.
+    #[test]
+    fn only_the_name_a_stop_writes_is_a_sealed_slab() {
+        let mind = MindId { persona: PersonaId(uuid::Uuid::from_u128(7)), epoch: Epoch(3) };
+        let name = kept_name(mind, 12055516806068149887, 5);
+        assert_eq!(SealedName::parse(&name), Some(SealedName { persona: mind.persona.0, epoch: 3, generation: 12055516806068149887, slab: 5 }));
+        for not_sealed in [live_name(mind, 5), format!("{name}.tmp"), format!("{}.3.kept.07.5", mind.persona.0), format!("{}.0000000000000001.40.ckp.kept", mind.persona.0), format!("x.3.kept.7.5")] {
+            assert_eq!(SealedName::parse(&not_sealed), None, "{not_sealed}");
+        }
     }
 }

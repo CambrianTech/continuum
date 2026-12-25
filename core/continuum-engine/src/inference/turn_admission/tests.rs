@@ -173,9 +173,8 @@
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
-        let root = format!("http://{}", listener.local_addr().expect("test: addr"));
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let engine = crate::inference::slots::FixtureEngine::serve(app).await.expect("test: serve");
+        let root = engine.root.clone();
         let pool = crate::inference::slots::directory().ensure_pool(&root, 2);
         assert!(crate::inference::slots::directory()
             .negotiate_page_admission(&root, &pool, None, None).await,
@@ -230,7 +229,6 @@
             "the resident was saved first, and only that one"
         );
         drop(transient);
-        server.abort();
     }
 
     // what this catches (card 8fa1c147): a refused page save that cannot say why. Each way a

@@ -1,10 +1,27 @@
 use super::*;
+use continuum_kernel::system_resources::memory_pressure::{ByteSized, ShedLru};
 
-/// Soft bound on the global embedding cache so a long-lived grid node servicing a
-/// busy room can't grow it without limit (the substrate's pressure doctrine — an
-/// unbounded hot-path cache is a leak at scale). On overflow we evict one
-/// arbitrary entry; a proper LRU / `PagedResourcePool` tie-in is the follow-up.
-pub(super) const EMBEDDING_CACHE_MAX: usize = 20_000;
+/// Why a provider gave no vector for a text. Its relevance is UNKNOWN, never zero: a consumer that
+/// scores it as a cosine of 0 calls a memory irrelevant because the embedder had no room (the M5,
+/// 2026-12-22: 2,205 recall embeds refused at 0 governed bytes in 110 minutes, each recall read as
+/// "nothing relevant"), and one that keeps it keeps that verdict after the embedder recovers.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum EmbedUnavailable {
+    /// The backend refused or failed this text: no room for its context, a degenerate vector, a
+    /// lane that is gone. The backend's own words.
+    #[error("the embedder gave no vector: {0}")]
+    Failed(String),
+    /// A batch answered with a different number of vectors than texts.
+    #[error("asked for {asked} embeddings, got {got}")]
+    Miscounted { asked: usize, got: usize },
+    /// The backend answered a vector with no signal in it: empty, all zero, or not finite. Never
+    /// cached and never scored, where it would read as a cosine of 0.
+    #[error("the embedder answered an empty, zero or non-finite vector")]
+    Degenerate,
+}
+
+/// One text's embedding, or why there is none.
+pub type Embedded = Result<Vec<f32>, EmbedUnavailable>;
 
 /// A backend that turns text into a dense vector. **Async** because real backends
 /// do IO: a neural embedder runs a model forward pass, a grid embedder makes a
@@ -19,15 +36,17 @@ pub trait EmbeddingProvider: Send + Sync {
     fn id(&self) -> &str;
     /// The vector dimensionality.
     fn dim(&self) -> usize;
-    /// Embed text into a (typically L2-normalized) vector of length `dim()`.
-    async fn embed(&self, text: &str) -> Vec<f32>;
-    /// Embed several texts, in order, one vector per text (an empty vector = that text
-    /// failed, as for [`Self::embed`]). The default embeds them one by one; a provider whose
+    /// Embed text into a (typically L2-normalized) vector of length `dim()`, or say why there is none.
+    async fn embed(&self, text: &str) -> Embedded;
+    /// How many texts one `embed_many` call embeds under one hold of the embedder (one lease). A
+    /// caller that must stay responsive asks at most this many at a time, and the rest on its next call.
+    async fn batch_width(&self) -> std::num::NonZeroUsize;
+    /// Embed several texts, in order, one answer per text. The default embeds them one by one; a provider whose
     /// backend takes a batch overrides it, so N texts cost one call, one lease and one queue
     /// wait instead of N. Measured on the 5090 2026-10-10: a gene signature minted text by
     /// text spent ~75 min of a 113-example dispatch in `genome/job-create`, ~1.5 embeds/min,
     /// each taking its own embed lease behind serving (card d157d382).
-    async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+    async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         let mut out = Vec::with_capacity(texts.len());
         for text in texts {
             out.push(self.embed(text).await);
@@ -104,17 +123,19 @@ pub const CALIBRATION_PAIRS: &[(&str, &str)] = &[
 /// Measure an embedder's unrelated-cosine null distribution over
 /// [`CALIBRATION_PAIRS`]: embed each pair, cosine each, return `(mean, std)`.
 /// Population std — the pairs ARE the calibration population. ~16 embeds, paid
-/// once at init (and cached by the content-addressed cache wrapper).
-pub async fn measure_unrelated_null(provider: &dyn EmbeddingProvider) -> (f32, f32) {
+/// once at init (and cached by the content-addressed cache wrapper). Any pair the embedder
+/// gives no vector for refuses the whole measure: a missing pair scored as a cosine of 0 would
+/// pull the null toward 0 and widen it, and the null is kept for the process's life.
+pub async fn measure_unrelated_null(provider: &dyn EmbeddingProvider) -> Result<(f32, f32), EmbedUnavailable> {
     let mut cosines = Vec::with_capacity(CALIBRATION_PAIRS.len());
     for (a, b) in CALIBRATION_PAIRS {
         let (va, vb) = futures::join!(provider.embed(a), provider.embed(b));
-        cosines.push(cosine_similarity(&va, &vb));
+        cosines.push(cosine_similarity(&va?, &vb?));
     }
     let n = cosines.len() as f32;
     let mean = cosines.iter().sum::<f32>() / n;
     let std = (cosines.iter().map(|c| (c - mean).powi(2)).sum::<f32>() / n).sqrt();
-    (mean, std)
+    Ok((mean, std))
 }
 
 /// Bootstrap embedder: hashing-trick term-frequency vectors. Lowercase, split on
@@ -213,8 +234,12 @@ impl EmbeddingProvider for LexicalEmbedder {
         self.dim
     }
 
-    async fn embed(&self, text: &str) -> Vec<f32> {
-        self.embed_sync(text)
+    /// Word overlap on the CPU holds no embedder lease: any number of texts is one batch.
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX
+    }
+    async fn embed(&self, text: &str) -> Embedded {
+        Ok(self.embed_sync(text))
     }
 
     fn unrelated_null(&self) -> Option<(f32, f32)> {
@@ -227,16 +252,33 @@ impl EmbeddingProvider for LexicalEmbedder {
 /// persona (exactly like a vision description or an STT transcript): 14 personas
 /// in a room reuse ONE embedding per message, never 14. Keyed by (embedding
 /// space, content) so vectors from different embedders never collide — cosine
-/// across spaces is arithmetic nonsense. Global + shared; the hot path is a
-/// `DashMap::get`. Optimization-first: the sharing is the seam, not a later pass.
+/// across spaces is arithmetic nonsense. Global + shared. Every vector is rebuildable (the embedder
+/// computes it again), so RAM sizes the cache: it answers to the memory pressure monitor and sheds
+/// least recently used first, never an entry count of ours (it held at most 20,000 and evicted an
+/// arbitrary entry past that, until 2026-12-22).
 pub struct EmbeddingCache {
-    pub(super) map: DashMap<u64, Vec<f32>>,
+    vectors: Arc<ShedLru<u64, CachedVector>>,
+}
+
+/// One cached vector; its bytes are what shedding it gives back.
+pub(super) struct CachedVector(pub(super) Vec<f32>);
+
+impl ByteSized for CachedVector {
+    fn byte_size(&self) -> u64 {
+        (self.0.len() * std::mem::size_of::<f32>()) as u64
+    }
 }
 
 impl Default for EmbeddingCache {
     fn default() -> Self {
         Self {
-            map: DashMap::new(),
+            // Interactive, as the priority's own doc places embeddings: a shed vector costs a GPU
+            // forward pass against the serving lane to rebuild, so caches that rebuild for free
+            // (Background) yield first.
+            vectors: Arc::new(ShedLru::new(
+                "embedding_cache",
+                continuum_kernel::system_resources::MemoryPriority::Interactive,
+            )),
         }
     }
 }
@@ -244,6 +286,21 @@ impl Default for EmbeddingCache {
 impl EmbeddingCache {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Answer to the memory pressure monitor: it reads this cache's bytes and asks it to shed.
+    pub fn register(&self, monitor: &continuum_kernel::system_resources::MemoryPressureMonitor) {
+        self.vectors.register(monitor);
+    }
+
+    /// The cached vector for `key` (marking it used), or `None`.
+    pub(super) fn get(&self, key: u64) -> Option<Vec<f32>> {
+        self.vectors.get(&key).map(|cached| cached.0.clone())
+    }
+
+    /// Keep a copy of `vector` under `key`; one already there wins.
+    pub(super) fn insert(&self, key: u64, vector: &[f32]) {
+        self.vectors.insert_if_absent(key, CachedVector(vector.to_vec()));
     }
 
     /// FNV-1a-64 over `provider_id \0 text` — keys the vector to its embedding
@@ -266,95 +323,57 @@ impl EmbeddingCache {
 
     /// Number of vectors currently cached.
     pub fn len(&self) -> usize {
-        self.map.len()
+        self.vectors.len()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.map.is_empty()
+        self.vectors.is_empty()
     }
 
-    /// Serialize the cache to a compact, dep-free binary snapshot at `path`
-    /// (atomic: write a sibling temp file, then rename). This is what lets a
-    /// content's vector survive a core restart — the difference between
-    /// re-embedding 375 memories (and re-fighting for VRAM) on every boot and a
-    /// warm cache that embeds each unique content ONCE, ever. Format, all
-    /// little-endian: `[u64 count]` then per entry `[u64 key][u32 dim][dim × f32]`.
-    /// Best-effort: the caller treats a failure as a warn, never fatal — a lost
-    /// snapshot just means the cache rebuilds by re-embedding.
+    /// Write the cache as one binary snapshot at `path` through the durable writer (staged beside
+    /// it, synced, renamed: a reader sees the old snapshot or the new one, never a torn write).
+    /// This is what lets a content's vector survive a core restart: each unique content embeds
+    /// once, not again (and against the lane for VRAM) on every boot. Format, all little-endian:
+    /// `[u64 count]` then per entry `[u64 key][u32 dim][dim × f32]`.
     pub fn snapshot_to(&self, path: &std::path::Path) -> std::io::Result<usize> {
-        use std::io::Write;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let tmp = path.with_extension("bin.tmp");
-        let mut w = std::io::BufWriter::new(std::fs::File::create(&tmp)?);
-        // Snapshot the keys first so the count matches the bytes even if the map
-        // grows during the write (a concurrent insert simply lands in the next
-        // snapshot). Iterating clones under DashMap's per-shard locks — brief.
-        let entries: Vec<(u64, Vec<f32>)> = self
-            .map
-            .iter()
-            .map(|e| (*e.key(), e.value().clone()))
-            .collect();
-        w.write_all(&(entries.len() as u64).to_le_bytes())?;
-        for (key, vec) in &entries {
-            w.write_all(&key.to_le_bytes())?;
-            w.write_all(&(vec.len() as u32).to_le_bytes())?;
-            for f in vec {
-                w.write_all(&f.to_le_bytes())?;
+        let entries = self.vectors.entries();
+        let width: usize = entries.iter().map(|(_, cached)| 12 + cached.0.len() * 4).sum();
+        let mut bytes = Vec::with_capacity(8 + width);
+        bytes.extend_from_slice(&(entries.len() as u64).to_le_bytes());
+        for (key, cached) in &entries {
+            bytes.extend_from_slice(&key.to_le_bytes());
+            bytes.extend_from_slice(&(cached.0.len() as u32).to_le_bytes());
+            for value in &cached.0 {
+                bytes.extend_from_slice(&value.to_le_bytes());
             }
         }
-        w.flush()?;
-        drop(w);
-        std::fs::rename(&tmp, path)?;
+        continuum_host::durable::write_replace(path, &bytes)?;
         Ok(entries.len())
     }
 
-    /// Load a snapshot written by [`snapshot_to`] into the map (additive; honors
-    /// the [`EMBEDDING_CACHE_MAX`] cap; skips a truncated tail rather than
-    /// failing). A missing file is `Ok(0)` — first boot, nothing to warm from.
-    /// Returns the count loaded.
+    /// Load a snapshot written by [`snapshot_to`] (additive). A missing file is `Ok(0)`: first boot,
+    /// nothing to warm from. The snapshot is written whole or not at all, so a short one is a damaged
+    /// file: the entries before the damage load and the rest re-embed on use. Returns the count loaded.
     pub fn load_from(&self, path: &std::path::Path) -> std::io::Result<usize> {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
-        let mut pos = 0usize;
-        let take = |pos: &mut usize, n: usize| -> Option<&[u8]> {
-            if *pos + n > bytes.len() {
-                return None;
-            }
-            let s = &bytes[*pos..*pos + n];
-            *pos += n;
-            Some(s)
-        };
-        let count = match take(&mut pos, 8) {
-            Some(b) => u64::from_le_bytes(b.try_into().unwrap()) as usize,
-            None => return Ok(0),
+        let Some((count, mut rest)) = bytes.split_first_chunk::<8>() else {
+            return Ok(0);
         };
         let mut loaded = 0usize;
-        for _ in 0..count {
-            if self.map.len() >= EMBEDDING_CACHE_MAX {
-                break;
-            }
-            let key = match take(&mut pos, 8) {
-                Some(b) => u64::from_le_bytes(b.try_into().unwrap()),
-                None => break, // truncated tail — keep what parsed
-            };
-            let dim = match take(&mut pos, 4) {
-                Some(b) => u32::from_le_bytes(b.try_into().unwrap()) as usize,
-                None => break,
-            };
-            let raw = match take(&mut pos, dim * 4) {
-                Some(b) => b,
-                None => break,
-            };
-            let vec: Vec<f32> = raw
-                .chunks_exact(4)
-                .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
-                .collect();
-            self.map.insert(key, vec);
+        for _ in 0..u64::from_le_bytes(*count) {
+            let Some((key, after_key)) = rest.split_first_chunk::<8>() else { break };
+            let Some((dim, after_dim)) = after_key.split_first_chunk::<4>() else { break };
+            let Some((raw, after_vector)) = after_dim.split_at_checked(u32::from_le_bytes(*dim) as usize * 4) else { break };
+            rest = after_vector;
+            let vector = raw.chunks_exact(4).filter_map(|value| value.first_chunk::<4>()).map(|value| f32::from_le_bytes(*value)).collect();
+            self.vectors.insert_if_absent(u64::from_le_bytes(*key), CachedVector(vector));
             loaded += 1;
         }
         Ok(loaded)
@@ -420,7 +439,7 @@ pub fn global_embedding_cache() -> Arc<EmbeddingCache> {
 }
 
 /// Wraps any [`EmbeddingProvider`] with the content-addressed cache. `embed` is a
-/// `DashMap::get` on the hot path; the inner provider (lexical now; neural / grid
+/// cache hit on the hot path; the inner provider (lexical now; neural / grid
 /// later) fires ONLY on a miss, and the result is shared with every other persona
 /// that embeds the same content. This is how "compute once per element, reuse
 /// across 14 personas" is enforced structurally.
@@ -461,68 +480,51 @@ impl EmbeddingProvider for CachingEmbeddingProvider {
         self.inner.is_semantic()
     }
 
-    async fn embed(&self, text: &str) -> Vec<f32> {
+    /// Its backend's: a cache hit costs no lease, so this bounds the misses.
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        self.inner.batch_width().await
+    }
+    async fn embed(&self, text: &str) -> Embedded {
         let key = EmbeddingCache::key(self.inner.id(), text);
-        if let Some(v) = self.cache.map.get(&key) {
-            return v.clone(); // hot path: sync map hit, the async cost is paid once
+        if let Some(v) = self.cache.get(key) {
+            return Ok(v); // hot path: a map hit, the async cost is paid once
         }
         let v = self.inner.embed(text).await;
         self.remember(key, &v);
         v
     }
 
-    async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+    async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         let keys: Vec<_> = texts.iter().map(|t| EmbeddingCache::key(self.inner.id(), t)).collect();
-        let mut out: Vec<Option<Vec<f32>>> = keys.iter().map(|k| self.cache.map.get(k).map(|v| v.clone())).collect();
+        let mut out: Vec<Option<Embedded>> = keys.iter().map(|k| self.cache.get(*k).map(Ok)).collect();
         let misses: Vec<usize> = (0..texts.len()).filter(|&i| out[i].is_none()).collect();
         if !misses.is_empty() {
             let batch: Vec<String> = misses.iter().map(|&i| texts[i].clone()).collect();
             let computed = self.inner.embed_many(&batch).await;
+            let (asked, got) = (misses.len(), computed.len());
             for (&i, v) in misses.iter().zip(computed) {
                 self.remember(keys[i], &v);
                 out[i] = Some(v);
             }
+            // a backend that answered fewer texts than it was asked leaves the rest unknown, never empty
+            for slot in out.iter_mut().filter(|slot| slot.is_none()) {
+                *slot = Some(Err(EmbedUnavailable::Miscounted { asked, got }));
+            }
         }
-        out.into_iter().map(Option::unwrap_or_default).collect()
+        out.into_iter().flatten().collect()
     }
 }
 
 impl CachingEmbeddingProvider {
     /// Store one computed vector under its content key: the ONE insert, shared by `embed`
-    /// and `embed_many`, so the failure rule and the eviction lock discipline below live once.
-    pub(super) fn remember(&self, key: u64, v: &[f32]) {
-        // NEVER cache a failed embed. The inner provider degrades a failure to an
-        // empty vector (the "no signal" sentinel); caching that would POISON the
-        // shared content-addressed cache — a transient embedder hiccup would become
-        // a permanent zero-relevance verdict for this content across every persona,
-        // never re-attempted. A real embedding is always dim()-length and non-empty,
-        // so empty unambiguously means "failed this time": skip the cache, let the
-        // next miss retry. (The failure itself is surfaced loud by the inner provider.)
-        if v.is_empty() {
+    /// and `embed_many`, so the failure rule lives once.
+    pub(super) fn remember(&self, key: u64, v: &Embedded) {
+        // NEVER cache a failed embed: a transient refusal kept here would become a permanent verdict
+        // for this content across every persona, never re-attempted. The next miss retries it.
+        let Ok(v) = v else {
             return;
-        }
-        // Bound memory: evict one arbitrary entry on overflow before inserting a
-        // genuinely new key. Hot/recent content re-populates on its next miss.
-        //
-        // LOCK DISCIPLINE (#368-family stall, 2026-08-08): the victim key MUST be
-        // bound by its own `let` so the `iter()` guard (a shard READ lock) is
-        // dropped at that statement's end. The previous form put the iterator
-        // temporary inside an `if let` scrutinee, where it lives for the WHOLE
-        // block — so `remove` waited forever on the same shard's WRITE lock.
-        // Self-deadlock, reachable only when the cache is FULL, which is why it
-        // slept until the cache first hit EMBEDDING_CACHE_MAX in production:
-        // from then on every novel embed parked its task permanently, and since
-        // recall embeds inside every turn, the entire citizenry went silent one
-        // turn at a time (sampled live: 100% parked in lock_exclusive_slow under
-        // DashMap::remove). dashmap's own docs: never call `remove` while
-        // holding any reference into the map.
-        if !self.cache.map.contains_key(&key) && self.cache.map.len() >= EMBEDDING_CACHE_MAX {
-            let victim = self.cache.map.iter().next().map(|e| *e.key());
-            if let Some(victim) = victim {
-                self.cache.map.remove(&victim);
-            }
-        }
-        self.cache.map.insert(key, v.to_vec());
+        };
+        self.cache.insert(key, v);
     }
 }
 
@@ -537,7 +539,7 @@ impl CachingEmbeddingProvider {
 /// so the GPU embed runs once per unique content and every persona reuses it.
 /// The most texts one neural embed request carries. derived-or-floor: a floor that bounds one
 /// request's body and the lane's batch, far above the 1 the per-text path paid per call.
-pub(super) const NEURAL_EMBED_BATCH: usize = 32;
+pub(super) const NEURAL_EMBED_BATCH: std::num::NonZeroUsize = std::num::NonZeroUsize::MIN.saturating_add(31); // 32
 
 pub struct NeuralEmbeddingProvider {
     pub(super) adapter: Arc<dyn AIProviderAdapter>,
@@ -566,13 +568,27 @@ impl NeuralEmbeddingProvider {
     }
 
     /// Measure this space's unrelated-cosine null over [`CALIBRATION_PAIRS`]
-    /// (~16 forward passes, paid once at resolve time). Idempotent.
-    pub async fn calibrate(&self) -> (f32, f32) {
+    /// (~16 forward passes, paid once at resolve time). Idempotent once measured; a measure the
+    /// embedder could not complete is refused and nothing is kept, so a later call measures again.
+    pub async fn calibrate(&self) -> Result<(f32, f32), EmbedUnavailable> {
         if let Some(n) = self.null.get() {
-            return *n;
+            return Ok(*n);
         }
-        let measured = measure_unrelated_null(self).await;
-        *self.null.get_or_init(|| measured)
+        let measured = measure_unrelated_null(self).await?;
+        Ok(*self.null.get_or_init(|| measured))
+    }
+
+    /// One failed request, said where it happened: the texts it covered have no vector, and their
+    /// relevance is unknown.
+    fn unavailable(&self, failed: EmbedUnavailable, texts: usize) -> EmbedUnavailable {
+        continuum_base::probe!(
+            class = "embedding.neural.failed",
+            model = %self.model_slug,
+            texts = texts,
+            error = %failed,
+            "neural embed gave no vector: these texts' relevance is unknown until the embedder answers"
+        );
+        failed
     }
 }
 
@@ -586,64 +602,51 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
         self.dim
     }
 
-    async fn embed(&self, text: &str) -> Vec<f32> {
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        NEURAL_EMBED_BATCH
+    }
+    async fn embed(&self, text: &str) -> Embedded {
         let request = EmbeddingRequest {
             input: EmbeddingInput::Single(text.to_string()),
             model: Some(self.model_slug.clone()),
             provider: None,
         };
+        // A failure is said by its probe here, where it happened, and handed to the caller typed: its
+        // relevance is unknown, never the cosine of an empty vector.
         match self.adapter.create_embedding(request).await {
-            Ok(resp) => resp.embeddings.into_iter().next().unwrap_or_default(),
-            Err(e) => {
-                // Degrade to "no signal" (empty → cosine 0 by cosine_similarity's
-                // contract), never junk vectors — but VISIBLY, never silently. A
-                // tracing::warn! does not survive across the substrate's tokio tasks
-                // (it gets filtered/lost — the recurring "swallowed error" trap); a
-                // probe! is the surviving RTOS-style signal that a configured embedder
-                // is actually DOWN, so a half-blind recall is diagnosable instead of
-                // looking identical to a genuinely-irrelevant memory. The caller still
-                // degrades (doesn't panic — faculties degrade, never panic), but the
-                // failure is named and observable, not absorbed.
-                continuum_base::probe!(
-                    class = "embedding.neural.failed",
-                    model = %self.model_slug,
-                    error = %e,
-                    "neural embed failed — degrading this item to no-relevance (embedder may be down)"
-                );
-                Vec::new()
+            Ok(resp) => {
+                let got = resp.embeddings.len();
+                match resp.embeddings.into_iter().next() {
+                    Some(vector) if probe_indicates_usable(&vector) => Ok(vector),
+                    Some(_) => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
+                    None => Err(self.unavailable(EmbedUnavailable::Miscounted { asked: 1, got }, 1)),
+                }
             }
+            Err(e) => Err(self.unavailable(EmbedUnavailable::Failed(e.to_string()), 1)), // cold: a failed embed's text
         }
     }
 
-    async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+    async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         let mut out = Vec::with_capacity(texts.len());
-        for chunk in texts.chunks(NEURAL_EMBED_BATCH) {
+        for chunk in texts.chunks(NEURAL_EMBED_BATCH.get()) {
             let request = EmbeddingRequest {
                 input: EmbeddingInput::Multiple(chunk.to_vec()),
                 model: Some(self.model_slug.clone()),
                 provider: None,
             };
-            match self.adapter.create_embedding(request).await {
-                Ok(resp) if resp.embeddings.len() == chunk.len() => out.extend(resp.embeddings),
-                Ok(resp) => {
-                    continuum_base::probe!(
-                        class = "embedding.neural.failed",
-                        model = %self.model_slug,
-                        error = %format!("asked for {} embeddings, got {}", chunk.len(), resp.embeddings.len()),
-                        "neural batch embed returned the wrong count; degrading this chunk to no-relevance"
-                    );
-                    out.extend(std::iter::repeat_with(Vec::new).take(chunk.len()));
+            let failed = match self.adapter.create_embedding(request).await {
+                Ok(resp) if resp.embeddings.len() == chunk.len() => {
+                    out.extend(resp.embeddings.into_iter().map(|vector| match probe_indicates_usable(&vector) {
+                        true => Ok(vector),
+                        false => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
+                    }));
+                    continue;
                 }
-                Err(e) => {
-                    continuum_base::probe!(
-                        class = "embedding.neural.failed",
-                        model = %self.model_slug,
-                        error = %e,
-                        "neural batch embed failed; degrading this chunk to no-relevance (embedder may be down)"
-                    );
-                    out.extend(std::iter::repeat_with(Vec::new).take(chunk.len()));
-                }
-            }
+                Ok(resp) => EmbedUnavailable::Miscounted { asked: chunk.len(), got: resp.embeddings.len() },
+                Err(e) => EmbedUnavailable::Failed(e.to_string()), // cold: a failed batch's text
+            };
+            let failed = self.unavailable(failed, chunk.len());
+            out.extend(std::iter::repeat_with(|| Err(failed.clone())).take(chunk.len())); // cold: one answer per text of a failed batch
         }
         out
     }
@@ -666,11 +669,10 @@ pub const CANONICAL_EMBED_MODEL: &str = "qwen3-embedding-0.6b";
 /// length comes from the response).
 pub const CANONICAL_EMBED_DIM: usize = 1024;
 
-/// Does a probe vector indicate a *working* neural embedder? Usable = non-empty,
-/// at least one non-zero component, and all-finite. An empty / all-zero / NaN
-/// probe means the embed model isn't actually serving (model not loaded, endpoint
-/// error → `NeuralEmbeddingProvider` degraded to an empty vec), so the caller must
-/// fall back rather than embed every memory into "no signal". Pure → TDD'd.
+/// Does a vector carry signal? Usable = non-empty, at least one non-zero component, and
+/// all-finite. The resolver's probe uses it to tell a working embed model from one that is not
+/// serving, and every neural answer passes it or is refused as [`EmbedUnavailable::Degenerate`],
+/// so "no signal" is never stored or scored. Pure → TDD'd.
 pub(super) fn probe_indicates_usable(probe: &[f32]) -> bool {
     !probe.is_empty() && probe.iter().any(|x| *x != 0.0) && probe.iter().all(|x| x.is_finite())
 }

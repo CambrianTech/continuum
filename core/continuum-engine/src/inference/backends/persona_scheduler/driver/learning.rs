@@ -20,7 +20,7 @@ use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
 use llama::{Finished, FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk};
 
 use super::lesson_stream::Place;
-use super::Driver;
+use super::{Driver, Tenure};
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
 use crate::inference::learning::{
@@ -95,6 +95,12 @@ impl Job {
 pub(super) struct Learning {
     seats: HashMap<SeatId, Entry>,
     waiting: VecDeque<Job>,
+    /// Seats told for a resident no turn of this hosting has come from. Her lessons bind the stream she is on
+    /// (`learn_placed`), so each waits here, unmeasured and holding nothing, until her first turn is admitted.
+    /// A seat's measure waits here before anything else told for that seat is worked, and `placed` puts it back at
+    /// the front of `waiting`: each seat's jobs keep the order they were told. Seats of different minds may pass
+    /// each other; nothing orders them.
+    unplaced: Vec<Measuring>,
     /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
     prefilled: Option<Prefilled>,
     optimized: Option<std::time::Duration>,
@@ -119,6 +125,27 @@ impl Learning {
         !self.waiting.is_empty()
     }
 
+    /// A turn of `owner`'s was admitted: the seats that waited for one are measured next, in the order they were told
+    /// and ahead of everything that waits. Whatever waits for one of those seats was told after its measure, so a
+    /// Release or an Unmeasured told while it waited is worked after it (Codex on #6574 fdbd0f2e71: put behind them,
+    /// the measure registered a seat the trainer had already heard ended). The order is per seat, never one order
+    /// over every seat: another mind's measure put back earlier now follows hers.
+    pub(super) fn placed(&mut self, owner: PersonaId) {
+        if self.unplaced.is_empty() {
+            return;
+        }
+        let (hers, others): (Vec<Measuring>, Vec<Measuring>) = std::mem::take(&mut self.unplaced).into_iter().partition(|told| told.mind == owner);
+        self.unplaced = others;
+        for told in hers.into_iter().rev() {
+            self.waiting.push_front(Job::Measure(told));
+        }
+    }
+
+    /// The seat is told nothing more: one that waited for her first turn is forgotten, having held nothing.
+    fn forget_unplaced(&mut self, seat: SeatId) {
+        self.unplaced.retain(|told| told.seat != seat);
+    }
+
     /// Everything still waiting, refused for `why` (the engine is stopping or closed).
     pub(super) fn refuse_waiting(&mut self, why: &str) {
         let waiting: Vec<Job> = self.waiting.drain(..).collect();
@@ -130,6 +157,9 @@ impl Learning {
                 }
                 job => job.refuse(why),
             }
+        }
+        for Measuring { seat, .. } in std::mem::take(&mut self.unplaced) {
+            say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } });
         }
     }
 }
@@ -215,8 +245,9 @@ impl Driver<'_, '_> {
     fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
         let Some(job) = self.learning.waiting.pop_front() else { return };
         match job {
-            Job::Measure(sized) => self.measure(sized),
+            Job::Measure(sized) => self.measure_placed(sized),
             Job::Unmeasured { seat, why } => {
+                self.learning.forget_unplaced(seat);
                 let state = if self.learning.seats.contains_key(&seat) { SeatState::Kept { why } } else { SeatState::Refused { why } };
                 say(Said::Seat { seat, state });
             }
@@ -247,6 +278,19 @@ impl Driver<'_, '_> {
     fn keep(&mut self, seat: SeatId, entry: Entry, why: &str) {
         self.learning.seats.insert(seat, entry);
         say(Said::Seat { seat, state: SeatState::Kept { why: why.into() } });
+    }
+
+    /// A seat told for a resident is measured once a turn of this hosting has come from her: her lessons bind the
+    /// stream she is on (`learn_placed`), and before her first turn nothing says which that is. Until then it waits,
+    /// unmeasured and holding nothing, and her first admitted turn measures it (`Learning::placed`): a wait that ends
+    /// on the event it waits for, never a refusal the trainer would have to tell again.
+    fn measure_placed(&mut self, sized: Measuring) {
+        if self.learning.seats.contains_key(&sized.seat) || self.hosted.on(sized.mind).is_some() {
+            return self.measure(sized);
+        }
+        continuum_base::probe!(class = "learning.seat.awaits_her_turn", seat = %sized.seat.0, persona = %sized.mind.0, waiting = self.learning.unplaced.len() as u64 + 1,
+            "a seat told before any turn of hers on this Core: it is measured when her first turn of this hosting is admitted");
+        self.learning.unplaced.push(sized);
     }
 
     fn measure(&mut self, sized: Measuring) {
@@ -413,6 +457,7 @@ impl Driver<'_, '_> {
     }
 
     fn release(&mut self, seat: SeatId) {
+        self.learning.forget_unplaced(seat);
         self.end_lesson_stream(seat);
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return say(Said::Seat { seat, state: SeatState::Released });
@@ -426,7 +471,7 @@ impl Driver<'_, '_> {
             Phase::Quarantined { shadow, retained } => {
                 if let Err(attached) = self.engine.detach_shadow(mind) {
                     self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained }, ..entry });
-                    return say(Said::Seat { seat, state: SeatState::Quarantined { why: attached.to_string().into() } });
+                    return say(Said::Seat { seat, state: SeatState::ReleaseRefused { why: attached.to_string().into() } });
                 }
                 (Some(shadow), retained)
             }
@@ -440,7 +485,7 @@ impl Driver<'_, '_> {
             if let Some(shadow) = shadow {
                 self.learning.seats.insert(seat, Entry { phase: Phase::Quarantined { shadow, retained: true }, ..entry });
             }
-            return say(Said::Seat { seat, state: SeatState::Quarantined { why: refusal.to_string().into() } }); // cold: a quarantined seat
+            return say(Said::Seat { seat, state: SeatState::ReleaseRefused { why: refusal.to_string().into() } }); // cold: a quarantined seat
         }
         // The last native reference goes before the trainer hears nothing remains.
         drop(shadow);
@@ -496,7 +541,15 @@ impl Driver<'_, '_> {
 
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> (StepOutcome, Option<Arc<str>>) {
         let refused = |why: String| (StepOutcome::Refused { why: why.into() }, None);
-        if let Err(unbound) = self.switch_to(seated.mind, false) {
+        // A lesson names the resident, and her genes and what she holds are a stream's: each activity of hers has its
+        // own. She is bound on the one she is on, where `place_of` reads whether it holds the lesson's context. Nothing
+        // is ever bound under her own id (IN-PROCESS-LEARNING.md, "One shadow for all of her streams"): that made a
+        // stream no turn of hers continues. A seat is measured only once a turn of hers was admitted
+        // (`measure_placed`), so she is on none here only when her hosting ended since: the lesson is refused.
+        let Some(hers) = self.hosted.on(seated.mind) else {
+            return refused("she is hosted on no stream of this Core: her hosting ended after her seat was measured".into());
+        };
+        if let Err(unbound) = self.switch_to(hers, Tenure::Resident) {
             return refused(format!("she could not be bound to learn: {unbound}"));
         }
         // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again
@@ -512,7 +565,7 @@ impl Driver<'_, '_> {
             // her cache: her state ends at the lesson's context, nothing prefilled
             Place::HerCache => {
                 let context = seated.rendered.reply_from.saturating_sub(1);
-                self.reposition_to_served_prefix(context).map(|()| seated.mind).map_err(|why| Unbrought::Refused(format!("her held prefix: {why}")))
+                self.reposition_to_served_prefix(context).map(|()| hers).map_err(|why| Unbrought::Refused(format!("her held prefix: {why}")))
             }
             Place::ItsOwnStream { shared, context, held } => {
                 let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
@@ -632,6 +685,13 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
 mod tests {
     use super::*;
 
+    /// A seat told for the mind numbered `mind`, sized for one row.
+    fn told(mind: u128) -> Measuring {
+        let fresh = crate::inference::learning::FreshShadow { name: "waits".into(), rank: 4, alpha: 8.0, targets: Vec::new(), top_layers: 0, seed: 7 };
+        let rows = LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row");
+        Measuring { seat: SeatId(uuid::Uuid::new_v4()), mind: PersonaId(uuid::Uuid::from_u128(mind)), shadow: ShadowSource::Fresh(fresh), optimizer: Optimizer::adamw(1e-3), rows }
+    }
+
     // what this catches (Codex on 5e4c8c1429, 2026-12-08): an overshoot past the tile (a zero fit is infinite) floored
     // the probe to 0 rows, and the measure kept the whole 3,059-row tile instead of probing one row
     #[test]
@@ -655,6 +715,52 @@ mod tests {
         assert_eq!(reply.tokens, vec![3, 4, 50, 51]);
         assert_eq!(reply.labels, vec![Label::Unlabelled, Label::Target(50), Label::Target(51), Label::Unlabelled], "only her reply is a target");
         assert_eq!(reply.restore, vec![9, 9], "her exact tail comes back");
+    }
+
+    // what this catches: a seat told before any turn of hers left waiting after her first turn (her lessons would
+    // never learn), measured for another mind's turn, or still told something after its release or the engine's end.
+    #[test]
+    fn a_seat_told_before_her_first_turn_is_measured_by_it_and_by_no_other_minds() {
+        let (aiko, benchy) = (PersonaId(uuid::Uuid::from_u128(1)), PersonaId(uuid::Uuid::from_u128(2)));
+        let mut learning = Learning::default();
+        let (first, second, theirs) = (told(1), told(1), told(2));
+        let (first_seat, second_seat, their_seat) = (first.seat, second.seat, theirs.seat);
+        learning.unplaced.extend([first, theirs, second]);
+        assert!(!learning.waiting(), "a seat that waits for her turn is no work for the lane");
+
+        learning.forget_unplaced(second_seat);
+        learning.placed(aiko);
+        let measured = learning.waiting.iter().map(|job| match job { Job::Measure(sized) => sized.seat, _ => panic!("only a measure waits") });
+        assert!(measured.eq([first_seat]), "her first turn measures her seat, and not the one released while it waited");
+        assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
+        learning.placed(benchy);
+        assert!(learning.unplaced.is_empty() && learning.waiting_jobs() == 2, "each mind's first turn measures her own");
+    }
+
+    // what this catches (regression for Codex's finding on #6574 fdbd0f2e71): her first turn put a seat that waited
+    // behind what was told for it meanwhile, so its Release (or Unmeasured) was worked first, said the seat ended,
+    // and the measure then registered a seat nobody would release. It goes back where it was told: ahead of both,
+    // the other waiting jobs after it in their order, and another mind's seat still waiting for her own turn.
+    #[test]
+    fn a_seat_that_waited_is_measured_before_what_was_told_for_it_meanwhile() {
+        let (hers, hers_too, theirs) = (told(1), told(1), told(2));
+        let (seat, other_seat, their_seat, ready_seat) = (hers.seat, hers_too.seat, theirs.seat, SeatId(uuid::Uuid::new_v4()));
+        let mut learning = Learning::default();
+        learning.unplaced.extend([hers, theirs, hers_too]);
+        learning.queue(Job::Told(Told::Release { seat }));
+        learning.queue(Job::Unmeasured { seat: other_seat, why: "unrendered".into() });
+        learning.queue(Job::Told(Told::Release { seat: ready_seat }));
+
+        learning.placed(PersonaId(uuid::Uuid::from_u128(1)));
+        let order = learning.waiting.iter().map(|job| match job {
+            Job::Measure(sized) => ("measure", sized.seat),
+            Job::Told(Told::Release { seat }) => ("release", *seat),
+            Job::Unmeasured { seat, .. } => ("unmeasured", *seat),
+            _ => panic!("only what this test queued waits"),
+        });
+        let as_told = [("measure", seat), ("measure", other_seat), ("release", seat), ("unmeasured", other_seat), ("release", ready_seat)];
+        assert!(order.eq(as_told), "each seat's measure comes before what was told for it while it waited, and nothing else moved");
+        assert!(learning.unplaced.iter().map(|told| told.seat).eq([their_seat]), "another mind's seat waits for her own turn");
     }
 
     // what this catches: a lesson she already holds whole learned from past her reply's start, so

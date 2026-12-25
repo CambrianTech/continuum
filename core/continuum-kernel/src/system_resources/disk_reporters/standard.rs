@@ -107,7 +107,7 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         TrackedDir::new("genome-models", continuum.join("genome/models")),
         kept(continuum, "citizens"),
         // Development worktrees, one checkout per branch an agent works on: 40 GB untracked on the M5
-        // (2026-11-22). Owner: DevWorktreePool, which removes only what git says is safe.
+        // (2026-11-22). Measured, and evicted by nothing until a lifecycle owner records custody (card 8f4d85b9).
         kept(continuum, "worktrees"),
         // Per-persona durable mind state: longterm.db + working-set.json, one dir per uuid.
         // UNTRACKED until 2026-08-20, which made it invisible to BOTH halves of the governed-
@@ -147,6 +147,10 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // what a decider is judged by and the offline race replays. Its own class (Joel, 2026-11-29: it takes care of its
         // own disk like any resource): under prompt-captures it was evicted with them under pressure, the receipts with it.
         kept(continuum, "decisions"),
+        // Outside agents' calls through the gateway (continuum-capture `capture::external_class`): one directory of
+        // frames per driver session. Its own class since 2026-12-24, when a driver's calls were found filed in
+        // `fixtures/prompt-captures` beside residents', one flag from a training dataset.
+        kept(continuum, "external-captures"),
         kept(continuum, "moe-probe"),
         // The substrate's OWN rotation-generation dirs. Registered
         // 2026-08-06 — they had been the two directories continuum
@@ -234,6 +238,11 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // Written for months without a row (docs/architecture/SAVED-STATE.md, inventory 1a/1c).
         kept(continuum, "state"),
         TrackedDir::new("training-demand", continuum.join("genome/training-demand")),
+        // Camera frames as the bridge names them (card c59ab199): each camera binding's block and luma ring is a
+        // mapped file in its bridge's own directory, and its name is removed when the core answers that it mapped
+        // it. So the class holds names in flight and what a bridge that died left; weighed here so that
+        // remainder is never an unseen writer. Derived: a frame is never a copy worth a backup.
+        TrackedDir::derived("frame-blocks", continuum_base::home::frames_under(continuum)),
         // The deploy consumer's own checkout: a detached worktree the substrate creates
         // via `git worktree add --detach`, so the main tracked tree is never moved by deploys.
         // Every deploy builds from this worktree; the main checkout stays clean for agents.

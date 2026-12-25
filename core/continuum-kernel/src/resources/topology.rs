@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use continuum_blocks::{Claim, ClaimRefused, Placement, Region, RegionRefusal, Regions, TierKind};
+use continuum_blocks::{Claim, ClaimRefused, Hold, MappedRegion, Placement, Region, RegionRefusal, Regions, TierKind};
 
 use super::daemon::{LeaseGuard, ResourceDaemon};
 use super::lease::{LeaseRequest, ReclaimPolicy, ResourceKind};
@@ -21,8 +21,9 @@ pub const BLOCKS_CONSUMER_ID: &str = "blocks";
 /// back (refused, it stays on flash), released when a link takes it to flash, so the board counts it where it is.
 struct Leased {
     daemon: Arc<ResourceDaemon>,
-    /// Held only to be released when the region drops: the file's drive bytes, wherever the region is.
-    _backing: LeaseGuard,
+    /// Held only to be released when the region drops: the file's drive bytes, wherever the region is. `None` for
+    /// a region over a file another holder made ([`Regions::opened`]): those drive bytes are its maker's.
+    _backing: Option<LeaseGuard>,
     memory: Option<LeaseGuard>,
     bytes: u64,
 }
@@ -87,6 +88,15 @@ fn lease(kind: ResourceKind, bytes: u64) -> LeaseRequest {
 pub mod scratch;
 pub use scratch::{scratches, NoScratch, Scratch};
 
+/// Why the node's regions could not be reached.
+#[derive(Debug, thiserror::Error)]
+pub enum NoNode {
+    #[error("this process has no resource board")]
+    Board,
+    #[error("the flash tier has no scratch: {0}")]
+    Flash(NoScratch),
+}
+
 /// The node's regions for blocks' forms.
 pub struct Topology {
     daemon: Arc<ResourceDaemon>,
@@ -102,6 +112,13 @@ impl Topology {
     /// The regions over `daemon`'s board, their scratch files made in the first of `flash` with room.
     pub fn new(daemon: Arc<ResourceDaemon>, memory: TierKind, flash: &[Scratch]) -> Self {
         Self { daemon, memory, flash: flash.to_vec() }
+    }
+
+    /// The node's regions on its one board, host memory counted as `memory`: the one way a part of the core reaches
+    /// them (the engine's turn blocks, the camera's frame blocks).
+    pub fn node(memory: TierKind) -> Result<Self, NoNode> {
+        let daemon = ResourceDaemon::global().ok_or(NoNode::Board)?;
+        Ok(Self::new(daemon, memory, scratch::scratches().map_err(NoNode::Flash)?))
     }
 
     /// Whether the board has room for `bytes` of `kind` now.
@@ -134,7 +151,27 @@ impl Regions for Topology {
             false => None,
         };
         let tier = if memory.is_some() { self.memory } else { TierKind::Flash };
-        Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: backing, memory, bytes: wanted })))
+        Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory, bytes: wanted })))
+    }
+
+    /// A mapping another holder made is resident from its first touch and has no scratch of ours to fall back to,
+    /// so it is admitted only with its memory leased: refused, the mapping drops here and nothing stays mapped.
+    fn opened(&self, mapping: MappedRegion) -> Result<Region, RegionRefusal> {
+        let (bytes, kind) = (mapping.len(), memory_kind(self.memory));
+        // the refusal is typed and its one caller reports it (`live.media_channel.rejected`): no second line here
+        let memory = self.daemon.acquire_guarded(&lease(kind, bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
+        Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: None, memory: Some(memory), bytes: bytes as u64 })))
+    }
+
+    /// Memory a device adapter allocates itself has no scratch to start on and nowhere to be demoted to: it is
+    /// leased on this node's memory axis before the adapter allocates, or refused with nothing held.
+    fn held(&self, bytes: usize) -> Result<Hold, RegionRefusal> {
+        if bytes == 0 {
+            return Err(RegionRefusal::Empty);
+        }
+        // typed, and its caller (the device adapter's admission) reports it once with what it was for
+        let memory = self.daemon.acquire_guarded(&lease(memory_kind(self.memory), bytes as u64)).map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
+        Ok(Hold::of(self.memory, bytes, memory))
     }
 }
 

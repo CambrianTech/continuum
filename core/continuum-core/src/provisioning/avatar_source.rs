@@ -2,7 +2,7 @@
 //! pattern the whole provisioning system generalizes from: a single-source catalog
 //! carrying `{id, url, source_kind, license}` + a derived local path.
 
-use super::{disk_state_of, ArtifactKind, ArtifactSource, ArtifactSpec, DiskState, SourceKind};
+use super::{disk_state_of, ArtifactKind, ArtifactSource, ArtifactSpec, Content, DiskState, SourceKind};
 use crate::live::avatar::catalog::{avatar_model_path, AVATAR_CATALOG};
 
 /// Provisions VRM/GLB avatars from `AVATAR_CATALOG`.
@@ -20,9 +20,7 @@ impl ArtifactSource for AvatarSource {
                 id: m.id.to_string(),
                 url: m.url.to_string(),
                 source_kind: parse_source_kind(m.source_kind),
-                // VRM sizes aren't pinned in the catalog; known once on disk.
-                size_bytes: None,
-                checksum: None,
+                content: Content::Unpinned,
                 license: Some(m.license.to_string()),
             })
             .collect()

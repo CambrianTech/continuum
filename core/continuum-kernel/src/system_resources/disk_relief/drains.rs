@@ -75,7 +75,7 @@ impl Component for Drains {
             }
             Heard::Relieved(reliefs) => {
                 for relief in reliefs.iter() {
-                    match relief.want.checked_sub(relief.freed) {
+                    match relief.room.wish.checked_sub(relief.freed) {
                         Some(left) if left > 0 => self.short.insert(relief.mount.clone(), left),
                         Some(_) | None => self.short.remove(&relief.mount),
                     };

@@ -27,11 +27,13 @@ pub(crate) struct Fake {
     pub states: bool,
     /// The keys of items made in her mind room: private.
     pub private: Vec<String>,
+    /// Where an item came from, by key, when the source names it.
+    pub attributed: Vec<(String, crate::attribution::Attribution)>,
 }
 
 impl Fake {
     pub fn new(name: &'static str, priority: u8) -> Self {
-        Self { name, priority, items: Vec::new(), retired: Vec::new(), shaped: false, states: false, private: Vec::new() }
+        Self { name, priority, items: Vec::new(), retired: Vec::new(), shaped: false, states: false, private: Vec::new(), attributed: Vec::new() }
     }
 
     /// The same source whose items carry their summary level.
@@ -51,6 +53,15 @@ impl Fake {
     /// An item she made in her mind room.
     pub fn push_private(&mut self, key: &str, text: &str) {
         self.private.push(key.to_owned()); // cold: a fixture only tests call
+        self.push(key, text);
+    }
+
+    /// An item whose content came from `attribution`; `None` takes its attribution away.
+    pub fn push_attributed(&mut self, key: &str, text: &str, attribution: Option<crate::attribution::Attribution>) {
+        self.attributed.retain(|(k, _)| k != key);
+        if let Some(attribution) = attribution {
+            self.attributed.push((key.to_owned(), attribution)); // cold: a fixture only tests call
+        }
         self.push(key, text);
     }
 
@@ -75,7 +86,11 @@ impl Source<String> for Fake {
             .map(|(key, text)| {
                 let summary = if self.shaped { summarize(text, Shape::Output) } else { None };
                 let visibility = if self.private.contains(key) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared };
-                item(key, text, summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility) // cold: a fixture only tests call
+                let item = item(key, text, summary, Some(format!("[{key}: {} chars, reopen by key]", text.len()))).with_visibility(visibility); // cold: a fixture only tests call
+                match self.attributed.iter().find(|(k, _)| k == key) {
+                    Some((_, attribution)) => item.with_attribution(*attribution, visibility),
+                    None => item,
+                }
             })
             .collect()
     }

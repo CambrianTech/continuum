@@ -105,9 +105,6 @@ impl Driver<'_, '_> {
         let preserved = entries.len();
         let manifest = preserve::next_manifest(store.last(), store.held(), &entries);
         let served = preserve::ServedModel { model: self.model_id.clone() }; // cold: once, at a stop
-        if let Err(why) = store.keep_rooms(&manifest) {
-            retained.push((Uuid::nil(), format!("the rooms this stop's streams served were not saved, so its blocks stay keyed as they are: {why}"))); // cold: once, at a stop
-        }
         match store.publish(&served, &manifest) {
             Ok(unremoved) => retained.extend(unremoved.into_iter().map(|(path, why)| (Uuid::nil(), format!("an unnamed block file {} was not removed: {why}", path.display())))),
             Err(why) => retained.push((Uuid::nil(), format!("this stop's manifest was not saved, so the last complete generation stands: {why}"))),
@@ -145,7 +142,7 @@ impl Driver<'_, '_> {
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
         if !self.parked.contains_key(&id) {
-            self.switch_to(id, false)?;
+            self.switch_to(id, Tenure::Resident)?;
             if self.engine.retire_active()?.is_some() {
                 self.retire_previous()?;
             }
@@ -185,15 +182,35 @@ impl Driver<'_, '_> {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. The stream says whose it is and
         // whether it is private; a request that names no stream of hers is a one-off.
-        let (id, one_off) = match req.stream {
-            Some(stream) => (PersonaId(stream.id()), false),
-            None => (PersonaId(Uuid::new_v4()), true),
+        // One writer per external session: a call that arrives while another of its session is still running runs
+        // beside it as a one-off, and is one from here on (its tenure, its record, its end), so the session's context
+        // has one turn writing it until that turn's own end releases it, whatever its caller did meanwhile.
+        if let super::super::TurnStream::External(session) = req.stream {
+            if turns.iter().any(|turn| turn.id.0 == session.id()) {
+                req.stream = super::super::TurnStream::OneOff;
+            }
+        }
+        let id = match req.stream {
+            super::super::TurnStream::Resident(stream) => PersonaId(stream.id()),
+            super::super::TurnStream::External(session) => PersonaId(session.id()),
+            super::super::TurnStream::OneOff => PersonaId(Uuid::new_v4()),
         };
+        let tenure = Tenure::from(req.stream);
+        // the record's flag: not a resident's act (a one-off, or an external session's call)
+        let one_off = !tenure.resident();
         // A turn this Core's stream cannot hold, prompt and asked-for reply, is refused at the door
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
         // her prompt, and where her view ends in it: a follow's view ends where it appends, its seam, which she must still
         // hold when she is bound (resume.rs); her checkpoint there is what her next act resumes from
         let (prompt, seams, seam) = match prompt {
+            // an external session resends its conversation, so this prompt is what its next call shares: its view ends
+            // one token short of the prompt's end, the last place a checkpoint is kept before the chunk that samples
+            // (`chunk_landed`), and that checkpoint is what the next call resumes from (a recurrent state cannot be cut
+            // back to a place nothing was kept at)
+            Prompt::Whole { tokens, seams } if tenure == Tenure::External => {
+                let view = tokens.len().checked_sub(1).filter(|end| *end > 0);
+                (tokens, super::super::Seams { view, ..seams }, None)
+            }
             Prompt::Whole { tokens, seams } => (tokens, seams, None),
             Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
                 Ok((followed, seam)) => (followed, super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
@@ -221,11 +238,16 @@ impl Driver<'_, '_> {
         // her wait starts when she asked, never when this thread got to her: a turn queued behind a learning job
         // (the M5 2026-12-07 07:21Z: 79.6 s) said wait_ms 0 when it was timed from the drain
         let submitted = req.submitted;
-        if one_off { self.live_one_offs.insert(id); }
-        // a resident hosted here: her turn is aged from her eligibility, composing included, at her folded need
-        let ready_since = match self.hosted.admitted(id, answer, submitted) {
-            Some(eligible) => {
+        if tenure == Tenure::OneOff { self.live_one_offs.insert(id); }
+        // a resident hosted here: her turn, on whichever stream of hers, is aged from her eligibility, composing
+        // included, at her folded need
+        let owner = req.stream.resident().map(|stream| PersonaId(stream.owner()));
+        let hers = owner.and_then(|owner| Some((owner, self.hosted.admitted(owner, residents::Hers { answer, stream: id, submitted }, Instant::now(), &self.lane)?)));
+        let ready_since = match hers {
+            Some((owner, eligible)) => {
                 req.urgency = eligible.need;
+                // she is on a stream now: a seat told before any turn of hers is measured (`measure_placed`)
+                self.learning.placed(owner);
                 eligible.since
             }
             None => submitted,
@@ -237,7 +259,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, one_off, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

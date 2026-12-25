@@ -11,11 +11,14 @@ path = "src/main.rs"
 [dependencies]
 # Protocol types shared with continuum-core
 continuum-bridge-protocol = { workspace = true }
+# A frame's colour facts, stated once for every producer and consumer
+continuum-frame = { workspace = true }
 
 # LiveKit WebRTC — the ONLY binary that links webrtc-sys.
 # No ort, no fastembed, no candle — zero protobuf conflict.
 livekit.workspace = true
-livekit-api.workspace = true
+# The signal client's error is read here to tell a refused join from an absent server (join_refused.rs).
+livekit-api = { workspace = true, features = ["signal-client-tokio"] }
 
 # Async runtime
 tokio = { workspace = true }
@@ -27,10 +30,16 @@ serde_json = { workspace = true }
 
 # Async streams
 tokio-stream = { workspace = true }
-futures-util = "0.3"
+futures-util = { workspace = true }
 
-# Image encoding (JPEG for vision snapshots)
-image = { version = "0.25", default-features = false, features = ["jpeg"] }
+# Native camera publications and shared GPU forms
+continuum-frame-block.workspace = true
+continuum-pass.workspace = true
+continuum-base.workspace = true
+tempfile.workspace = true
+# A bridge's frame names live in its own directory under a lease; the next bridge removes a gone one's
+continuum-blocks.workspace = true
+uuid.workspace = true
 
 # Logging
 tracing = { workspace = true }

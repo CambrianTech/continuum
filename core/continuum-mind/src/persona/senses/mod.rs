@@ -232,7 +232,6 @@ pub fn start(
         strip_published: None,
         due_at: None,
         resume_pending,
-        served_due: None,
         speakers: std::collections::HashMap::new(),
         slack: continuum_sage::component::Slack::default(),
     };

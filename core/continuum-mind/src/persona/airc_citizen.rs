@@ -325,7 +325,7 @@ pub struct StubAircCitizen {
     held: Vec<airc_lib::WorkCard>,
     boards: std::collections::HashMap<Uuid, Vec<airc_lib::WorkCard>>,
     /// Whole boards for her held-work read (`AircWorkReader::boards`): none by default.
-    board_snapshots: Vec<std::sync::Arc<airc_work::BoardSnapshot>>,
+    board_snapshots: Vec<crate::persona::held_work::ScopedBoard>,
 }
 
 impl StubAircCitizen {
@@ -350,8 +350,8 @@ impl StubAircCitizen {
     }
 
     /// Seed the whole boards her held-work read sees (her send-backs, card 7f8c248e).
-    pub fn with_board_snapshots(mut self, boards: Vec<airc_work::BoardSnapshot>) -> Self {
-        self.board_snapshots = boards.into_iter().map(std::sync::Arc::new).collect();
+    pub fn with_board_snapshots(mut self, boards: Vec<crate::persona::held_work::ScopedBoard>) -> Self {
+        self.board_snapshots = boards;
         self
     }
 
@@ -428,7 +428,7 @@ impl crate::persona::held_work::AircWorkReader for StubAircCitizen {
         Ok(self.held.clone())
     }
 
-    async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError> {
+    async fn boards(&self) -> Result<Vec<crate::persona::held_work::ScopedBoard>, AircError> {
         Ok(self.board_snapshots.clone())
     }
 }

@@ -146,6 +146,7 @@ pub async fn teacher_generate(
         room_id: None,
         purpose: Some("genome/teach".to_string()),
         persona_id: None,
+        external: None,
         turn_bound: None,
     };
 

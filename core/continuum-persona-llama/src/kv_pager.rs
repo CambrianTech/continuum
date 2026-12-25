@@ -17,7 +17,10 @@
 //! pages held once, the next activity's subtree) refine it, and a discrete device's leaf moves the same decisions by DMA.
 
 mod arrival;
+mod limit;
 mod relief;
+#[cfg(feature = "test-fixtures")]
+pub use limit::Relieved;
 pub(crate) use arrival::{pages_reached, resident_of};
 pub use arrival::{Answer, Coming, KvRoom, Price, Reached, KV_ROOM};
 use relief::{Seen, Slot, Stamp};
@@ -36,10 +39,18 @@ use llama::{DeviceMemory, Page, PageRun, ResidencyHandle, ResidencyRefused};
 /// Where the KV pager's readiness table is published, state keyed `Key::ONE`.
 pub const KV_READINESS: TopicName = TopicName("persona/kv-readiness");
 
+/// Idle external contexts relinquish pages before an idle resident.
+/// Demand on the horizon and announced arrivals retain their normal protection.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Standing {
+    Resident,
+    External,
+}
+
 /// What the driver tells the KV pager: facts, never decisions.
 pub enum KvAct {
     /// She parked: her residency and her reached pages' bytes as she parked.
-    Parked { mind: PersonaId, residency: ResidencyHandle, reached: u64 },
+    Parked { mind: PersonaId, standing: Standing, residency: ResidencyHandle, reached: u64 },
     /// She is bound: a step reads her, and her pages are resident whatever the pager decides.
     Bound(PersonaId),
     /// The bound minds' pages grew (a prefill landed): the room is read again.
@@ -51,6 +62,18 @@ pub enum KvAct {
     Withdrawn { mind: PersonaId, attempt: u64 },
     /// She left the engine with nothing parked (a one-off dropped): she is bound no longer.
     Left(PersonaId),
+    /// A test caps the room relief plans the parked minds into, and hears what each capped pass gave back (limit.rs);
+    /// `None` removes the cap.
+    #[cfg(feature = "test-fixtures")]
+    LimitParkedRoom(Option<(u64, tokio::sync::mpsc::UnboundedSender<Relieved>)>),
+}
+
+impl KvAct {
+    /// Whether this fact only asks for the room to be read again, so it need not be said while another fact still waits
+    /// to be heard. The pager owns the answer: its teller never lists the variants.
+    pub fn only_reads_the_room(&self) -> bool {
+        matches!(self, Self::Grew)
+    }
 }
 
 /// The KV pager never refuses a mind: one it cannot bring back now waits for room, and her bind brings her back. A unit
@@ -64,6 +87,7 @@ pub enum KvRefusal {
 }
 
 struct Held {
+    standing: Standing,
     residency: ResidencyHandle,
     reached: u64,
     bound: bool,
@@ -103,6 +127,11 @@ pub struct KvPager {
     gone: u64,
     /// Its own state as last decided: the answer to that arrival.
     room: Arc<KvRoom>,
+    /// The parked and bound-idle counts last said for a pass that gave nothing while the host was short: said again only
+    /// when they change.
+    nothing: Option<(u64, u64)>,
+    /// A test's cap on the parked minds' room (limit.rs); nothing without the feature.
+    limit: limit::Limit,
 }
 
 impl KvPager {
@@ -164,6 +193,7 @@ impl KvPager {
         }
         let device = self.held.values().find_map(|held| held.residency.device_memory()).or_else(|| self.coming.as_ref().and_then(|said| said.residency.as_ref()?.device_memory()));
         let Some(device) = device else {
+            self.limit.unsupported();
             self.bring.clear(); // no device here holds pages resident by a view
             self.answer(coming.map(|coming| Answer { coming, short: 0, leave: Vec::new(), after: self.gone })); // nor bounds a bind
             return;
@@ -172,11 +202,12 @@ impl KvPager {
         let resident: u64 = pages.values().map(|pages| resident_of(pages)).sum();
         // the arriving mind keeps what she has resident, and her need comes out of the room before any parked mind's
         let weighed: HashMap<PersonaId, Seen> = pages.keys().filter(|mind| coming.is_none_or(|coming| coming.mind != **mind))
-            .map(|mind| (*mind, self.seen.get(mind).copied().map_or(Seen::Off, |seen| seen))).collect(); // cold: once a relief pass
+            .map(|mind| (*mind, Seen::parked(self.seen.get(mind).copied(), self.held[mind].standing))).collect(); // cold: once a relief pass
         let slots = relief::slots(&relief::ranked(&weighed), &pages);
         let host = continuum_host::host_memory::read();
         let asked = host.map(|reading| (reading, self.displaced.unanswered(reading)));
         let room = relief::plannable(ParkedPages { resident, slots: &slots }.room_left(room(device, parked), asked, arriving), unread_reach);
+        let room = self.limit.cap(room);
         let plan = relief::plan(&slots, room);
         let (mut ended, mut given, mut refusals) = (0u32, 0u64, Vec::new());
         for (mind, runs) in &plan.let_go {
@@ -192,11 +223,16 @@ impl KvPager {
             // what was given is read back, never planned: a refused or partial release opened less room. It is residency the
             // device no longer requests, never a proof the memory was physically released: the host's next reading says that
             match held.residency.pages() {
-                Ok(after) => given += relief::changed_bytes(before, &after, runs, false),
+                Ok(after) => {
+                    let gave = relief::changed_bytes(before, &after, runs, false);
+                    given += gave;
+                    self.limit.gave(*mind, gave);
+                }
                 Err(ResidencyRefused::Gone) => {}
                 Err(refused) => refusals.push((*mind, refused)), // unknown: counted as nothing given
             }
         }
+        self.limit.passed();
         self.pass += 1;
         let pass = self.pass;
         // an unchanged return keeps its stamp, so a unit already preparing it is still this plan's
@@ -212,8 +248,17 @@ impl KvPager {
         for (mind, refused) in refusals {
             self.unread.saw(mind, refused);
         }
+        // the host is short and relief gave nothing: who holds the pages says why (everyone parked already let go, or
+        // the minds left are bound, and a bound mind off the horizon is idle with her pages held). Said when it changes,
+        // never every pass
+        let bound_idle = self.bound.iter().filter(|mind| !matches!(self.seen.get(*mind), Some(Seen::Waiting { .. }))).count() as u64;
+        let nothing = (ended == 0 && host.is_some_and(|reading| reading.shortfall_bytes() > 0)).then_some((pages.len() as u64, bound_idle));
+        let nothing_new = nothing.is_some() && nothing != self.nothing;
+        self.nothing = nothing;
         if ended > 0 || self.unread.count > 0 {
             self.displaced.answered(given);
+        }
+        if ended > 0 || self.unread.count > 0 || nothing_new {
             let unread = std::mem::take(&mut self.unread);
             continuum_base::probe!(
                 class = "persona.kv_pager.relieved",
@@ -224,6 +269,9 @@ impl KvPager {
                 unread_reach = unread_reach,
                 ended = ended,
                 minds = plan.let_go.len() as u64,
+                parked = pages.len() as u64,
+                bound = self.bound.len() as u64,
+                bound_idle = bound_idle,
                 working_set = device.working_set as u64,
                 allocated = device.allocated as u64,
                 host_pressure = ?host.and_then(|reading| reading.pressure),
@@ -347,9 +395,9 @@ impl Readies for KvPager {
 
     fn act(&mut self, act: KvAct) -> Option<(PersonaId, Advanced<Bring, KvRefusal>)> {
         match act {
-            KvAct::Parked { mind, residency, reached } => {
+            KvAct::Parked { mind, standing, residency, reached } => {
                 self.gone += 1;
-                self.held.insert(mind, Held { residency, reached, bound: false, parked: self.gone });
+                self.held.insert(mind, Held { standing, residency, reached, bound: false, parked: self.gone });
                 self.bound.remove(&mind);
             }
             KvAct::Bound(mind) => {
@@ -378,6 +426,8 @@ impl Readies for KvPager {
                 self.bound.remove(&mind);
                 self.gone += 1;
             }
+            #[cfg(feature = "test-fixtures")]
+            KvAct::LimitParkedRoom(set) => self.limit.set(set),
         }
         self.relieve();
         None // nothing of its is ever in flight: a residency change returns when it is done
@@ -805,6 +855,22 @@ mod tests {
     // mind), a withdrawal of an old attempt cancelling the current one, an arrival left pending after she bound or
     // withdrew (every later bind priced against a mind who is not coming), and a departure that leaves the room's
     // state unchanged (the driver that made a mind leave would wait on it for ever)
+    // what this catches (Codex on #6544 at 31ab5b58): a capped pass that ends before any page is read (no device views
+    // pages here) says nothing, so the test that set the cap waits for ever; or says an empty measurement, which reads
+    // as "measured, nothing to let go"
+    #[cfg(feature = "test-fixtures")]
+    #[test]
+    fn a_capped_pass_with_no_device_says_unsupported_and_never_a_measurement() {
+        let (said, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let mut pager = KvPager::default();
+        pager.act(KvAct::LimitParkedRoom(Some((0, said))));
+        assert_eq!(heard.try_recv().ok(), Some(Relieved::Unsupported)); // ok: an empty channel is the failure asserted
+        pager.act(KvAct::Grew);
+        assert_eq!(heard.try_recv().ok(), Some(Relieved::Unsupported), "every capped pass says one"); // ok: as above
+        pager.act(KvAct::LimitParkedRoom(None));
+        assert!(heard.try_recv().is_err(), "the cap is gone: nothing more is said");
+    }
+
     #[test]
     fn the_room_answers_the_newest_arrival_and_changes_with_every_departure() {
         let (first, second, other) = (PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()), PersonaId(uuid::Uuid::now_v7()));

@@ -51,6 +51,10 @@ pub struct Item<T> {
     /// A private item is in her own view; a capture or any other reader of what she was sent gets
     /// it projected away (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4).
     pub(crate) visibility: crate::perceived::Visibility,
+    /// Where this item's content came from, when its source names it (`crate::attribution`): kept on its block so a
+    /// prompt names, by identity, the feedback it shows. `None` for every other item. Boxed: an item without one pays
+    /// a pointer, never the attribution's bytes.
+    pub(crate) attribution: Option<Box<crate::attribution::Attribution>>,
 }
 
 /// Where a non-resident whole lives and what it costs, measured when it was stored.
@@ -73,7 +77,7 @@ impl<T: Block> Item<T> {
     /// cannot build an element without saying what it follows from.
     pub fn whole(id: ElementId, cause: Cause, key: impl Into<String>, full: T) -> Self {
         let content = Content::Hashed(ContentHash::of(full.text()));
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared, attribution: None }
     }
 
     /// An occurrence about nothing but itself (a thought, a settled answer): keyed by its id, so no
@@ -87,7 +91,7 @@ impl<T: Block> Item<T> {
     /// is held, so two equal outcomes compare equal whatever their labels say. `Absent` when the
     /// whole is not held.
     pub fn rendered(id: ElementId, cause: Cause, key: impl Into<String>, full: T, content: Content) -> Self {
-        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared }
+        Self { key: key.into(), id, cause, content, full, summary: None, pointer: None, stored: None, act: None, in_hand: false, visibility: crate::perceived::Visibility::Shared, attribution: None }
     }
 
     /// Its pointer level: what it costs once collapsed, and how to reopen it. `None` when it
@@ -124,6 +128,19 @@ impl<T: Block> Item<T> {
     /// Who may read it.
     pub fn visibility(&self) -> crate::perceived::Visibility {
         self.visibility
+    }
+
+    /// Its content came from this attribution (`crate::attribution`), read where `visibility` says who may read
+    /// it. An attributed item has no default visibility: a private or unknown room's must be said here, or what she
+    /// keeps would name it (`attribution::named` reads this; Codex's review of #6496 at ba303a6115).
+    pub fn with_attribution(mut self, attribution: crate::attribution::Attribution, visibility: crate::perceived::Visibility) -> Self {
+        self.attribution = Some(Box::new(attribution));
+        self.visibility = visibility;
+        self
+    }
+
+    pub fn attribution(&self) -> Option<&crate::attribution::Attribution> {
+        self.attribution.as_deref()
     }
 
     /// Her work in hand holds it open (`Item::in_hand`).

@@ -637,23 +637,12 @@ impl PersonaWorkspaceRegistry {
     pub fn reflector_handles(
         &self,
         persona_id: &Uuid,
-    ) -> Option<(
-        Arc<AdmissionState>,
-        Arc<dyn AIProviderAdapter>,
-        Option<String>,
-    )> {
-        // Lock order contract: `cycles` THEN `templates` (see struct docs).
-        // `get` takes + releases the cycles lock before we touch templates.
-        let cycle = self.get(persona_id)?;
+    ) -> Option<(Arc<AdmissionState>, Arc<crate::cognition::model_binding::ModelBinding>)> {
+        // Read route, adapter and declared context from one binding generation.
+        let binding = self.get(persona_id)?.current_binding()?;
         let templates = self.templates.lock();
         let cfg = templates.get(persona_id)?;
-        // Adapter AND served-model id from the live binding: a request without
-        // the model id degenerated on the dream's first live pass (role-token
-        // runaway) while turns — which send it — were clean.
-        let (adapter, model) = cycle
-            .current_model_route()
-            .unwrap_or_else(|| (cfg.adapter.clone(), None)); // unwrap_or_else: no live binding yet, so the adapter she was built with and no served-model id (named, never invented)
-        Some((Arc::clone(&cfg.admission), adapter, model))
+        Some((Arc::clone(&cfg.admission), binding))
     }
 
     /// How many persona minds are resident.
