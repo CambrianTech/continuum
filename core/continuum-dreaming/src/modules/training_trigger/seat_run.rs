@@ -269,14 +269,14 @@ impl<G: Send> SeatRun<G> {
     /// or answers nothing this seat told (a step it does not hold).
     pub(crate) fn hear(&mut self, port: &dyn LearnPort, said: &Said) -> Option<Heard> {
         match said {
-            Said::Seat { seat, state } if *seat == self.seat => Some(self.seat_said(state)),
+            Said::Seat { seat, state } if *seat == self.seat => Some(self.seat_said(port, state)),
             Said::Step { seat, step, outcome } if *seat == self.seat => self.step_said(port, *step, outcome),
             Said::Generation { seat, outcome } if *seat == self.seat => self.generation_said(outcome),
             _ => None,
         }
     }
 
-    fn seat_said(&mut self, state: &SeatState) -> Heard {
+    fn seat_said(&mut self, port: &dyn LearnPort, state: &SeatState) -> Heard {
         match state {
             SeatState::Measured { weights } => {
                 self.phase = Phase::Measured;
@@ -305,9 +305,23 @@ impl<G: Send> SeatRun<G> {
                 self.phase = self.before;
                 Heard::Kept { why: Arc::clone(why) }
             }
+            SeatState::ReleaseRefused { why } => {
+                // Only the answer to Release permits another explicit attempt.
+                if self.phase == Phase::Releasing {
+                    self.phase = Phase::Quarantined;
+                }
+                Heard::Quarantined { why: Arc::clone(why) }
+            }
             SeatState::Quarantined { why } => {
-                self.phase = Phase::Quarantined;
-                self.in_flight = None;
+                if !matches!(self.phase, Phase::Releasing | Phase::Gone) {
+                    self.phase = Phase::Quarantined;
+                }
+                // The engine reports quarantine before the refused step. Once its id is
+                // cleared that reply cannot drive release. Ask once through the uncertain
+                // path, retaining every guard until Released.
+                if self.in_flight.take().is_some() {
+                    return self.uncertain(port);
+                }
                 Heard::Quarantined { why: Arc::clone(why) }
             }
             SeatState::Released => {

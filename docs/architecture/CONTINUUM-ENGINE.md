@@ -277,7 +277,7 @@ pointer swap in `UnifiedTier`, `PersonaUnit` as a whole value per stream. What t
 | Designed object | In code today | What moving onto it deletes |
 |---|---|---|
 | Persona, one object owning her mind and her streams | none: `PersonaContext`, `PersonaSlot`, `PersonaCognition`, two workspace cycles and her units sit in separate global tables; 68 or more process-wide tables are keyed by persona id | the tables; the mind cycle built beside the live cycle |
-| Activity, the same object as a Positron tab | none: `ActivityId(room)` in the mind, a stream uuid typed `PersonaId` in the engine (`mind_room::stream_of`), `NavTab.id: String` in Positron | `stream_of`; the three keyings |
+| Activity, the same object as a Positron tab | none: `ActivityId(room)` in the mind, a stream uuid typed `PersonaId` in the engine (`mind_room::Stream::of`: one for each room of hers since 2026-12-25), `NavTab.id: String` in Positron | `Stream::of`; the three keyings |
 | The seam, `protocol::Command`/`Event` | defined, no caller; her prompt crosses as text with a uuid | `HeldViews`, `generated_turn::Turns`, the prompt-prefix statics, re-tokenizing what the engine holds |
 | `Lifecycle` from the node down | `suspend` only, leaf implementations in tests only; stop and resume hand-written in the driver; four writers, four formats, four triggers at restart | `Driver::suspend`/`preserve`/`resume`, `save_volatile`, `mind-state.json` and the demand files as separate writers |
 | Her unit's learning part | the unit type `()`; state in `Driver.learning` and a custody static | the side state |
@@ -442,7 +442,9 @@ new kind of activity is a new room.
 
 **Steps, each run live on a node and measured before it is shared.** Measure: re-prefilled tokens per activity
 switch (gate: no more than the switched-to activity's own new tail), and her view's head identical across activities.
-1. A turn names its activity; the engine keys by it (replaces `continuum_base::mind_room::stream_of`).
+1. A turn names its activity; the engine keys by it. Built 2026-12-25 on today's key: her act's request names her
+   activity's room and `continuum_base::mind_room::Stream::of` gives each room of hers its own stream
+   (THE-WHOLE-MIND §7, "The engine cut"); the typed `ActivityId` across the seam is step 5's.
 2. Her mind room's id is a minted UUIDv7 kept in her home; `mind_room_id`'s namespace derivation goes.
 3. One working memory: her mind room's turns run on her one cycle; entries carry visibility; the mind cycle goes.
 4. A view per activity over the shared head; a new activity's stream is a clone of her head's blocks.
@@ -543,8 +545,8 @@ four owners make it from three pictures of the view:
 - the time price releases her view past its measured contexts (`allocation/priced.rs`, the release branch);
 - the act's allocation protects a held basis it is handed as each view claim's `min` (`prompt/epoch.rs` `view_claims`);
 - the faculty compares a second estimate of the rendered view against the grant (`prompt/epoch.rs` `fit_view`,
-  `turnover_due`, `admit_view`, `view_would_restore`, `turn_over_view_with`) and sizes the start (`start_grants`,
-  `depth_grant`);
+  `turnover_due`, `admit_view`, `turn_over_view_with`) and sizes the start (`start_grants`, `depth_grant`); its fifth
+  site, the restore check, is deleted (2026-12-24, below);
 - the depth chooser picks what a start keeps (`depth.rs`).
 
 Receipts, the M5 2026-12-05: nine turnovers re-prefilled 320k tokens in 25 minutes (01:42-02:07Z); after the price's
@@ -566,7 +568,7 @@ The owners:
 - **The price prices, never releases.** Her view's held basis is resident in every plan it chooses; whether to give
   that basis up is the view's `Start`, priced by the same act-time lines.
 - **The faculty supplies and renders.** It hands the view its sources and the act's plan and renders what the view
-  answers; `turnover_due`, `start_grants`, `depth_grant`, `admit_view` and the restore check leave `prompt/epoch.rs`.
+  answers; `turnover_due`, `start_grants`, `depth_grant` and `admit_view` leave `prompt/epoch.rs`.
 
 Order: the probe of each claim's grant, min and max (7d3641969e) names where the held basis was lost; the `Advance`
 object and `cases::start` land in `continuum-context` with the faculty moved onto them and the four sites deleted;
@@ -599,15 +601,40 @@ window a step while a start shrinks it; residency keeps warm the KV of a context
   a view over what she may hold admits only actions that bring it under. Constraint: her newest whole. Outcome: the act
   seconds, the tokens re-prefilled and the re-reads that followed, recorded so the policy learns and replays.
 - **One cost per mind, `price::ActTime`.** The default policy (`priced`) prices in prefill tokens: holding an item costs
-  `seconds_per_token / prefill` of its size every act over her measured epoch life (`Motion`); collapsing it costs its
-  hazard times its whole over that life, plus once the tokens re-prefilled after `from`. It collapses where the saving is
-  largest. Unpriced or unmeasured, the policy is `Keep` except on overflow (the rules before this).
+  `seconds_per_token / prefill` of its size every act; collapsing it costs its hazard times its whole every act, plus
+  once the tokens re-prefilled after `from`. Unpriced or unmeasured, the policy is `Keep` except on overflow (the rules
+  before this).
+- **A re-lay is taken once holding can have paid for it, never on a predicted life (2026-12-24).** One re-prefill now
+  against a little every act, for a number of acts nobody knows, is renting against buying: buy once the rent paid
+  comes to the price. A cut is worth what it saves her each act, over the acts she has held her view as it was last
+  laid down (her one clock, `rereads`: everything a re-lay frees she has held since then at most), less its one
+  re-prefill; the cut worth the most is taken, and `Keep` while none is worth anything. The horizon before this was her
+  last closed epoch's length, one sample. Receipts, the M5 2026-12-24 (d937b73ac9, `delib.view.cache`): Aiko
+  22:45:45Z, 65,822 tokens re-prefilled to free 24,670 at 0.0243 a held token an act, 38 minutes after her last
+  collapse, read as paying over 2,384 acts (it can have paid after 110); Aris 21:50:53Z, 15,623 to free 3,602 at 0.0103
+  over 447 (after 422); 22:53:45Z, 7,207 to free 14,398 one act after a collapse (after 33). A cut that has paid
+  within the acts she already held her view is still taken at her next act: 187,705 freed for 7,115 (22:52:10Z) and
+  341,880 for 61,502 (Aiko 22:07:23Z) each pay after 4 to 5 acts. What the re-lay lays down again goes as low as it is
+  worth in the same decision at no further cost, so nothing is left for her next act to lower.
+- **A view says what the engine holds of it, and every reader takes it from the view.** One stream holds one prompt,
+  and each room of a mind continues a stream of its own (`mind_room::Stream::of`, 2026-12-25), so what the engine holds
+  of a view is what that view's last prompt carried: no other view can replace it. Two readers take it from the view
+  (`View::held_total`, `Standing::Sent`): the window price, which holds what is resident because it costs no prefill,
+  and the cache decision, which prices a cut's re-prefill from what is held. While every open room of a mind shared
+  one stream both were wrong (Benchy, the M5, 2026-12-24 22:55:33Z: a window held at 192,904 tokens and 265 predicted
+  seconds an act for a view the engine shared 9,739 tokens of; four of that day's ten collapses priced a re-prefill
+  that was free), and the record that corrected them (`View::displaced_by`) went with the sharing. Every act names
+  what the engine holds of her view going in (`delib.view.advance`: `held_events` of `events`).
 - **Who keeps what:** `priced::hold` prices her act's window and never decides her view; `depth`, `readmit`'s
   threshold, `turnover_due` and `eviction_pays` become the `priced` policy and leave; the faculty renders what the view
   answers. Residency and prefetch read the same `ActTime` for her, so the KV cache and the context cache price one
   mind's memory with one number.
 - **Expansion is the same cache in reverse:** a collapsed item she asks for again arrives whole (automatic, a counted
-  re-read that raises its hazard so it is kept longer), and its pointer reopens it by its key (her tool).
+  re-read that raises its hazard so it is kept longer), and its pointer reopens it by its key (her tool). A view that
+  fits is never started over to give a collapsed item back: the start her growth forces gives each item the most that
+  fits then. The check that started her over early on a predicted overflow is deleted (2026-12-24): Atlas, the M5,
+  21:16:57Z, view 155,173 of 181,901 granted, one act's append measured at 96,862 chars, re-prefilled 54,701 tokens to
+  restore 1,195 chars.
 
 #### The object map of a mind's context (2026-12-05)
 

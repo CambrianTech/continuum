@@ -38,7 +38,7 @@ pub const LANE_OWNER: Uuid = Uuid::from_u128(0x6c61_6e65_2d64_6563_6973_696f_6e7
 /// outcome) for each of the `decisions` the decider is judged over (its own declared count: a replay's and a race's window),
 /// the window seals among them counted too (Joel, 2026-11-29: a log takes care of its own disk, so it fits any hardware).
 pub fn horizon(owner: Uuid, decisions: std::num::NonZeroUsize) -> crate::capture_pool::Horizon {
-    crate::capture_pool::Horizon { owner, records: 2 * decisions.get() as u64 }
+    crate::capture_pool::Horizon { owner, need: crate::capture_pool::Need::Records(2 * decisions.get() as u64) }
 }
 
 /// A recorded window's length: the plan's measurement window (CLAUDE.md, rule 3: exact 15-minute windows).
@@ -221,7 +221,7 @@ impl DecisionFrames {
             return;
         };
         match encode(Stamp { session: self.session, at }) {
-            Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
+            Ok((header, body)) => self.delivery.deliver(CaptureRecord { owner: self.owner, origin: crate::origin::Origin::Node, kind, header, runs: vec![body.into()], captured_at_ms: 0 }, slot),
             Err(unwritten) => {
                 open.dropped += 1; // did not encode: lost, and counted; the unspent slot frees its place
                 continuum_base::probe!(class = "capture.decision.unwritten", owner = %self.owner, why = %unwritten, "a decision frame was not written: lost, and counted against its window");
@@ -264,7 +264,7 @@ impl DecisionFrames {
             return;
         };
         match rmp_serde::to_vec(&head) {
-            Ok(header) => self.delivery.deliver(CaptureRecord { owner: self.owner, kind: FrameKind::DecisionWindow, header, runs: Vec::new(), captured_at_ms: 0 }, slot),
+            Ok(header) => self.delivery.deliver(CaptureRecord { owner: self.owner, origin: crate::origin::Origin::Node, kind: FrameKind::DecisionWindow, header, runs: Vec::new(), captured_at_ms: 0 }, slot),
             Err(_) => continuum_base::probe!(class = "capture.decision.window_unsealed", owner = %self.owner, index = head.index, "a recorded window's seal did not encode"),
         }
     }

@@ -5,8 +5,11 @@ use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, Entity)]
 #[serde(rename_all = "camelCase")]
 #[entity(collection = "training_trigger_submissions")]
-#[entity(index(name = "idx_training_submission_bucket", fields = ["personaId", "traitKind", "baseModel", "isPending", "sequence"]))]
-#[entity(index(name = "idx_training_submission_pending", fields = ["isPending", "sequence"]))]
+// Both hold every column a count reads (the store's own columns included), so a count is answered from the index alone:
+// `batch` is megabytes and stands before the counters in the row, and reaching them there reads all of it (card 1d43006d,
+// the 5090: 2.0-3.7 s for one row between two lessons).
+#[entity(index(name = "idx_training_submission_bucket_counts", fields = ["personaId", "traitKind", "baseModel", "isPending", "sequence", "learned", "exampleCount", "id", "createdAt", "updatedAt", "version"]))]
+#[entity(index(name = "idx_training_submission_pending_counts", fields = ["isPending", "sequence", "personaId", "traitKind", "baseModel", "learned", "exampleCount", "id", "createdAt", "updatedAt", "version"]))]
 pub(in crate::modules::training_trigger) struct Submission {
     #[serde(flatten)]
     pub(super) base: BaseEntity,

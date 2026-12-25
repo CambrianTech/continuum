@@ -35,6 +35,7 @@ use std::sync::atomic::AtomicUsize;
 /// stub for the reconcile WIRING; the reconcile DECISION itself is tested in
 /// `inference::llama_server` against its own fake.
 pub(super) struct FakeServer {
+    heartbeat: crate::inference::llama_server::Heartbeat,
     serves: Arc<AtomicUsize>,
     idles: Arc<AtomicUsize>,
     ok: bool,
@@ -68,6 +69,7 @@ impl FakeServer {
             ok,
             idles: Arc::new(AtomicUsize::new(0)),
             smoke_ok: Arc::new(AtomicBool::new(true)),
+            heartbeat: crate::inference::llama_server::Heartbeat::External,
             wedge: Default::default(),
             slots_fp: Default::default(),
             paging_endpoint: None,
@@ -84,6 +86,8 @@ impl FakeServer {
 
 #[async_trait]
 impl LlamaServerControl for FakeServer {
+    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat { self.heartbeat }
+
     fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
         crate::inference::llama_server::StreamLayout::Roster
     }
@@ -549,6 +553,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     }
 }
 

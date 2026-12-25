@@ -12,7 +12,8 @@
 //! Managed-language reflexes transplanted into Rust: typed data serialized into
 //! `serde_json::Value`/strings to move BETWEEN IN-PROCESS LAYERS, then parsed
 //! back out on the other side — paying encode + alloc + decode where a `&T`,
-//! an `Arc<T>`, or a handle should have traveled. Base64 is the worst form:
+//! an `Arc<T>`, or a handle should have traveled. Base64 is the worst form
+//! (counted by its own rule, [`crate::shapes::encoded_inside_the_node`]):
 //! pixels inflated 4/3× into JSON envelopes cloned per consumer, on the same
 //! machine that produced them. Each site compiles, passes review, and taxes the
 //! hot path forever; the taxes COMPOUND (per tick × per consumer × per frame).
@@ -42,22 +43,22 @@ use super::{lexer::split_code_and_comment, SourceFile, SourceRule, Violation};
 // window, prompt, or token budget.
 const MIN_JUSTIFICATION_CHARS: usize = 12;
 
-/// The call shapes this rule watches. Serde's owned-encode family (each one an
-/// allocation + full traversal of the value) and the base64 engine (the
-/// pixels-in-JSON signature). `to_writer`/`from_reader`/`from_str`/`from_slice`
-/// are deliberately NOT counted: they read/write an existing byte stream, which
-/// is almost always an actual boundary already — counting them would bury the
-/// signal under legitimate wire code.
+/// The call shapes this rule watches: serde's owned-encode family (each one an
+/// allocation + full traversal of the value). `to_writer`/`from_reader`/
+/// `from_str`/`from_slice` are deliberately NOT counted: they read/write an
+/// existing byte stream, which is almost always an actual boundary already —
+/// counting them would bury the signal under legitimate wire code.
+///
+/// The base64 engine was counted here too, as `STANDARD.encode(` on one line: a
+/// call wrapped onto the next line was never seen, and a comment beside one
+/// excused it. [`crate::shapes::encoded_inside_the_node`] counts it alone now,
+/// from tokens, and its only excuse is a file named there as an edge of the node.
 const SHAPES: &[&str] = &[
     "serde_json::to_string_pretty(",
     "serde_json::to_string(",
     "serde_json::to_vec(",
     "serde_json::to_value(",
     "serde_json::from_value(",
-    "STANDARD.encode(",
-    "STANDARD.decode(",
-    "STANDARD_NO_PAD.encode(",
-    "STANDARD_NO_PAD.decode(",
 ];
 
 
@@ -112,7 +113,7 @@ mod tests {
                  foreign API) and say WHICH boundary on the same line. Between in-process layers, \
                  data travels as &T / Arc<T> / a handle: typed -> Value -> typed is the sickness \
                  the 2026-08-23 audits measured as most of the substrate's self-inflicted CPU \
-                 waste. Base64 pixels inside JSON are never justified on-machine.\n\
+                 waste.\n\
                  Sites:\n{}",
                 violations
                     .iter()

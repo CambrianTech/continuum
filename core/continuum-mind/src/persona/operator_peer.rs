@@ -413,6 +413,22 @@ pub fn operator_runtime() -> Option<Arc<PersonaAircRuntime>> {
     OPERATOR.get().cloned()
 }
 
+/// Test-only seam (#6273 follow-up, card ba2782c0): seeds this process's OPERATOR self-peer slot so an
+/// end-to-end attribution test can exercise the KNOWN-SENDER gate (`is_self_peer` reads it fresh at every
+/// call) without booting production wiring. `OnceLock` semantics stay honest: first write wins, and a seed
+/// against an already-filled slot returns false instead of silently replacing what another test seeded.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn seed_operator_peer_for_test(runtime: Arc<PersonaAircRuntime>) -> bool {
+    OPERATOR.set(runtime).is_ok()
+}
+
+/// Test-only seam, agent slot — same shape and the same first-write-wins honesty as
+/// [`seed_operator_peer_for_test`]. The gate consults both slots; a mirror test needs only one.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn seed_agent_peer_for_test(runtime: Arc<PersonaAircRuntime>) -> bool {
+    AGENT.set(runtime).is_ok()
+}
+
 /// Resolve the caller's runtime, retaining the owner of live membership changes.
 /// A caller-less command uses the operator self-peer; an authenticated caller
 /// must resolve its own runtime and can never fall through to another identity.

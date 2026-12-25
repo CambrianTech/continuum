@@ -52,6 +52,7 @@ Built (`core/continuum-blocks`, the fork's persona storage):
 | Her recurrent state the same way: a switch is a pointer on hybrids too (Qwen3.6-35B-A3B: 3.16 ms to 0.01 ms) | fork `llama-persona-recurrent-storage.cpp`, `llama-persona-view.cpp` |
 | An OS-locked lease per running core | `continuum-blocks/src/instances.rs` |
 | The OS calls for a writable file mapping, per OS | `continuum-host` (`mod.rs` logic, `unix.rs`/`windows.rs` calls) |
+| A form made on the device where the block lies: `Kernel`, `Device`, `Pass`; the Metal and CPU adapters; `fit` (a frame to a projector's input) | `core/continuum-pass` |
 
 Built 2026-12-14 (F1): the board's disk axis per volume (`ResourceKind::Disk(Volume)`), the flash tier's scratch on
 each volume in placement order. Proposed: rate-ranked volumes, the `Cold` tier and per-volume tiers, the `Dma`, `DirectIo` and `Staged` links, a mind's
@@ -258,6 +259,109 @@ of it, test counts unchanged; (2) `Block` carries it and every placement change 
 becomes a block whose device view is a form, so binding, unbinding and stopping never rebuild or free it outside the
 controller; (4) graph slots and recorded encode streams become forms of the step's block, kept per mind across a
 switch.
+
+### A form is made by a pass, where the block lies (Joel, 2026-12-24)
+
+"Anything with more than a short array" is made by pointer on the fastest hardware the node has, and the way it is
+made is written once. A block's forms are made from one another by a **pass** (`core/continuum-pass`): a kernel
+compiled once per device and run over regions in place. Nothing is decoded, encoded, hashed or copied to make a form,
+and on unified memory what the kernel wrote is already where its next reader looks.
+
+```rust
+pub trait Kernel: Sealed { const NAME: &'static str; const BINDS: &'static [Access]; type Params: Pod; }  // apart from any device
+pub trait On<D: Device>: Kernel { const SOURCE: D::Source; }                                      // one line per device
+pub trait Device { type Source; type Compiled; fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused>; fn run(&self, scope: &mut Scope, steps: &[Step<Self>]) -> Result<Ran, Refused>; }
+pub struct Scope<'a> { shared: &'a [&'a Region], held: &'a mut [&'a mut Region] }                 // read by many, or written alone
+```
+
+- The parent owns what every kernel needs: compiling once, binding regions in order, refusing a step that writes a
+  region others share or binds a written region twice, and running several steps as one submission so a form made in
+  two kernels costs one round trip to the device. A submission borrows its written regions alone until the device
+  has finished: two submissions over one output, a slice of a written region kept across the write, and a region
+  both shared and held are each a compile error (the `compile_fail` proofs on `Scope`, run by CI), while any number
+  of submissions read one source at once.
+- A device adapter holds only its calls. `metal.rs` views each region where it lies (`newBufferWithBytesNoCopy`);
+  `cpu.rs` runs a kernel as a function and is the reference every other adapter is checked against, bit for bit.
+  `metal.rs` is the unified adapter: one buffer and no transfer, so it refuses a device with memory of its own by
+  name (`Refused::NotUnified`, an Intel Mac's discrete GPU), where a view would be a copy the pager never saw. A
+  discrete device is one more adapter over the same parent (Codex): transfer in, run, transfer out.
+- A kernel is its parameters, what it binds, one `On` line beside each device's source, and the entry that proves
+  its regions. A device indexes its buffers by a kernel's parameters and takes its binds as given, so neither is a
+  caller's to supply. Kernels are declared only in this crate (`Kernel` is sealed) and a step is made only there:
+  `Fit::run` refuses a frame that holds fewer bytes than its fitting reads before it makes one, and nothing outside
+  the crate can make a step, from a compiled kernel or written out (the `compile_fail` proofs on `Step` and
+  `Kernel`, with the public fit run beside them; Codex on #6559). What a kernel says of its binds is checked on
+  each device when it compiles: the CPU hands a function shared slices for what it reads, and Metal compares what
+  the compiled function says of each buffer and refuses a source that could write a region its kernel only reads,
+  could not write one it holds to write, could write its parameters, or binds a buffer the kernel never declared
+  (`Refused::BindsDiffer`).
+
+First kernel, `fit`: a frame made ready for a vision projector. It reproduces the engine's own preprocessing (the
+fork's `mtmd-image.cpp`: Pillow's two fixed-point resampling passes, then `(sample / 255 - mean) / std` in rows of
+interleaved floats) so the device's result is the same bytes the engine would have made. A crop is an offset into the
+frame; the per-axis tables are a few kilobytes made once per layout.
+
+Measured on the M5, 2026-12-24 (worktree at canary 4ccee9945a plus this crate; fork 48986cbee):
+
+| Frame to fitted | Engine's own resize and normalize, CPU, best of 20 | `fit` on Metal, median of 50 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 3.20 ms | 0.56 ms |
+| 320x240 to 448x336, bicubic | 0.60 ms | 0.29 ms |
+| 613x409 crop of 1280x720 to 448x308 | 0.87 ms | 0.36 ms |
+| 640x480 to 224x224, bilinear | 0.48 ms | 0.28 ms |
+| 1920x1080 to 28x28 | 1.24 ms | 1.00 ms |
+
+All five are the engine's bytes exactly (the hash of its floats, in `fit/proof.rs`), on both adapters. The Metal
+column is `cargo run --release -p continuum-pass --features test-fixtures,metal --bin pass-fit`, beside a serving core; each
+run views four regions, submits once and waits, so about a quarter of a millisecond of it is the submission and not
+the kernel, and a small frame gains little from the kernel alone. Timed by stage over the eight proof cases (M5,
+2026-12-24, 50 submissions each): the four region views take 20 to 23 us together, encoding 2 to 3 us, and commit
+plus the wait 280 to 650 us. The floor is the commit and the synchronous wait, so it falls by putting more work in
+one submission and by not waiting (a completion the pass publishes), not by keeping views. The CPU adapter is the reference, and it is what a node
+with no device adapter runs, so its sums are added in the order a CPU is fastest at: samples side by side are cut at
+a fixed width, and the pass down takes a whole working row by one weight, both forms the compiler takes many bytes of
+at a step (every sum is integer, so the order changes no bit). Measured on the M5, 2026-12-24 19:34Z, median of 50,
+three runs, no core serving: 4.2 to 4.4 ms on the first row and 1.2 ms on the last, where walking each pixel's own
+taps took 7.4 and 3.6 ms; every case of the proof set is 1.5 to 2.9 times faster, the camera cases 4.5 ms from 9.4. What the device path removes is everything before this stage:
+today a frame reaches the projector through a PNG encode, two base64 round trips, two hashes, a blob written and
+read, and a PNG decode, about 6.6 ms of CPU for a frame this size in a separate bench before the resize begins, and
+every hop a copy.
+
+Every layout of the frame contract (`continuum-frame`) is read as it lies. Video arrives as luma with half-size
+chroma (NV12, I420) and is never made an RGB image at its own size: each plane is resampled across where it lies
+(chroma has half the samples, so half the work), and one kernel resamples them down, applies the surface's own
+matrix (`Yuv::to_rgb`, in fixed point) and normalizes. Chroma is resampled from where its siting puts it, also for
+a part that starts on an odd pixel. The engine reads packed colour only, so there is no engine result to equal;
+the planar fit is held to two things instead (`fit.rs` tests): every device makes the CPU reference's bits, and the
+result stays close to making colour first at the frame's size and fitting that (measured on the M5, 2026-12-24,
+this branch: mean 0.32 to 0.49 of an 8-bit step, worst 3 to 4, from each side's 8-bit working rows).
+
+| Frame to fitted, Metal, median of 50 beside a serving core, two runs | Packed colour | NV12 |
+|---|---|---|
+| 1280x720 to 896x504, bicubic | 0.55 to 0.64 ms | 0.65 to 0.70 ms |
+| 320x240 to 448x336 | 0.29 ms (bicubic) | 0.32 to 0.34 ms (bilinear) |
+
+A turned surface is read turned, never copied upright. The contract's rotation is how the stored surface must be
+turned to be upright (clockwise: at `R90` the stored left edge is the upright top) and a part is fractions of the
+upright surface. Both become three numbers of the resampling kernel: the byte of the part's first stored sample,
+and the bytes to the next sample along the axis the first pass resamples and to the next of its rows (a pixel and a
+stride, or the other way round a quarter turn from upright). A kernel always walks forwards through the bytes: the
+taps are the upright picture's own, and an axis whose samples lie in the other order has its table reversed
+(`Taps::backwards`), which changes no bit of an integer sum. So the same picture stored each way fits to the same
+bits (and a turned packed surface to the engine's own bytes); chroma's half-size samples and its siting, which
+names a side of the stored surface, are flipped with the axis they lie on, and every siting stored every way comes
+out of every device as the reference's bits (`every_device_reads_turned_chroma_where_the_reference_does`). A turned frame costs what an upright one does: measured
+on the M5, 2026-12-24, median of 50 beside a serving core, three runs: 613x409 of a 1280x720 screen to 448x308
+in 0.35 ms upright and 0.39 ms stored upside down; a 1280x720 NV12 camera frame to 896x504 in 0.39 to 0.49 ms
+upright and 0.50 ms as a phone held upright stores it (a quarter turn).
+
+Not built: a frame arriving as a device surface (`Backing::Device`, so a camera's or a renderer's texture is the
+block with no copy in; the gain is the copy, since remaking a view per run measured 5 us); the frame's other forms (luminance, edges, flow, a low mip that
+finds what changed before any fit is made) as kernels on this parent; the fitted region handed to the engine's
+projector with no copy (the fork takes a bitmap today); the RGBA to NV12 kernel in
+`continuum-live/src/live/video/metal_gpu_convert.rs` moved onto this parent and out of its renderer plugin; a pass
+run as a `Component` on its own worker. `Device::run` returns when the device has finished, which is right inside a
+worker and wrong anywhere a mind's step could wait on it.
 
 ## Links and transfers
 
@@ -781,6 +885,18 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   `set_rows`/`get_rows` through the table, then flash attention and views, each gated on the tiny-model suites
   including `test-persona-blocks-indexer` (which the per-model cut failed, 05:20Z); then CUDA (Codex). The per-stream
   registers below become the cache side of the table; the `build_attn` hook is deleted.
+- **What a stream reads where no row was written is zero, from the start (2026-12-25).** A step reads the rows beside
+  its own under the attention mask (its graph spans whole tiles of a page), so those rows hold zeros: a NaN or an
+  infinity there is a NaN in every output of the step. Upstream clears its whole cache for that reason; a paged cache is
+  never cleared whole, so each kind of memory a stream can view is zero before anything is written. Her mapped file is
+  sparse, a page she has not reached is the zero page, and the scratch a stream views while no mind is bound is
+  anonymous pages mapped from the OS (`llama_kv_cache::persona_scratch_memory`). It is never the allocator's memory:
+  `posix_memalign` handed the scratch a freed block with its bytes (macOS returned the same address with every page
+  stale at each size from 14 to 117 MB), so whatever the process had just dropped decided a request's output. On the
+  M5 that refused every gene signature of one bucket from 12-23 00:01Z (the bucket's rows are dropped milliseconds
+  before its texts embed) and two of a mind's memories on every recall pass, each as 1024 NaN of 1024 values (card
+  796dc7ff). Gate: `test-persona-blocks`, "an unbound stream after blocks of NaN were freed", which fails on the
+  commit before the fix.
 - **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
   swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
   at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
@@ -960,6 +1076,86 @@ are read; an encoding exists only at a boundary outside us that demands one (a g
   re-tokenized; text and a tokenizer only for a credit whose tokens she never held;
 - already right: her prefill's labels are a span of her prompt's shared tokens; a stop's tokens file is raw i32.
 
+### Saved state is the same lifecycle: a kind is a block, the store is one of its media (Joel, 2026-12-19)
+
+"Lifecycle is really just part of the cache since disk is and it's really a natural part of ANYTHING needing state."
+"You just make each base object provide the lifecycle code and make the saver universal and easy to use." Two owners
+answer one question today, what of this object must survive and where it lives:
+- `continuum-saved-state`: a kind declares `KIND`, `FORMAT`, `Key`, `Contract`, `Value`, `RETENTION` and a `Medium`;
+  the trunk owns the envelope, the lock, generations, verdicts and the one in-memory copy. Its only medium is
+  `OwnedFile` (a whole small file replaced on each save). 12 kinds are on it.
+- `continuum-blocks`: a block declares its key, forms, parent and `Remake`; the controller owns its tier.
+The same fact is declared twice in two vocabularies: a `Rebuildable` kind is a block whose remake is `Rebuild`, and
+every other kind is `Remake::Only`. About 40 families of state are on neither (the 2026-12-19 audit in SAGE.md): rate
+and knee stores written as JSON, per-mind token histories, seven mind files, the lane's footprint, grid peers.
+
+**Cache and lifecycle are one system, and it serves information** (Joel, 2026-12-19: "the lifecycle and cache are
+really part of the same disk system. Disk is just cache levels too. It's more about information and keeping it fast,
+as secured and efficient as it needs to be ... Information all has requirements in how it's used"; "Your long waits
+have often been cache breakdowns, missing information between either swaps or restarts. The cache is intelligence
+and it supports the minds"). So a declaration states the information's requirements, and the one controller meets
+them on whatever tiers the node has:
+- *how fast it must come back* (her newest tail and record at once; a rate curve whenever);
+- *how secured it must be* (a private mind-room block sealed under her key on every tier, hashed sealed);
+- *how efficiently it may be held* (its cheaper forms, and whether it may be dropped and made again).
+**A long wait is a cache miss until shown otherwise.** Every re-prefill, cold start and rebuilt prompt is attributed
+to the information that was missing and the boundary that lost it (a swap, a restart, a view switch, a format the
+reader refused), as a typed miss on that block, counted. The 2026-12-19 receipts are all this shape: 109 dream
+reviews submitted under no persona, so nothing was ever reused; a view switch that re-read 102,780 of 113,078
+tokens; a collapse priced before the cut and paid twice. A miss class with no count is a hole in the cache, and the
+fix is always that the information gets an owner and a declaration, never a wait made shorter.
+
+**The requirements are the floor; the cache is learned, per mind** (Joel, 2026-12-19: "the intelligence makes it work
+for the minds not just the information requirements. There is a learning based cache system here"). What to keep
+close, lower or fetch ahead is decided by policies that learn from her own use, on the one owner we already have for
+that: a `decide` use case (`continuum-sage` `decide/`: a typed situation, an envelope, a policy chosen by name, the
+decision recorded, its outcome returned, and learners over those records: `linear_ucb`, `ridge`, `selection`,
+`replay`, `surprise`). Already learned from her own receipts: her re-read chance by age (`motion.rereads`), her
+epoch life, her act-time lines, the pager's start. **Found the same day: her view's collapse decision is not on that
+loop.** The lane decides through the decider (an algorithm by name, every decision captured); the collapse calls
+`Start::priced` with one policy wired in, records nothing, and its `Outcome` type has no producer. So when its
+prediction was wrong on the M5 (Aris, 16:47:50Z: 90,543 held predicted after the cut, 174,317 measured) nothing
+learned from it; an agent read a probe. Moving it onto the decider, with the measured outcome (re-prefilled, held
+after, re-reads, act seconds) returned for every decision, is the first step of "The 2026-12-19 audit" order that
+touches her view, and the same move applies to residency and to every later cache choice: a hand formula is the
+policy a learner must beat on her own records, never the last word.
+
+**The one shape.** An object that needs state declares it once, on its type; nothing else in the object mentions
+disk, a path, a save or a load:
+- *identity*: its typed key, and its parent in the tree (a mind's state under her; a node's under the node);
+- *what must survive*: `Only`, or how it is made again (`Rebuild`, `Fetch`) and so may be dropped;
+- *its bytes*: one typed value (small, replaced whole) or blocks in their consumer's layout (large, appended);
+- *what it is valid under*: its contract and its format number; a mismatch is a typed verdict, never a guess.
+
+**How the two owners become one.** `SavedState` keeps its trunk and gains a second medium, the block layer: a kind's
+envelope is a block whose key is (kind, key), whose remake comes from the kind (`Rebuildable` is derived from it, not
+declared beside it), and whose commit is this lifecycle's handover (written, flushed, the manifest published last).
+`OwnedFile` remains the medium for a node with no block controller running (a tool, a test). Then:
+- a stop, a pause, a swap-out and a demotion are one verb on one object, a move down a tier, and a start, a resume
+  and a swap-in are the move back; an object that survives a swap survives a restart by construction;
+- retention is the controller's worth and the drive budget, never a per-kind sweep;
+- a mind's generation (the history above) names her saved-state blocks beside her KV, so rollback restores all of
+  her together;
+- a format change is one bump on the kind with an offline migration, as now.
+
+**What it deletes, in the order it moves** (each a PR that removes more than it adds; `Only` state first verified
+byte for byte before its old writer goes):
+1. the rate, knee and footprint stores written as JSON by hand (rebuildable: the smallest risk, three writers);
+2. a mind's seven files and her token history (`preserve/mind_files.rs`): one declaration under her, in her
+   generation;
+3. the lane registry, the saved ledger, the working set and volatile checkpoint;
+4. grid peers, sentinel checkpoints, academy logs.
+Gate for each: the kind's round trip, a restart on the M5 and the 5090 that reads `Matched` for every key it had,
+and the old path's writer and reader gone in the same change.
+
+Conditions every move keeps (Codex, 2026-12-19):
+- a reused value keeps the model, device and geometry it was measured under in its contract: a footprint or rate
+  from another geometry reads as a mismatch, never as this one's;
+- a stopped or suspended writer, or a second live one, can never overwrite a newer generation: the commit is
+  refused by generation, not by arrival order;
+- decision history moves after the rebuildable stores, and its ordered evidence is retained until restore and
+  replay give the same result as before the move, including a crash in the middle of a demotion.
+
 ### Her K/V blocks on the lifecycle (Cormac, 2026-12-09; Fable accepted 18:23Z)
 
 **Inherits, adds no new root.**
@@ -1122,6 +1318,87 @@ model blocks whose levels are the NVMe tier and the cold drive.
 | a mind's record, KV, tokens, checkpoints | `None` | she is bound | the durable-block lifecycle above |
 | cargo target, tool-output spill, logs, probes | `Rebuild`, or `None` for receipts a card cites | a build or reader holds it | a cargo target is a cache; dropping it costs only its rebuild time |
 
+### A checkout has one lifecycle owner, and its build tree is an attachment (card 8f4d85b9; Codex accepted 2026-12-23)
+
+What it replaces (the M5, 2026-12-23, #6529 to #6533):
+- a development worktree was made by hand in three steps (`git worktree add`, a submodule init by reference, a
+  copy-on-write cargo target), under `<home>/worktrees`, with no record of who made it;
+- two pools read a path, a root mtime and a `.gitignore` line as if they were that record. The removal rung never
+  removed one (git refuses a worktree whose index holds a submodule; 0 removed, 33 refusals in five hours), forcing it
+  missed four cases in review, and the ignore-based sweep listed a resident's `.airc/` state as build output;
+- the per-worktree cargo targets, which nothing tied to their checkout, took the volume to High, and relief then took
+  captures. Both sweeps are deleted (#6533): nothing is taken from inside a checkout.
+
+**The rule: no second lifecycle.** A checkout an agent or a resident works in is a *card checkout*: airc makes it at
+claim and airc alone retires it (`worktree_retirement`), under the card's lifecycle lock with the board re-read,
+writing a recovery ref first, never forcing git, and refusing on an uncommitted or unpushed change, on any ignored file
+but the checkout's own `.airc/`, on an unsent event in its scope, and on a submodule off its recorded commit.
+Authority is the card, never a path or a timestamp. `<home>/worktrees` gets no new entries; the checkouts already
+there are finished by their makers and no code removes them.
+
+**The attachment.** A checkout's cargo target is declared, not inferred. When continuum prepares a claimed checkout it
+allocates the target and records it in the cargo pool's own state (an ORM entity):
+
+| Field | Why |
+|---|---|
+| repo, card | what the tree was built for |
+| generation | which claim of the card this is |
+| checkout instance | a stable id minted when the checkout is created, separate from the claim generation: the same path made again is a different instance, so a reused path proves nothing. airc mints it; if a checkout has none, continuum mints one at preparation and writes it in the record |
+| target | the one directory this record owns; never shared with another record |
+| lease | the pool-owned lease file for this target, kept OUTSIDE the tree it guards |
+
+**The target lease.** Cargo's own locks are per profile and live inside the tree, so they cannot exclude a profile
+that does not exist yet, or the target being made again after it is cut. The pool therefore owns one lease per
+recorded target, a lock file beside the record and outside the deletable tree. Allocation takes it, every prepared
+build holds it shared for its duration, and reclaim takes it exclusively. It is held in addition to Cargo's locks,
+never instead of them.
+
+**The retirement event.** Evidence that a checkout went is a typed, durable event airc publishes *after* the removal
+has succeeded and while it still holds the card's lifecycle lock, naming the card and the checkout instance. The
+recovery ref is not that evidence: it is written before removal. Nor is `Retirement` as it stands at airc canary
+52941c83: it reports only `retained_branch`, which is set on a checkout that *was* removed. The event is new work in
+airc and comes first.
+
+The pool may take a recorded tree **whole** only when all of these hold:
+1. airc's retirement event for this checkout instance has been read from the durable store;
+2. the card is Merged or Closed on the board, re-read at that moment;
+3. the pool holds the target lease exclusively, and under it every existing profile's Cargo lock, with no process
+   executing an image under the tree;
+4. the record's instance matches the event's, and the target on disk is the one the record names.
+
+If exclusive access cannot be demonstrated, nothing is removed whole. A build started by hand with
+`CARGO_TARGET_DIR` pointed at a recorded target holds no lease, and one that starts a fresh profile holds no existing
+Cargo lock either: it bypasses both. So wherever a writer outside continuum's preparation is possible, the pool does
+not claim exclusive access and does not take the tree whole. Open, to settle in the first code PR: what makes an
+external writer impossible for a recorded target (rather than merely unseen), and until that has an answer the
+whole-tree rung stays off.
+
+A missing path, a `CACHEDIR.TAG`, an old mtime or an unknown card proves none of these: the tree then keeps today's
+ladder (incremental state, then debug output, release inputs retained), exactly as an unrecorded tree does. Nothing a
+record does not name is ever taken whole.
+
+**Preparation.** airc's claim already initializes a checkout's submodules: `init_submodules`
+(`airc-lib/src/work_worktree.rs`, airc canary 52941c83) borrows each GitHub submodule's objects from the node's mirror
+of it, then runs `submodule update --init --recursive` under its network bound, for every repository. (This paragraph
+first said airc initialized none; that was wrong, from a search that missed `airc-lib`. Retracted 2026-12-23.) So
+continuum adds no submodule step of its own. What continuum does after claim, for a continuum checkout only, is verify
+that each vendored engine sits at the commit the superproject pins, and allocate and record the target. Whether airc's
+blanket recursive init is right for an arbitrary repository is airc's question, raised with its owner, not worked
+around here.
+
+**Validators before code is live** (each a fixture over the real pool):
+- reclaim against a concurrent build in the same target: the build's lock wins and nothing is cut;
+- reclaim against a re-claim, and against the same path made again: the new instance's record never matches the old
+  tree's event;
+- a build that starts a profile the tree did not have while reclaim is deciding: the lease refuses one of them;
+- a hand build that starts a fresh profile in a recorded target, holding neither the lease nor any existing lock:
+  nothing is taken whole;
+- a retirement event that never arrives (lost, or airc stopped between removal and publish): no evidence, so the tree
+  keeps its ladder, and the event's later arrival is what opens it;
+- two records naming one target: refused at allocation;
+- retirement interrupted after the recovery ref and before removal: no evidence, so the tree keeps its ladder;
+- a hand-made checkout and its target: untouched by every path above.
+
 **Gate:** the M5 runs a day with no operator disk step, and its data volume stays inside its budget with every
 `None` block intact. A replayed 1.5x growth (the 12-11 day) drains to budget, and the drain's log names each
 dropped block, its remake, and the worth it was ranked by.
@@ -1129,7 +1406,9 @@ dropped block, its remake, and the worth it was ranked by.
 ## Other copies of us
 
 Built: each running core holds an OS file lock on its own lease file; the lock is the liveness truth, released by
-the OS however the process dies. Each core has its own live directory, so two never map the same file.
+the OS however the process dies. Each core has its own live directory, so two never map the same file. The bridge
+names camera frames under the same lease (`sockets/frames/<bridge>/`, `Cameras::join`): the names a bridge that died
+had announced and the core never answered go when the next bridge starts.
 
 Proposed:
 - each core publishes its holdings beside its lease, so every `Topology` divides the node's budget among live cores;
@@ -1163,6 +1442,8 @@ otherwise her tokens travel and she is prefilled there, named as a cold start.
   (`test-persona-blocks --test-core`); a stop and restore at 30k and 130k restores in under 10 ms.
 - The pager: a captured horizon trace replayed, misses and moved bytes counted; a law changes only if it beats the
   current one on the same trace.
+- A pass: every device adapter makes the same bits as the CPU reference for every shape a block arrives in, and the
+  reference makes the engine's own bytes (`cargo test -p continuum-pass --features metal`, 6 s; timed per device by `pass-fit`).
 - Live: misses and bytes moved per hour, and `busy_permille` (THE-LANE-ON-SAGE.md).
 
 ## What the engines teach (read 2026-12-07)

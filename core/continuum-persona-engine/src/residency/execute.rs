@@ -54,9 +54,27 @@ pub trait Execute: Tier {
     /// holds through. Refused when she is not bound here at `epoch`; a refusal leaves no checkpoint.
     fn checkpoint(&mut self, mind: MindId, into: &mut Self::Checkpoint) -> Result<u32, TierRefusal>;
 
+    /// What a take left of her rows when taken into her own slab ([`Self::checkpoint_into`], card ef91d28c): committed
+    /// extent's rows, nothing written for a sequence that has decoded nothing, or the ordinary take's whole point.
+    type KeptTake;
+
+    /// Her state at her current position with her recurrent rows taken into an extent of her own slab (UNIFIED-PAGING.md,
+    /// "A kept point is a block"): `blocks` lends one extent's worth of room — `PersonaCheckpoint::rows_bytes` is the
+    /// exact length it needs — and the fork writes its rows straight there, unbinding before it returns, so `into` keeps
+    /// her header only. A context with no recurrent rows takes ordinarily. Answers her last position and what the take
+    /// left; a sequence that has decoded nothing holds an entry of a header with no extent. Refused like
+    /// [`Self::checkpoint`]; a refusal leaves no extent kept.
+    fn checkpoint_into(&mut self, mind: MindId, into: &mut Self::Checkpoint, blocks: &mut Self::Blocks) -> Result<(u32, Self::KeptTake), TierRefusal>;
+
     /// Put `persona` back at `from`'s position: what she holds past it is cut. Refused (and she is
     /// left as she was) when she is not bound here at `epoch` or the checkpoint is ahead of her.
     fn rewind(&mut self, mind: MindId, from: &Self::Checkpoint) -> Result<(), TierRefusal>;
+
+    /// Put `persona` back at `from`'s position, reading her recurrent rows from `src`: the bytes a take wrote into her
+    /// extent, held by the caller for this call (empty where the point was taken without state — such a point rewinds
+    /// from no bytes and refuses any). What she holds past it is cut. Refused like [`Self::rewind`], leaving her as she
+    /// was.
+    fn rewind_from(&mut self, mind: MindId, from: &mut Self::Checkpoint, src: &[u8]) -> Result<(), TierRefusal>;
 
     /// `her`, bound here and holding nothing, takes `donor`'s state as it stood at `head`, a checkpoint the donor took
     /// and still holds: the prefix is held once and she prefills only what follows it (CONTINUUM-ENGINE section 6,

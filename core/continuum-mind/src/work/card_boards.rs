@@ -10,7 +10,7 @@ use continuum_hands::commands::code::github::card_verdict::{BoardsUnread, CardBo
 use continuum_hands::commands::code::github::pr_merge::CodeGithubPrMerge;
 
 use crate::persona::operator_peer::persona_runtime;
-use crate::persona::work_board::her_boards::{her_boards, wrote_card};
+use crate::persona::work_board::her_boards::{boards, wrote_card};
 use crate::persona::PersonaAircRuntimeRegistry;
 use crate::sdk_codegen::{ActionCommand, Ctx};
 
@@ -29,14 +29,14 @@ fn caller(ctx: &Ctx) -> Result<Arc<Airc>, BoardsUnread> {
 impl CardBoards for CallerCardBoards {
     async fn boards(&self, ctx: &Ctx) -> Result<Vec<ScopedBoard>, BoardsUnread> {
         let airc = caller(ctx)?;
-        let read = her_boards(&airc).await.map_err(BoardsUnread::Board)?;
-        Ok(read.into_iter().map(|(room, board)| ScopedBoard { room: room.channel, board }).collect())
+        let read = boards(&airc).await.map_err(BoardsUnread::Board)?;
+        Ok(read.into_iter().map(|scoped| ScopedBoard { room: scoped.room, board: scoped.board }).collect())
     }
 
     async fn record_merged(&self, ctx: &Ctx, merge: &ApprovedMerge) -> Result<MergeRecorded, MergeUnrecorded> {
         let airc = caller(ctx)?;
         let recorded = airc.record_approved_merge(merge).await?;
-        if recorded == MergeRecorded::Recorded {
+        if matches!(recorded, MergeRecorded::Published { .. }) {
             wrote_card(&airc, merge.card_id).await; // her board index shows her write before its event arrives
         }
         Ok(recorded)

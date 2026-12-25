@@ -217,6 +217,20 @@ where
         Ok(self.tier.checkpoint(mind, into)?)
     }
 
+    /// Checkpoint the active mind where she stands, taking her recurrent rows into an extent of her own slab (card
+    /// ef91d28c): the fork binds its row destinations there for this call only, so no intermediate copy exists and the
+    /// handle keeps her header. Her blocks come from the active unit itself — `roles` and `tier` are separate fields, so
+    /// the reservation's borrow of her slab lives beside the tier call that fills it. Answers her last position and what
+    /// the take left ([`Execute::KeptTake`]). The same waits as [`Self::checkpoint_active`].
+    pub fn checkpoint_active_into(&mut self, into: &mut T::Checkpoint) -> Result<(u32, T::KeptTake), DecodeError> {
+        let mind = self.active_mind()?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        let her = self.roles.active_mut().ok_or(DecodeError::NoneActive)?;
+        Ok(self.tier.checkpoint_into(mind, into, her.blocks_mut())?)
+    }
+
     /// Put the active mind back at `from`'s position: what she holds past it is cut. A refusal
     /// leaves her as she was.
     pub fn rewind_active(&mut self, from: &T::Checkpoint) -> Result<(), DecodeError> {
@@ -225,6 +239,17 @@ where
         self.served();
         self.decoding = None;
         Ok(self.tier.rewind(mind, from)?)
+    }
+
+    /// Put the active mind back at `from`'s position, reading her recurrent rows from `src`: the bytes a take wrote into
+    /// one of her extents, held by the caller for this call (empty where the point was taken without state). The same
+    /// waits as [`Self::rewind_active`].
+    pub fn rewind_active_from(&mut self, from: &mut T::Checkpoint, src: &[u8]) -> Result<(), DecodeError> {
+        let mind = self.active_mind()?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.rewind_from(mind, from, src)?)
     }
 
     /// How many positions the active mind's sequence holds once her submitted step landed, from the engine's own memory.
@@ -259,6 +284,16 @@ where
         self.served();
         self.decoding = None;
         Ok(self.tier.rewind(mind, from)?)
+    }
+
+    /// Put `persona`, bound here (active or beside), back at `from`'s position reading her rows from `src`: the same as
+    /// [`Self::rewind_active_from`] for a mind beside the active one.
+    pub fn rewind_bound_from(&mut self, persona: PersonaId, from: &mut T::Checkpoint, src: &[u8]) -> Result<(), DecodeError> {
+        let mind = self.bound_mind(persona)?;
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.rewind_from(mind, from, src)?)
     }
 
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.

@@ -135,8 +135,8 @@ pub async fn card(airc: &Airc, card_id: WorkCardId) -> Option<(Room, WorkCard)> 
 }
 
 /// Every board of her subscribed rooms: where her send-backs and the review cards of their resubmissions live.
-pub async fn boards(airc: &Airc) -> Result<Vec<Arc<BoardSnapshot>>, AircError> {
-    Ok(her_boards(airc).await?.into_iter().map(|(_, board)| board).collect())
+pub async fn boards(airc: &Airc) -> Result<Vec<crate::persona::held_work::ScopedBoard>, AircError> {
+    Ok(her_boards(airc).await?.into_iter().map(|(room, board)| crate::persona::held_work::ScopedBoard { room: room.channel, board }).collect())
 }
 
 /// The board of one subscribed room. `None` names the scope's current room. A room she is not subscribed to is

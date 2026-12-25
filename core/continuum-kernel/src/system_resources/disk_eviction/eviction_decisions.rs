@@ -22,8 +22,11 @@ pub(super) const OWNED: &[&str] = &[
         // and replayed by, small (~55 MB/hour on the M5) beside the prompt captures; their own class is relieved as its
         // own resource, so relief (largest pool first) reaches it only after the bulkier pools on the volume.
         "decisions",
-        // Owner: DevWorktreePool: clean, pushed, idle, unborrowed checkouts only (git's facts).
-        "worktrees",
+        // Owner: continuum-capture's CapturesPool over this class (registered in pressure_broker_wiring), the same rule
+        // as a mind's prompt captures: closed generations oldest first, never one an open log appends to. A driver's
+        // session is cold after a restart by contract (its capability dies with the gateway process), so nothing here
+        // is owed to a later call.
+        "external-captures",
         // Owner: AircWorktreePool: airc's own drain removes checkouts of Merged/Closed cards only;
         // a claimed or reviewed card stays however clean (81 GB sat in no pool on the IntelMac,
         // 2026-11-24, while relief wanted 74 GB and freed 67 KB).
@@ -57,6 +60,11 @@ pub(super) const OWNED: &[&str] = &[
 
 /// Classes whose eviction is deferred, each with the reason and the task that owns it.
 pub(super) const DEFERRED: &[(&str, &str)] = &[
+    // Hand-made development worktrees. No pool takes anything from them: a path, an idle timestamp and a
+    // `.gitignore` line are not a record of who owns a directory or whether it can be made again (Codex on #6533:
+    // an ignored `.private/` of notes, a resident's `.airc/` in her card checkout). Card 8f4d85b9 owns it: a
+    // lifecycle owner that creates a disposable worktree with a custody record and is its only remover.
+    ("worktrees", "card 8f4d85b9: a worktree lifecycle owner with a custody record; until then nothing is evicted"),
         // CONTINUUM-ENGINE 4.16 (restore is the norm). Deferred, not owned: a mind's file is her
         // only copy across a restart, so no age- or size-based pool may delete it (Codex on
         // 2990b44831). Its owner is the persona engine's manifest: one generation per mind,
@@ -269,6 +277,16 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
         (
             "training-demand",
             "bounded by one file per persona with parked examples",
+        ),
+        // The bridge's frame names. No pool takes from it: a name removed before the core maps it is a camera
+        // that never shows, and the bytes of a block in use belong to no name at all (it is removed at the
+        // answer). Its owner is the bridge's lease: each bridge names frames only in its own directory, and a
+        // bridge that is gone has its directory removed by the next one to start.
+        (
+            "frame-blocks",
+            "livekit-bridge `Cameras::join` over `continuum_blocks::Instance`: a gone bridge's directory is \
+             removed by the next bridge to start; a running one holds only the names the core has not answered. \
+             Card 4a72b19d: Windows cannot remove a mapped file's name, so there a name lasts as long as its bridge",
         ),
         (
             "training-rate",

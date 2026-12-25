@@ -495,6 +495,8 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
     continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    continuum_core::modules::live::perception::start_on(&mut node_parts);
+    continuum_core::modules::live::rooms::start_on(&mut node_parts);
     // every followed room's work board, folded from the one feed and said as state
     continuum_core::persona::work_board::boards::start_on(&mut node_parts);
     // what this process holds of the files it maps, walked at a cadence its own cost sets (ONE-FRAME step 1a)

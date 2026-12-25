@@ -8,7 +8,7 @@
 //!   - a head whose recurrent state is where the donor stands now, not the head's end (the donor is past it);
 //!   - a share that saves nothing: it prints the prefill she paid, shared against alone.
 //!
-//! cargo run --release --features metal,test-fixtures --example persona_share -- <model.gguf> <head_tokens> <tail_tokens> <decode_tokens>
+//! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example persona_share -- <model.gguf> <head_tokens> <tail_tokens> <decode_tokens>
 
 use std::time::{Duration, Instant};
 

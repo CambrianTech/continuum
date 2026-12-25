@@ -636,7 +636,11 @@ impl OpenAICompatibleAdapter {
         let native = crate::inference::native_tool_calls::assemble(acc_tools, finish_reason.generation_end());
         let had_native = native.is_some();
         let tool_calls = crate::inference::native_tool_calls::settle(native, &text, &request);
-        if tool_calls.is_some() && !had_native {
+        // the same terminal rule as the in-process engine: a demanded call that never came is a failure
+        crate::inference::native_tool_calls::paid(tool_calls.as_deref(), finish_reason.generation_end(), &request)?;
+        if request.tools_disabled() && matches!(finish_reason, FinishReason::ToolUse) {
+            finish_reason = FinishReason::Stop;
+        } else if tool_calls.is_some() && !had_native {
             finish_reason = FinishReason::ToolUse;
         }
 

@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::capture_log::{self, CaptureRecord, Entry, OpenLogs};
 use crate::frame::FrameKind;
+use crate::origin::Origin;
 
 /// The topic every capture record is emitted on, on the node bus.
 pub const CAPTURE: TopicName = TopicName("capture/records");
@@ -78,14 +79,26 @@ pub fn newest_entries(class: &ClassWriter) -> Vec<Entry> {
 pub struct Classes {
     pub prompts: ClassWriter,
     pub decisions: ClassWriter,
+    /// Outside agents' calls: their own root, apart from every mind's captures.
+    pub external: ClassWriter,
+}
+
+/// A record no class takes: filed nowhere, said by the writer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Misfiled {
+    /// An outside agent's record of a kind only the node's own deciders write.
+    ExternalDecision(FrameKind),
 }
 
 impl Classes {
-    /// The class a record of `kind` belongs to.
-    pub fn of(&self, kind: FrameKind) -> &ClassWriter {
-        match kind {
-            FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete => &self.prompts,
-            FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord => &self.decisions,
+    /// The class a record of `kind` from `origin` belongs to. An outside agent's call goes to the external root and
+    /// nowhere else; it has no decision records, so one is refused, never filed with the node's own.
+    pub fn of(&self, kind: FrameKind, origin: Origin) -> Result<&ClassWriter, Misfiled> {
+        match (kind, origin) {
+            (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete, Origin::Node) => Ok(&self.prompts),
+            (FrameKind::Submitted | FrameKind::Terminal | FrameKind::Incomplete, Origin::External) => Ok(&self.external),
+            (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord, Origin::Node) => Ok(&self.decisions),
+            (kind @ (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord), Origin::External) => Err(Misfiled::ExternalDecision(kind)),
         }
     }
 }
@@ -275,12 +288,16 @@ impl Component for CaptureWriter {
         if displaced > 0 {
             crate::capture_room::free(displaced as usize);
         }
-        let (class, logs, record) = (self.classes.of(event.value.kind).clone(), Arc::clone(&self.logs), Arc::clone(&event.value));
-        let written = tokio::task::spawn_blocking(move || logs.append(&class, &record)).await;
-        let failure = match written {
-            Ok(Ok(())) => None,
-            Ok(Err(error)) => Some(error.to_string()),
-            Err(join) => Some(join.to_string()),
+        let failure = match self.classes.of(event.value.kind, event.value.origin).cloned() {
+            Ok(class) => {
+                let (logs, record) = (Arc::clone(&self.logs), Arc::clone(&event.value));
+                match tokio::task::spawn_blocking(move || logs.append(&class, &record)).await {
+                    Ok(Ok(())) => None,
+                    Ok(Err(error)) => Some(error.to_string()),
+                    Err(join) => Some(join.to_string()),
+                }
+            }
+            Err(misfiled) => Some(format!("{misfiled:?}")),
         };
         // its place is free once it is written, or failed loudly below
         crate::capture_room::free(1);
@@ -334,10 +351,12 @@ mod tests {
         let class = || TrackedDir::new("captures-node-test", dir.path().to_path_buf()).writer();
         let decided = tempfile::tempdir().expect("test: dir");
         let decisions = || TrackedDir::new("decisions-node-test", decided.path().to_path_buf()).writer();
-        start_node(Classes { prompts: class(), decisions: decisions() });
+        let outside = tempfile::tempdir().expect("test: dir");
+        let external = || TrackedDir::new("external-node-test", outside.path().to_path_buf()).writer();
+        start_node(Classes { prompts: class(), decisions: decisions(), external: external() });
         assert!(running(), "the node writer runs once started");
 
-        let record = |owner, kind| CaptureRecord { owner, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
+        let record = |owner, kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
         // a slot a call never spends frees itself
         drop(Delivery::Node.reserve::<2>().expect("test: room"));
         assert_eq!(crate::capture_room::reserved(), Some(0), "unspent slots free themselves");
@@ -355,8 +374,18 @@ mod tests {
         let [slot] = Delivery::Node.reserve::<1>().expect("test: room for the decision");
         Delivery::Node.deliver(record(decider, FrameKind::DecisionWindow), slot);
 
+        // what this catches too (the M5, 2026-12-24: a driver's calls were filed beside residents', one flag from a
+        // training dataset): an outside agent's call written anywhere but the external root, or its decision-kind
+        // record filed with the node's own instead of refused.
+        let driver = Uuid::new_v4();
+        let outside_record = |kind| CaptureRecord { origin: Origin::External, ..record(driver, kind) };
+        let [submitted, terminal, refused] = Delivery::Node.reserve::<3>().expect("test: room for the driver's records");
+        Delivery::Node.deliver(outside_record(FrameKind::Submitted), submitted);
+        Delivery::Node.deliver(outside_record(FrameKind::Terminal), terminal);
+        Delivery::Node.deliver(outside_record(FrameKind::DecisionWindow), refused);
+
         let mut telemetry = continuum_sage::component::node().reader::<Telemetry>(TELEMETRY, presence_key(CaptureWriter::NAME));
-        while telemetry.latest().is_none_or(|t| t.value.handled < 11) {
+        while telemetry.latest().is_none_or(|t| t.value.handled < 14) {
             telemetry.changed().await.expect("test: the node bus outlives the writer");
         }
         for owner in owners {
@@ -368,6 +397,12 @@ mod tests {
         capture_log::scan(&decisions().owned_by(decider), |_, frame| decided_kinds.push(frame.kind)).expect("test: the decider's log reads");
         assert_eq!(decided_kinds, vec![FrameKind::DecisionWindow], "a decision frame is filed in the decisions class");
         assert!(capture_log::generations(&class().owned_by(decider)).map_or(true, |gens| gens.is_empty()), "and never with the prompt captures");
+        let mut outside_kinds = Vec::new();
+        capture_log::scan(&external().owned_by(driver), |_, frame| outside_kinds.push(frame.kind)).expect("test: the driver's log reads");
+        assert_eq!(outside_kinds, vec![FrameKind::Submitted, FrameKind::Terminal], "the driver's call is in the external root, its decision-kind record refused");
+        for node_root in [class(), decisions()] {
+            assert!(capture_log::generations(&node_root.owned_by(driver)).map_or(true, |gens| gens.is_empty()), "and in neither of the node's own roots");
+        }
         assert_eq!(crate::capture_room::reserved(), Some(0), "every written record freed its place: the window is back to its base");
         });
         drop(runtime);

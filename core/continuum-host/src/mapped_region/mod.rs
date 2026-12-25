@@ -37,24 +37,73 @@ pub struct MappedRegion {
 unsafe impl Send for MappedRegion {}
 unsafe impl Sync for MappedRegion {}
 
+/// Whatever holds mapped bytes a reader lends from: the region itself, or an owner that wraps one (a block
+/// layer's region, with its claim). A consumer is generic over this, so the wrapper is lent as itself.
+///
+/// It names the memory by address and length, never as one slice: a mapping shared with another process has
+/// parts that process is writing, and a reference over those would promise what nobody keeps. A reader forms a
+/// slice only over the part it holds.
+///
+/// # Safety
+/// `base` must address `mapped_len` readable bytes for as long as the implementor lives, and neither may change.
+pub unsafe trait Mapping: Send + Sync {
+    fn base(&self) -> NonNull<u8>;
+    fn mapped_len(&self) -> usize;
+}
+
+// SAFETY: a region maps `len` bytes at `base` until it is dropped, and neither field is ever written.
+unsafe impl Mapping for MappedRegion {
+    fn base(&self) -> NonNull<u8> {
+        self.base
+    }
+
+    fn mapped_len(&self) -> usize {
+        self.len
+    }
+}
+
+/// `len`, unless it is zero: no file is opened, made or extended for a region of no bytes.
+fn sized(len: usize) -> io::Result<usize> {
+    match len {
+        0 => Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes")),
+        len => Ok(len),
+    }
+}
+
 impl MappedRegion {
     /// Map `len` bytes of the file at `path`, created if absent and extended to `len` if shorter (the
     /// extension is sparse on every OS: no byte is written, and an untouched page costs neither memory nor
     /// drive; a volume that cannot hold a sparse file refuses the extension rather than allocating it).
     pub fn create(path: &Path, len: usize) -> io::Result<Self> {
-        if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
-        }
+        let len = sized(len)?;
         Self::over(OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?, len)
+    }
+
+    /// Map `len` bytes of a NEW file at `path`. A name that exists is refused (`AlreadyExists`) and that file is
+    /// left as it was, so the region returned has no other holder and no earlier byte. For a file only its maker
+    /// knows the use of (which slots of a frame block a reader still holds is a table in the producer): a file an
+    /// earlier maker left under the name may still be mapped by readers the new maker knows nothing of.
+    pub fn create_new(path: &Path, len: usize) -> io::Result<Self> {
+        let len = sized(len)?;
+        Self::over(OpenOptions::new().read(true).write(true).create_new(true).open(path)?, len)
+    }
+
+    /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a
+    /// missing file, or one shorter than `len`, is refused, since the lengths came from whoever wrote it.
+    pub fn open(path: &Path, len: usize) -> io::Result<Self> {
+        let len = sized(len)?;
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        if file.metadata()?.len() < len as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "the file is shorter than the region asked of it"));
+        }
+        Self::over(file, len)
     }
 
     /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
     /// and it is gone when the region drops or the process dies, so a crash leaves nothing to sweep (the forms a
     /// block makes; UNIFIED-PAGING.md, "Blocks of blocks: a tree").
     pub fn scratch(dir: &Path, len: usize) -> io::Result<Self> {
-        if len == 0 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a mapped region of zero bytes"));
-        }
+        let len = sized(len)?;
         Self::over(tempfile::tempfile_in(dir)?, len)
     }
 
@@ -187,6 +236,28 @@ mod tests {
         let reopened = MappedRegion::create(&path, len).expect("test: reopened");
         assert!(reopened.as_slice().iter().enumerate().all(|(i, &b)| b == (i % 251) as u8), "the file holds the region's bytes");
         assert!(MappedRegion::create(&dir.path().join("none"), 0).is_err(), "zero bytes is refused");
+    }
+
+    // what this catches: a maker handed a file that already has holders (a camera producer made over the block
+    // its predecessor left writes the slots a reader still holds: measured in continuum-frame-block's fixture,
+    // card 220b863c). `create_new` refuses a name that exists, whether or not anyone still maps it, and the
+    // refusal leaves that file's length and bytes alone; a region of no bytes makes no file.
+    #[test]
+    fn a_new_region_is_refused_over_a_name_that_exists_and_leaves_that_file_as_it_was() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let path = dir.path().join("camera.frames");
+        let len = 64 * 1024;
+        let mut first = MappedRegion::create_new(&path, len).expect("test: a new region");
+        first.as_mut_slice().fill(7);
+        let refused = |len: usize| MappedRegion::create_new(&path, len).err().map(|error| error.kind());
+        assert_eq!(refused(2 * len), Some(io::ErrorKind::AlreadyExists), "its maker still maps it");
+        assert_eq!(std::fs::metadata(&path).expect("test: the file").len(), len as u64, "the refusal extended nothing");
+        assert!(first.as_slice().iter().all(|&b| b == 7), "and wrote nothing");
+        drop(first);
+        assert_eq!(refused(len), Some(io::ErrorKind::AlreadyExists), "a file nobody maps is still not the new maker's");
+        let none = dir.path().join("none");
+        assert_eq!(MappedRegion::create_new(&none, 0).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
+        assert!(!none.exists(), "zero bytes made no file");
     }
 
     // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB

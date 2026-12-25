@@ -17,6 +17,10 @@ use super::{
 /// (Fable, review of #6381).
 pub const SERVICE_HANDOFF: bool = false;
 
+/// Whether a published release carries this platform's engine companion, so installing it runs no engine script.
+/// Stated at compile time, never an OS compare at runtime.
+pub const ENGINE_IN_RELEASE: bool = false;
+
 #[link(name = "c")]
 extern "C" {
     fn geteuid() -> u32;

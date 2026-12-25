@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use airc_core::RoomId;
 use airc_work::model::BranchName;
-use airc_work::{BoardSnapshot, GitObjectId, SubmissionId, WorkReviewOutcome};
+use airc_work::{BoardSnapshot, GitObjectId, SubmissionId, WorkReviewId, WorkReviewOutcome};
 use uuid::Uuid;
 
 use crate::sdk_codegen::{CommandError, Ctx};
@@ -47,6 +47,8 @@ pub struct Approval {
     pub submission: SubmissionId,
     pub head: GitObjectId,
     pub base: BranchName,
+    /// The review it passed on: the board records the merge only while its approval is still this review.
+    pub review: WorkReviewId,
     pub reviewer: Uuid,
 }
 
@@ -82,6 +84,7 @@ pub enum VerdictOutcome {
 /// One recorded review of a submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Verdict {
+    pub review: WorkReviewId,
     pub reviewer: Uuid,
     pub outcome: VerdictOutcome,
     /// The reviewer's signed clock: the latest review is the one that stands.
@@ -172,7 +175,7 @@ pub fn linked_cards(boards: &[ScopedBoard], repo: &str, number: u64) -> Vec<Link
                     .submission_reviews
                     .iter()
                     .filter(|review| review.submission_id == newest.submission_id)
-                    .map(|review| Verdict { reviewer: review.reviewer.as_uuid(), outcome: outcome(review.outcome), at_ms: review.reviewed_at_ms })
+                    .map(|review| Verdict { review: review.review_id, reviewer: review.reviewer.as_uuid(), outcome: outcome(review.outcome), at_ms: review.reviewed_at_ms })
                     .collect(),
             });
             linked.push(LinkedCard { room: scoped.room, card: card.card_id.as_uuid(), base: link.base.clone(), latest });
@@ -198,6 +201,7 @@ fn card_verdict(linked: &LinkedCard, head: &GitObjectId) -> Result<Approval, Rev
             submission: submitted.submission,
             head: reviewed.clone(),
             base: linked.base.clone(),
+            review: standing.review,
             reviewer: standing.reviewer,
         }),
         VerdictOutcome::Passed => Err(ReviewGap::HeadMoved { reviewed: reviewed.clone(), pr: head.clone() }),
@@ -259,8 +263,9 @@ mod tests {
         card_in(7, 100, head, reviews)
     }
 
+    /// A review whose id is its time, so an approval says which review it stands on.
     fn review(by: u128, outcome: VerdictOutcome, at_ms: u64) -> Verdict {
-        Verdict { reviewer: peer(by), outcome, at_ms }
+        Verdict { review: WorkReviewId::from_u128(u128::from(at_ms)), reviewer: peer(by), outcome, at_ms }
     }
 
     fn approval(room: u128, card: u128, head: GitObjectId) -> Approval {
@@ -270,6 +275,7 @@ mod tests {
             submission: SubmissionId::from_u128(SUBMISSION + card),
             head,
             base: main_branch(),
+            review: WorkReviewId::from_u128(5),
             reviewer: peer(REVIEWER),
         }
     }
@@ -301,6 +307,9 @@ mod tests {
             ReviewGap::LatestReview(VerdictOutcome::Failed),
             "a newer failing review stands over an older pass"
         );
+        let twice = card(Some(head.clone()), vec![review(REVIEWER, VerdictOutcome::Passed, 5), review(REVIEWER, VerdictOutcome::Passed, 9)]);
+        let newest = Approval { review: WorkReviewId::from_u128(9), ..approval(7, 100, head.clone()) };
+        assert_eq!(verdict_at_head(&[twice], &head), LinkedReview::Passed(vec![newest]), "the board records a merge on the approval that stands, the newest pass");
     }
 
     // what this catches (Codex on #6498): every linked card is judged and every one that passed is approved, each with

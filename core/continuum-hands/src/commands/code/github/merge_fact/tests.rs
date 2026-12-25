@@ -3,7 +3,7 @@ use std::sync::Mutex;
 
 use airc_core::RoomId;
 use airc_work::model::BranchName;
-use airc_work::SubmissionId;
+use airc_work::{SubmissionId, WorkReviewId};
 
 use super::*;
 use crate::commands::code::github::card_verdict::{BoardsUnread, MergeUnrecorded, ReviewGap, ScopedBoard};
@@ -40,6 +40,7 @@ fn approval_of(card: u128) -> Approval {
         submission: SubmissionId::from_u128(50 + card),
         head: sha('c'),
         base: BranchName::new("main").expect("test: a branch"),
+        review: WorkReviewId::from_u128(60 + card),
         reviewer: Uuid::from_u128(REVIEWER),
     }
 }
@@ -122,7 +123,7 @@ impl CardBoards for Board {
         }
         self.publishes.fetch_add(1, Ordering::SeqCst);
         done.push(card);
-        Ok(MergeRecorded::Recorded)
+        Ok(MergeRecorded::Published { event: airc_core::EventId::from_u128(1) })
     }
 }
 

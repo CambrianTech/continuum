@@ -23,9 +23,9 @@ impl LlmDeliberationFaculty {
         pricing: Pricing,
         shed: &[&str],
     ) -> Result<Option<Vec<ChatMessage>>, continuum_context::view::GrantMismatch> {
-        // Unpriced or with no measured life, nothing is shown worth collapsing in a view that fits: it keeps appending,
-        // and her items are never cloned to price them.
-        if pricing.hold.is_none() || pricing.life.is_none() {
+        // Unpriced, nothing is shown worth collapsing in a view that fits: it keeps appending, and her items are never
+        // cloned to price them.
+        if pricing.hold.is_none() {
             return Ok(None);
         }
         self.relay_view(cost, streams, pricing, shed)
@@ -55,7 +55,7 @@ impl LlmDeliberationFaculty {
         if view_len == 0 || view_tokens <= room {
             return Ok(());
         }
-        let pricing = Pricing { allowed: calibration.charge(room), hold: None, life: None };
+        let pricing = Pricing { allowed: calibration.charge(room), hold: None };
         if let Some(fitted) = self.relay_view(AllocationEstimate(calibration), &prompt.streams, pricing, shed)? {
             continuum_base::probe!(
                 class = "delib.view.gave_way",
@@ -128,7 +128,7 @@ impl LlmDeliberationFaculty {
                 hold = ?pricing.hold.and_then(|hold| hold.at(situation.held())),
                 hold_after = ?pricing.hold.and_then(|hold| hold.at(predicted.holds)),
                 lines = ?pricing.hold,
-                life = ?pricing.life,
+                held_acts = situation.acts,
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
             if let Some(memory) = memory {

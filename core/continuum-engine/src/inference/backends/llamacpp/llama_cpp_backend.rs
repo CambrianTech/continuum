@@ -441,8 +441,8 @@ impl LlamaCppBackend {
 
     /// Model's embedded chat template (Jinja-style string). Used by
     /// adapters to render messages through `llama::render_chat`. None
-    /// means the model carries no template — caller decides what to do
-    /// (error, default, etc.) instead of a silent fallback.
+    /// means the model carries no template — callers answer that with an
+    /// error or a repaired artifact; a default format is never served.
     pub fn model_chat_template(&self) -> Option<String> {
         self.model.chat_template()
     }
@@ -452,7 +452,8 @@ impl LlamaCppBackend {
     /// templates load once, at the first turn, and decide there: a GGUF carrying its default OR its
     /// named `tool_use` template loads its own (common/chat promotes a lone named one to default,
     /// and any override would mask it); only a GGUF with neither takes `fallback_template`, which is
-    /// asked for at that one init and never per turn. The lock is held for the render alone, so it
+    /// asked for at that one init and never per turn; with neither and no fallback the templates refuse — upstream's
+    /// chatml renders no reasoning and no tools (Soren's qwen3.5-4b-code-forged, chat_said 9d2d4c883f). The lock is held for the render alone, so it
     /// is released before decode. The returned render keeps its parser for every partial and the
     /// final parse of this request.
     pub fn render_chat_turn(
@@ -464,7 +465,7 @@ impl LlamaCppBackend {
         let templates = self
             .chat
             .get_or_init(|| {
-                let native = self.model.has_chat_template(None) || self.model.has_chat_template(Some(c"tool_use"));
+                let native = self.model.has_chat_format();
                 let fallback = if native { None } else { fallback_template() };
                 llama::ChatTemplates::new(&self.model, fallback.as_deref()).map(Mutex::new)
             })
@@ -545,7 +546,7 @@ impl LlamaCppBackend {
     pub fn submit_for_persona(
         &self,
         allocation: GenerationAllocation,
-        stream: Option<continuum_base::mind_room::Stream>,
+        stream: crate::inference::backends::persona_scheduler::TurnStream,
         turn: TurnPrompt<'_>,
         max_tokens: usize,
         sampler: llama::TurnSampler,
@@ -562,24 +563,24 @@ impl LlamaCppBackend {
         let prompt = match turn.text {
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
-                let (tokens, seams) = self.held_views.prepare(&self.model, stream.map(|stream| stream.id()), whole)?;
+                let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
                 Prompt::Whole { tokens, seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
             PromptText::After { generation, tail } => {
-                stream.ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
+                stream.resident().ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
                 Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
             }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
-                let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.map(|stream| stream.id()), parts, frame)?;
+                let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.resident().map(|stream| stream.id()), parts, frame)?;
                 Prompt::Whole { tokens, seams }
             }
         };
         // her generated span is held once her act is answered, for the turn her view keeps
-        let strand = stream.map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
+        let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
             prompt,
             turn: TurnRequest {

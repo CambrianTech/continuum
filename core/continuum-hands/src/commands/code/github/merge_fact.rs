@@ -187,13 +187,14 @@ async fn record(boards: &dyn CardBoards, ctx: &Ctx, judged: &PrAtHead, approval:
         card_id: WorkCardId::from_uuid(card),
         submission: approval.submission,
         head: approval.head.clone(),
+        review: approval.review,
         repo,
         number: judged.number,
         base: approval.base.clone(),
         merged_at_ms: at_ms,
     };
     match boards.record_merged(ctx, &merge).await {
-        Ok(MergeRecorded::Recorded) => GithubMergeCard::Recorded { card },
+        Ok(MergeRecorded::Published { .. }) => GithubMergeCard::Recorded { card },
         Ok(MergeRecorded::AlreadyRecorded) => GithubMergeCard::AlreadyRecorded { card },
         Err(unrecorded) => {
             continuum_base::probe!(class = "code.github.merge_fact_unrecorded", card = %card, number = judged.number, why = %unrecorded, "a confirmed merge's fact did not reach its card");

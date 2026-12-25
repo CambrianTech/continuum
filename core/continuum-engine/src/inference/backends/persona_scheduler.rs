@@ -35,6 +35,10 @@ mod busy;
 pub use busy::{Doing, Work, ENGINE_WORK};
 pub(crate) use admission::Capacity;
 mod transition;
+mod handoff;
+pub use handoff::LastEnginePanicked;
+mod turn_stream;
+pub use turn_stream::TurnStream;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
 pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
@@ -273,11 +277,9 @@ pub struct TurnRequest {
     pub response_tx: tokio::sync::mpsc::UnboundedSender<TokenEvent>,
     /// How much her mind needs this turn: the lane ranks by it (driver/lane.rs).
     pub urgency: continuum_sage::component::Urgency,
-    /// The stream of a mind this turn continues (her own, or her mind room's for private thinking): the engine keeps
-    /// each stream's blocks, held view and preserved files, and switches between them by pointer; the stream says whose
-    /// it is and whether it is private. `None` is a one-off (a probe, a test rig): it runs as a mind of its own and its
-    /// blocks are released when the turn ends.
-    pub stream: Option<continuum_base::mind_room::Stream>,
+    /// What this turn continues ([`TurnStream`]): a resident's stream, whose blocks, held view and preserved files the
+    /// engine keeps and switches by pointer, or nothing (a one-off).
+    pub stream: TurnStream,
     /// The submitted request's identity, carried through every transition this turn reports, so a
     /// stall says how far it got, and what her answered turn is marked by.
     pub request: RequestId,
@@ -359,6 +361,9 @@ pub struct Suspended {
 /// A started engine as its holders read it, both readable while its thread is stuck.
 #[derive(Clone)]
 pub struct Started {
+    pub(crate) progress: tokio::sync::watch::Receiver<Option<Progress>>,
+    /// Latest answered turn window, published by the engine's record owner.
+    pub(crate) answers: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
     /// Its lifecycle: `Ready` holds the geometry its context measured.
     pub state: continuum_sage::component::StateReader<EngineState>,
     /// What its thread is doing now (busy.rs).
@@ -375,8 +380,24 @@ pub struct Scheduler {
     progress: tokio::sync::watch::Receiver<Option<record::Progress>>,
 }
 
-/// The engine the stop suspends: the last one spawned in this process.
-static SUSPENDS: parking_lot::Mutex<Option<tokio::sync::mpsc::UnboundedSender<Submission>>> = parking_lot::Mutex::new(None);
+/// The engines of this process in order (handoff.rs): the one a stop suspends, and the last one's thread.
+static ENGINES: handoff::Handoff<Submission> = handoff::Handoff::new();
+
+/// This engine started: a stop suspends it from here (the driver says so once its store is open and its minds resumed).
+fn engine_started(engine: tokio::sync::mpsc::WeakUnboundedSender<Submission>) {
+    ENGINES.started(engine);
+}
+
+#[cfg(test)]
+pub(in crate::inference::backends) use driver::limit_parked_room;
+
+/// Returns once every engine this process spawned and has since let go of has left: its contexts are freed and its
+/// store is released. A test that loaded a model waits here before it returns, because a process that exits while an
+/// engine thread is still freeing its context ends on a bus error in the backend's own shutdown.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn engines_left() -> Result<(), LastEnginePanicked> {
+    ENGINES.begin().after_leaving_engines()
+}
 
 /// What a stop's report adds about its turns' records: nothing when processed with no failed write.
 fn records_note(records: Records) -> String {
@@ -400,7 +421,7 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
     }
 
     fn settle(&self, _turns_time: std::time::Duration) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<crate::runtime::HeldCustody>> + Send + 'static>> {
-        let sender = SUSPENDS.lock().clone(); // cold: once, when the node stops
+        let sender = ENGINES.suspends(); // cold: once, when the node stops
         Box::pin(async move {
             let held = |why: &str| {
                 vec![crate::runtime::HeldCustody { endpoint: format!("persona_engine: {why}"), process: None, state: crate::runtime::CustodyState::Retained }]
@@ -448,6 +469,7 @@ impl Scheduler {
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
         // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
         let wake = request_tx.downgrade();
+        let stop_target = request_tx.downgrade();
         let source = continuum_sage::component::Source::on(continuum_sage::component::node(), geometry::ENGINE_STATE, incarnation.key(), "persona-engine")
             .map_err(SchedulerError::StateTaken)?;
         let state_tx = continuum_sage::component::State::of(source, EngineState::Starting(incarnation));
@@ -458,7 +480,11 @@ impl Scheduler {
         let overrun = continuum_sage::component::start(busy::Overrun::of(&busy, incarnation.key()), continuum_sage::component::node(),
             continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), incarnation.get());
         let runtime = tokio::runtime::Handle::current();
-        std::thread::Builder::new()
+        // one start at a time, and after an engine that is leaving has ended: it was its store's writer (handoff.rs)
+        let starting = ENGINES.begin();
+        starting.after_leaving_engines().map_err(SchedulerError::LastEngine)?;
+        let alive = request_tx.downgrade();
+        let thread = std::thread::Builder::new()
             .name("persona-scheduler".to_string())
             .spawn(move || {
                 // This thread encodes every step while the GPU waits for it: it runs above every ordinary process.
@@ -466,7 +492,7 @@ impl Scheduler {
                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
                 }
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, emit, record, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, stop_target, emit, record, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
                 drop(overrun);
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
@@ -476,7 +502,7 @@ impl Scheduler {
                 }
             })
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
-        *SUSPENDS.lock() = Some(request_tx.clone()); // cold: once, when the engine spawns
+        starting.spawned(alive, thread);
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
         Ok(Self { request_tx, state, work, snapshot, progress })
     }
@@ -504,7 +530,7 @@ impl Scheduler {
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
     /// one place serving reads the window, the batch and the KV layout from.
     pub fn started(&self) -> Started {
-        Started { state: self.state.clone(), work: self.work.clone() }
+        Started { state: self.state.clone(), work: self.work.clone(), answers: self.snapshot(), progress: self.progress() }
     }
 
     /// Enqueue a turn. Refused once the driver thread has exited.
@@ -520,6 +546,8 @@ pub enum SchedulerError {
     Spawn(Arc<std::io::Error>),
     #[error("the persona scheduler has stopped")]
     Closed,
+    #[error("this engine does not start: {0}")]
+    LastEngine(LastEnginePanicked),
     #[error("the persona scheduler was started outside a tokio runtime, so its Emit stage has nowhere to run")]
     NoRuntime,
     #[error("the persona scheduler was given no window, so its stages have no capacity")]

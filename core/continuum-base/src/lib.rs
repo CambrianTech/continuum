@@ -7,6 +7,7 @@
 pub mod audio_constants;
 pub mod capture;
 pub mod config_env;
+pub mod external_session;
 pub mod population;
 pub mod home;
 pub mod mind_room;

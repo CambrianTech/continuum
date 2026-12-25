@@ -27,15 +27,15 @@ mod tests {
     use std::sync::Arc;
     use tokio::sync::{mpsc, watch};
 
-    fn decoded<W: Wire>(body: Value) -> TextGenerationRequest {
+    fn decoded<W: Wire>(body: Value) -> crate::wire::Call {
         match W::decode(body) {
-            Ok(call) => call.request,
+            Ok(call) => call,
             Err(refused) => panic!("test: {} refused its body: {}", W::NAME, refused.0),
         }
     }
 
     /// The same two moments in every format: someone spoke, and an agent carries its tool's result back.
-    fn calls() -> [(TextGenerationRequest, Urgency); 6] {
+    fn calls() -> [(crate::wire::Call, Urgency); 6] {
         [
             (decoded::<Anthropic>(json!({"model": "m", "max_tokens": 8, "messages": [{"role": "user", "content": "hi"}]})), Urgency::Urgent),
             (decoded::<Chat>(json!({"model": "m", "messages": [{"role": "user", "content": "hi"}]})), Urgency::Urgent),

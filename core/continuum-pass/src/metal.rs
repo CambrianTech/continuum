@@ -1,0 +1,220 @@
+//! Apple's GPU as a device: only its calls.
+//!
+//! A region is viewed where it lies (`newBufferWithBytesNoCopy`): on unified memory the bytes the CPU wrote
+//! are the bytes the kernel reads, and what the kernel writes is there for the next reader with no readback.
+//! A kernel's regions bind as buffers in its binding order and its parameters after the last. What a compiled
+//! function says of each buffer is checked against the kernel's binds when it compiles, so a source cannot
+//! write a region a submission only shares.
+
+use std::ptr::NonNull;
+use std::time::Instant;
+
+use metal::{
+    Buffer, CommandQueue, CompileOptions, ComputePipelineDescriptor, ComputePipelineReflectionRef, ComputePipelineState, MTLArgumentAccess, MTLCommandBufferStatus,
+    MTLPipelineOption, MTLResourceOptions, MTLSize,
+};
+
+use crate::{Access, Device, NotAddressable, On, Ran, Refused, Scope, Slot, Step};
+
+mod fit;
+
+/// The system's default Metal device, where its memory is the host's, and one queue on it.
+pub struct Metal {
+    device: metal::Device,
+    queue: CommandQueue,
+    page: usize,
+}
+
+impl Metal {
+    /// Refused by name on a device with memory of its own (an Intel Mac's discrete GPU, which is also its
+    /// default device): `newBufferWithBytesNoCopy` is the bytes themselves only on unified memory (Cormac on #6553).
+    pub fn system() -> Result<Self, Refused> {
+        let device = metal::Device::system_default().ok_or(Refused::NoDevice)?;
+        if !device.has_unified_memory() {
+            return Err(Refused::NotUnified);
+        }
+        let page = continuum_host::page::size().map_err(|_| Refused::NotAddressable(NotAddressable::PageUnknown))?;
+        Ok(Self { queue: device.new_command_queue(), device, page })
+    }
+
+    /// The `len` bytes at `at` as a buffer over those bytes themselves.
+    fn view(&self, at: NonNull<u8>, len: usize) -> Result<Buffer, Refused> {
+        if !(at.as_ptr() as usize).is_multiple_of(self.page) {
+            return Err(Refused::NotAddressable(NotAddressable::Unaligned));
+        }
+        if !len.is_multiple_of(self.page) {
+            return Err(Refused::NotAddressable(NotAddressable::PartialPage));
+        }
+        let length = len as u64; // usize to u64: lossless on every target Metal runs on
+        Ok(self.device.new_buffer_with_bytes_no_copy(at.as_ptr().cast(), length, MTLResourceOptions::StorageModeShared, None))
+    }
+}
+
+/// How a compiled function's reflection differs from what its kernel declares.
+enum Differs {
+    Buffer(usize),
+    NotABuffer(String),
+}
+
+/// What a reflected argument is, as Metal numbers it (`MTLArgumentType`): asked of the object itself, since
+/// the binding's enum for it is deprecated with no replacement there. `None` when the object would not say,
+/// which no caller treats as a buffer.
+fn kind(argument: &metal::ArgumentRef) -> Option<u64> {
+    use objc::Message;
+    // SAFETY: `type` is a property of every MTLArgument, takes no arguments and returns an NSUInteger.
+    unsafe { argument.send_message::<(), u64>(objc::runtime::Sel::register("type"), ()) }.ok()
+}
+
+const BUFFER: u64 = 0;
+/// Memory a thread group shares for one dispatch: declared by the function, bound by nobody.
+const THREADGROUP_MEMORY: u64 = 1;
+
+/// The first way a compiled function does not treat its arguments as `binds` declares. Every bound argument of
+/// a kernel here is a buffer: its binds in order, then its parameters. Refused: an argument that is not a
+/// buffer (a texture's index 0 is another table's, and would read as buffer 0), a bind the function does not
+/// report, one it can write that the kernel only reads (the regions other submissions read meanwhile), one it
+/// cannot write that the kernel holds alone to write, parameters it can write, and any buffer past the parameters.
+fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<Differs> {
+    let arguments = says.arguments();
+    let all: Vec<_> = (0..arguments.count()).filter_map(|at| arguments.object_at(at)).collect();
+    if let Some(other) = all.iter().find(|argument| !matches!(kind(argument), Some(BUFFER | THREADGROUP_MEMORY))) {
+        return Some(Differs::NotABuffer(other.name().to_owned()));
+    }
+    // a buffer's index in a function's argument table is under 31
+    let said: Vec<(usize, bool)> = all.iter().filter(|argument| kind(argument) == Some(BUFFER)).map(|argument| (argument.index() as usize, argument.access() == MTLArgumentAccess::ReadOnly)).collect();
+    let reads = |buffer: usize| said.iter().find(|(index, _)| *index == buffer).map(|(_, reads)| *reads);
+    let bind = binds.iter().enumerate().find_map(|(buffer, access)| (reads(buffer) != Some(*access == Access::Read)).then_some(buffer));
+    let past = said.iter().find_map(|(buffer, reads)| (*buffer > binds.len() || (*buffer == binds.len() && !reads)).then_some(*buffer));
+    bind.or(past).map(Differs::Buffer)
+}
+
+impl Device for Metal {
+    type Source = &'static str;
+    type Compiled = ComputePipelineState;
+
+    fn compile<K: On<Self>>(&self) -> Result<ComputePipelineState, Refused> {
+        let refused = |why: String| Refused::Compile { kernel: K::NAME, why };
+        let library = self.device.new_library_with_source(K::SOURCE, &CompileOptions::new()).map_err(refused)?;
+        let function = library.get_function(K::NAME, None).map_err(refused)?;
+        let described = ComputePipelineDescriptor::new();
+        described.set_compute_function(Some(&function));
+        let (compiled, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
+        match differs(&says, K::BINDS) {
+            Some(Differs::Buffer(buffer)) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
+            Some(Differs::NotABuffer(name)) => Err(Refused::NotABuffer { kernel: K::NAME, name }),
+            None => Ok(compiled),
+        }
+    }
+
+    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
+        // the command buffer and encoder are autoreleased: without a pool they live as long as the thread
+        objc::rc::autoreleasepool(|| {
+            let began = Instant::now();
+            let shared = scope.shared.iter().map(|region| self.view(region.as_ptr(), region.len())).collect::<Result<Vec<_>, _>>()?;
+            // the device writes these through their exclusive borrow, which `scope` keeps until the wait below returns
+            let held = (scope.held.iter_mut())
+                .map(|region| {
+                    let bytes = region.as_mut_slice();
+                    self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            let buffer = |slot: Slot| {
+                let found = match slot {
+                    Slot::Shared(at) => shared.get(at),
+                    Slot::Held(at) => held.get(at),
+                };
+                found.ok_or(Refused::NoSuchSlot { slot })
+            };
+            let commands = self.queue.new_command_buffer();
+            let encoder = commands.new_compute_command_encoder();
+            for step in steps {
+                encoder.set_compute_pipeline_state(step.compiled);
+                for (bind, slot) in step.slots.iter().enumerate() {
+                    encoder.set_buffer(bind as u64, Some(buffer(*slot)?), 0);
+                }
+                encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
+                let across = step.compiled.thread_execution_width();
+                let down = (step.compiled.max_total_threads_per_threadgroup() / across).max(1);
+                let groups = MTLSize { width: u64::from(step.grid.width).div_ceil(across), height: u64::from(step.grid.height).div_ceil(down), depth: 1 };
+                encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
+            }
+            encoder.end_encoding();
+            commands.commit();
+            commands.wait_until_completed();
+            match commands.status() {
+                MTLCommandBufferStatus::Completed => Ok(Ran { took: began.elapsed() }),
+                _ => Err(Refused::Failed),
+            }
+        })
+    }
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Kernel, Pass, Sealed};
+
+    /// A kernel over one region and a source for it, to hold against each other.
+    macro_rules! kernel {
+        ($kernel:ident, $name:literal, $access:expr, $arguments:literal) => {
+            struct $kernel;
+            impl Sealed for $kernel {}
+            impl Kernel for $kernel {
+                const NAME: &'static str = $name;
+                const BINDS: &'static [Access] = &[$access];
+                type Params = u32;
+            }
+            impl On<Metal> for $kernel {
+                const SOURCE: &'static str = concat!(
+                    "#include <metal_stdlib>\nusing namespace metal;\nkernel void ",
+                    $name,
+                    "(",
+                    $arguments,
+                    ", uint2 at [[thread_position_in_grid]]) { uint read = bytes[at.x] + p; if (read == 0x7fffffff) { return; } }"
+                );
+            }
+        };
+    }
+
+    kernel!(Reads, "reads", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(Writes, "writes", Access::Write, "device uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(WritesShared, "writes_shared", Access::Read, "device uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(NeverWrites, "never_writes", Access::Write, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(WritesParams, "writes_params", Access::Read, "device const uchar *bytes [[buffer(0)]], device uint &p [[buffer(1)]]");
+    kernel!(BindsPast, "binds_past", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], device uchar *more [[buffer(2)]]");
+    kernel!(TakesTexture, "takes_texture", Access::Read, "texture2d<float> seen [[texture(0)]], device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(SharesAGroup, "shares_a_group", Access::Read, "threadgroup uint *scratch, device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
+    kernel!(BindsElsewhere, "binds_elsewhere", Access::Read, "device const uchar *bytes [[buffer(1)]], constant uint &p [[buffer(2)]]");
+
+    fn compiled<K: On<Metal>>() -> Result<(), Refused> {
+        match Metal::system() {
+            Ok(metal) => Pass::<K, Metal>::compile(&metal).map(|_| ()),
+            Err(refused) => panic!("test: this node was built with the Metal adapter and has no device for it: {refused}"),
+        }
+    }
+
+    // what this catches: a source that writes a region its kernel says it only reads. A submission shares that
+    // region with every other reader (`Scope::shared`), so the write would land under them with no borrow held;
+    // and a source binding a buffer its kernel never declared would index whatever the encoder last left there.
+    #[test]
+    fn a_source_that_treats_a_buffer_otherwise_than_its_kernel_declares_does_not_compile() {
+        assert_eq!(compiled::<Reads>(), Ok(()), "a source that only reads what its kernel reads");
+        assert_eq!(compiled::<Writes>(), Ok(()), "a source that can write what its kernel writes");
+        assert_eq!(compiled::<WritesShared>(), Err(Refused::BindsDiffer { kernel: "writes_shared", buffer: 0 }));
+        assert_eq!(compiled::<NeverWrites>(), Err(Refused::BindsDiffer { kernel: "never_writes", buffer: 0 }));
+        assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
+        assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
+        assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
+    }
+
+    // what this catches: reflection read without asking what each argument is. A texture's index 0 belongs to the
+    // texture table, so it was taken for buffer 0 and the real buffer 0 never checked (card 987f9854); nothing is
+    // ever bound there, so such a source is refused by the argument's name. Thread-group memory is bound by nobody
+    // and stays allowed.
+    #[test]
+    fn an_argument_that_is_not_a_buffer_is_refused_by_name_and_group_memory_is_not_one() {
+        assert_eq!(compiled::<TakesTexture>(), Err(Refused::NotABuffer { kernel: "takes_texture", name: "seen".to_owned() }));
+        assert_eq!(compiled::<SharesAGroup>(), Ok(()));
+    }
+}

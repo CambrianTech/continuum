@@ -13,13 +13,17 @@ path = "src/bin/bench.rs"
 [dependencies]
 thiserror.workspace = true
 parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
-# Nothing yet — FFI + safe wrapper is self-contained
+tracing.workspace = true # a native throw's text goes to the node's own (non-blocking) log, never the engine thread's stderr
 
 [build-dependencies]
 cc = "1"
 cmake = "0.1"
 bindgen = "0.70"
 sha2 = { workspace = true } # streamed producer-output identity shared with cache reclamation
+
+[dev-dependencies]
+sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content
+tracing-subscriber.workspace = true # shadow.rs tests read the throw's log line through a node log they install
 
 [features]
 embedding-model-tests = []
@@ -34,6 +38,3 @@ vulkan = []
 # Apple Silicon production builds should NEVER enable this; they
 # should use `metal` for the 5-10x throughput.
 mac-cpu-only = []
-
-[dev-dependencies]
-sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content

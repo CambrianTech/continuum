@@ -260,6 +260,22 @@ pub enum AlarmState {
     },
 }
 
+/// A resident's prefill in flight when her window closed, as the engine's driver last measured it:
+/// how many fresh tokens she has prefilled since her reuse point, of how long a prompt. The cause a
+/// stall names when zero completions was a long cold prefill and not a park (card 421fa7ee: Benchy
+/// prefilled 334,357 of 365,105 tokens while her stall record read "no room … parked" on a refusal
+/// that had been resumed six minutes before the window).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export, rename = "InFlightPrefill", export_to = "../../../protocol/typescript/grid/InFlightPrefill.ts")]
+pub struct InFlightPrefill {
+    /// Tokens prefilled since her reuse point — the work the engine is doing for her right now.
+    #[ts(type = "number")]
+    pub fresh_tokens: u64,
+    /// The full prompt length she is prefilling toward.
+    #[ts(type = "number")]
+    pub prompt_tokens: u64,
+}
+
 /// One resident's alarm: who, over which window, what was asked and done, and why.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../protocol/typescript/grid/ResidentAlarm.ts")]
@@ -282,6 +298,11 @@ pub struct ResidentAlarm {
     pub in_flight_since_ms: Option<u64>,
     /// The refusal class she met most, at its latest numbers.
     pub refusal: Option<Refusal>,
+    /// A prefill her turn was working through when the window closed, as the engine last measured it:
+    /// a stall whose cause is a long cold prefill names this beside the refusal, so zero completions
+    /// never reads as unexplained work. `None` when she was not mid-prefill; the node fills it in from
+    /// its engine before probing and publishing.
+    pub in_flight_prefill: Option<InFlightPrefill>,
 }
 
 impl ResidentAlarm {
@@ -313,6 +334,7 @@ impl ResidentAlarm {
             parked: window.parked,
             in_flight_since_ms: window.in_flight_since_ms,
             refusal: window.dominant.map(|(r, _)| r),
+            in_flight_prefill: None,
         })
     }
 
@@ -344,7 +366,11 @@ impl ResidentAlarm {
             Some(start) => format!(", one turn in flight {} s", self.window_end_ms.saturating_sub(start) / 1000),
             None => String::new(),
         };
-        format!("{} {what}{why}{parked}{in_flight}", self.name)
+        let prefilling = match self.in_flight_prefill {
+            Some(prefill) => format!(", prefilling {} fresh of {} prompt tokens", prefill.fresh_tokens, prefill.prompt_tokens),
+            None => String::new(),
+        };
+        format!("{} {what}{why}{prefilling}{parked}{in_flight}", self.name)
     }
 }
 

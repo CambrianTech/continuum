@@ -13,26 +13,17 @@ pub(super) async fn stop(options: StopOptions) -> Result<(), String> {
             // refusal rather than an unwrap so the invariant fails loud if that changes.
             _ => return Err("stop --elevated: no bound plan".to_string()),
         };
-        #[cfg(windows)]
-        {
-            // The drain is supplied BY THE ROOT, which is where the socket and the
+        // The drain is supplied BY THE ROOT, which is where the socket and the
             // `MayDrain` gate live — the module stays a leaf and the token stays where it
             // can only be built by a preflight or by a held handle.
-            return elevated_teardown::teardown_elevated(Path::new(&plan), &sha, || async {
+            return continuum_cli_lifecycle::elevated_teardown::teardown_elevated(Path::new(&plan), &sha, || async {
                 format!(
                     "{:?}",
                     request_graceful_stop(&MayDrain::proven_by_held_handle()).await
                 )
             })
-            .await;
-        }
-        #[cfg(not(windows))]
-        {
-            let _ = (plan, sha);
-            return Err("stop --elevated is the Windows consent child; this platform's \
-                        teardown needs no borrowed privilege"
-                .to_string());
-        }
+            .await
+            .map_err(|e| e.to_string());
     }
     // The operator verb answers with its EXIT CODE. `stop` returning 0 has meant only
     // "the process is gone"; it now means "the process is gone AND every module's state
@@ -102,7 +93,7 @@ pub(super) async fn probe_shutdown_target(pids: &[i32]) -> Result<Option<continu
     Ok((pids == [target.pid as i32]).then_some(target))
 }
 
-pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::system::shutdown::ShutdownTarget, require_durable: bool) -> Result<GracefulStop, String> {
+pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::system::shutdown::ShutdownTarget, require_durable: bool, exit_deadline: Duration, keep_lanes: bool) -> Result<GracefulStop, String> {
     use continuum_core::commands::system::shutdown::{ShutdownCommitParams, ShutdownResult};
     let conn = connection();
     let cmds = conn.commands();
@@ -129,16 +120,51 @@ pub(super) async fn commit_graceful_shutdown(target: continuum_core::commands::s
         receipt_sha256: continuum_core::commands::system::shutdown::shutdown_receipt_digest(&result.receipt)
             .map_err(|e| e.to_string())?,
     };
-    let reply = tokio::time::timeout(TEARDOWN_EXIT_DEADLINE,
+    let reply = tokio::time::timeout(exit_deadline,
         cmds.execute_value("system/shutdown-commit", serde_json::to_value(commit).map_err(|e| e.to_string())?)).await; // Encode the receipt acknowledgment for lifecycle IPC.
-    exited_within(pid, TEARDOWN_EXIT_DEADLINE).await.map_err(|why| {
-        format!("acknowledged shutdown did not exit: {why}; commit result: {reply:?}")
-    })?;
-    let evidence = core_process_evidence()
-        .map_err(|e| format!("cannot verify processes after acknowledged exit: {e}"))?;
-    if !evidence.core_pids.is_empty() {
-        return Err("another core is present after acknowledged exit; refusing replacement teardown".into());
+    // THE FAULT THIS CARD IS NAMED FOR (M5 c675a0dabe: drained for 2+ h): a core that acknowledged
+    // its receipt and then did not end must never survive in the drained state. Where this caller has
+    // authority over the pid, the deadline is followed by the existing kill path — the exit is forced
+    // after an acknowledged receipt, and said to be so. Today's error remains only where there is no
+    // authority to force with (the Windows service runs under another principal).
+    if let Err(why) = exited_within(pid, exit_deadline).await {
+        match teardown_authority(pid) {
+            Ok(()) => {
+                // Preserve exactly what the sweep below would: a default stop's engine lane stays for
+                // the next core to adopt. If the registry cannot be read WHILE FORCING, the tree kill
+                // preserves nothing — ending the drained core outranks keeping its engine beside it
+                // (this card's own failure class), and the loss is said rather than silent.
+                // ONE spoken line carries both facts (the ratchet's word is "delete one nothing
+                // reads"; neither fact is unreadable, so the carrier changes instead): a registry
+                // lost while forcing rides on the same sentence as the forced exit — and on the
+                // failure Err below too, so it is said whichever way the force ends.
+                let mut forced_note = String::new();
+                let keep: Vec<i32> = if keep_lanes {
+                    continuum_core::inference::lane_registry::live_lane().map(|r| r.pid as i32).into_iter().collect()
+                } else {
+                    match continuum_core::inference::lane_registry::records_checked() {
+                        Ok(records) => records.into_iter().map(|r| r.pid as i32).collect(),
+                        Err(e) => {
+                            forced_note = format!("; the lane registry was unreadable ({e}), so the tree kill preserved nothing");
+                            Vec::new()
+                        }
+                    }
+                };
+                kill_pid_trees_preserving(&[pid], &keep);
+                exited_within(pid, exit_deadline).await.map_err(|still| {
+                    format!("acknowledged shutdown did not exit, and forcing its termination did not finish it either: {still}; commit result: {reply:?}{forced_note}")
+                })?;
+                println!("teardown: acknowledged core pid {pid} did not exit within {}s of its receipt — the drain was committed, so its exit was forced{forced_note}", exit_deadline.as_secs());
+            }
+            Err(no_authority) => return Err(format!("acknowledged shutdown did not exit: {why}; no authority to force it ({no_authority}); commit result: {reply:?}")),
+        }
     }
+    // NO SPLIT-BRAIN CHECK HERE, deliberately: whether another core survived this stop is the
+    // orchestrator's refusal — stop_with_policy's survivors check below names what is still running
+    // and refuses replacement teardown there. Inside this one-target function the scan made Ok
+    // depend on unrelated machine state (any continuum-core-server process anywhere on the node),
+    // so a fault test could pass only on a runner with no serving core. The contract here stands
+    // complete on its own: the target exits, or the Err above says exactly why it did not.
     Ok(graceful)
 }
 
@@ -167,7 +193,11 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
             .map_err(|e| format!("cannot establish lane teardown ownership before drain: {e}"))?;
     }
     let pids = cores_to_tear_down();
-    let target = if cfg!(windows) && (keep_lanes || require_durable) {
+    // Probe for shutdown-target capability on ALL platforms. This is an IPC command
+    // that discovers whether the core supports the receipt-bound exit rail; it does
+    // not require elevation — the socket already gates access by ownership. On older
+    // cores (pre-rail) the probe returns None, and we fall through to request_graceful_stop.
+    let target = if !pids.is_empty() {
         probe_shutdown_target(&pids).await?
     } else {
         None
@@ -177,7 +207,7 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
     }
     let self_exited = target.as_ref().map(|target| target.pid as i32);
     let graceful = if let Some(target) = target {
-        commit_graceful_shutdown(target, require_durable).await?
+        commit_graceful_shutdown(target, require_durable, TEARDOWN_EXIT_DEADLINE, keep_lanes).await?
     } else {
         let may_drain = preflight_teardown(&cores_to_tear_down(), operator_present, teardown_authority)?;
         if require_durable && may_drain.borrow_authority_for.is_some() {
@@ -193,24 +223,19 @@ pub(super) async fn stop_with_policy(keep_lanes: bool, operator_present: bool, r
         // window, it does not abolish it. When this returns Ok the core is already down and
         // the request below finds nothing listening, which is the correct reading of that.
         if let Some(pid) = may_drain.borrow_authority_for {
-            #[cfg(windows)]
-            {
-                let install_dir = installed_core_dir().await?;
-                elevated_teardown::request_elevated_teardown(pid, &install_dir).await?;
-                // Gone is proven the same way every other teardown proves it: the bounded
-                // deadline, never a probe on the next line (Astra, 2026-09-22).
-                exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
-            }
-            #[cfg(not(windows))]
-            {
-                return Err(format!(
-                    "install: no teardown authority over pid {pid}, and this platform has no \
-                     consent boundary to borrow one through — the core runs as another user"
-                ));
-            }
+            // Borrow the privilege through the host::teardown adapter.
+            // On Windows: PowerShell RunAs consent, then elevate.
+            // On Unix: no consent boundary exists; return typed error.
+            let install_dir = installed_core_dir().await?;
+            continuum_host::teardown::request_elevated(pid, &install_dir).await
+                .map_err(|e| format!("install: {}", e))?;
+            // Gone is proven the same way every other teardown proves it: the bounded
+            // deadline, never a probe on the next line (Astra, 2026-09-22).
+            exited_within(pid, TEARDOWN_EXIT_DEADLINE).await?;
         }
         request_graceful_stop(&may_drain).await
     };
+
     // `keep_lanes`: the engine stays for the next core to adopt. Its callers are reboot, the
     // install handoff and a plain `stop`; all three need what the guard checks (a core that
     // can attest its final checkpoint before its engine is handed on), so the one argument

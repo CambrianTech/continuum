@@ -210,13 +210,15 @@ owed only when the queue's room holds one job). Over the ten hours before, that 
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
 
-**One shadow for all of her streams** (Fable and Codex, 2026-12-19; proposal, not built). Her shadow is a part of
-her genome (above), so it is one per mind. The engine does not keep it that way: her in-work shadow lives in each
-engine stream's unit (`driver.rs`: `PersonaUnit<.., InWork, ..>`), and its optimizer block and kept pair are keyed
-by the stream's id. With two streams a mind (her own and her mind room's) that is two optimizer histories, and what
-she learns thinking privately never reaches her acting (the M5, probes kept to 2026-12-19 02:40Z:
-`learning.in_work.committed` 54, 90 and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own).
-With a stream per activity (THE-WHOLE-MIND §7, "Order of work" step 2) it would be one history per activity.
+**One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
+so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
+hers (`driver.rs` `shadows`, `driver/in_work.rs`), and her kept pair is one per mind and model
+(`driver/in_work/kept.rs`). Before that it lived in each engine stream's unit, keyed by the stream's id: with two
+streams a mind (her own and her mind room's) that was two optimizer histories, and what she learned thinking
+privately never reached her acting (the M5, probes kept to 2026-12-19 02:40Z: `learning.in_work.committed` 54, 90
+and 7 on three minds' mind-room streams, beside 160, 2 and 160 on their own). Since 2026-12-25 each activity
+continues its own stream (THE-WHOLE-MIND §7, "The engine cut"), which that keying would have made one history per
+activity. The seated-lesson rule below is built as marked; provenance and sealing are still proposal.
 
 The rule: everything she lives is hers to learn from, her private reflection included (Joel, 2026-12-19: "Having a
 mind room learn is ideal"), and what she learns is hers in every activity.
@@ -227,7 +229,13 @@ mind room learn is ideal"), and what she learns is hers in every activity.
   goes. At a prefill step the driver attaches her one shadow to whichever stream of hers is bound.
 - *A seated lesson* binds a stream of hers that holds the lesson's context (`lesson_stream::place_of` decides, as
   today, over her bound streams), otherwise the lesson's own stream. It never creates a stream under her persona
-  id to learn on, and "the stream she last used" is not evidence that it holds the context.
+  id to learn on, and "the stream she last used" is not evidence that it holds the context. Built 2026-12-25
+  (`driver/learning.rs` `learn_placed`): it binds the stream she is on (`residents::Hosted::on`, the one her last
+  admitted turn continued), `place_of` decides there, and a lesson lived in another activity prefills on its own
+  stream under the genes of the one she is on. A seat told before any turn of hers on this Core is not measured: it
+  waits in the driver holding nothing (`measure_placed`, counted by `learning.seat.awaits_her_turn`), and her first
+  admitted turn measures it, so nothing is refused and nothing is told again. Open (card 08981f5c): `place_of` over
+  every stream of hers, and the lesson carrying the stream and applied genes of the turn it was lived in.
 - *Provenance rides with what is learned.* Each committed step records the stream it came from and whether that
   stream was private. The record commits atomically with the kept pair, and follows everything derived from it:
   moments, checkpoints, snapshots, generations.
@@ -356,6 +364,72 @@ The node keeps no trainer. The trainer's journal holds accepted examples not yet
 code/owner on the 5090). Each pending row migrates once into a capture and is offered by a course-room source, with
 the count per mind shown to Joel before the journal is deleted.
 
+### The dreamer is her part, and its only clock is her own events (first cut, 2026-12-19)
+
+Joel, 2026-12-19: "minds not being attached and in charge of their own destiny is insane"; "timers are bush league.
+Use the architecture we built. It's meant for this signaling." Slice 4 below already deletes
+`DreamConsolidationRegion`; this is the part of it that can land first, because it is what stalls serving today.
+
+Done since (#6507, 5217013abd): the hand spawn, the 90 s timeout around a card-boundary pass and its retry are gone.
+Left: a review is still sent with no persona and no room (`distiller.rs`, `room_id: None`, `persona_id: None`), and
+`REVIEW_RECOVERY_IO_BUDGET` still wraps a recovery in a timeout. That is why it is still a one-off to the lane, and
+one waited 15,423 s for its first step on the M5 (2026-12-25, b25fb1774d); #6583 pays dreams a share of the Core.
+
+As it was (`continuum-academy` `dream_consolidation/`, read 2026-12-19 at 9e7bf008d6):
+- `consolidate.rs:217` hand-spawns the pass with `tokio::spawn`;
+- a card-boundary pass is wrapped in `tokio::time::timeout(CARD_BOUNDARY_PASS_SECS = 90)` (`region.rs:215`). When it
+  fires the pass's future is dropped, so every response it was waiting on loses its receiver while its request
+  stays queued in the engine, and the boundary is retried at the next tick;
+- `distiller.rs:417-425` sends each review with `persona_id: None` and `room_id: None` (a November workaround for a
+  dream overwriting her conversation's cache), so every review is a one-off on a stream nothing ever reuses.
+The M5, 14:35 to 15:47Z on 542554ce12: 109 dream admissions at a median 30.8 s apart, 416,486 prompt tokens, none
+served, queue depth 23 to 132, 109 `dream.review_boundary_retry timed_out=true`. The 5090 the same day: six reviews
+at 107k to 118k fresh tokens each, zero reused (Codex).
+
+The shape, all of it existing owners:
+- **A `MindPart` of hers** (`continuum-sage` `mind.rs`), her hippocampus's dreamer. It hears her card settling and
+  her own rest on her bus; it says the spans it offers (`LabelSource`, above) and the engrams it writes. No tick,
+  no region, no spawned task: the engine gives it its worker and queue.
+- **Its thinking is a turn of hers in her dream activity**, a room like any other (THE-WHOLE-MIND §7), with a stable
+  stream of its own (`continuum_base::mind_room::Stream`: one more arm, keyed by her and that room; it changes no
+  existing stream's id, so no cache goes cold and Codex's conditions for the per-room change do not bind it). Her
+  conversation's cache is untouched because it is a different stream, which is what the November workaround was
+  for. What a stable stream alone reuses is small (see the answer below): only the lens's system prompt is common
+  to two reviews.
+- **No timer and no retry.** A boundary is durable state that stays pending until its clusters are reviewed. The
+  part offers the work; the lane decides when it fits (THE-LANE-ON-SAGE.md: "The mind decides what to learn. The
+  lane decides when it fits"), in the background class with aging, so it is never starved and never holds a waiting
+  turn. Results arrive as a stream it hears. If she turns to something else, the part closes its channel and the
+  driver releases the request (Codex's release of closed callers); nothing is dropped behind a queue.
+- **What she may learn from it** follows "One shadow for all of her streams" above: a dream is hers, and what it
+  teaches is hers in every activity.
+
+Still to delete with it: the persona-less submit and `REVIEW_RECOVERY_IO_BUDGET`. The spawn, `CARD_BOUNDARY_PASS_SECS`
+and `dream.review_boundary_retry` are deleted (#6507). Owners: Fable (the part, the stream arm, the
+distiller), Codex (the lane's background share, the release of closed callers).
+
+Checked before it is deployed (Codex, 2026-12-19): the dream stream's id is the same after a restart and resumes
+its saved context (a round trip of the persistent id); and the dreamer still hears her rest and new boundaries
+while a review is outstanding, which holds only if its subscriber never awaits a lane reply: a review's result is
+an event it hears, never a future it waits on.
+
+Gate, the M5, matched 15-minute windows before and after: dream reviews served above zero with none admitted as a
+one-off; their reuse measured (zero today); no boundary older than the window with clusters unreviewed while the
+lane had background share to give; residents' turn p50 and p90 not worse.
+
+**What a review's prompt is** (read at `distiller.rs:218-300` and `:459-472`, answering Codex): the lens's system
+prompt, then ONE user message: the cluster's engrams, each whole and numbered, up to a character budget, then her
+prior beliefs under the same budget. Two things follow:
+- the first engram always goes in whole, whatever its size (`observations_block`: "Always includes at least the
+  first engram"), so one engram that holds a transcript is a review of that transcript's size. Whether that is what
+  made the 5090's 107k to 118k reviews is read from the engram sizes of those clusters, not yet done;
+- nothing but the system prompt is common to two reviews, so every review is almost all fresh tokens on any stream.
+So the stream fixes the starvation and the timer, and the cost needs the chapter's own form: a dream's spans are
+rows she already holds (`LabelSource`, "from an exact checkpoint or prefilled from the engram"), named by handle,
+and a review reads them where they are instead of re-rendering her memories as text into a new prompt. Until then,
+an engram enters a review at the level its size allows (its summary with a handle, `continuum-context` `levels`),
+never whole past the review's room.
+
 ### Teaching as an activity
 
 Kimi can learn directly from work she perceives, an authoritative correction, an existing course target or a dream.
@@ -383,9 +457,12 @@ executing turn. Verify that origin on the published envelope through tool dispat
 An incidental cross-post to another participant leaves Kimi's own teaching activity idle.
 
 Delivery and cache residency have separate tests. At that revision `continuum_base::mind_room::stream_of` gives
-the private mind room its own stream and maps all public rooms to the persona stream. For the focus switch,
-warm a public work view, run a teaching turn in another public room, then return to work. Check the selected
-stream, retained prefix, replayed rows, private provenance and peak resident bytes across both switches.
+the private mind room its own stream and maps all public rooms to the persona stream; since 2026-12-25 each room
+of hers has its own (`mind_room::Stream::of`). For the focus switch, warm a public work view, run a teaching turn
+in another public room, then return to work. Check the selected stream, retained prefix, replayed rows, private
+provenance and peak resident bytes across both switches. The engine's validator
+(`a_mind_moving_between_two_rooms_resumes_each_rooms_own_context`, the 0.8B) covers the selected stream and the
+retained prefix; replayed rows, private provenance and peak resident bytes are still to read on a live node.
 
 The first replay exercises delivery: one addressed question wakes the teaching activity once, one linked answer
 resumes work once, and delivery of either event again after reconnect causes no further wake. Her ordinary posts

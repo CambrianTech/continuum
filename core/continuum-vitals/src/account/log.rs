@@ -19,6 +19,12 @@ use super::{Loss, Ms, Record, Segment};
 /// The node's account log's owner: one fixed id, so its log is found across restarts ("run-account" + 1).
 pub const ACCOUNT_OWNER: Uuid = Uuid::from_u128(0x7275_6e2d_6163_636f_756e_7400_0000_0001);
 
+/// What the account's log keeps under any disk pressure: every record its reload reads back at start (`HORIZON_MS`),
+/// so a window over the build before a restart is still there to compare.
+pub fn retention() -> continuum_capture::capture_pool::Horizon {
+    continuum_capture::capture_pool::Horizon { owner: ACCOUNT_OWNER, need: continuum_capture::capture_pool::Need::WithinMs(super::HORIZON_MS) }
+}
+
 /// A record's bytes did not read as any record this layout writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Malformed;
@@ -361,26 +367,34 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Record<RequestId>, Malformed> {
     })
 }
 
-/// The capture writer had no room for a record: a later process reading the log will not see it.
+/// Why the capture writer did not take a record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Unrecorded;
+pub(super) enum Unrecorded {
+    /// No node writer runs yet (the account starts before boot starts the writer): the record is held and said with a
+    /// later one.
+    NoWriterYet,
+    /// The writer's worker ended: a later process reading the log will not see the record.
+    WriterGone,
+}
 
 /// Say `record` to the node's capture writer: it never waits on the disk. A record kind the log does not keep is said
 /// as nothing.
 pub(super) fn say(record: &Record<RequestId>) -> Result<(), Unrecorded> {
-    let bytes = encode(record);
-    if bytes.is_empty() {
-        return Ok(());
-    }
     let delivery = Delivery::Node;
+    // the room first: with no writer yet nothing is encoded (a held record is encoded once, when it is written)
     match delivery.reserve::<1>() {
         Ok([slot]) => {
-            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
+            let bytes = encode(record);
+            if bytes.is_empty() {
+                return Ok(()); // the unspent slot frees itself
+            }
+            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
             Ok(())
         }
-        Err(_) => {
-            continuum_base::probe!(class = "vitals.account.unrecorded", "an account record had no room in the capture writer: a later window misses it");
-            Err(Unrecorded)
+        Err(continuum_capture::capture_room::Unreserved::NoWriter) => Err(Unrecorded::NoWriterYet),
+        Err(continuum_capture::capture_room::Unreserved::WriterGone) => {
+            continuum_base::probe!(class = "vitals.account.unrecorded", "the capture writer's worker ended: this account record is not in the log, and a later window misses it");
+            Err(Unrecorded::WriterGone)
         }
     }
 }
@@ -495,7 +509,7 @@ mod tests {
         ];
         for record in &said {
             let Ok([slot]) = delivery.reserve::<1>() else { panic!("an inline place") };
-            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(encode(record))], captured_at_ms: record.at() }, slot);
+            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(encode(record))], captured_at_ms: record.at() }, slot);
         }
         let mut next = Store::new_for_test();
         assert!(matches!(next.load(&class, 120_000), Ok(0)), "every record reads");

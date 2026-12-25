@@ -232,6 +232,31 @@ impl<T> StorageResult<T> {
         self.metadata = Some(metadata);
         self
     }
+
+    /// The one reading of a result: its data, or why there is none. A success that carries no data
+    /// and a failure that gives no reason are the adapter's defects, said as such, never read as an
+    /// empty set, a zero count or "Query failed".
+    pub fn into_data(self) -> Result<T, StorageFailure> {
+        if self.success {
+            return self.data.ok_or(StorageFailure::SucceededWithoutData);
+        }
+        Err(match self.error {
+            Some(reason) => StorageFailure::Failed(reason),
+            None => StorageFailure::FailedWithoutReason,
+        })
+    }
+}
+
+/// Why a [`StorageResult`] carries no data.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum StorageFailure {
+    /// The adapter refused or failed, in its own words.
+    #[error("{0}")]
+    Failed(String),
+    #[error("the storage adapter failed without saying why")]
+    FailedWithoutReason,
+    #[error("the storage adapter succeeded without returning data")]
+    SucceededWithoutData,
 }
 
 /// Result metadata for queries
@@ -326,20 +351,17 @@ pub struct BatchOperation {
 mod tests {
     use super::*;
 
+    // what this catches: a result read as its data or a typed failure, never defaulted. Callers
+    // read a failed query as an empty set and a failed count as 0 (data_state_2, until 2026-12-22),
+    // so a store outage looked like an empty collection.
     #[test]
-    fn test_storage_result_ok() {
-        let result = StorageResult::ok("test data".to_string());
-        assert!(result.success);
-        assert_eq!(result.data, Some("test data".to_string()));
-        assert!(result.error.is_none());
-    }
-
-    #[test]
-    fn test_storage_result_err() {
-        let result: StorageResult<String> = StorageResult::err("test error");
-        assert!(!result.success);
-        assert!(result.data.is_none());
-        assert_eq!(result.error, Some("test error".to_string()));
+    fn a_result_is_its_data_or_why_there_is_none() {
+        assert_eq!(StorageResult::ok(3usize).into_data(), Ok(3));
+        assert_eq!(StorageResult::<usize>::err("disk gone").into_data(), Err(StorageFailure::Failed("disk gone".into())));
+        let silent = StorageResult::<usize> { success: false, data: None, error: None, metadata: None };
+        assert_eq!(silent.into_data(), Err(StorageFailure::FailedWithoutReason));
+        let empty_success = StorageResult::<usize> { success: true, data: None, error: None, metadata: None };
+        assert_eq!(empty_success.into_data(), Err(StorageFailure::SucceededWithoutData));
     }
 
     #[test]

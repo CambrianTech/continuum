@@ -1,11 +1,5 @@
 use super::{Armless, Unobservable};
 
-/// Linux keeps a zombie in /proc, where the process table reader sees its status: nothing to add.
-pub(super) fn exited_unreaped(_pid: u32) -> bool {
-    false
-}
-
-
 /// Closes a descriptor on every path.
 struct Fd(libc::c_int);
 

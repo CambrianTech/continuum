@@ -3,10 +3,12 @@
 //! the tokens it actually prefills (the placement that maps messages to token runs owns that), so one turn's fresh
 //! tokens divide into history the decision laid down again, what arrived since, and a residual it cannot place.
 //!
-//! Separate from `TextGenerationRequest::shown`, which names what she learns from: this labels nothing for training.
+//! It also names the feedback the prompt shows, by identity and placed at its messages (`attributed`), so a lesson
+//! trained from the turn can say which reviewed correction it learned from. Separate from `TextGenerationRequest::shown`
+//! and from training labels: this grants no credit and labels nothing; the learner decides from it.
 //! A retry is never a token category: `Attempt` says which try a turn served, and its tokens divide the same way.
 
-use continuum_context::view::Decided;
+use continuum_context::view::{Attributed, Decided};
 use continuum_persona_engine::protocol::ActivityId;
 
 use super::types::RequestId;
@@ -38,6 +40,8 @@ pub struct FreshProvenance {
     /// The cache decision this prompt carries; `None` when no decision started her epoch, or a prompt carrying it
     /// was already served.
     pub decided: Option<Decided>,
+    /// The feedback the prompt shows, placed (`View::attributed`); `None` before her view starts.
+    pub attributed: Option<Attributed>,
 }
 
 #[cfg(test)]

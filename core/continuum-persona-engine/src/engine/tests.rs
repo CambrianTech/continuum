@@ -116,8 +116,17 @@ impl Execute for Recording {
         *into = Some(at);
         Ok(at)
     }
+    type KeptTake = ();
+    fn checkpoint_into(&mut self, mind: MindId, into: &mut Option<u32>, _blocks: &mut ()) -> Result<(u32, ()), TierRefusal> {
+        // the recording log holds no rows of its own: a take never writes any
+        Ok((self.checkpoint(mind, into)?, ()))
+    }
     fn rewind(&mut self, mind: MindId, from: &Option<u32>) -> Result<(), TierRefusal> {
         from.map(|_| ()).ok_or(TierRefusal { tier: "recording", mind, reason: "nothing taken", native: Native::NotAsked })
+    }
+    fn rewind_from(&mut self, mind: MindId, from: &mut Option<u32>, _src: &[u8]) -> Result<(), TierRefusal> {
+        // the log's checkpoint has no rows of its own to read back
+        self.rewind(mind, from)
     }
     fn share(&mut self, _donor: MindId, her: MindId, head: &Option<u32>) -> Result<u32, TierRefusal> {
         head.ok_or(TierRefusal { tier: "recording", mind: her, reason: "nothing taken", native: Native::NotAsked })

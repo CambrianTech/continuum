@@ -146,6 +146,19 @@ impl TryFrom<String> for GitSha {
     }
 }
 
+impl GitSha {
+    /// Its hex digits, borrowed: a URL or a log line names the commit without taking a copy.
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    /// Whether this is the whole commit id (40 digits) and not an abbreviation of one. Only a
+    /// whole id pins: an abbreviation names whichever commit it is unique among today.
+    pub fn is_whole(&self) -> bool {
+        self.0.len() == 40
+    }
+}
+
 impl From<GitSha> for String {
     fn from(s: GitSha) -> Self {
         s.0
@@ -184,6 +197,8 @@ mod tests {
         assert!(Sha256::try_from(format!("{}zz", "ab".repeat(31))).is_err(), "not hex");
         assert!(GitSha::try_from("068540278".to_string()).is_ok());
         assert!(GitSha::try_from("06854".to_string()).is_err(), "under 7");
+        assert!(!GitSha::try_from("068540278".to_string()).is_ok_and(|sha| sha.is_whole()), "an abbreviation is not whole");
+        assert!(GitSha::try_from("0123456789abcdef0123456789abcdef01234567".to_string()).is_ok_and(|sha| sha.is_whole()));
     }
 
     // what this catches: a refusal that echoes the refused words into a log or an error file.

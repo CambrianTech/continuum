@@ -91,6 +91,32 @@ pub enum Checks {
     Unknown,
 }
 
+/// Why a revision's checks could not be read at all: never a [`Checks`], so a fault is never taken
+/// for Unknown (wait) or Red (failed), and its caller can match which one it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChecksFault {
+    /// The checkout has no GitHub origin to read the revision from.
+    NoOrigin { checkout: std::path::PathBuf },
+    /// Called outside the async runtime: the reads have nothing to run on.
+    NoRuntime,
+    /// The GitHub budget could not be read for this call (its file, not the network).
+    Budget { args: String, why: std::io::ErrorKind },
+    /// The blocking task that read the checks ended before answering.
+    Task { panicked: bool },
+}
+
+impl std::fmt::Display for ChecksFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoOrigin { checkout } => write!(f, "checkout {} has no github origin", checkout.display()),
+            Self::NoRuntime => f.write_str("revision checks need the async runtime"),
+            Self::Budget { args, why } => write!(f, "the GitHub budget is unreadable for `gh {args}`: {why}"),
+            Self::Task { panicked: true } => f.write_str("the revision-check task panicked"),
+            Self::Task { panicked: false } => f.write_str("the revision-check task was cancelled"),
+        }
+    }
+}
+
 /// The seam between the DECISION (this module) and the ACTION (the supervisor, card
 /// 82af11f5). When [`decide`] returns [`DeployVerdict::Deploy`] the `ServiceModule`
 /// records one of these; the supervisor consumes it and performs the build + swap +

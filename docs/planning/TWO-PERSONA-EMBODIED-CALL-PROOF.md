@@ -136,6 +136,210 @@ a separate artifact. End-user installations consume prebuilt artifacts. Check
 deploy.claim/compiler ownership before any developer build; preserve active
 serving, persona work and shared Cargo cache.
 
+## Sharing a view across minds
+
+When Kimi circles a failing check on a screen share, Sahar should see the mark
+on the same line even at a different zoom. If the file has scrolled, show the
+marked frame or explicitly track the line into a later frame. Never paste the
+old rectangle onto whatever happens to be on screen now.
+
+### Ownership and next validation steps
+
+The first slice replaces the unbounded queue of sampled JPEGs with a node-owned
+SAGE component. Each call and speaker has one pending view in a batch. Newer
+frames supersede older pending frames for that pair. Audio and the display
+track continue independently. The component reports offers and superseded
+frames through the node bus. A delivery receipt ends at fan-out. The rest of
+this section describes the next contracts to implement and test.
+
+| Owner | Responsibility | Failure to test |
+| --- | --- | --- |
+| Call transport | Give each publication a typed view identity covering call, publisher, source kind, track and activation. Attach a monotonic sequence and capture time when available. Close it explicitly on mute, removal and disconnect. | Share a screen and a camera at once. Restart the camera while a crop is pending. A stale completion cannot replace the new view. |
+| MediaFrame and SharedCompute | Own immutable native bytes and cache derived results. Use content identity for reusable work and view identity for who saw what and when. Enforce access before lookup and delivery. | Two authorized viewers request the same crop concurrently. Prove one computation and two handles. A late joiner cannot read a prior private frame. |
+| Media projection | Describe the source geometry, crop, orientation, padding and destination. Map coordinates both ways. Use normalized regions. Convert to CropRect and DestSize at the image boundary. | Draw at half scale on a rotated crop and map back. Clip partial overlap. A mark outside the crop stays off screen. |
+| SAGE perception components | Subscribe independently to views. Publish observations anchored to the source frame or time span, with author, revision, region, evidence, and optional confidence. Corrections reference earlier observations. | Two minds disagree about a region. Preserve both readings. A shared annotation reaches authorized viewers without exposing private reflections. |
+| Native model backend | Own preprocessing, encoder and projector identity, and the layout of visual positions. Share only compatible results. An optional JEPA predictor may consume features or a supported MTP state and publish a forecast with a horizon. | Change an encoder adapter, crop or precision and verify invalidation. Score forecasts against later observations and a carry-forward control. |
+| Resident lane and completion owner | Apply each mind's adapters, place native spans on her stream, retain private KV and bind the actual consumed spans to decisions and learning. | Swap images under identical text on two streams. Verify visual grounding, adapter isolation, interruption, restart and transfer to new work. |
+| Voice and avatar | Accept independently timed speech, gaze and pose decisions from the resident. Return actual playback and displayed pose with the originating frame. | One resident points while listening. The other interrupts. Ensure perception continues and stale movement or audio cannot resume after leaving. |
+
+A camera toggle changes the lifetime of a view. A zoom changes a projection.
+Trying another model changes a consumer. None requires a new camera pipeline.
+Cache decoded pixels only when reuse pays for their measured memory cost.
+Record decode, transform, encode, projection and prefill counts separately,
+including peak bytes during replacement and the age of the frame at use.
+Compare one and four viewers of the same track against four distinct tracks.
+A caption-only control cannot pass the direct-vision test.
+
+### Let each mind choose where to look and listen
+
+Kimi watches two cameras at different rates while listening to a microphone.
+When a status indicator changes, she asks for its region on the frame that
+caught her attention. Sahar can inspect the same evidence and ask for faster
+updates without changing Kimi's view. A person can also share a different
+microphone, camera and screen at the same time.
+
+* **Source and demand.** One publication per track activation, one revocable
+  subscription per authorized consumer. Carry source kind, track generation,
+  activity, requested cadence, spatial region and fidelity as typed data.
+  Audio expresses channel selection, time span and sample format separately.
+  Preserve sample order and mark gaps. Never apply latest-frame replacement
+  to audio. Let the existing placer combine compatible demands and report
+  actual negotiated rates and costs. Release demand on cancellation or leave.
+* **Observation and detail.** Separate inspection of a retained frame from a
+  request for a future observation. Map the region back to normalized source coordinates and
+  resolve the named retained frame. If evicted, report that fact. If the source
+  lacks detail, request a new observation at higher fidelity and keep its new
+  identity. Enlarging a thumbnail recovers no detail. Predictors can request
+  a closer look through the same interface as a resident.
+* **Evidence and reuse.** Pin only the selected region or frame while in use
+  within the existing cache budget. Share a decoded surface, then compatible
+  crops and representations, with independently paced readers. Preserve the
+  transformation back to the source when a mind annotates a crop. Report
+  observed rate, source age, missing samples and effective resolution to the
+  requesting mind. Keep authorization separate from content deduplication.
+
+Today the bridge samples at one frame per second, the ring can hold eight
+entries per participant, and perception/look reads the newest source at
+thumbnail or full fidelity. These are implementation limits. A passing test
+must change the source between detection and inspection, recover the original
+region or report eviction, and verify a later high-resolution view carries a
+different time. Repeat with overlapping camera and screen publications,
+concurrent microphone tracks, mute and rapid reactivation.
+
+### A region has one address
+
+Use a typed region anchored to a view activation and frame sequence. Coordinates
+are finite fractions of the full, upright source. The top left is (0, 0) and
+the bottom right is (1, 1). A rectangle includes its left and top edges and
+excludes its right and bottom edges. Reject inverted, empty, out-of-range and
+nonfinite input. A missing region is a separate request for the whole view.
+
+A projection owns the transform and its inverse. Undo the display's padding,
+mirror and rotation before mapping a point from a crop to the source.
+For a crop with origin (x, y) and extent (w, h), a crop-local point (u, v)
+maps to (x + u × w, y + v × h). Compose nested transforms before rounding.
+A pointer in a letterbox bar has no source location. Preserve the original
+region when clipping it for display. Pixel conversion happens once at the
+boundary. Round lower edges down and upper edges up to cover the region.
+
+For example, the center of the right half of an image is (0.75, 0.5).
+The region from (0.5, 0.25) to (0.75, 0.5) selects 120 × 68 pixels on
+a 480 × 270 preview and 960 × 540 on a 3840 × 2160 source. The annotation
+retains its normalized edges even after the preview rounds a half pixel.
+Changing cameras requires a new mapping. A screen coordinate alone does
+not identify a location in another camera's view.
+
+### Spend pixels where they help
+
+A frame query specifies an authorized track activation, capture clock,
+half-open time window, normalized region, minimum samples within that region
+and the representation needed. Return a handle with actual timestamp,
+sequence, geometry and fidelity. Distinguish an empty window, insufficient
+detail and an unavailable clock. Check authorization again on delivery.
+When multiple observations qualify, prefer the newest, breaking ties by
+sequence. An exact-frame request must match the named observation.
+
+For frequent change detection, sample a sparse grid directly from an available
+luma plane using its row stride. Reuse caller-owned output storage. Accept a
+tile, a denser grid or full color as distinct demands. A change in hue can
+leave luma unchanged and a sparse grid can miss movement between samples.
+Measure missed changes and false alarms against full frames, including
+color-only indicators, before relying on this signal. It cannot suppress a
+resident's explicit request. Using decoded Y avoids RGB conversion and JPEG
+work when nobody needs them. It does not eliminate a required codec decode.
+
+Keep observation identity even when two successive frames share bytes.
+Recycle a surface only after its last consumer and device completion release
+it. Account for the physical allocation once. A viewer releasing a handle
+does not prove that memory was freed.
+
+Carry a region's change evidence on SAGE with the source activation, both
+frame sequences, elapsed capture time, normalized bounds, representation,
+sample coverage and magnitude. Reuse the same evidence across subscribers.
+Keep local peaks separate from averages. A small cursor, raised hand or
+warning light can disappear in a room average. A resident may turn to look,
+request a denser region, follow a moving object or keep listening. Combine
+the evidence with speech and her own activity. A detector has no authority
+to decide what she must ignore.
+
+This follows CBAR_VideoFrame's reusable image derivatives and
+CBAR_VideoThread's independently paced consumers. For example, an object
+detector can publish a box, a segmenter can refine it into a mask, and a
+predictor can anticipate where it moves. All three can refer to the same
+observation. A predicted location remains a hypothesis until a later view
+confirms it.
+
+### Keep the view on the device
+
+The current incoming bridge copies three I420 planes, converts them to RGB
+on the CPU and JPEG-encodes a full frame before SAGE sees the sample. The
+outgoing avatar renderer already has GPU conversion stages. Measure these
+directions separately. Moving ingest onto a worker leaves the inbound copies
+in place.
+
+Build the next path from composable operations. Each operation declares the
+planes, stride, geometry, color metadata and device it accepts, the result
+it produces and its dependencies. Let the existing placer choose where the
+graph runs. Let the existing completion owner release the backing surfaces.
+Keep commands and intermediate buffers on the GPU. Encode dependent stages
+together and let independent branches proceed as their inputs become ready.
+
+* Import a decoded surface once where possible. For host I420, transfer only
+  the planes and regions needed, coalescing overlapping requests. Account
+  for padding and align chroma against the original frame, even on odd crops.
+* Read Y directly for motion or shape. A reduction can feed both a Sobel
+  convolution and a predictor. A consumer requesting color can fuse crop,
+  conversion, scale and normalization into the encoder's input layout.
+  Share compatible results across authorized consumers.
+* Publish typed handles with readiness events. Return small observations
+  such as peaks and their coordinates to the host when requested. Keep full
+  tensors on the device. A slow subscriber cannot hold capture or make
+  another subscriber wait for a readback.
+
+Let a consumer request an intermediate result directly. Two requests for
+edge orientation and motion may share the same luma pyramid. A gradient
+stage can feed both a tracker and an edge map without either consumer
+running the rest of a detector. Keep signed derivatives if a downstream
+consumer needs direction. Magnitude alone loses it. Reuse the render target
+or storage buffer through a lease until its final reader completes. Fuse
+stages when a temporary has only one reader and measured cost favors fusion.
+Test that a second reader shares the upstream dispatch, a late subscriber
+cannot read recycled pixels and an unused branch issues no commands.
+
+Check padded rows, odd origins, range and color matrix against an independent
+reference. Compare the resident GPU path, host upload and current bridge on
+identical frames. Record acquisition to usable observation, p95 response
+during learning, input and output bytes, staging, peak allocation and misses.
+A shader dispatch time alone cannot establish a faster call.
+
+### Remember a moment and recognize a view
+
+Kimi sees the same slide twice, first as a proposal and later as the decision.
+The pixels may match exactly. The two moments have different speakers,
+evidence and implications. Compute the visual features once and preserve
+both occurrences.
+
+1. Keep the observation tied to its authorized source, activation, sequence,
+   capture interval and normalized region. Use MediaFrame and SharedCompute
+   for reusable derivatives within the allowed sharing scope. A content hash
+   identifies bytes. It cannot grant access or identify an occurrence.
+2. Extend EngramOrigin with a typed media reference. Let the existing
+   admission and memory owners retain each mind's selected experiences
+   and their evidence. A rolling frame handle expires. Durable recall needs
+   a separately authorized retained source or a record of what was observed
+   with explicit evidence availability. Never pin the live ring for recall.
+3. Use the existing embedding and recall lifecycle. Identify the feature
+   space by encoder revision, active weights, preprocessing and output
+   semantics. Compare vectors only in a compatible space. Spatial features
+   retain the mapping to the source. Retrieve by exact reference for a
+   known crop and by similarity for discovery. A brightness signature
+   alone cannot establish what a region means.
+4. Test the same slide in two rooms, a crop of one slide, and a similar
+   slide from an inaccessible room. Revoke access during generation.
+   Verify isolation of search, cached hits and delivery. After eviction and
+   restart, confirm which evidence can be rebuilt, which has expired and
+   which judgment the mind learned on new work.
+
 ## Kanban handoff
 
 Finish current continuity repair/review while native binding and voice owners

@@ -2,7 +2,7 @@
 //! checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason. Its own file:
 //! driver.rs was at the 1,000-line limit (CLAUDE.md rule 1), so a change here moves it out rather than growing it.
 
-use super::{basis, divergence, reuse, reuse_for, Driver, Turn, TurnError};
+use super::{basis, divergence, reuse, reuse_for, Driver, Tenure, Turn, TurnError};
 
 impl Driver<'_, '_> {
     /// Where her prefill starts once bound (`reuse::choose`): what she holds when the prompt extends it, her
@@ -52,11 +52,11 @@ impl Driver<'_, '_> {
         };
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
         her.parts_mut().tokens.cut(from);
-        // her blocks are this turn's from here: the room it runs in is the room they serve (preserve/served_rooms.rs)
-        if let (Some(stream), Some(store)) = (turn.req.stream, self.store.as_mut()) {
-            store.rooms.served(stream.id(), stream.room());
-        }
-        her.parts_mut().genome = basis.applied(if turn.one_off { basis::Holder::OneOff } else { basis::Holder::Resident(turn.id.0) });
+        her.parts_mut().genome = basis.applied(match turn.tenure() {
+            Tenure::OneOff => basis::Holder::OneOff,
+            Tenure::External => basis::Holder::External,
+            Tenure::Resident => basis::Holder::Resident(turn.id.0),
+        });
         turn.spent.reused = from;
         turn.spent.start = Some(start);
         // a boundary where her prefill starts (a follow appends at its seam) is kept now: no chunk ends there, so it

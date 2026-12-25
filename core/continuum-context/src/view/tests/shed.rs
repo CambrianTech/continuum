@@ -48,15 +48,13 @@ fn a_shed_sources_backlog_waits_for_a_start_and_never_turns_the_epoch_over() -> 
 }
 
 // what this catches: a withheld item never coming back. A start that funds the shed source shows
-// it again, and a start that would show one above its pointer is a restore, so the view takes it
-// when a turnover is free.
+// it again, and receipts each returning item as restored.
 #[test]
 fn a_start_that_funds_a_shed_source_restores_its_backlog() -> Result<(), GrantMismatch> {
     let (kept, thoughts) = atlas();
     let (mut view, _) = View::start(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
     view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&kept], whole)?;
     view.withhold(&[&thoughts]);
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&kept, &thoughts], whole)?, "a start funding her thoughts gives them back");
     let start = view.turn_over(&crate::cost::Chars, vec!["head".into()], &[&kept, &thoughts], whole)?;
     assert!(view.renders("thoughts", "thought#0"), "the funded start shows the backlog again");
     assert_eq!(start.restored_items, 287, "each returning thought is receipted as restored");

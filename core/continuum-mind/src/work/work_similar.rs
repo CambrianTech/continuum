@@ -493,7 +493,7 @@ impl WorkGet {
             id: short8(card.card_id.as_uuid()),
             room_id: room.channel,
             room: room.name.clone(),
-            is_self: holder.is_self,
+            is_self: holder.is_self(),
             claimable: holder.claimable(),
             lease: holder.lease_word().map(str::to_string),
             observed_at_ms: now_ms,

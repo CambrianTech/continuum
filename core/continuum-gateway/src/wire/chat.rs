@@ -3,7 +3,7 @@
 use super::decode::{self, present};
 use super::{event, place_system, stopped_for_tools, text_of, tool_calls, BadRequest, Call, ErrorKind, Finish, Frame, Wire};
 use continuum_engine::ai::adapter::GenerationChunk;
-use continuum_engine::ai::types::ImageInput;
+use continuum_engine::ai::types::{ImageInput, Think, ThinkBudget};
 use continuum_engine::ai::{ChatMessage, ContentPart, MessageContent, NativeToolSpec, TextGenerationRequest, TextGenerationResponse, ToolChoice};
 use serde_json::{json, Value};
 
@@ -24,7 +24,7 @@ pub(crate) struct Chat {
 }
 
 impl Wire for Chat {
-    const NAME: &'static str = "openai_chat";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::OpenAiChat.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, messages, rest } = decode::fields(body)?;
@@ -41,7 +41,22 @@ impl Wire for Chat {
             ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        let mut call = Call::new(request, decode::streamed(&body)?)?;
+        if let Some(options) = present(&body, "chat_template_kwargs") {
+            if !options.is_object() {
+                return Err(BadRequest("chat_template_kwargs must be an object".into()));
+            }
+            if let Some(value) = present(options, "enable_thinking") {
+                // The native template enables thinking by default. Only an explicit
+                // false closes it. Output formatting does not change this decision.
+                match value.as_bool() {
+                    Some(false) => call.terms.think = Think::Budget(ThinkBudget(0)),
+                    Some(true) => {}
+                    None => return Err(BadRequest("chat_template_kwargs.enable_thinking must be a boolean".into())),
+                }
+            }
+        }
+        Ok(call)
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
