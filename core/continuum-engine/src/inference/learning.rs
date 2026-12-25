@@ -20,7 +20,9 @@
 //! guards; never a fallback to another path.
 
 mod memory;
+mod tile_line;
 pub use memory::LearningMemory;
+pub use tile_line::TileLine;
 
 use std::num::NonZeroU64;
 use std::path::PathBuf;
@@ -113,21 +115,6 @@ pub struct InWorkPolicy {
 pub struct Fit {
     pub vram: u64,
     pub ram: u64,
-}
-
-impl Fit {
-    /// How many times past this fit a `seat`'s rows are, in the kind most past it; `None` within it. The
-    /// overshoot a smaller lesson is probed from.
-    pub fn overshoot(self, seat: &[&[MemoryRow]]) -> Option<f64> {
-        [(ResourceKind::Vram, self.vram), (ResourceKind::Ram, self.ram)]
-            .into_iter()
-            .filter_map(|(kind, most)| match leased(seat.iter().copied().flatten(), kind) {
-                Some(bytes) if bytes <= most => None,
-                Some(bytes) => Some(std::num::NonZeroU64::new(most).map_or(f64::INFINITY, |most| bytes as f64 / most.get() as f64)), // no room: past it by any byte
-                None => Some(f64::INFINITY), // rows past a byte count are past every fit
-            })
-            .reduce(f64::max)
-    }
 }
 
 /// The bytes of `kind` that `rows` lease: device rows are VRAM and host rows RAM, counted only for a role that
@@ -225,8 +212,9 @@ pub enum SeatState {
     /// [`StepOutcome::TooLong`], and every Learn carries `lesson_rows` as its `within`.
     Loaded {
         price: Price<MemoryRow>,
-        /// The widest tile her reply runs, whatever its workspace holds: what an elastic workspace wants at most.
-        widest: std::num::NonZeroU32,
+        /// What a tile's workspace takes of the device from one row to the widest the engine runs: what an elastic
+        /// workspace is declared from, and each lesson's tile sized by.
+        workspace: TileLine,
         lesson_rows: std::num::NonZeroU32,
     },
     /// Retained: lessons may be learned into it.

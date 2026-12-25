@@ -30,7 +30,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 
 mod whole_loop {
     use super::*;
-    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, StepOutcome, Unavailable};
+    use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, StepOutcome, TileLine, Unavailable};
     use std::num::{NonZeroU32, NonZeroU64};
 
     /// An engine that keeps every command it is told, in order, and takes it.
@@ -116,7 +116,7 @@ mod whole_loop {
         let say = |state_: SeatState| Said::Seat { seat, state: state_ };
         state.on_said(&port, say(SeatState::Measured { weights: rows(MemoryRole::Weights) })).await;
         assert_eq!(kept.kinds().last(), Some(&"load"), "its weights leased, it loads");
-        state.on_said(&port, say(SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth) }, widest: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511) })).await;
+        state.on_said(&port, say(SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN.saturating_add(511), 1 << 20)), lesson_rows: NonZeroU32::MIN.saturating_add(511) })).await;
         assert_eq!(kept.kinds().last(), Some(&"seat"), "its optimizer and workspace leased, it seats");
         state.on_said(&port, say(SeatState::Seated { optimizer: OptimizerStart::Cold })).await;
         for lesson in 0..2 {
@@ -139,7 +139,7 @@ mod whole_loop {
 
 mod held_off {
     use super::*;
-    use crate::inference::learning::{Learning, MemoryRole, MemoryRow, Price, SeatState, Unavailable};
+    use crate::inference::learning::{Learning, MemoryRole, MemoryRow, Price, SeatState, TileLine, Unavailable};
     use crate::inference::serving_lifecycle::Admission;
 
     #[derive(Default)]
@@ -288,7 +288,7 @@ mod held_off {
             matches!(kept.0.lock().last(), Some(Learning::Load { fit, .. }) if fit.vram == (1 << 30) - (300 << 20)),
             "its weights fit: it loads, told the room beside them"
         );
-        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN, optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, widest: NonZeroU32::MIN, lesson_rows: NonZeroU32::MIN };
+        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN, optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN, 0)), lesson_rows: NonZeroU32::MIN };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
         assert!(matches!(kept.0.lock().last(), Some(Learning::Seat(_))), "201 MiB past 124 MiB free at one row: she seats, never released to wait");
     }
@@ -345,7 +345,7 @@ mod held_off {
         state.seat_bucket(&port, &keys[0]).await.expect("test: her bucket seats");
         let seat = kept.measured();
         state.on_said(&port, Said::Seat { seat, state: SeatState::Measured { weights: vram(MemoryRole::Weights, 300 << 20) } }).await;
-        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, widest: NonZeroU32::MIN.saturating_add(511), lesson_rows: NonZeroU32::MIN.saturating_add(511) };
+        let loaded = SeatState::Loaded { price: Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: vram(MemoryRole::OptimizerStatic, 200 << 20), workspace: vram(MemoryRole::SharedComputeGrowth, 1 << 20) }, workspace: TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN.saturating_add(511), 1 << 20)), lesson_rows: NonZeroU32::MIN.saturating_add(511) };
         state.on_said(&port, Said::Seat { seat, state: loaded }).await;
         // her optimizer and workspace are leased: Kimi's ask does not fit beside them, and she waits
         refused(&state, &keys[1], &kept, kimi).await;
