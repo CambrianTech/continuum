@@ -167,9 +167,9 @@ mod whole_loop {
     }
 
     /// An engine's answer through the door the trainer hears it by.
-    async fn hear(state: &Arc<TrainingTriggerState>, port: &Arc<dyn LearnPort>, said: Said) -> Result<(), String> {
+    async fn hear(state: &Arc<TrainingTriggerState>, port: &Arc<dyn LearnPort>, said: Said) -> Result<(), crate::modules::training_trigger::durable::training_trigger_state::OperationRefused> {
         let (hearing, port) = (Arc::clone(state), Arc::clone(port));
-        state.run_operation(super::super::super::OwnedKind::Settle, None, async move { hearing.on_said(&port, said).await }).await.map_err(String::from)
+        state.run_operation(super::super::super::OwnedKind::Settle, None, async move { hearing.on_said(&port, said).await }).await
     }
 
     // what this catches (card 7b8ab14c): a stop's checkpoint written and never committed, because the engine's Saved
