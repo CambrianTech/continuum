@@ -43,7 +43,7 @@ pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
-use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal, Unit};
+use crate::residency::{Completion, Direction, Execute, Learns, Native, Perceive, TierRefusal, Unit};
 use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
@@ -203,6 +203,7 @@ where
     pub fn perceive(&mut self, input: T::Input) -> Result<T::Progress, T::Failure>
     where
         T: Perceive,
+        T::Failure: From<DecodeError>,
     {
         self.submit_unit(|tier, mind| tier.perceive(mind, input))
     }
@@ -215,6 +216,7 @@ where
         if !self.decode_landed() {
             return Err(DecodeError::InFlight { active: mind.persona }.into());
         }
+        // Start before submit. Building and encoding the graph on the CPU is service to this mind too.
         let began = std::time::Instant::now();
         let (done, progress) = submit(&mut self.tier, mind)?;
         self.decoding = Some(done);
@@ -515,14 +517,4 @@ fn refusal_reason(refusal: &RetireRefusal) -> &'static str {
         RetireRefusal::NotLanded { .. } => "her copy-out has not landed",
         RetireRefusal::WrongFence { .. } => "the tier returned another unit's fence",
     }
-}
-
-/// Native perception shares the decode completion and service accounting.
-pub trait Perceive: Execute {
-    type Input;
-    type Progress;
-    type Failure: From<DecodeError>;
-
-    fn perceive(&mut self, mind: MindId, input: Self::Input)
-        -> Result<(Self::Done, Self::Progress), Self::Failure>;
 }
