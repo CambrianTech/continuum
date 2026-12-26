@@ -177,7 +177,7 @@ impl Format for Box<RawValue> {
     }
     fn of_written(written: &Written) -> io::Result<Self> {
         match written {
-            Written::Json(text) => RawValue::from_string(text.clone()).map_err(invalid),
+            Written::Json(text) => serde_json::from_str(text).map_err(invalid), // disk boundary: an entry back in her checkpoint, as it was written
             Written::MessagePack(_) => Err(invalid("a private entry was offered to her shared checkpoint")),
         }
     }
@@ -373,7 +373,7 @@ pub(super) fn read_private(bytes: &[u8], build: &str) -> io::Result<PrivatePart>
         return Err(refused);
     }
     let mut part: PrivatePart = rmpv::Value::of_fields(fields)?.read()?;
-    part.stand_aside(unread, mind);
+    part.stand_aside(Aside { own: unread, mind });
     Ok(part)
 }
 
@@ -390,6 +390,12 @@ pub(super) fn write_private(part: &PrivatePart) -> io::Result<Vec<u8>> {
         fields.insert(MIND.to_owned(), memory);
     }
     packed(&rmpv::Value::of_fields(fields)?)
+}
+
+/// What stands aside from her private part: of its own lists, and of her mind cycle's memory in it.
+pub(super) struct Aside {
+    pub(super) own: Vec<Unread>,
+    pub(super) mind: Vec<Unread>,
 }
 
 impl Unread {

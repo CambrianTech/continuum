@@ -59,7 +59,7 @@ fn later(path: &std::path::Path) -> serde_json::Value {
     let mut found = serde_json::json!({});
     edited(path, |wm| {
         for list in ["entries", "actions", "open_views"] {
-            let rows = wm[list].as_array().into_iter().flatten().filter(|row| row.to_string().contains(LATER));
+            let rows = wm[list].as_array().into_iter().flatten().filter(|row| row.to_string().contains(LATER)); // cold: a test
             found[list] = rows.cloned().collect(); // cold: a test reads her file
         }
     });

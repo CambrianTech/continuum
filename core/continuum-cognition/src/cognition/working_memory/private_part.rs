@@ -177,8 +177,9 @@ impl PrivatePart {
     }
 
     /// What of this part, and of her mind cycle's memory in it, this build could not read.
-    pub(super) fn stand_aside(&mut self, unread: Vec<Unread>, mind: Vec<Unread>) {
-        self.unread = unread;
+    pub(super) fn stand_aside(&mut self, aside: super::unread::Aside) {
+        let super::unread::Aside { own, mind } = aside;
+        self.unread = own;
         if let Some(memory) = self.mind.as_mut() {
             memory.unread = mind;
         }
