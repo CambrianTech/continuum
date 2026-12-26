@@ -348,6 +348,26 @@ fn a_withdrawn_tail_does_not_advance_her_view() -> Result<(), GrantMismatch> {
     Ok(())
 }
 
+// what this catches (Eitan, the Intel Mac, 2026-12-26): a result far longer than her engine reads in an act, held as sent
+// at every resume, so it never came back to the rule that shows it as a page and no act of theirs ended; or that let go of
+// for a tail the rule had sized, whose reading would then begin again each time her measured rate fell a little.
+#[test]
+fn a_tail_she_could_not_read_in_an_act_is_offered_again_and_one_she_could_is_held() -> Result<(), GrantMismatch> {
+    let mut acts = Acts(Vec::new());
+    let (mut view, judged, _) = offered_act_2(&mut acts)?;
+    let before = rendered(&view);
+    let chars: usize = judged.iter().map(|judged| judged.text.chars()).sum();
+    let reads = |tokens: usize| Some(tokens as u32); // a test's tail
+    view.offer_tail(judged);
+    for held in [None, reads(chars), reads(chars.div_ceil(2))] {
+        assert_eq!(view.release_unreadable(held, &crate::cost::Chars), None, "{held:?}");
+    }
+    assert_eq!(view.release_unreadable(reads(chars / 2 - 1), &crate::cost::Chars), Some(chars));
+    assert!(view.hold_offered().is_none(), "it is not in her view");
+    assert_eq!(rendered(&view), before, "so her tail is judged again, and paged");
+    Ok(())
+}
+
 // what this catches: a restart between the send and the answer losing the offered tail, so the resumed act re-orders
 // what the engine's saved page holds.
 #[test]

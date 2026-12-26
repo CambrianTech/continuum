@@ -129,8 +129,8 @@ impl ExamHost for MindExamHost {
         let ids = |tasks: &[EvalTask]| tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         Ok(ExamSitting {
             correction: Some(correction),
-            unseen: ArmsEvidence { tasks: ids(&unseen), excluded, with_gene: unseen_with, without_gene: unseen_without },
-            unrelated: ArmsEvidence { tasks: ids(&unrelated), excluded: unrelated_excluded, with_gene: unrelated_with, without_gene: unrelated_without },
+            unseen: ArmsEvidence { tasks: ids(&unseen), excluded, tools: crate::cognition::persona_tools::exam_tools(), with_gene: unseen_with, without_gene: unseen_without },
+            unrelated: ArmsEvidence { tasks: ids(&unrelated), excluded: unrelated_excluded, tools: crate::cognition::persona_tools::exam_tools(), with_gene: unrelated_with, without_gene: unrelated_without },
             nll: NllEvidence::Unmeasured { why: NLL_UNMEASURED.into() },
         })
     }

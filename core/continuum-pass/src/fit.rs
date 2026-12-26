@@ -299,6 +299,18 @@ impl Fitting {
         Ok(Self { steps, tables, working, reads: bytes(reads)?, writes: bytes(u64::from(wide) * u64::from(tall) * 12)? })
     }
 
+    /// Refused when `frame` holds fewer bytes than this fitting reads, or its output (`fitted` bytes long)
+    /// fewer than it writes: what every kernel's parameters rest on.
+    fn holds(&self, frame: &Region, fitted: usize) -> Result<(), FitRefused> {
+        if frame.len() < self.reads {
+            return Err(FitRefused::FrameShort { holds: frame.len(), reads: self.reads });
+        }
+        if fitted < self.writes {
+            return Err(FitRefused::FittedShort { holds: fitted, writes: self.writes });
+        }
+        Ok(())
+    }
+
     /// How many bytes a fitted frame is: three floats for each of `height` x `width` pixels, however they lie.
     pub fn fitted_bytes(&self) -> usize {
         self.writes
@@ -378,23 +390,32 @@ impl<D: Device> Fit<D> {
     /// # Ok(()) }
     /// ```
     pub fn run(&self, device: &D, frame: &Region, fitting: &mut Fitting, fitted: &mut Region) -> Result<Ran, FitRefused> {
-        if frame.len() < fitting.reads {
-            return Err(FitRefused::FrameShort { holds: frame.len(), reads: fitting.reads });
-        }
-        if fitted.len() < fitting.writes {
-            return Err(FitRefused::FittedShort { holds: fitted.len(), writes: fitting.writes });
-        }
-        let mut scope = Scope { shared: &[frame, &fitting.tables], held: &mut [&mut fitting.working, fitted] };
-        let (frame, tables, working, fitted) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0), Slot::Held(1));
+        fitting.holds(frame, fitted.len())?;
+        let Fitting { steps, tables, working, .. } = fitting;
+        self.submit(device, &mut Scope { shared: &[frame, tables], held: &mut [working, fitted], lent: &mut [] }, steps, Slot::Held(1))
+    }
+
+    /// As [`Fit::run`], into a range lent by its owner (an engine's graph input on the device): the fitted
+    /// frame is written there where it lies, and nothing copies it afterwards.
+    pub fn run_into(&self, device: &D, frame: &Region, fitting: &mut Fitting, fitted: D::Lent<'_>) -> Result<Ran, FitRefused> {
+        fitting.holds(frame, D::lent_len(&fitted))?;
+        let Fitting { steps, tables, working, .. } = fitting;
+        self.submit(device, &mut Scope { shared: &[frame, tables], held: &mut [working], lent: &mut [fitted] }, steps, Slot::Lent(0))
+    }
+
+    /// One submission over `scope` (the frame and the tables shared, the working rows held first), the fitted
+    /// frame written to `fitted`.
+    fn submit(&self, device: &D, scope: &mut Scope<'_, '_, D>, steps: &Steps, fitted: Slot) -> Result<Ran, FitRefused> {
+        let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0));
         let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
-        let ran = match &fitting.steps {
-            Steps::Packed(colour) => device.run(&mut scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
+        let ran = match steps {
+            Steps::Packed(colour) => device.run(scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
             Steps::Planar(planar) => {
                 let Planar { luma, u, v, down } = &**planar;
                 let down = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
                 match v {
-                    None => device.run(&mut scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
-                    Some(v) => device.run(&mut scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
+                    None => device.run(scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
+                    Some(v) => device.run(scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
                 }
             }
         };
@@ -725,6 +746,20 @@ mod tests {
                 let Ok(made) = made else { panic!("test: {}: {device} did not fit it", case.name) };
                 let differing = reference.iter().zip(&made.bits).filter(|(a, b)| a != b).count();
                 assert_eq!((differing, made.bits.len()), (0, reference.len()), "{} on {device}: {differing} floats differ", case.name);
+            }
+        }
+    }
+
+    // what this catches: a device writing a range it was lent (an engine's graph input, inside the engine's
+    // own buffer and off any page) anywhere but at its offset, or to other bits than it writes a region.
+    #[test]
+    fn every_device_writes_a_lent_range_to_the_references_bits() {
+        for case in &CASES {
+            let reference = proven(case).bits;
+            for (device, made) in proof::lent_on_every_device(&PAGES, case) {
+                let Ok(made) = made else { panic!("test: {}: {device} did not fit it into a lent range", case.name) };
+                let differing = reference.iter().zip(&made).filter(|(a, b)| a != b).count();
+                assert_eq!((differing, made.len()), (0, reference.len()), "{} on {device}: {differing} floats differ", case.name);
             }
         }
     }

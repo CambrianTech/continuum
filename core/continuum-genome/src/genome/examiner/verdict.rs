@@ -18,6 +18,10 @@ pub struct ArmsEvidence {
     pub tasks: Vec<String>,
     /// Tasks of the set left out because the gene trained on them (0 for the unrelated set).
     pub excluded: u32,
+    /// What both arms could call, by name. Arms that could call other tools are another measurement: never compare the
+    /// tallies of two. Empty for arms sat before it was kept, when an exam had `code/shell`.
+    #[serde(default)]
+    pub tools: Vec<String>,
     pub with_gene: ArmTally,
     pub without_gene: ArmTally,
 }

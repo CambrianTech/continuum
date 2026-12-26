@@ -159,7 +159,7 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         view.push(ViewClaim { claim, consumer, arrived: 0 });
     }
     let want = request["maxTokens"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(reply_need); // unwrap_or: a request with no cap wants its need
-    ActClaims {
+    ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(tok(system.chars().count())))),
         required,
         newest,

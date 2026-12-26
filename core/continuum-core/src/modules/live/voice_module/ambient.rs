@@ -17,14 +17,6 @@ impl VoiceModule {
                 log_error!("module", "voice_inject_audio", "inject-audio failed: {}", e);
                 format!("inject-audio failed: {}", e)
             })?;
-
-        log_info!(
-            "module",
-            "voice_inject_audio",
-            "Injected audio into call {} for {}",
-            call_id,
-            user_id
-        );
         Ok(CommandResult::Json(serde_json::json!({ "success": true })))
     }
 
@@ -42,14 +34,6 @@ impl VoiceModule {
                 log_error!("module", "voice_ambient_add", "ambient-add failed: {}", e);
                 format!("ambient-add failed: {}", e)
             })?;
-
-        log_info!(
-            "module",
-            "voice_ambient_add",
-            "Added ambient source '{}' to call {}",
-            source_name,
-            call_id
-        );
         Ok(CommandResult::Json(serde_json::json!({
             "handle": handle,
             "source_name": source_name,

@@ -119,6 +119,8 @@ pub enum Refused {
     Arity { kernel: &'static str, binds: usize, given: usize },
     #[error("kernel {kernel} writes its bind {bind}, which was given a region held only to read")]
     WritesShared { kernel: &'static str, bind: usize },
+    #[error("kernel {kernel} reads its bind {bind}, which was given a range lent only to be written")]
+    ReadsLent { kernel: &'static str, bind: usize },
     #[error("kernel {kernel} binds a region it writes a second time, as its bind {bind}")]
     Aliased { kernel: &'static str, bind: usize },
     #[error("kernel {kernel} was handed parameters or tables that are not its own")]
@@ -142,6 +144,10 @@ pub enum NotAddressable {
     PartialPage,
     /// The host would not say what its page is.
     PageUnknown,
+    /// A lent range reaches past the buffer it was lent from.
+    PastItsBuffer,
+    /// A lent range starts or ends inside one of the words a kernel addresses it by.
+    SplitsAWord,
 }
 
 /// The regions one submission works on: those only read, which other submissions may read meanwhile, and those
@@ -158,8 +164,8 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut first = Scope { shared: &[], held: &mut [&mut out] };
-/// let mut second = Scope { shared: &[], held: &mut [&mut out] }; // `out` is already held alone
+/// let mut first = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
+/// let mut second = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] }; // `out` is already held alone
 /// Cpu.run(&mut first, &[])?;
 /// Cpu.run(&mut second, &[])?;
 /// # Ok(()) }
@@ -169,8 +175,8 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let (mut out, mut other) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
-/// let mut first = Scope { shared: &[], held: &mut [&mut out] };
-/// let mut second = Scope { shared: &[], held: &mut [&mut other] };
+/// let mut first = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
+/// let mut second = Scope { shared: &[], held: &mut [&mut other], lent: &mut [] };
 /// Cpu.run(&mut first, &[])?;
 /// Cpu.run(&mut second, &[])?;
 /// # Ok(()) }
@@ -182,7 +188,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope, Slot};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[], held: &mut [&mut out] };
+/// let mut scope = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
 /// let before = scope.region(Slot::Held(0))?.as_slice();
 /// Cpu.run(&mut scope, &[])?; // the scope is borrowed alone here, and `before` still reads it
 /// assert_eq!(before[0], 0);
@@ -193,7 +199,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope, Slot};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[], held: &mut [&mut out] };
+/// let mut scope = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
 /// Cpu.run(&mut scope, &[])?;
 /// let after = scope.region(Slot::Held(0))?.as_slice(); // read once the work has completed
 /// assert_eq!(after[0], 0);
@@ -208,8 +214,8 @@ pub enum NotAddressable {
 /// let source = Region::host(TierKind::Ram, 4096, 4096)?;
 /// let (mut left, mut right) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
 /// let ran = std::thread::scope(|threads| {
-///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut left] }, &[]));
-///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut right] }, &[]));
+///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut left], lent: &mut [] }, &[]));
+///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut right], lent: &mut [] }, &[]));
 ///     (first.join(), second.join())
 /// });
 /// assert!(matches!(ran, (Ok(Ok(_)), Ok(Ok(_)))));
@@ -222,28 +228,35 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[&out], held: &mut [&mut out] };
+/// let mut scope = Scope { shared: &[&out], held: &mut [&mut out], lent: &mut [] };
 /// Cpu.run(&mut scope, &[])?;
 /// # Ok(()) }
 /// ```
-pub struct Scope<'a> {
+///
+/// What is lent: a range of the device's own memory that another owner holds (an engine's graph input), written
+/// where it lies and never viewed as a region. It is lent for this submission alone, by the same exclusive
+/// borrow, and a step only writes it ([`Refused::ReadsLent`]): nothing here reads back what its owner will.
+pub struct Scope<'a, 'lent, D: Device> {
     pub shared: &'a [&'a Region],
     pub held: &'a mut [&'a mut Region],
+    pub lent: &'a mut [D::Lent<'lent>],
 }
 
-/// One of a submission's regions.
+/// One of a submission's regions, or one of the ranges lent to it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Slot {
     Shared(usize),
     Held(usize),
+    Lent(usize),
 }
 
-impl Scope<'_> {
-    /// The region `slot` names.
+impl<D: Device> Scope<'_, '_, D> {
+    /// The region `slot` names. A lent range is no region: it is its owner's to read.
     pub fn region(&self, slot: Slot) -> Result<&Region, Refused> {
         let found = match slot {
             Slot::Shared(at) => self.shared.get(at).copied(),
             Slot::Held(at) => self.held.get(at).map(|held| &**held),
+            Slot::Lent(_) => None,
         };
         found.ok_or(Refused::NoSuchSlot { slot })
     }
@@ -255,6 +268,12 @@ pub trait Device: Sized {
     type Source: Copy;
     /// A kernel compiled for this device.
     type Compiled;
+    /// A range of this device's memory lent to one submission to write: the CPU's is the bytes, a GPU's is its
+    /// buffer, an offset and a length.
+    type Lent<'a>;
+
+    /// How many bytes `lent` holds, so a kernel's entry proves what its parameters reach before any call.
+    fn lent_len(lent: &Self::Lent<'_>) -> usize;
 
     /// `K` compiled for this device. Refused where the device can tell that `K`'s source does not treat a
     /// bind as `K` declares ([`Refused::BindsDiffer`]).
@@ -264,7 +283,7 @@ pub trait Device: Sized {
     /// device's work has completed, so every written region holds its result. The scope is borrowed alone
     /// for all of that: a device that returned before its work completed would have to take the held regions
     /// with it and give them back on completion, never return while it still writes them.
-    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused>;
+    fn run(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused>;
 }
 
 /// One kernel run inside a submission: the kernel, the regions it binds in order, its parameters, its grid.
@@ -339,6 +358,13 @@ impl<K: Kernel, D: Device> Pass<K, D> {
         if let Some(bind) = K::BINDS.iter().zip(slots).enumerate().find_map(writes_shared) {
             return Err(Refused::WritesShared { kernel: K::NAME, bind });
         }
+        let reads_lent = |(bind, (access, slot)): (usize, (&Access, &Slot))| match (access, slot) {
+            (Access::Read, Slot::Lent(_)) => Some(bind),
+            _ => None,
+        };
+        if let Some(bind) = K::BINDS.iter().zip(slots).enumerate().find_map(reads_lent) {
+            return Err(Refused::ReadsLent { kernel: K::NAME, bind });
+        }
         // a written region bound a second time would be read or written while it is being written
         let aliased = |bind: usize| {
             let twice = slots.iter().enumerate().any(|(other, slot)| other != bind && *slot == slots[bind]);
@@ -394,11 +420,21 @@ mod tests {
         assert_eq!(empty, Some(Refused::EmptyGrid));
     }
 
+    // what this catches: a kernel reading a range it was lent to write. Its owner (an engine's graph) has not
+    // written it, and a device adapter would hand the kernel bytes nobody made.
+    #[test]
+    fn a_step_never_reads_a_range_lent_to_be_written() {
+        let (pass, params) = (across(), FitParams::zeroed());
+        let refused = pass.step(&[Slot::Lent(0), Slot::Shared(0), Slot::Held(0)], &params, GRID).err();
+        assert_eq!(refused, Some(Refused::ReadsLent { kernel: "fit_across", bind: 0 }));
+        assert!(pass.step(&[Slot::Shared(0), Slot::Shared(1), Slot::Lent(0)], &params, GRID).is_ok());
+    }
+
     // what this catches: a step naming a region its submission was never given must be refused by name, not
     // run over whatever lies at that index.
     #[test]
     fn a_slot_the_submission_does_not_hold_is_refused() {
-        let scope = Scope { shared: &[], held: &mut [] };
+        let scope: Scope<'_, '_, Cpu> = Scope { shared: &[], held: &mut [], lent: &mut [] };
         assert_eq!(scope.region(Slot::Held(1)).err(), Some(Refused::NoSuchSlot { slot: Slot::Held(1) }));
     }
 }

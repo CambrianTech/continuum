@@ -8,7 +8,7 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 
 use continuum_frame::{CaptureSeq, CaptureTime, Device, Edges, FrameId, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, SurfaceDesc, Yuv};
 
-use super::{Channels, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+use super::{Channels, Fit, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
 use crate::resample::Filter;
 use crate::{Cpu, Ran, Refused};
 
@@ -249,7 +249,7 @@ pub fn fit_of<D: Fits>(device: &D, regions: &dyn Regions, shot: &Fittable<'_>, r
     let mut fitting = Fitting::new(regions, shot.framed, shot.target)?;
     let mut out = regions.region(fitting.fitted_bytes())?;
     let ran = (0..runs).map(|_| fit.run(device, frame, &mut fitting, &mut out)).collect::<Result<Vec<_>, _>>()?;
-    let bits: Vec<u32> = out.as_slice()[..fitting.fitted_bytes()].chunks_exact(4).map(|f| u32::from_ne_bytes([f[0], f[1], f[2], f[3]])).collect();
+    let bits = bits(&out.as_slice()[..fitting.fitted_bytes()]);
     let hash = bits.iter().flat_map(|float| float.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
     Ok(Fitted { bits, hash, ran })
 }
@@ -263,4 +263,41 @@ pub fn fitted<D: Fits>(device: &D, regions: &dyn Regions, case: &Case, runs: usi
 /// `case` fitted on every device this node has, each by name, the reference first.
 pub fn on_every_device(regions: &dyn Regions, case: &Case, runs: usize) -> Vec<(&'static str, Result<Fitted, Unproven>)> {
     std::iter::once(("cpu", fitted(&Cpu, regions, case, runs))).chain(gpu::proven(regions, case, runs)).collect()
+}
+
+/// Where a lent range starts in its owner's memory, as a graph input lies inside its buffer: one channel of
+/// the fitted frame's floats in, so never at the buffer's first byte and a whole float along.
+pub fn lent_at(fitting: &Fitting) -> usize {
+    fitting.fitted_bytes() / 3
+}
+
+/// The floats of `bytes`, as bits.
+pub(crate) fn bits(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|f| u32::from_ne_bytes([f[0], f[1], f[2], f[3]])).collect()
+}
+
+/// A device that can stand in for the owner of a range it lends: memory of its own, written at [`lent_at`].
+pub trait Lends: Fits {
+    /// `frame` fitted into a range lent from memory the device holds apart from any region: the floats there.
+    fn lent(&self, fit: &Fit<Self>, frame: &Region, fitting: &mut Fitting) -> Result<Vec<u32>, Unproven>;
+}
+
+impl Lends for Cpu {
+    fn lent(&self, fit: &Fit<Self>, frame: &Region, fitting: &mut Fitting) -> Result<Vec<u32>, Unproven> {
+        let at = lent_at(fitting);
+        let mut owner = vec![0u8; at + fitting.fitted_bytes()]; // cold: a proof's stand-in for the engine's buffer
+        fit.run_into(self, frame, fitting, &mut owner[at..])?;
+        Ok(bits(&owner[at..]))
+    }
+}
+
+/// `case`'s frame fitted on `device` into a range it lends.
+pub fn lent<D: Lends>(device: &D, regions: &dyn Regions, case: &Case) -> Result<Vec<u32>, Unproven> {
+    let (framed, target) = case.layout()?;
+    device.lent(&device.fit()?, &case.frame(regions)?, &mut Fitting::new(regions, framed, target)?)
+}
+
+/// `case` fitted into a lent range on every device this node has, each by name, the reference first.
+pub fn lent_on_every_device(regions: &dyn Regions, case: &Case) -> Vec<(&'static str, Result<Vec<u32>, Unproven>)> {
+    std::iter::once(("cpu", lent(&Cpu, regions, case))).chain(gpu::lent(regions, case)).collect()
 }

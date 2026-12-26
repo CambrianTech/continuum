@@ -68,7 +68,7 @@ fn output(act: usize, chars: usize) -> String {
 fn act_through_the_view(day: &Recorded, view: &mut View<String>, sources: &[&dyn Source<String>], appended_tokens: usize) -> (usize, usize, bool) {
     let source_claims = view_claims(&crate::cost::Chars, sources);
     let as_claim = |claim: &Claim| view_source(&claim.source, claim.priority, tokens(claim.floor) as u32, tokens(claim.full) as u32);
-    let act_claims = ActClaims {
+    let act_claims = ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(tokens(day.head_chars.value) as u32))),
         required: Leveled::default(),
         newest: Newest::Absent,

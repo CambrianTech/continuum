@@ -31,12 +31,17 @@ enum Held<'a> {
 impl Device for Cpu {
     type Source = fn(Bound<'_>) -> Result<(), Refused>;
     type Compiled = Self::Source;
+    type Lent<'a> = &'a mut [u8];
+
+    fn lent_len(lent: &Self::Lent<'_>) -> usize {
+        lent.len()
+    }
 
     fn compile<K: On<Self>>(&self) -> Result<Self::Compiled, Refused> {
         Ok(K::SOURCE)
     }
 
-    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
+    fn run(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
         let began = Instant::now();
         for step in steps {
             let binds = || step.binds.iter().zip(step.slots).enumerate();
@@ -48,6 +53,8 @@ impl Device for Cpu {
                     false => Held::Read(region.as_slice()),
                 })
                 .collect();
+            // each lent range, handed to the one bind that writes it
+            let mut lent: Vec<Option<&mut [u8]>> = scope.lent.iter_mut().map(|bytes| Some(&mut **bytes)).collect();
             let mut reads = Vec::with_capacity(step.slots.len());
             let mut writes = Vec::with_capacity(step.slots.len());
             // `Pass::step` already refused every shape refused here; these keep the adapter total without trusting it
@@ -63,6 +70,8 @@ impl Device for Cpu {
                         Held::Written(bytes) => writes.push(bytes.take().ok_or(aliased(bind))?),
                         Held::Read(_) => return Err(aliased(bind)),
                     },
+                    (Access::Write, Slot::Lent(at)) => writes.push(lent.get_mut(*at).ok_or(missing)?.take().ok_or(aliased(bind))?),
+                    (Access::Read, Slot::Lent(_)) => return Err(Refused::ReadsLent { kernel: step.kernel, bind }),
                     (Access::Write, Slot::Shared(_)) => return Err(Refused::WritesShared { kernel: step.kernel, bind }),
                 }
             }

@@ -217,3 +217,5 @@ Each probe is a counter published through `probe!`, read on a live call.
 4. The derivatives, model input first, each replacing its CPU twin and deleting it.
 5. The captured-view path moves onto the same frame; the PNG/base64/blob round trip is deleted
    from the hot path.
+
+[Shared media for independent activities](SAGE-MEDIA.md) covers subscriptions and timing. This document remains authoritative for frame transport, leases and derivatives.

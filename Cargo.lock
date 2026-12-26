@@ -2806,6 +2806,7 @@ name = "continuum-capture"
 version = "0.1.0"
 dependencies = [
  "airc-core",
+ "bytemuck",
  "continuum-base",
  "continuum-engine",
  "continuum-flow",
