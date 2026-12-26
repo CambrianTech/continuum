@@ -90,7 +90,7 @@ impl TrainingTriggerState {
     /// the rows afterwards. A crash after the receipt and before the last flip
     /// leaves rows a rerun of the same selection finishes under a second receipt,
     /// reporting the first's rows as `already_retired`.
-    pub(super) async fn retire_in_bucket(
+    pub(in crate::modules::training_trigger) async fn retire_in_bucket(
         self: Arc<Self>,
         key: &BucketKey,
         card: Option<Uuid>,
