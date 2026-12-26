@@ -130,6 +130,8 @@ pub(crate) struct OnEngine {
     unserved: parking_lot::Mutex<Option<(String, Vec<BucketKey>)>>,
     /// The newest checkpoint's cost on this engine, as the engine timed it: part of what a yield costs.
     checkpoint_cost: parking_lot::Mutex<Option<std::time::Duration>>,
+    /// Said after each engine answer is acted on: what a stop waits on for its checkpoints.
+    acted: tokio::sync::Notify,
 }
 
 impl OnEngine {
@@ -471,6 +473,13 @@ impl TrainingTriggerState {
         let saved = matches!(heard, Heard::Saved { .. });
         let ended = matches!(heard, Heard::Released | Heard::NotSeated { .. });
         let acted = self.act(port, seat, &key, heard).await;
+        if matches!(said, Said::Generation { .. }) {
+            self.with_seat(seat, |held| {
+                held.names.pop_front(); // answered, and committed if it was saved
+                Ok(())
+            });
+        }
+        self.on_engine.acted.notify_waiters();
         drop(gate); // the candidate sweep and a seat again take this bucket's gate themselves
         match acted {
             Err(why) => {
@@ -606,6 +615,7 @@ impl TrainingTriggerState {
         let free = free_now(&self.authority);
         let checkpoint_cost = *self.on_engine.checkpoint_cost.lock();
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
+            held.finishing |= self.is_stopping();
             if !held.finishing && held.learned > 0 {
                 // what it learned covers what a yield costs, so no lesson pays a whole seat
                 if let Some(Past { learned, tenure }) = held.tenure.past(checkpoint_cost) {
@@ -666,12 +676,27 @@ impl TrainingTriggerState {
         let Some(port) = port() else { return Ok(0) };
         let mut told = 0u32;
         for held in self.on_engine.seats.lock().values_mut() {
-            if held.run.ready() && !held.run.progress().is_empty() {
+            // one already told answers for the same progress
+            if held.run.ready() && !held.run.progress().is_empty() && held.names.is_empty() {
                 checkpoint(port.as_ref(), held)?;
                 told = told.saturating_add(1);
             }
         }
         Ok(told)
+    }
+
+    /// Every checkpoint told is answered, and committed if it was saved. Bounded by its caller: an engine that
+    /// answers nothing leaves the generation before it, which the journal still names.
+    pub(crate) async fn checkpoints_settled(&self) {
+        loop {
+            let acted = self.on_engine.acted.notified();
+            tokio::pin!(acted);
+            acted.as_mut().enable(); // before the look, so an answer between the two is not missed
+            if self.on_engine.seats.lock().values().all(|held| held.names.is_empty()) {
+                return;
+            }
+            acted.await;
+        }
     }
 
     /// At shutdown: let every seat go. The in-process engine stops with the core; what a seat learned
@@ -697,7 +722,7 @@ impl TrainingTriggerState {
         let (name, binding, persona_name, signature, mut consumed) = {
             let mut seats = self.on_engine.seats.lock();
             let held = seats.get_mut(&seat).ok_or(OnEngineError::Unanswered("the seat left before its generation was committed"))?;
-            let name = held.names.pop_front().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
+            let name = held.names.front().cloned().ok_or(OnEngineError::Unanswered("a Saved answers no Checkpoint told"))?;
             (name, Arc::clone(&held.binding), held.persona_name.clone(), held.signature.clone(), held.checkpointed.clone())
         };
         // the manifest records what the generation consumed (ONE-RESIDENT 9.2): each submission and how

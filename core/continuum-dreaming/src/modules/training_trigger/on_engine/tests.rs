@@ -135,6 +135,87 @@ mod whole_loop {
         assert!(!state.seated_on_engine(&key), "released: nothing of the seat remains");
         assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "learn", "checkpoint", "release"]);
     }
+
+    /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
+    /// engine, and the checkpoint it was told.
+    async fn stopped_after_one_lesson(executor: &Arc<crate::runtime::CommandExecutor>, state: &Arc<TrainingTriggerState>) -> (Arc<Kept>, Arc<dyn LearnPort>, SeatId, BucketKey) {
+        let key = BucketKey { persona_id: Uuid::new_v4(), trait_kind: "geography".into(), base_model: "qwen".into() };
+        let params = serde_json::json!({
+            "personaId": key.persona_id, "personaName": "stop-fixture", "baseModel": "qwen", "traitKind": "geography",
+            "examples": [ex("What is the capital of Kansas?", "Topeka."), ex("What is the capital of Ohio?", "Columbus.")], "source": "operator_curated",
+        });
+        let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
+        assert_eq!(answer["success"], true, "test: accepted: {answer}");
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
+        let seat = state.on_engine.seats.lock().keys().copied().next().expect("test: one seat");
+        let line = TileLine::new((NonZeroU32::MIN, 0), (NonZeroU32::MIN.saturating_add(511), 1 << 20));
+        let price = Price { tile: NonZeroU32::MIN.saturating_add(511), optimizer: rows(MemoryRole::OptimizerStatic), workspace: rows(MemoryRole::SharedComputeGrowth) };
+        for answered in [
+            SeatState::Measured { weights: rows(MemoryRole::Weights) },
+            SeatState::Loaded { price, workspace: line, lesson_rows: NonZeroU32::MIN.saturating_add(511) },
+            SeatState::Seated { optimizer: OptimizerStart::Cold },
+        ] {
+            state.on_said(&port, Said::Seat { seat, state: answered }).await;
+        }
+        let step = kept.last_step();
+        state.stop_admitting().await;
+        hear(state, &port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await.expect("test: an answer is heard while seats save");
+        assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "a stopping trainer saves what landed and tells no next lesson");
+        (kept, port, seat, key)
+    }
+
+    /// An engine's answer through the door the trainer hears it by.
+    async fn hear(state: &Arc<TrainingTriggerState>, port: &Arc<dyn LearnPort>, said: Said) -> Result<(), String> {
+        let (hearing, port) = (Arc::clone(state), Arc::clone(port));
+        state.run_operation(super::super::super::OwnedKind::Settle, None, async move { hearing.on_said(&port, said).await }).await.map_err(String::from)
+    }
+
+    // what this catches (card 7b8ab14c): a stop's checkpoint written and never committed, because the engine's Saved
+    // was refused as shutting down or the save returned before it came, so what she learned is learned again.
+    #[tokio::test]
+    async fn a_stop_commits_what_its_seats_learned_before_they_are_let_go() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone();
+        let (kept, port, seat, key) = stopped_after_one_lesson(&executor, &state).await;
+        let saving = tokio::spawn({
+            let state = Arc::clone(&state);
+            async move { state.checkpoints_settled().await }
+        });
+        tokio::task::yield_now().await;
+        assert!(!saving.is_finished(), "the save waits for the engine's answer");
+        let into = kept.last_into();
+        hear(&state, &port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into, steps: 1 } }).await.expect("test: the Saved is heard");
+        saving.await.expect("test: the save ends once it is committed");
+        let store = state.durable.require().expect("test: the journal");
+        let generation = store.checkpoint_of(&key).await.expect("test: read").expect("test: committed");
+        assert_eq!(generation.positions.iter().map(|held| held.learned).collect::<Vec<_>>(), [1], "the one lesson that landed");
+        assert_eq!(kept.kinds().last(), Some(&"release"), "saved, and no lesson after it");
+        state.drain_operations().await.expect("test: the stop joins");
+        assert!(hear(&state, &port, Said::Seat { seat, state: SeatState::Released }).await.is_err(), "its seats let go: nothing is heard after");
+    }
+
+    // what this catches: a stop that takes an engine's silence for a commit, or an engine's refusal that is waited
+    // for as if it were still to come.
+    #[tokio::test]
+    async fn a_checkpoint_not_answered_is_waited_for_and_one_refused_is_not() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone();
+        let (_kept, port, seat, key) = stopped_after_one_lesson(&executor, &state).await;
+        let mut saving = Box::pin(state.checkpoints_settled());
+        assert!(futures::poll!(saving.as_mut()).is_pending(), "nothing answered: still waiting");
+        hear(&state, &port, Said::Generation { seat, outcome: GenerationOutcome::Refused { why: Arc::from("the disk is full") } }).await.expect("test: heard");
+        saving.await;
+        let store = state.durable.require().expect("test: the journal");
+        assert!(store.checkpoint_of(&key).await.expect("test: read").is_none(), "a refused save commits nothing");
+    }
 }
 
 mod held_off {
