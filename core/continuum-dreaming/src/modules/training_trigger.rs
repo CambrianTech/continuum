@@ -166,6 +166,8 @@ pub struct TrainingTriggerState {
     initial_adapter: std::sync::OnceLock<Arc<dyn crate::orm::StorageAdapter>>,
     ready: std::sync::atomic::AtomicBool,
     stopping: std::sync::atomic::AtomicBool,
+    /// Its seats are let go at a stop: from here not even an engine's answer is admitted.
+    closed: std::sync::atomic::AtomicBool,
     /// This node has accepted examples and no engine to learn them on, and has said so once
     /// ([`TrainingTriggerState::note_no_learning_engine`]); cleared when a learning engine appears.
     no_learning_engine_noted: std::sync::atomic::AtomicBool,
@@ -229,6 +231,7 @@ impl TrainingTriggerState {
             initial_adapter: std::sync::OnceLock::new(),
             ready: std::sync::atomic::AtomicBool::new(false),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
             no_learning_engine_noted: std::sync::atomic::AtomicBool::new(false),
             next_sequence: std::sync::atomic::AtomicU64::new(1),
             out: parking_lot::Mutex::new(None),
@@ -380,14 +383,16 @@ impl ServiceModule for TrainingTriggerModule {
         Ok(0)
     }
 
-    /// Checkpoint every seat on the node engine that holds progress and is between lessons: its
-    /// Saved commits it as any other. A seat mid-lesson is left to it; what it learned since its
-    /// newest generation is learned again from the journal if the core stops first.
+    /// Checkpoint every seat on the node engine that holds progress and is between lessons, and wait until each
+    /// told checkpoint is committed: a save that returned once it was told left the journal where it was (card
+    /// 7b8ab14c). A seat mid-lesson is left to it; what it learned since its newest generation is learned again
+    /// from the journal if the core stops first, as it is when the runtime's bound on this phase runs out.
     async fn save_state(&self) -> Result<(), String> {
         let told = shutdown_step("save.checkpoint_seats", async { self.state.checkpoint_seats() }).await;
         match told {
             Ok(told) => {
                 continuum_base::probe!(class = "training.on_engine.saved", told = told, "at save, every ready seat holding progress was told to checkpoint");
+                shutdown_step("save.committed", self.state.checkpoints_settled()).await;
                 Ok(())
             }
             Err(why) => {
