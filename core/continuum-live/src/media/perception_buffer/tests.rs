@@ -638,6 +638,7 @@
         assert_eq!(buffer.close_track(track.call, &track.track, now.opening()), Close::Unshown);
     }
 
+    // What this catches: a valid camera observation reused from a different activity.
     #[test]
     fn another_activity_cannot_open_an_observed_camera() {
         let buffer = PerceptionBuffer::new(AMBIENT);

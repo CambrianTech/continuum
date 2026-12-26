@@ -1,19 +1,20 @@
 //! The one index over the rings the node's channels keep (`continuum_frame_block::slots`): a camera's recent luma
 //! ([`super::luma_ring`]), a voice's recent samples ([`super::voice_ring`]).
 //!
-//! What lies in a ring stays where its producer wrote it. Here is only which entries have been named, newest last, and an
-//! edge that moves with each one, so whoever wants the next wakes on it and nobody polls. An entry handed out is held where it
+//! What lies in a ring stays where its producer wrote it. Here is only which entries have been named, newest last, and each
+//! ring's [`Mark`], a SAGE state that moves with every one: whoever watches a channel is a component woken by it, once however
+//! many were named meanwhile, and nobody polls. An entry handed out is held where it
 //! lies for as long as the caller keeps it, and never copied. Whose eyes or ears it is for is checked at every handing over.
 //! How a kind of channel is read when its reader falls behind is that kind's own (SAGE-MEDIA.md, "One subscription
 //! mechanism, different delivery rules").
 
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
+use continuum_flow::dataflow::{Reader, TopicName};
 use continuum_frame::{Generation, SourceId};
+use continuum_sage::component::Source;
 use parking_lot::Mutex;
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::frame_block::{Close, Opening};
@@ -68,54 +69,64 @@ pub(super) type Notes<K> = Arc<Mutex<VecDeque<<K as Kind>::Note>>>;
 pub(super) struct Recent<K: Kind> {
     pub(super) ring: OpenedRing<K>,
     pub(super) notes: Notes<K>,
-    pub(super) edge: Arc<Edge>,
+    mark: Source<Mark>,
+    named: u64,
 }
 
-#[derive(Default)]
-pub(super) struct Edge {
+/// How far a ring has come: the state its watchers are woken by. Never the entries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mark {
     /// How many entries have been named for this binding of the publication.
-    named: AtomicU64,
-    /// The ring this edge was of is no longer the publication's: it closed, or a rebind replaced it.
-    retired: AtomicBool,
-    woken: Notify,
+    pub named: u64,
+    /// False once the ring is no longer the publication's: it closed, or a resize or rebind replaced it. The last mark.
+    pub open: bool,
+}
+
+const MARK: TopicName = TopicName("live/ring/mark");
+
+impl<K: Kind> Recent<K> {
+    pub(super) fn edge(&self) -> RingEdge {
+        RingEdge(self.mark.reader())
+    }
+
+    pub(super) fn named(&self) -> u64 {
+        self.named
+    }
 }
 
 impl<K: Kind> Drop for Recent<K> {
-    /// A ring leaves the index by close or by replacement; either way its waiters are told, so none waits on
+    /// A ring leaves the index by close or by replacement; either way its watchers are told, so none waits on
     /// a ring that will name nothing more.
     fn drop(&mut self) {
-        self.edge.retired.store(true, Ordering::Release);
-        self.edge.woken.notify_waiters();
+        self.mark.say(Mark { named: self.named, open: false });
     }
 }
 
-/// The edge a reader waits on: it moves with each entry the producer names. It holds no lock and borrows
-/// nothing, so a slow waiter never delays a producer. Not the entry.
+/// A ring's marks as a watcher reads them. It holds no lock and borrows nothing, so a slow watcher never delays a producer.
 #[derive(Clone)]
-pub struct RingEdge(pub(super) Arc<Edge>);
+pub struct RingEdge(Reader<Mark>);
 
 impl RingEdge {
+    /// The newest mark.
+    pub fn mark(&self) -> Mark {
+        self.0.latest().map_or(Mark { named: 0, open: true }, |newest| *newest.value) // map_or: a ring says its first mark as it opens, so a reader of one always finds it
+    }
+
     /// How many entries have been named so far.
     pub fn named(&self) -> u64 {
-        self.0.named.load(Ordering::Acquire)
+        self.mark().named
+    }
+
+    /// For a component to be woken by.
+    pub fn reader(&self) -> Reader<Mark> {
+        self.0.clone()
     }
 
     /// Wait until more entries than `seen` have been named, and return the new count. `None` when this ring
-    /// is no longer the publication's (it closed, or a resize or rebind replaced it): ask
-    /// [`Rings::edge`] again for the ring it has now.
+    /// is no longer the publication's: ask [`Rings::edge`] again for the ring it has now.
     pub async fn past(&self, seen: u64) -> Option<u64> {
-        loop {
-            // registered before the facts are read, so a note or a retirement in between still wakes this
-            let woken = self.0.woken.notified();
-            let named = self.named();
-            if named > seen {
-                return Some(named);
-            }
-            if self.0.retired.load(Ordering::Acquire) {
-                return None;
-            }
-            woken.await;
-        }
+        let told = self.reader().wait_for(|mark| mark.named > seen || !mark.open).await.ok()?;
+        (told.value.named > seen).then_some(told.value.named)
     }
 }
 
@@ -139,26 +150,23 @@ impl Ask {
 
 pub struct Rings<K: Kind> {
     pub(super) rings: Mutex<HashMap<Publication, Recent<K>>>,
-    /// Told that an entry was named, whichever publication's: a wake, never the entry.
-    noted: OnceLock<Box<dyn Fn() + Send + Sync>>,
+    /// Moves with every entry named, whichever publication's: a wake for who reads them all.
+    any: Mutex<Source<Mark>>,
 }
 
 impl<K: Kind> Default for Rings<K> {
     fn default() -> Self {
-        Self { rings: Mutex::default(), noted: OnceLock::new() }
+        Self { rings: Mutex::default(), any: Mutex::new(Source::unnamed(MARK, "live-rings")) }
     }
 }
-
-/// The entries' wake has a hearer already.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the rings already wake a hearer")]
-pub struct HearerTaken;
 
 impl<K: Kind> Rings<K> {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing<K>) {
         let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
-        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), edge: Arc::default() });
+        let mut mark = Source::unnamed(MARK, "live-ring");
+        mark.say(Mark { named: 0, open: true });
+        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), mark, named: 0 });
     }
 
     /// The producer of `opening` closed. Only the ring of that opening is removed: a producer that closes after its
@@ -177,41 +185,41 @@ impl<K: Kind> Rings<K> {
     /// here now is not of that opening, or is of another binding than the note (none, or a
     /// replacement's): the note is dropped and indexes nothing.
     pub fn note(&self, of: &Publication, opening: Opening, note: K::Note) -> bool {
-        let edge = {
-            let rings = self.rings.lock();
-            let Some(recent) = rings.get(of).filter(|recent| recent.ring.opened_by == opening) else { return false };
+        {
+            let mut rings = self.rings.lock();
+            let Some(recent) = rings.get_mut(of).filter(|recent| recent.ring.opened_by == opening) else { return false };
             let (binding, slots) = K::ring(&recent.ring.reader);
             if binding != K::of(&note) || K::slot(&note) >= slots {
                 return false;
             }
-            let mut notes = recent.notes.lock();
-            // A slot holds one entry: a note for a slot written again replaces the one it overwrote. A normal lap replaces
-            // the front in O(1). A held slot may deflect the writer, so retire only the actual slot it reused.
-            if let Some(at) = notes.iter().position(|older| K::slot(older) == K::slot(&note)) {
-                notes.remove(at);
+            {
+                let mut notes = recent.notes.lock();
+                // A slot holds one entry: a note for a slot written again replaces the one it overwrote. A normal lap replaces
+                // the front in O(1). A held slot may deflect the writer, so retire only the actual slot it reused.
+                if let Some(at) = notes.iter().position(|older| K::slot(older) == K::slot(&note)) {
+                    notes.remove(at);
+                }
+                notes.push_back(note);
             }
-            notes.push_back(note);
-            // Publish the cursor and its note together. Wake readers after unlock.
-            recent.edge.named.fetch_add(1, Ordering::AcqRel);
-            Arc::clone(&recent.edge)
-        };
-        // waiters are woken after the table is let go: nothing a waiter does can hold up a producer
-        edge.woken.notify_waiters();
-        if let Some(noted) = self.noted.get() {
-            noted();
+            // said after the note is there to read: a mark never runs ahead of its entries, and saying waits on nobody
+            recent.named += 1;
+            recent.mark.say(Mark { named: recent.named, open: true });
         }
+        let mut any = self.any.lock();
+        let named = any.reader().latest().map_or(0, |newest| newest.value.named); // map_or: nothing named on any publication yet
+        any.say(Mark { named: named + 1, open: true });
         true
     }
 
-    /// Wake `hearer` whenever an entry is named, on any publication. One hearer: the change monitor.
-    pub fn hear(&self, hearer: impl Fn() + Send + Sync + 'static) -> Result<(), HearerTaken> {
-        self.noted.set(Box::new(hearer)).map_err(|_| HearerTaken)
+    /// For a component that reads every publication to be woken by: the change monitor.
+    pub fn any(&self) -> Reader<Mark> {
+        self.any.lock().reader()
     }
 
     /// The publication's edge: see [`RingEdge`].
     pub fn edge(&self, ask: &Ask) -> Result<RingEdge, RingRefused> {
         ask.permitted()?;
-        self.rings.lock().get(&ask.of).map(|recent| RingEdge(Arc::clone(&recent.edge))).ok_or(RingRefused::NoRing)
+        self.rings.lock().get(&ask.of).map(Recent::edge).ok_or(RingRefused::NoRing)
     }
 
     /// The picked entries of what `ask` names, each held where it lies, for a reader who is in its audience now.

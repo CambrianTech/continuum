@@ -8,7 +8,7 @@
 //! where it lies for as long as the caller keeps it, and never copied here.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, OnceLock};
+use std::sync::OnceLock;
 
 use continuum_frame::{CaptureSeq, Generation, SourceId};
 use continuum_frame_block::luma::LumaNote;
@@ -76,6 +76,7 @@ impl LumaWindow {
 pub struct LumaWatch<'a> {
     rings: &'a LumaRings,
     ask: Ask,
+    opening: Opening,
     edge: RingEdge,
     seen: u64,
     last: Option<continuum_frame::CaptureTime>,
@@ -94,7 +95,7 @@ impl LumaWatch<'_> {
             let (reader, note) = {
                 let rings = self.rings.rings.lock();
                 let recent = rings.get(&self.ask.of).ok_or(RingRefused::NoRing)?;
-                if !Arc::ptr_eq(&recent.edge, &self.edge.0) {
+                if recent.ring.opened_by != self.opening {
                     return Err(RingRefused::NoRing);
                 }
                 scanned = self.edge.named();
@@ -178,7 +179,7 @@ impl Rings<Luma> {
         ask.permitted()?;
         let rings = self.rings.lock();
         let recent = rings.get(&ask.of).filter(|r| r.ring.opened_by == opening).ok_or(RingRefused::NoRing)?;
-        Ok(LumaWatch { rings: self, ask, edge: RingEdge(Arc::clone(&recent.edge)), seen: 0, last: None })
+        Ok(LumaWatch { rings: self, ask, opening, edge: recent.edge(), seen: 0, last: None })
     }
 
     /// Select across history without pinning any of the decoder's slots.
@@ -213,7 +214,7 @@ impl Rings<Luma> {
                 let opening = recent.ring.opened_by;
                 let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
                 let notes: Vec<LumaNote> = recent.notes.lock().iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
-                let noted = RingEdge(Arc::clone(&recent.edge)).named();
+                let noted = recent.named();
                 let reader = &recent.ring.reader;
                 Passed {
                     of: of.clone(),
@@ -284,7 +285,7 @@ mod tests {
         let camera = || Publication { activity: uuid::Uuid::from_u128(1), channel: "camera".into() };
         let of = camera();
         rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
-        let edge = RingEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
+        let edge = rings.rings.lock().get(&of).unwrap().edge();
         let mut notes = VecDeque::new();
         for seq in 1..=3u64 {
             let entry = LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: false };

@@ -198,8 +198,31 @@ pub(crate) mod audience {
 }
 
 #[cfg(test)]
+pub(crate) use tests::audience;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test node has one audience too. Fresh activity ids isolate parallel subscriptions.
+    pub(crate) mod audience {
+        use super::{install_audience, Uuid};
+        use parking_lot::RwLock;
+        use std::{collections::HashSet, sync::LazyLock};
+
+        static PRESENT: LazyLock<RwLock<HashSet<(Uuid, Uuid)>>> = LazyLock::new(|| {
+            assert!(install_audience(|activity, viewer| PRESENT.read().contains(&(activity, viewer))));
+            RwLock::default()
+        });
+
+        pub(crate) fn enters(activity: Uuid, viewer: Uuid) {
+            PRESENT.write().insert((activity, viewer));
+        }
+
+        pub(crate) fn leaves(activity: Uuid, viewer: Uuid) {
+            PRESENT.write().remove(&(activity, viewer));
+        }
+    }
 
     // what this catches: get-or-create is idempotent — the SAME persona resolves to
     // the SAME buffer Arc from both reachers (ingest warms exactly what the source

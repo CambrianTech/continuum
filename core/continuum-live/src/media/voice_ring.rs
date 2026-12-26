@@ -7,11 +7,14 @@
 
 use std::sync::{Arc, OnceLock};
 
+use continuum_flow::dataflow::Snapshot;
+use continuum_flow::Qos;
 use continuum_frame::{CaptureTime, Follows, Generation, Heard, SourceId, Unheard};
 use continuum_frame_block::voice::VoiceNote;
+use continuum_sage::component::{Component, Ctx, Wiring};
 
 use super::frame_block::{VoiceHeld, VoiceReader};
-use super::rings::{Ask, Kind, Notes, RingEdge, RingRefused, Rings};
+use super::rings::{Ask, Kind, Mark, Notes, RingEdge, RingRefused, Rings};
 
 /// The kind of ring a voice is.
 pub struct Voice;
@@ -56,27 +59,20 @@ pub struct Listen {
     since: CaptureTime,
     /// Nothing before the first span it is given.
     heard: Option<Heard>,
-    /// Spans that start before this were written over before they could be held.
+    /// Spans that start before this were given, or were written over before they could be held.
     gone: u64,
 }
 
 impl Listen {
-    /// The next span, waiting for it to be said. `None` when the voice has closed and everything it left was heard.
-    pub async fn next(&mut self) -> Result<Option<Listened>, RingRefused> {
+    /// The next span that has been said, if one has. Who is no longer in the voice's activity is given nothing more.
+    pub fn next(&mut self) -> Result<Option<Listened>, RingRefused> {
         loop {
-            let named = self.edge.named(); // read before the notes: one that arrives after is waited for below
+            self.ask.permitted()?;
             let next = {
                 let notes = self.notes.lock();
                 notes.iter().copied().filter(|note| note.span.captured_at >= self.since && note.span.first >= self.gone).min_by_key(|note| note.span.first)
             };
-            // after the wait as well as before it: who has left hears nothing more
-            self.ask.permitted()?;
-            let Some(note) = next else {
-                if self.edge.past(named).await.is_none() {
-                    return Ok(None);
-                }
-                continue;
-            };
+            let Some(note) = next else { return Ok(None) };
             self.gone = note.span.end();
             let Some(span) = self.reader.hold(note) else { continue };
             let heard = self.heard.get_or_insert(Heard::from(note.span.first));
@@ -90,6 +86,52 @@ impl Listen {
     }
 }
 
+/// What a listener comes to know, in order.
+pub enum Heeded {
+    Span(Listened),
+    /// The voice closed, and everything it left was heard.
+    Closed,
+    /// It is given nothing more.
+    Refused(RingRefused),
+}
+
+/// A mind listening to one voice, as a part of its own: opening a voice starts it and closing it drops it. It is woken by the
+/// voice's mark, once however much was said meanwhile, and rests between.
+pub struct Listening<F> {
+    pub listen: Listen,
+    /// Told of each moment on this part's own worker. A span is held for as long as it is kept.
+    pub heeded: F,
+}
+
+pub struct Moved(Mark);
+
+impl From<Snapshot<Mark>> for Moved {
+    fn from(mark: Snapshot<Mark>) -> Self {
+        Self(*mark.value)
+    }
+}
+
+impl<F: FnMut(Heeded) + Send + 'static> Component for Listening<F> {
+    type Input = Moved;
+    const NAME: &'static str = "live.listening";
+    const QOS: Qos = Qos::Interactive;
+
+    fn wire(&self, wiring: &mut Wiring<'_, Self>) {
+        wiring.watch_reader(self.listen.edge.reader());
+    }
+
+    async fn handle(&mut self, Moved(mark): Moved, _: &mut Ctx<Self>) {
+        loop {
+            match self.listen.next() {
+                Ok(Some(span)) => (self.heeded)(Heeded::Span(span)),
+                Ok(None) if mark.open => return,
+                Ok(None) => return (self.heeded)(Heeded::Closed),
+                Err(why) => return (self.heeded)(Heeded::Refused(why)),
+            }
+        }
+    }
+}
+
 impl Rings<Voice> {
     /// Listen to what `ask` names from `since` on, on its speaker's clock: a mind that turns to a voice already speaking
     /// can hear the sentence from its beginning, as far back as the ring keeps it.
@@ -97,7 +139,7 @@ impl Rings<Voice> {
         ask.permitted()?;
         let rings = self.rings.lock();
         let recent = rings.get(&ask.of).ok_or(RingRefused::NoRing)?;
-        let (reader, notes, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), RingEdge(Arc::clone(&recent.edge)));
+        let (reader, notes, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), recent.edge());
         drop(rings);
         Ok(Listen { ask, reader, notes, edge, since, heard: None, gone: 0 })
     }
@@ -159,45 +201,54 @@ mod tests {
     // what this catches: speech joined over a loss, heard twice or out of order; a slow listener costing another one a
     // span; the last words lost because the speaker closed before they were read; and a sentence that can only be heard from
     // where the listener turned to it.
-    #[tokio::test]
-    async fn each_listener_hears_every_span_in_order_or_is_told_what_it_missed() {
+    #[test]
+    fn each_listener_hears_every_span_in_order_or_is_told_what_it_missed() {
         let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
         let (activity, quick, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [quick, slow].map(|who| audience::enters(activity, who));
         let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
         let listen = |reader, since| rings.listen(Ask { reader, of: asha.of.clone() }, CaptureTime(since)).unwrap();
         let (mut quick, mut slow, mut late) = (listen(quick, 0), listen(slow, 0), listen(quick, 20_000));
+        assert!(quick.next().unwrap().is_none(), "nothing said yet");
         asha.say(&rings, 1, 0);
-        assert_eq!(said(quick.next().await), (1, None));
-        assert_eq!(said(slow.next().await), (1, None));
+        assert_eq!([said(quick.next()), said(slow.next())], [(1, None); 2]);
         for (value, ms) in [(2, 10), (3, 20), (4, 30), (5, 40)] {
             asha.say(&rings, value, ms);
-            assert_eq!(said(quick.next().await), (value, None));
+            assert_eq!(said(quick.next()), (value, None));
         }
-        assert_eq!(said(slow.next().await), (3, Some(Unheard { expected: 10, next: 20 })), "2 was written over");
+        assert_eq!(said(slow.next()), (3, Some(Unheard { expected: 10, next: 20 })), "2 was written over");
         assert_eq!(rings.close(&asha.of, asha.opening), Close::Ended);
-        assert_eq!([said(slow.next().await), said(slow.next().await)], [(4, None), (5, None)], "her last words are still heard");
-        assert!(slow.next().await.unwrap().is_none() && quick.next().await.unwrap().is_none());
-        assert_eq!(said(late.next().await), (3, None), "from the time it asked for, and that is no loss");
+        assert_eq!([said(slow.next()), said(slow.next())], [(4, None), (5, None)], "her last words are still heard");
+        assert!(slow.next().unwrap().is_none() && quick.next().unwrap().is_none());
+        assert_eq!(said(late.next()), (3, None), "from the time it asked for, and that is no loss");
     }
 
-    // what this catches: a voice given to who has left, whether they were waiting for it or behind on it.
+    // what this catches: a listener that must be asked, that is not told when a voice closes, or that is given anything said
+    // after it left (or kept from before it did); and one who was never in the activity let in.
     #[tokio::test]
-    async fn who_leaves_hears_nothing_said_after_or_kept_from_before() {
-        let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
+    async fn a_listening_part_wakes_to_what_is_said_and_who_leaves_hears_nothing_more() {
+        let (dir, rings, bus) = (tempfile::tempdir().unwrap(), VoiceRings::default(), continuum_sage::component::Bus::new());
         let (activity, stays, leaves, never) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [stays, leaves].map(|who| audience::enters(activity, who));
         let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
         let ask = |reader| Ask { reader, of: asha.of.clone() };
         assert!(matches!(rings.listen(ask(never), CaptureTime(0)), Err(RingRefused::NotInAudience)));
-        let (mut stays, mut leaving) = (rings.listen(ask(stays), CaptureTime(0)).unwrap(), rings.listen(ask(leaves), CaptureTime(0)).unwrap());
-        let waiting = tokio::spawn(async move { (leaving.next().await.map(|one| one.is_some()), leaving) });
-        tokio::task::yield_now().await; // it waits before anything is said
-        audience::leaves(activity, leaves);
+        let attend = |reader| {
+            let (tell, told) = tokio::sync::mpsc::unbounded_channel();
+            let heeded = move |one| assert!(tell.send(one).is_ok(), "test: every moment is read");
+            let listening = Listening { listen: rings.listen(ask(reader), CaptureTime(0)).unwrap(), heeded };
+            (continuum_sage::component::start(listening, &bus, continuum_flow::dataflow::OwnerId(reader), 0), told)
+        };
+        let ((_stays, mut stayed), (_leaves, mut left)) = (attend(stays), attend(leaves));
         asha.say(&rings, 1, 0);
-        let (while_waiting, mut leaving) = waiting.await.unwrap();
-        assert_eq!(while_waiting, Err(RingRefused::NotInAudience));
-        assert!(matches!(leaving.next().await, Err(RingRefused::NotInAudience)));
-        assert_eq!(said(stays.next().await), (1, None));
+        for told in [&mut stayed, &mut left] {
+            assert!(matches!(told.recv().await, Some(Heeded::Span(one)) if one.span.samples()[0] == 1));
+        }
+        audience::leaves(activity, leaves);
+        asha.say(&rings, 2, 10);
+        assert!(matches!(left.recv().await, Some(Heeded::Refused(RingRefused::NotInAudience))));
+        assert!(matches!(stayed.recv().await, Some(Heeded::Span(one)) if one.span.samples()[0] == 2 && one.unheard.is_none()));
+        assert_eq!(rings.close(&asha.of, asha.opening), Close::Ended);
+        assert!(matches!(stayed.recv().await, Some(Heeded::Closed)));
     }
 }

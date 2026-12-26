@@ -1,45 +1,38 @@
-//! Separate process because the live audience belongs to the node and installs once.
+#![cfg(test)]
+
+use crate::media::{
+    frame_block::open_luma,
+    luma_ring::{LumaRings, LumaWindow},
+    perception_registry::audience,
+    rings::{Ask, OpenedRing, Publication, RingRefused},
+};
 use continuum_blocks::{fixtures::Pages, TierKind};
 use continuum_frame::{CaptureSeq, CaptureTime, Generation, LumaEntry, LumaGeometry, SourceId};
 use continuum_frame_block::{
     fixture::Camera,
     luma::{AnnouncedLuma, LumaWriter, NewLumaRing},
 };
-use continuum_live::media::{
-    frame_block::open_luma,
-    install_audience,
-    luma_ring::{LumaRings, LumaWindow},
-    rings::{Ask, OpenedRing, Publication, RingRefused},
-};
 use std::{
     future::Future,
     num::{NonZeroU16, NonZeroU32},
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
     task::{Context, Poll, Waker},
     time::Duration,
 };
 use uuid::Uuid;
 
+// What this catches: one viewer advances another's cursor, pins history, or gets pixels after leaving.
 #[tokio::test]
 async fn one_camera_two_clocks_and_a_withdrawn_listener() {
-    let call = Uuid::from_u128(1);
-    let fast = Uuid::from_u128(2);
-    let slow = Uuid::from_u128(3);
-    let admitted = Arc::new(AtomicBool::new(true));
-    let member = admitted.clone();
-    assert!(install_audience(move |room, viewer| {
-        room == call && (viewer == fast || (viewer == slow && member.load(Ordering::Acquire)))
-    }));
-    let of = Publication {
+    let (call, fast, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    audience::enters(call, fast);
+    audience::enters(call, slow);
+    let publication = || Publication {
         activity: call,
         channel: "door".into(),
     };
     let ask = |viewer| Ask {
         reader: viewer,
-        of: of.clone(),
+        of: publication(),
     };
     let geometry = LumaGeometry {
         width: NonZeroU16::new(4).unwrap(),
@@ -72,13 +65,14 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     let opening = camera.opening();
     let rings = LumaRings::default();
     rings.open(
-        of.clone(),
+        publication(),
         OpenedRing {
             reader,
             per_second: 5,
             opened_by: opening,
         },
     );
+    let of = publication();
     let mut send = |seq| {
         let entry = LumaEntry {
             seq: CaptureSeq(seq),
@@ -121,7 +115,7 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
         rings.sample(&mut glance).unwrap().unwrap().entry().seq,
         CaptureSeq(3)
     );
-    admitted.store(false, Ordering::Release);
+    audience::leaves(call, slow);
     assert!(matches!(
         rings.sample(&mut glance),
         Err(RingRefused::NotInAudience)
@@ -134,4 +128,5 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     assert_eq!(a.next(every).await.unwrap().entry().seq, CaptureSeq(5));
     rings.close(&of, opening);
     assert!(matches!(a.next(every).await, Err(RingRefused::NoRing)));
+    audience::leaves(call, fast);
 }

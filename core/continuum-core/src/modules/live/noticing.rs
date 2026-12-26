@@ -2,45 +2,15 @@
 //! every camera, and what it notices goes on [`NOTICED`] for whoever is in the call to attend to.
 
 use crate::media::luma_ring::rings;
-use crate::media::rings::HearerTaken;
+use crate::media::rings::Mark;
 use crate::media::noticing::{Noticed, Watch};
 use continuum_flow::dataflow::{Emitter, Snapshot, TopicName};
 use continuum_flow::Qos;
-use continuum_sage::component::{node, Component, Ctx, Key, Owner, Source, Wiring};
-use parking_lot::Mutex;
-
-/// An entry was named, on some camera. Latest wins: a look reads every camera from where it left off.
-const NAMED: TopicName = TopicName("live/camera/named");
+use continuum_sage::component::{Component, Ctx, Owner, Wiring};
 
 /// What changed in front of a camera, in order, each once ([`Noticed`]). A subscriber tells it to a mind only when
 /// [`Noticed::is_for`] says she is in its call.
 pub const NOTICED: TopicName = TopicName("live/camera/noticed");
-
-/// Something was named. It carries nothing: what was is read where it lies.
-struct Named;
-
-#[derive(Debug, thiserror::Error)]
-pub(super) enum ConnectError {
-    #[error("the cameras' entries already have a writer on the node's bus")]
-    WriterTaken,
-    #[error(transparent)]
-    Hearer(#[from] HearerTaken),
-}
-
-impl From<ConnectError> for String {
-    fn from(error: ConnectError) -> Self {
-        error.to_string()
-    }
-}
-
-/// Say on the node's bus that a luma ring named an entry.
-pub(super) fn connect() -> Result<(), ConnectError> {
-    let named = Mutex::new(Source::<Named>::on(node(), NAMED, Key::ONE, "live-luma-rings").map_err(|_| ConnectError::WriterTaken)?);
-    rings().hear(move || {
-        named.lock().say(Named);
-    })?;
-    Ok(())
-}
 
 pub fn start_on(owner: &mut Owner) {
     match owner.bus().emitter(NOTICED) {
@@ -58,8 +28,9 @@ struct Noticing {
 
 struct Input;
 
-impl From<Snapshot<Named>> for Input {
-    fn from(_: Snapshot<Named>) -> Self {
+/// An entry was named, on some camera. Latest wins: a look reads every camera from where it left off.
+impl From<Snapshot<Mark>> for Input {
+    fn from(_: Snapshot<Mark>) -> Self {
         Self
     }
 }
@@ -70,7 +41,7 @@ impl Component for Noticing {
     const QOS: Qos = Qos::Interactive;
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
-        wiring.watch::<Named>(NAMED, Key::ONE);
+        wiring.watch_reader(rings().any());
     }
 
     async fn handle(&mut self, Input: Input, ctx: &mut Ctx<Self>) {

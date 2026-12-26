@@ -28,6 +28,8 @@ pub mod artifact;
 pub mod frame;
 pub mod frame_block; // the camera's block, mapped and claimed
 pub mod image_ops;
+#[cfg(test)]
+mod luma_watch;
 pub mod luma_ring;
 pub mod noticing;
 pub mod perception_buffer;

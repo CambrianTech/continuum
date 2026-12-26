@@ -40,7 +40,6 @@ impl ServiceModule for VoiceModule {
 
         // ServiceModule owns the text boundary. Keep failures typed until here.
         super::perception::connect(&self.state).map_err(String::from)?;
-        super::noticing::connect().map_err(String::from)?;
         super::rooms::connect(&self.state).map_err(String::from)
     }
 
