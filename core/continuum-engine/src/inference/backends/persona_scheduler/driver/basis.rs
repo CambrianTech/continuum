@@ -5,7 +5,7 @@ use std::sync::Arc;
 use continuum_persona_llama::Genes;
 use llama::Model;
 
-use crate::inference::backends::persona_scheduler::gene::{signature, Gene, WornGene};
+use crate::inference::backends::persona_scheduler::gene::{genes_signature, signature, Gene, WornGene};
 
 /// What her blocks were computed under beside the token ids. The model is this context's own, and no
 /// native media reaches this path (the prompt is text), so her gene set is the rest: its identity (ids
@@ -39,7 +39,7 @@ impl Basis {
     pub(super) fn of(turn: &[WornGene]) -> (Self, Genes) {
         let adapters: Genes = turn.iter().map(|worn| (Arc::clone(&worn.adapter), worn.gene.scale)).collect::<Vec<_>>().into();
         let basis = Self {
-            genes: signature(turn.iter().map(|worn| (&worn.gene, &worn.artifact))),
+            genes: genes_signature(turn),
             sources: turn.iter().map(|worn| worn.gene.clone()).collect(),
             adapters: Some(Arc::clone(&adapters)),
         };
@@ -84,7 +84,7 @@ impl Basis {
         }
         let worn = self.sources.iter().map(|gene| table.lock().wear(model, gene).map_err(|why| refused(gene, why))).collect::<Result<Vec<_>, String>>()?;
         // a gene published between reading it and wearing it: what she would wear is checked, never what was read
-        if signature(worn.iter().map(|worn| (&worn.gene, &worn.artifact))) != self.genes {
+        if genes_signature(&worn) != self.genes {
             return Err(unheld());
         }
         let adapters: Vec<_> = worn.into_iter().map(|worn| (worn.adapter, worn.gene.scale)).collect(); // cold: a resumed mind's genes reloaded from their files, beside disk reads

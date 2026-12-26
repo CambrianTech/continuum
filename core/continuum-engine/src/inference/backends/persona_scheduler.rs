@@ -23,6 +23,7 @@ mod driver;
 pub mod lane_capture;
 mod emit;
 mod gene;
+pub(crate) use gene::genes_signature;
 pub use gene::{Artifact, Gene, WornGene};
 mod held_view;
 mod preserve;

@@ -170,13 +170,13 @@ impl Playback {
     }
 
     /// The owner's index, refreshed with what was appended since the last read.
-    fn index(&self) -> Result<Arc<parking_lot::Mutex<CallIndex>>, PlaybackError> {
+    pub(crate) fn index(&self) -> Result<Arc<parking_lot::Mutex<CallIndex>>, PlaybackError> {
         let index = Arc::clone(INDEXES.lock().entry(self.writer.dir()).or_insert_with(|| Arc::new(parking_lot::Mutex::new(CallIndex::new(self.writer.clone())))));
         index.lock().refresh()?;
         Ok(index)
     }
 
-    fn frame(&self, placed: Placed) -> Result<CallFrame, PlaybackError> {
+    pub(crate) fn frame(&self, placed: Placed) -> Result<CallFrame, PlaybackError> {
         let bytes = capture_log::frame_at(&self.writer, placed.cursor.generation, &placed.entry).map_err(LogError::from)?;
         let (frame, _) = frame::decode(&bytes)?;
         Ok(call_frames::read(&frame)?)
@@ -259,7 +259,7 @@ impl Playback {
             _ => None,
         };
         let terminal = match read(places.terminal) {
-            Some(CallFrame::Terminal { head, response, wire }) => Some(CapturedEnd { head, response, wire }),
+            Some(CallFrame::Terminal { head, response, wire, .. }) => Some(CapturedEnd { head, response, wire }),
             _ => None,
         };
         Ok(PlaybackDetail { header, submitted, terminal, issues })

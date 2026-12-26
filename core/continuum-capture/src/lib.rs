@@ -29,4 +29,5 @@ pub mod call_index;
 pub mod call_playback;
 /// Whose a captured call is: the node's own minds or an outside agent, and the wires an agent calls on.
 pub mod origin;
+pub mod lived;
 pub mod prompt_capture;

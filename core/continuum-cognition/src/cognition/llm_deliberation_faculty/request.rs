@@ -163,6 +163,13 @@ impl LlmDeliberationFaculty {
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
         let mut capture = self.prompt_capture.as_ref().map(|sink| {
+            // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1), and with any of them
+            // here, none of the prompt's tokens.
+            let kept = self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request);
+            let keep = match kept {
+                std::borrow::Cow::Borrowed(_) => crate::inference::lived::Keep::Whole,
+                std::borrow::Cow::Owned(_) => crate::inference::lived::Keep::WithoutPrompt,
+            };
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),
                 &super::super::prompt_capture::PromptCall {
@@ -177,9 +184,9 @@ impl LlmDeliberationFaculty {
                     replay_of: None,
                     thread: None,
                     terms: super::super::prompt_capture::CapturedTerms::of(&terms),
+                    keep,
                 },
-                // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
-                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
+                &kept,
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller

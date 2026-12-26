@@ -36,6 +36,10 @@ pub struct PromptCall {
     pub thread: Option<crate::call_frames::ThreadRef>,
     /// The terms the call is dispatched under.
     pub terms: crate::call_frames::CapturedTerms,
+    /// What may be kept of the call's tokens: a prompt with a thought from her mind room keeps none of them, exactly as
+    /// its messages are kept with that thought withheld.
+    #[serde(skip)]
+    pub keep: continuum_engine::inference::lived::Keep,
 }
 
 /// A submitted call's identity, held by its lease until the call ends, with the place reserved for
@@ -89,7 +93,7 @@ impl CaptureLease {
         // A recorded call keeps its raw stream too, so the terminal entry can show the tokens
         // the parse turned into this response (card fb6d7912).
         if token.is_some() {
-            continuum_engine::inference::wire_tap::arm(call.request_id);
+            continuum_engine::inference::wire_tap::arm(call.request_id, call.keep);
         }
         Self {
             sink,
@@ -240,9 +244,12 @@ impl PromptCaptureSink for FramePromptCaptureSink {
         elapsed_ms: u64,
     ) -> Option<String> {
         let CaptureToken { key, cursor, terminal, request } = token;
-        let wire = continuum_engine::inference::wire_tap::take(request);
+        let (wire, lived) = match continuum_engine::inference::wire_tap::take(request) {
+            Some(seen) => (Some(seen.wire), seen.lived),
+            None => (None, None),
+        };
         let head = TerminalHead { key: key.clone(), status, elapsed_ms, error: error.map(str::to_owned) };
-        match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
+        match (Ending { head, response, wire: wire.as_ref(), lived: lived.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => {
                 self.delivery.deliver(record, terminal);
                 Some(cursor)
@@ -262,7 +269,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn call(persona: Uuid, room: Uuid, id: continuum_engine::ai::RequestId) -> PromptCall {
-        PromptCall { request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None, terms: crate::call_frames::CapturedTerms { think: continuum_engine::ai::types::Think::ModelDefault, after: None } }
+        PromptCall { keep: continuum_engine::inference::lived::Keep::Whole, request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None, terms: crate::call_frames::CapturedTerms { think: continuum_engine::ai::types::Think::ModelDefault, after: None } }
     }
 
     /// Every byte under `dir`, by path (`fs::metadata`, never a listing's size: on Windows a listing
