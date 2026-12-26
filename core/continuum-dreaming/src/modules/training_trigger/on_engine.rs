@@ -50,6 +50,8 @@ pub(crate) enum OnEngineError {
     /// The learner could not read the journal's example counts.
     #[error("her rows: {0}")]
     Rows(#[from] super::durable::JournalRead),
+    #[error("what her lessons are owed: {0}")]
+    Demand(#[from] crate::genome::fine_tuning::training_demand::DemandError),
     #[error("her generations: {0}")]
     Generations(#[from] super::durable::GenerationsRefused),
     #[error("its memory was not leased: {0}")]

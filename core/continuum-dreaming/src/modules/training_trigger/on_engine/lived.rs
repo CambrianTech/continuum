@@ -93,7 +93,7 @@ impl TrainingTriggerState {
             if let Some(counted) = rows.iter_mut().find(|counted| counted.id == position.submission) {
                 counted.learned = past;
                 // what it was owed goes with it: a lesson never taught reserves no window
-                TrainingDemand::for_persona(counted.key.persona_id).clear(&[owed]).map_err(|why| OnEngineError::Journal(why.to_string()))?;
+                TrainingDemand::for_persona(counted.key.persona_id).clear(&[owed])?;
             }
         }
         Ok(None)
