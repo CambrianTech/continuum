@@ -125,7 +125,7 @@ pub(super) fn reader_loop(
                             let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
                                 block.as_ref().is_some_and(|block| {
                                     crate::media::luma_ring::rings().note(
-                                        &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
+                                        &crate::media::rings::Publication { activity: *call, channel: track_sid.clone() },
                                         block.opening(),
                                         note,
                                     )
@@ -249,8 +249,8 @@ impl Tracks {
                 })
             .map(|reader| {
                 crate::media::luma_ring::rings().open(
-                    crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
-                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second, opened_by },
+                    crate::media::rings::Publication { activity: track.call, channel: track.track_sid.clone() },
+                    crate::media::rings::OpenedRing { reader, per_second: ring.per_second, opened_by },
                 );
             })
             .map_err(LumaUnread::Unheld),
@@ -348,12 +348,12 @@ impl Drop for PublishedTrack {
         let Some(block) = &self.block else { return };
         use crate::media::perception_ingest::{try_enqueue, IngestFrame, TrackClosed, VideoUpdate};
         let opening = block.opening();
-        let of = crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() };
+        let of = crate::media::rings::Publication { activity: self.call, channel: self.track_sid.clone() };
         let luma = crate::media::luma_ring::rings().close(&of, opening);
         try_enqueue(IngestFrame {
             received: std::time::Instant::now(),
             call_id: self.call,
-            track_sid: of.track,
+            track_sid: of.channel,
             speaker_id: self.binding.speaker_id.clone(),
             received_at_ms: EpochMs::now().millis(),
             update: VideoUpdate::Closed(TrackClosed { opening, luma }),

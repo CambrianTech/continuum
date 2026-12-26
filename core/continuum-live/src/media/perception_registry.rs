@@ -171,6 +171,32 @@ pub fn registry() -> Arc<PerceptionRegistry> {
         .clone()
 }
 
+/// The process's audience as its tests share it: who has entered which activity and not left. Each test uses ids of its own.
+#[cfg(test)]
+pub(crate) mod audience {
+    use super::{install_audience, Uuid};
+    use parking_lot::Mutex;
+    use std::collections::HashSet;
+
+    static PRESENT: Mutex<Option<HashSet<(Uuid, Uuid)>>> = Mutex::new(None);
+
+    pub(crate) fn enters(activity: Uuid, who: Uuid) {
+        PRESENT
+            .lock()
+            .get_or_insert_with(|| {
+                assert!(install_audience(|activity, who| PRESENT.lock().as_ref().is_some_and(|present| present.contains(&(activity, who)))));
+                HashSet::new()
+            })
+            .insert((activity, who));
+    }
+
+    pub(crate) fn leaves(activity: Uuid, who: Uuid) {
+        if let Some(present) = PRESENT.lock().as_mut() {
+            present.remove(&(activity, who));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,12 +249,12 @@ mod tests {
 
     // what this catches: a frame id used as permission. A viewer is handed the planes of the newest frame in
     // its own buffer only while it is in that frame's call NOW: one who has left, one with no buffer, and an
-    // id that was superseded are each refused by name. (The one test that installs the process's audience.)
+    // id that was superseded are each refused by name.
     #[test]
     fn a_viewer_is_handed_planes_only_while_it_is_in_the_frames_call() {
         use crate::media::{frame_block, LookScope, MediaFrame, VideoSource};
         let (present, left, call) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7));
-        assert!(install_audience(move |of_call, viewer| of_call == call && viewer == present));
+        audience::enters(call, present);
         let reg = PerceptionRegistry::new();
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
         let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();

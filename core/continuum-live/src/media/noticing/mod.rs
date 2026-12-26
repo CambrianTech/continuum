@@ -17,7 +17,8 @@ use continuum_frame::{CaptureSeq, CaptureTime, Generation, SourceId};
 use uuid::Uuid;
 
 use super::frame_block::Opening;
-use super::luma_ring::{Cursor, LumaRings, Publication};
+use super::luma_ring::{Cursor, LumaRings};
+use super::rings::Publication;
 pub use scene::{Change, Extent, Region};
 use scene::Scene;
 
@@ -52,7 +53,7 @@ pub struct Noticed {
 impl Noticed {
     /// Whether `viewer` may hear of it now: they are in its call.
     pub fn is_for(&self, viewer: Uuid) -> bool {
-        super::perception_registry::in_audience(self.sample.of.call, viewer) == Some(true)
+        super::perception_registry::in_audience(self.sample.of.activity, viewer) == Some(true)
     }
 }
 

@@ -1,7 +1,8 @@
 //! The node's cameras are watched by one part (`media::noticing`): every entry a luma ring names wakes it, it looks at
 //! every camera, and what it notices goes on [`NOTICED`] for whoever is in the call to attend to.
 
-use crate::media::luma_ring::{rings, HearerTaken};
+use crate::media::luma_ring::rings;
+use crate::media::rings::HearerTaken;
 use crate::media::noticing::{Noticed, Watch};
 use continuum_flow::dataflow::{Emitter, Snapshot, TopicName};
 use continuum_flow::Qos;
@@ -74,7 +75,7 @@ impl Component for Noticing {
 
     async fn handle(&mut self, Input: Input, ctx: &mut Ctx<Self>) {
         for noticed in self.watch.look(rings()) {
-            continuum_base::probe!(class = "live.camera.noticed", call = %noticed.sample.of.call, track = %noticed.sample.of.track, seq = noticed.sample.seq.0,
+            continuum_base::probe!(class = "live.camera.noticed", call = %noticed.sample.of.activity, track = %noticed.sample.of.channel, seq = noticed.sample.seq.0,
                 happening = %noticed.happening, change = ?noticed.change, missed = noticed.missed, "a camera's picture changed from its usual, or came to rest");
             ctx.emit(&mut self.noticed, noticed);
         }

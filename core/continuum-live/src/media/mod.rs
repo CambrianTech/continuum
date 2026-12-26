@@ -35,6 +35,8 @@ mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
+pub mod rings;
+pub mod voice_ring;
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{

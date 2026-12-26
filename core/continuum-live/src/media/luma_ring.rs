@@ -7,109 +7,41 @@
 //! happened" reads on demand; neither polls, and neither touches a full frame. An entry handed out is held
 //! where it lies for as long as the caller keeps it, and never copied here.
 
-use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
-use continuum_frame::CaptureSeq;
-use super::frame_block::{Close, LumaHeld, LumaReader, Opening};
+use continuum_frame::{CaptureSeq, Generation, SourceId};
 use continuum_frame_block::luma::LumaNote;
-use parking_lot::Mutex;
-use tokio::sync::Notify;
-use uuid::Uuid;
 
-/// One video publication: a track of a call.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub struct Publication {
-    pub call: Uuid,
-    pub track: Arc<str>,
-}
+use super::frame_block::{LumaHeld, LumaReader, Opening};
+use super::rings::{Ask, Kind, OpenedRing, Publication, RingEdge, RingRefused, Rings};
 
-/// A publication's ring as the bridge announced it.
-pub struct OpenedRing {
-    pub reader: LumaReader,
-    /// About how many entries a second the bridge writes: with the ring's slots, the span it covers.
-    pub per_second: u8,
-    /// The opening of the frame block the announcing track reads: that track's one identity. Its notes are the
-    /// only ones indexed here, and its close the only one that removes the ring.
-    pub opened_by: Opening,
-}
+/// The kind of ring a camera's recent luma is.
+pub struct Luma;
 
-/// Why a viewer was not shown a publication's recent luma.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum LumaRefused {
-    #[error("the camera belongs to another room")]
-    WrongRoom,
-    #[error("the publication has no luma ring: its track closed, or its bridge announced none")]
-    NoRing,
-    #[error("no call audience is installed, so nobody can be shown a frame")]
-    NoAudience,
-    #[error("the viewer is not in the publication's call now")]
-    NotInAudience,
-}
+impl Kind for Luma {
+    type Note = LumaNote;
+    type Reader = LumaReader;
+    type Held = LumaHeld;
 
-struct Recent {
-    ring: OpenedRing,
-    /// The entries the bridge has named, oldest first: at most as many as the ring has slots.
-    notes: VecDeque<LumaNote>,
-    edge: Arc<Edge>,
-}
+    fn slot(note: &LumaNote) -> u16 {
+        note.slot
+    }
 
-#[derive(Default)]
-struct Edge {
-    /// How many entries have been named for this binding of the publication.
-    named: AtomicU64,
-    /// The ring this edge was of is no longer the publication's: its track closed, or a rebind replaced it.
-    retired: AtomicBool,
-    woken: Notify,
-}
+    fn of(note: &LumaNote) -> (SourceId, Generation) {
+        (note.source, note.generation)
+    }
 
-impl Drop for Recent {
-    /// A ring leaves the index by close or by replacement; either way its waiters are told, so none waits on
-    /// a ring that will name nothing more.
-    fn drop(&mut self) {
-        self.edge.retired.store(true, Ordering::Release);
-        self.edge.woken.notify_waiters();
+    fn ring(reader: &LumaReader) -> ((SourceId, Generation), u16) {
+        (reader.binding(), reader.layout().geometry().slots.get())
+    }
+
+    fn hold(reader: &LumaReader, note: LumaNote) -> Option<LumaHeld> {
+        reader.hold(note)
     }
 }
 
-/// The edge a change monitor waits on: it moves with each entry the bridge names. It holds no lock and borrows
-/// nothing, so a slow waiter never delays the bridge's reader or another track. Not the pixels; ask
-/// [`LumaRings::newest`] or [`LumaRings::since`] for those.
-#[derive(Clone)]
-pub struct LumaEdge(Arc<Edge>);
-
-impl LumaEdge {
-    /// How many entries have been named so far.
-    pub fn named(&self) -> u64 {
-        self.0.named.load(Ordering::Acquire)
-    }
-
-    /// Wait until more entries than `seen` have been named, and return the new count. `None` when this ring
-    /// is no longer the publication's (its track closed, or a resize or rebind replaced it): ask
-    /// [`LumaRings::edge`] again for the ring it has now.
-    pub async fn past(&self, seen: u64) -> Option<u64> {
-        loop {
-            // registered before the facts are read, so a note or a retirement in between still wakes this
-            let woken = self.0.woken.notified();
-            let named = self.named();
-            if named > seen {
-                return Some(named);
-            }
-            if self.0.retired.load(Ordering::Acquire) {
-                return None;
-            }
-            woken.await;
-        }
-    }
-}
-
-/// What a viewer asks for: whose eyes, which publication.
-#[derive(Clone, Debug)]
-pub struct LumaAsk {
-    pub viewer: Uuid,
-    pub of: Publication,
-}
+pub type LumaRings = Rings<Luma>;
 
 /// A time interval on the producer clock and the minimum distance between
 /// chosen captures. Newest wins when several captures fall within one gap.
@@ -143,8 +75,8 @@ impl LumaWindow {
 /// and an idle watcher pins neither a slot nor the mapping.
 pub struct LumaWatch<'a> {
     rings: &'a LumaRings,
-    ask: LumaAsk,
-    edge: LumaEdge,
+    ask: Ask,
+    edge: RingEdge,
     seen: u64,
     last: Option<continuum_frame::CaptureTime>,
 }
@@ -153,20 +85,20 @@ impl LumaWatch<'_> {
     /// A worker can change its requested cadence on every read. A slow
     /// worker goes directly to the newest frame, without catching up on
     /// intervening pixels. A retired publication ends the subscription.
-    pub async fn next(&mut self, spacing: std::time::Duration) -> Result<LumaHeld, LumaRefused> {
+    pub async fn next(&mut self, spacing: std::time::Duration) -> Result<LumaHeld, RingRefused> {
         // Only a delivered frame commits the cursor. A change of focus can cancel this wait.
         let mut scanned = self.seen;
         loop {
-            self.edge.past(scanned).await.ok_or(LumaRefused::NoRing)?;
-            permitted(&self.ask)?;
+            self.edge.past(scanned).await.ok_or(RingRefused::NoRing)?;
+            self.ask.permitted()?;
             let (reader, note) = {
                 let rings = self.rings.rings.lock();
-                let recent = rings.get(&self.ask.of).ok_or(LumaRefused::NoRing)?;
+                let recent = rings.get(&self.ask.of).ok_or(RingRefused::NoRing)?;
                 if !Arc::ptr_eq(&recent.edge, &self.edge.0) {
-                    return Err(LumaRefused::NoRing);
+                    return Err(RingRefused::NoRing);
                 }
                 scanned = self.edge.named();
-                let note = *recent.notes.back().ok_or(LumaRefused::NoRing)?;
+                let note = *recent.notes.lock().back().ok_or(RingRefused::NoRing)?;
                 if let Some(last) = self.last {
                     let Some(gap) = note.entry.captured_at.0.checked_sub(last.0) else { continue };
                     if std::time::Duration::from_micros(gap) < spacing {
@@ -184,11 +116,10 @@ impl LumaWatch<'_> {
     }
 }
 
-
 /// A scheduled glance holds only capture descriptors. Taking a sample later
 /// borrows one still-resident Y plane, never a replacement at the same slot.
 pub struct Glance {
-    ask: LumaAsk,
+    ask: Ask,
     opening: Opening,
     newest_first: Vec<LumaNote>,
 }
@@ -203,19 +134,6 @@ impl Glance {
         None
     }
 }
-
-
-#[derive(Default)]
-pub struct LumaRings {
-    rings: Mutex<HashMap<Publication, Recent>>,
-    /// Told that an entry was named, whichever publication's: a wake, never the entry.
-    noted: OnceLock<Box<dyn Fn() + Send + Sync>>,
-}
-
-/// The entries' wake has a hearer already.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the luma rings already wake a hearer")]
-pub struct HearerTaken;
 
 /// Where a reader of every publication left off in one of them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -254,93 +172,34 @@ impl Passed {
     }
 }
 
-impl LumaRings {
-    /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
-    pub fn open(&self, of: Publication, ring: OpenedRing) {
-        let notes = VecDeque::with_capacity(usize::from(ring.reader.layout().geometry().slots.get()));
-        self.rings.lock().insert(of, Recent { ring, notes, edge: Arc::default() });
-    }
-
-    /// The track of `opening` closed. Only a ring that track opened is removed: a track that closes after its
-    /// replacement opened the publication's ring leaves that ring alone and is answered [`Close::Stale`],
-    /// whatever binding the replacement announced. Entries already held stay mapped and valid.
-    pub fn close(&self, of: &Publication, opening: Opening) -> Close {
-        let mut rings = self.rings.lock();
-        let close = opening.closes(rings.get(of).map(|recent| recent.ring.opened_by));
-        if close == Close::Ended {
-            rings.remove(of);
-        }
-        close
-    }
-
-    /// The track of `opening` was told of an entry the bridge wrote. False when the ring the publication has
-    /// here now is not one that track opened, or is of another binding than the note (none, or a
-    /// replacement's): the note is dropped and indexes nothing.
-    pub fn note(&self, of: &Publication, opening: Opening, note: LumaNote) -> bool {
-        let edge = {
-            let mut rings = self.rings.lock();
-            let Some(recent) = rings
-                .get_mut(of)
-                .filter(|recent| recent.ring.opened_by == opening && recent.ring.reader.binding() == (note.source, note.generation))
-            else {
-                return false;
-            };
-            let slots = usize::from(recent.ring.reader.layout().geometry().slots.get());
-            // a slot holds one entry: a note for a slot written again replaces the one it overwrote
-            if usize::from(note.slot) >= slots {
-                return false;
-            }
-            // A normal lap replaces the front in O(1). A held slot may
-            // deflect the writer, so retire only the actual slot it reused.
-            if let Some(at) = recent.notes.iter().position(|older| older.slot == note.slot) {
-                recent.notes.remove(at);
-            }
-            recent.notes.push_back(note);
-            // Publish the cursor and its note together. Wake readers after unlock.
-            recent.edge.named.fetch_add(1, Ordering::AcqRel);
-            Arc::clone(&recent.edge)
-        };
-        // waiters are woken after the table is let go: nothing a waiter does can hold up a track
-        edge.woken.notify_waiters();
-        if let Some(noted) = self.noted.get() {
-            noted();
-        }
-        true
-    }
-
+impl Rings<Luma> {
     /// Bind to the same opening that supplied the camera descriptor.
-    pub fn watch(&self, ask: LumaAsk, opening: Opening) -> Result<LumaWatch<'_>, LumaRefused> {
-        permitted(&ask)?;
+    pub fn watch(&self, ask: Ask, opening: Opening) -> Result<LumaWatch<'_>, RingRefused> {
+        ask.permitted()?;
         let rings = self.rings.lock();
-        let recent = rings.get(&ask.of).filter(|r| r.ring.opened_by == opening).ok_or(LumaRefused::NoRing)?;
-        Ok(LumaWatch { rings: self, ask, edge: LumaEdge(Arc::clone(&recent.edge)), seen: 0, last: None })
+        let recent = rings.get(&ask.of).filter(|r| r.ring.opened_by == opening).ok_or(RingRefused::NoRing)?;
+        Ok(LumaWatch { rings: self, ask, edge: RingEdge(Arc::clone(&recent.edge)), seen: 0, last: None })
     }
 
     /// Select across history without pinning any of the decoder's slots.
-    pub fn glance(&self, ask: LumaAsk, window: &LumaWindow) -> Result<Glance, LumaRefused> {
-        permitted(&ask)?;
+    pub fn glance(&self, ask: Ask, window: &LumaWindow) -> Result<Glance, RingRefused> {
+        ask.permitted()?;
         let rings = self.rings.lock();
-        let recent = rings.get(&ask.of).ok_or(LumaRefused::NoRing)?;
-        Ok(Glance { ask, opening: recent.ring.opened_by, newest_first: window.pick(&recent.notes) })
+        let recent = rings.get(&ask.of).ok_or(RingRefused::NoRing)?;
+        Ok(Glance { ask, opening: recent.ring.opened_by, newest_first: window.pick(&recent.notes.lock()) })
     }
 
     /// Oldest first. Check the audience again on delivery, even after a long queue.
-    pub fn sample(&self, glance: &mut Glance) -> Result<Option<LumaHeld>, LumaRefused> {
-        permitted(&glance.ask)?;
+    pub fn sample(&self, glance: &mut Glance) -> Result<Option<LumaHeld>, RingRefused> {
+        glance.ask.permitted()?;
         let rings = self.rings.lock();
-        let recent = rings.get(&glance.ask.of).ok_or(LumaRefused::NoRing)?;
+        let recent = rings.get(&glance.ask.of).ok_or(RingRefused::NoRing)?;
         if recent.ring.opened_by != glance.opening {
-            return Err(LumaRefused::NoRing);
+            return Err(RingRefused::NoRing);
         }
         let reader = recent.ring.reader.clone();
         drop(rings);
         Ok(glance.take(&reader))
-    }
-
-
-    /// Wake `hearer` whenever an entry is named, on any publication. One hearer: the change monitor.
-    pub fn hear(&self, hearer: impl Fn() + Send + Sync + 'static) -> Result<(), HearerTaken> {
-        self.noted.set(Box::new(hearer)).map_err(|_| HearerTaken)
     }
 
     /// Every publication's entries past where `left` says its reader left off (`None`: never read). For the node's own
@@ -353,8 +212,8 @@ impl LumaRings {
             .map(|(of, recent)| {
                 let opening = recent.ring.opened_by;
                 let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
-                let notes: Vec<LumaNote> = recent.notes.iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
-                let noted = recent.edge.named.load(Ordering::Acquire);
+                let notes: Vec<LumaNote> = recent.notes.lock().iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
+                let noted = RingEdge(Arc::clone(&recent.edge)).named();
                 let reader = &recent.ring.reader;
                 Passed {
                     of: of.clone(),
@@ -373,43 +232,13 @@ impl LumaRings {
     /// The publication's newest entries, newest first, at most `most`, each held where it lies. An entry the
     /// bridge has written over since its note is skipped. Checked now against the call's audience, like a
     /// full frame's planes.
-    pub fn newest(&self, ask: &LumaAsk, most: usize) -> Result<Vec<LumaHeld>, LumaRefused> {
+    pub fn newest(&self, ask: &Ask, most: usize) -> Result<Vec<LumaHeld>, RingRefused> {
         self.held(ask, |notes| notes.iter().rev().take(most).copied().collect())
     }
 
     /// The publication's entries captured after `seq`, oldest first, each held where it lies.
-    pub fn since(&self, ask: &LumaAsk, seq: CaptureSeq) -> Result<Vec<LumaHeld>, LumaRefused> {
+    pub fn since(&self, ask: &Ask, seq: CaptureSeq) -> Result<Vec<LumaHeld>, RingRefused> {
         self.held(ask, |notes| notes.iter().filter(|note| note.entry.seq > seq).copied().collect())
-    }
-
-    /// The publication's edge: see [`LumaEdge`].
-    pub fn edge(&self, ask: &LumaAsk) -> Result<LumaEdge, LumaRefused> {
-        permitted(ask)?;
-        self.rings.lock().get(&ask.of).map(|recent| LumaEdge(Arc::clone(&recent.edge))).ok_or(LumaRefused::NoRing)
-    }
-
-    fn held(&self, ask: &LumaAsk, pick: impl FnOnce(&VecDeque<LumaNote>) -> Vec<LumaNote>) -> Result<Vec<LumaHeld>, LumaRefused> {
-        permitted(ask)?;
-        self.read(&ask.of, pick)
-    }
-
-    /// The picked entries of a publication, each held where it lies; one the bridge wrote over is skipped.
-    fn read(&self, of: &Publication, pick: impl FnOnce(&VecDeque<LumaNote>) -> Vec<LumaNote>) -> Result<Vec<LumaHeld>, LumaRefused> {
-        // the table's lock is held only to pick notes and clone the reader's handle; holds are taken after it
-        let (reader, picked) = {
-            let rings = self.rings.lock();
-            let recent = rings.get(of).ok_or(LumaRefused::NoRing)?;
-            (recent.ring.reader.clone(), pick(&recent.notes))
-        };
-        Ok(picked.into_iter().filter_map(|note| reader.hold(note)).collect())
-    }
-}
-
-fn permitted(ask: &LumaAsk) -> Result<(), LumaRefused> {
-    match super::perception_registry::in_audience(ask.of.call, ask.viewer) {
-        Some(true) => Ok(()),
-        Some(false) => Err(LumaRefused::NotInAudience),
-        None => Err(LumaRefused::NoAudience),
     }
 }
 
@@ -426,7 +255,8 @@ mod tests {
 
     /// A ring's mapping held as the core holds one, with no board to claim on.
     const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
-    use continuum_frame::{CaptureTime, Generation, LumaEntry, LumaGeometry, SourceId};
+    use super::super::frame_block::Close;
+    use continuum_frame::{CaptureTime, LumaEntry, LumaGeometry};
     use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
     use std::num::NonZeroU16;
 
@@ -451,10 +281,10 @@ mod tests {
         let (first, second) = (track(), track());
 
         let rings = LumaRings::default();
-        let camera = || Publication { call: Uuid::from_u128(1), track: "camera".into() };
+        let camera = || Publication { activity: uuid::Uuid::from_u128(1), channel: "camera".into() };
         let of = camera();
         rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
-        let edge = LumaEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
+        let edge = RingEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
         let mut notes = Vec::new();
         for seq in 1..=3u64 {
             let entry = LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: false };
@@ -485,7 +315,7 @@ mod tests {
         let picked = window.pick(&history);
         assert_eq!(picked.iter().map(|note| note.entry.seq.0).collect::<Vec<_>>(), [3, 1]);
         let mut glance = Glance {
-            ask: LumaAsk { viewer: Uuid::from_u128(2), of: camera() },
+            ask: Ask { reader: uuid::Uuid::from_u128(2), of: camera() },
             opening: first,
             newest_first: picked,
         };
@@ -517,7 +347,7 @@ mod tests {
         assert_eq!(rings.close(&of, first), Close::Stale);
         assert_eq!(rings.read(&of, all).map(|held| held.len()), Ok(2), "another track's close removes nothing");
         assert_eq!(rings.close(&of, second), Close::Ended);
-        assert!(matches!(rings.read(&of, all), Err(LumaRefused::NoRing)));
+        assert!(matches!(rings.read(&of, all), Err(RingRefused::NoRing)));
         assert!(!rings.note(&of, second, notes[2]));
         assert_eq!(rings.close(&of, second), Close::Unshown);
     }

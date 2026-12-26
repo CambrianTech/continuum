@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use continuum_frame::{CaptureTime, Generation, SourceId, Span, VoiceGeometry, VoiceLayout};
 use continuum_host::mapped_region::{MappedRegion, Mapping};
 
+use crate::opening::Opening;
 use crate::slots::{Record, RingError, SlotHeld, SlotOpen, SlotReader, SlotWriter};
 
 fn record(span: Span) -> Record {
@@ -137,6 +138,7 @@ pub struct VoiceReader<M = MappedRegion> {
     source: SourceId,
     generation: Generation,
     geometry: VoiceGeometry,
+    opening: Opening,
 }
 
 impl<M> Clone for VoiceReader<M> {
@@ -149,11 +151,21 @@ impl<M: Mapping> VoiceReader<M> {
     /// A reader over `mapping`, an owner of the announced ring's mapped file ([`VoiceRing::map`]).
     pub fn over(mapping: M, announced: &VoiceRing) -> Result<Self, RingError> {
         let slots = SlotReader::over(mapping, *announced.layout()?.slots())?;
-        Ok(Self { slots, source: announced.source, generation: announced.generation, geometry: announced.geometry })
+        Ok(Self { slots, source: announced.source, generation: announced.generation, geometry: announced.geometry, opening: Opening::next() })
     }
 
     pub fn geometry(&self) -> VoiceGeometry {
         self.geometry
+    }
+
+    /// Which binding of which source this ring is: the only notes it reads.
+    pub fn binding(&self) -> (SourceId, Generation) {
+        (self.source, self.generation)
+    }
+
+    /// The opening this reader, and every clone of it, is.
+    pub fn opening(&self) -> Opening {
+        self.opening
     }
 
     /// Hold the span a note names and read it where it lies. `None` when the note is another opening's, or the span is
