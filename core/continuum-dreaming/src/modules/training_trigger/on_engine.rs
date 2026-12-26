@@ -23,12 +23,13 @@ use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
 use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
-use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
+use crate::inference::learning::{leased, Fit, Keeping, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
 use crate::resources::{Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
+mod kept_walk;
 mod lost;
 mod reserve;
 mod tenure;
@@ -99,6 +100,12 @@ struct EngineSeat {
     /// The weight rows the engine measured for this seat: part of the whole seat a hold for memory
     /// waits for, since seating it again leases them again.
     weights: Vec<MemoryRow>,
+    /// The committed generation its shadow is at between lessons; `None` until its bucket has one.
+    home: Option<kept_walk::Home>,
+    /// The host bytes its walk's frontier takes at most.
+    frontier_bytes: u64,
+    /// Where the lesson in flight keeps its walk's frontier, if it does.
+    walk: Option<Arc<Keeping>>,
     /// Its elastic workspace lease's holder (`elastic`): grown and shrunk by the governor at lesson boundaries.
     lease: Arc<elastic::LessonLease>,
 }
@@ -418,6 +425,7 @@ impl TrainingTriggerState {
             }),
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
+        let home = generation.as_ref().map(|generation| kept_walk::Home::of(&generation.name, generation.steps, &PathBuf::from(&generation.path)));
         let lesson_messages = sized_for.messages.len();
         let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
         let run = SeatRun::measure(port.as_ref(), measure)?;
@@ -431,6 +439,9 @@ impl TrainingTriggerState {
             binding: Arc::from(format!("{}:{}:{}", key.persona_id, key.trait_kind, key.base_model)),
             checkpointed,
             names: VecDeque::new(),
+            home,
+            frontier_bytes: 0,
+            walk: None,
             finishing: false,
             learned: 0,
             tenure: Tenure::default(),
@@ -457,7 +468,8 @@ impl TrainingTriggerState {
                 Said::Worked { work, took, .. } => {
                     held.tenure.worked(*work, *took);
                 }
-                Said::Seat { .. } | Said::Step { .. } | Said::Generation { .. } => {}
+                Said::Step { .. } => held.walk = None, // its lesson ended: its memory goes back
+                Said::Seat { .. } | Said::Generation { .. } => {}
             }
             held.run.hear(port.as_ref(), &said)
         };
@@ -528,6 +540,7 @@ impl TrainingTriggerState {
                 Ok(())
             }
             Heard::LeaseSeat { optimizer, workspace, .. } => {
+                let frontier_bytes = kept_walk::frontier_bytes(&workspace);
                 // The whole seat: what seating it again takes, its weights included.
                 let whole = self.whole_seat(seat, &optimizer, &workspace);
                 // short of memory with a tile that can shrink: measured again within what is free now, never a wait
@@ -542,6 +555,7 @@ impl TrainingTriggerState {
                 let view = optimizer.view().map_err(OnEngineError::Coverage)?;
                 self.with_seat(seat, |held| {
                     held.seated_rows = whole;
+                    held.frontier_bytes = frontier_bytes;
                     held.run.seat(port.as_ref(), Box::new(view), optimizer, workspace)
                 });
                 self.on_engine.release_reserve(key); // every stage is leased: what is left of the reserve goes back
@@ -568,29 +582,15 @@ impl TrainingTriggerState {
                 committed?;
                 self.advance(port, seat, key).await
             }
-            Heard::Unsaved { why, .. } => {
+            Heard::Unsaved { .. } => {
                 // nothing advances: the next seat learns again from the newest committed generation
-                continuum_base::probe!(class = "training.on_engine.unsaved", persona = %key.persona_id, reason = %why,
-                    "a checkpoint was refused; the seat is let go and its lessons are learned again from the last committed generation");
                 self.answered(seat);
                 self.let_go(port, seat);
                 Ok(())
             }
-            Heard::Demoted { resident } => {
-                continuum_base::probe!(class = "training.on_engine.demoted", persona = %key.persona_id, seat = %seat.0, resident,
-                    "her optimizer was paged out between lessons; the seat stays seated");
-                Ok(())
-            }
-            Heard::Uncertain => {
-                continuum_base::probe!(class = "training.on_engine.uncertain", persona = %key.persona_id,
-                    "a lesson's effects are uncertain: nothing it learned is kept, and the seat is let go");
-                Ok(())
-            }
-            Heard::Quarantined { why } | Heard::Kept { why } => {
-                continuum_base::probe!(class = "training.on_engine.held", persona = %key.persona_id, reason = %why,
-                    "the engine holds the seat; every lease stays held until it says Released");
-                Ok(())
-            }
+            // Demoted: paged out between lessons, still seated. Uncertain: nothing it learned is kept, and Release was told.
+            // Quarantined or Kept: every lease stays held until the engine says Released.
+            Heard::Demoted { .. } | Heard::Uncertain | Heard::Quarantined { .. } | Heard::Kept { .. } => Ok(()),
             Heard::NotSeated { .. } | Heard::Released => {
                 self.on_engine.seats.lock().remove(&seat); // its guards drop here: nothing of it remains on the engine
                 self.on_engine.release_reserve(key); // and what is left of its reserve
@@ -654,7 +654,7 @@ impl TrainingTriggerState {
         let lesson = match next {
             Some(position) => {
                 let store = self.durable.require().map_err(OnEngineError::Journal)?;
-                Some((position, lesson_at(&store, position).await?))
+                Some((position, lesson_at(&store, position).await?, self.across(seat, key).await))
             }
             None => None,
         };
@@ -665,11 +665,13 @@ impl TrainingTriggerState {
         }
         // told to finish while the lesson was read: it finishes instead, as if told before
         if !held.finishing {
-            if let Some((position, lesson)) = lesson {
+            if let Some((position, lesson, across)) = lesson {
                 let within = elastic::at_boundary(&self.authority.resources, held, rows.len());
                 let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
                 let admission = workspace.view().map_err(OnEngineError::Coverage)?;
-                held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission))?;
+                let walk = across.keeps.as_ref().map(|keeps| Arc::clone(&keeps.memory));
+                held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission), across)?;
+                held.walk = walk;
                 return Ok(());
             }
         }
@@ -747,7 +749,7 @@ impl TrainingTriggerState {
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(OnEngineError::Manifest)?;
         let relative = PathBuf::from(format!("{name}.checkpoint")).join("manifest.json");
         let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
+        super::off_runtime(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
         let generation = Generation {
             name,
             path: into.to_string_lossy().into_owned(), // a path the trainer built under the continuum home
@@ -757,9 +759,11 @@ impl TrainingTriggerState {
             persona_name,
             signature,
         };
+        let home = kept_walk::Home::of(&generation.name, generation.steps, &into);
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
         store.commit_checkpoint(key, generation, &positions).await.map_err(OnEngineError::Journal)?;
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
+            held.home = Some(home);
             for position in &positions {
                 let floor = held.checkpointed.entry(position.submission).or_default();
                 *floor = (*floor).max(position.learned);
