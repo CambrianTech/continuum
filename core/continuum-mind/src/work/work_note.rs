@@ -6,8 +6,17 @@ pub struct WorkNote {
     pub registry: PersonaAircRuntimeRegistry,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AfterNote {
+    Yield,
+    Continue,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 pub struct WorkNoteParams {
+    /// Choose yield to finish this turn after a successful save. Choose continue to keep working.
+    pub after: AfterNote,
     /// Card id (8-char short id accepted).
     pub card_id: String,
     // The newest note is the card's ledger, so a note that establishes nothing would erase the one before it (M5
@@ -79,13 +88,14 @@ impl From<HypothesisParam> for crate::experience::ledger::LedgerHypothesis {
 }
 
 /// What her note did to the card's ledger.
-#[derive(Debug, Clone, Serialize, TS)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(tag = "noted", rename_all = "snake_case")]
 pub enum WorkNoteResult {
     /// Written: the card's ledger now says this.
-    Recorded { room: String },
+    Recorded { room: String, after: AfterNote },
     /// She wrote this same ledger for this card at `since_ms`: nothing was published again.
     Unchanged {
+        after: AfterNote,
         room: String,
         #[ts(type = "number")]
         since_ms: u64,
@@ -98,9 +108,7 @@ impl ActionCommand for WorkNote {
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
-        "End every work turn with this: your card's ledger — known facts (file:range → what it \
-         showed), hypotheses each with the test that settles it, the one unknown, the next test. \
-         The next turn opens from it.";
+        "Save your card ledger with the facts, hypotheses, unknown and next test. Choose after=yield as your only call to finish this turn on success, or after=continue to keep working.";
     type Params = WorkNoteParams;
     type Output = WorkNoteResult;
 
@@ -132,7 +140,7 @@ impl ActionCommand for WorkNote {
                 since_ms = since_ms,
                 "a note saying what the card's ledger already says: nothing published again"
             );
-            return Ok(WorkNoteResult::Unchanged { room: room.name.clone(), since_ms });
+            return Ok(WorkNoteResult::Unchanged { after: p.after, room: room.name.clone(), since_ms });
         }
         crate::experience::ledger::WallLedgerStore::new(airc.clone())
             .write(&room, &ledger)
@@ -150,6 +158,6 @@ impl ActionCommand for WorkNote {
             has_next = !ledger.next_test.trim().is_empty(),
             "the card's ledger was written — the next turn opens from it"
         );
-        Ok(WorkNoteResult::Recorded { room: room.name.clone() })
+        Ok(WorkNoteResult::Recorded { after: p.after, room: room.name.clone() })
     }
 }
