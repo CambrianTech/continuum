@@ -39,10 +39,23 @@ pub fn sentences(text: &str) -> Vec<&str> {
 pub struct Utterances {
     /// Sentences not voiced yet, in order.
     waiting: VecDeque<String>,
-    /// One is with the synthesizer.
-    voicing: bool,
-    /// Sent to the bridge and not begun yet.
-    unheard: u32,
+    /// Where the newest sentence taken from it is. At most one is on its way at a time.
+    newest: Newest,
+}
+
+/// The way of one sentence from her to the call. That it was sent and that it began to be heard are said by two parties,
+/// and either may be heard first (Fable on #6600: a bridge with nothing to play says it began before the send is back).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Newest {
+    /// It began to be heard, or was not sent, or there is none: the next is due.
+    #[default]
+    Behind,
+    /// With the synthesizer, or its send not answered yet.
+    Voicing,
+    /// It began to be heard, and its send is not answered yet.
+    HeardFirst,
+    /// Sent, and not begun yet.
+    Sent,
 }
 
 impl Utterances {
@@ -53,33 +66,38 @@ impl Utterances {
 
     /// The sentence to voice now, if one is due. Its answer is [`Self::voiced`].
     pub fn next(&mut self) -> Option<String> {
-        if self.voicing || self.unheard > 0 {
+        if self.newest != Newest::Behind {
             return None;
         }
         let sentence = self.waiting.pop_front()?;
-        self.voicing = true;
+        self.newest = Newest::Voicing;
         Some(sentence)
     }
 
     /// The sentence [`Self::next`] gave was voiced, and sent to the bridge or not: one that was not is skipped.
     pub fn voiced(&mut self, sent: bool) {
-        self.voicing = false;
-        self.unheard += u32::from(sent);
+        self.newest = match (self.newest, sent) {
+            (Newest::Voicing, true) => Newest::Sent,
+            (_, _) => Newest::Behind, // not sent, or already heard
+        };
     }
 
     /// The bridge says one of hers began to be heard.
     pub fn began(&mut self) {
-        self.unheard = self.unheard.saturating_sub(1);
+        self.newest = match self.newest {
+            Newest::Voicing | Newest::HeardFirst => Newest::HeardFirst,
+            Newest::Sent | Newest::Behind => Newest::Behind,
+        };
     }
 
-    /// What she has not begun to voice is not said: it stays on screen as text. How many sentences that was.
-    pub fn hush(&mut self) -> usize {
-        self.waiting.drain(..).count()
+    /// None of hers is with the synthesizer or on its way to be heard.
+    pub fn is_idle(&self) -> bool {
+        self.newest == Newest::Behind
     }
 
     /// Nothing of hers waits to be voiced or heard.
     pub fn is_done(&self) -> bool {
-        self.waiting.is_empty() && !self.voicing && self.unheard == 0
+        self.waiting.is_empty() && self.is_idle()
     }
 }
 
@@ -109,6 +127,7 @@ mod tests {
         hers.post("One. Two. Three.");
         assert_eq!(hers.next().as_deref(), Some("One."));
         assert_eq!(hers.next(), None, "one at a time with the synthesizer");
+        assert!(!hers.is_idle(), "on its way: a reply this old is not dropped under it");
         hers.voiced(true);
         assert_eq!(hers.next(), None, "sent, not heard yet");
         hers.began();
@@ -122,6 +141,24 @@ mod tests {
         assert!(hers.is_done());
     }
 
+    // what this catches (Fable on #6600 e1d05596ee): the bridge says a sentence began before its send is answered, as it does
+    // for the first of every reply. Counted as unheard after that, it was waited for until the call ended, and every mind
+    // in the room was silent behind it.
+    #[test]
+    fn a_sentence_heard_before_its_send_is_answered_holds_nothing_back() {
+        let mut hers = Utterances::default();
+        hers.post("One. Two.");
+        hers.next();
+        hers.began();
+        assert_eq!(hers.next(), None, "still with the synthesizer, as far as she knows");
+        assert!(!hers.is_done());
+        hers.voiced(true);
+        assert_eq!(hers.next().as_deref(), Some("Two."));
+        hers.began();
+        hers.voiced(true);
+        assert!(hers.is_done());
+    }
+
     // what this catches: one sentence the synthesizer refused holding back every sentence after it, for good.
     #[test]
     fn a_sentence_that_was_not_sent_holds_nothing_back() {
@@ -130,19 +167,5 @@ mod tests {
         hers.next();
         hers.voiced(false);
         assert_eq!(hers.next().as_deref(), Some("Two."));
-    }
-
-    // what this catches: a hush that cuts the sentence being heard, or leaves one to be said later.
-    #[test]
-    fn a_hush_lets_the_sentence_being_said_end_and_says_no_more() {
-        let mut hers = Utterances::default();
-        hers.post("One. Two. Three.");
-        hers.next();
-        hers.voiced(true);
-        hers.began();
-        assert_eq!(hers.hush(), 2);
-        assert_eq!(hers.next(), None);
-        hers.post("Four.");
-        assert_eq!(hers.next().as_deref(), Some("Four."), "she can speak again");
     }
 }

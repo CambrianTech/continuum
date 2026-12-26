@@ -32,13 +32,13 @@ use crate::live::audio::utterances::Utterances;
 use crate::live::transport::bridge_client::{Playout, Speaking, VoiceHeard, PLAYOUT};
 use crate::runtime::message_bus::{BusEvent, MessageBus};
 
-/// A sentence of a line older than this is not begun: it stays on screen as text. Minds are heard one after another, so
+/// A reply older than this when it is due is not begun: it stays on screen as text. Replies are heard one after another, so
 /// twelve citizens answering one question queue up, and a fluent answer minutes late is worse than silence because the
-/// human cannot tell it is stale (BigMama's review of #3754). It is also what ends a long reply: its first sentences
-/// carry the answer. Dropped for a STATED reason (`live.tts.stale_dropped`), never because a buffer happened to fill.
+/// human cannot tell it is stale (BigMama's review of #3754). One she has begun ends when she does (Fable on #6600).
+/// Dropped for a STATED reason (`live.tts.stale_dropped`), never because a buffer happened to fill.
 pub(crate) const MAX_LINE_AGE_MS: u64 = 20_000;
 
-/// Is a sentence of a line posted at `posted_ms` still worth beginning at `now_ms`?
+/// Is a line posted at `posted_ms` still worth beginning at `now_ms`?
 pub(crate) fn fresh_enough(posted_ms: u64, now_ms: u64) -> bool {
     now_ms.saturating_sub(posted_ms) <= MAX_LINE_AGE_MS
 }
@@ -50,8 +50,8 @@ const HEARD_WINDOW: NonZeroUsize = NonZeroUsize::MIN.saturating_add(255);
 pub(crate) type SpeakerAtWork = Running<ReplySpeaker>;
 
 /// Speak the room lines of `bus` into the calls of `state`, for as long as what is returned is held.
-pub(crate) async fn speaking(bus: &MessageBus, state: Arc<VoiceState>) -> SpeakerAtWork {
-    let speaker = ReplySpeaker { state, posted: Some(bus.receiver()), rooms: HashMap::new() };
+pub(crate) async fn speaking(bus: Arc<MessageBus>, state: Arc<VoiceState>) -> SpeakerAtWork {
+    let speaker = ReplySpeaker { state, bus, rooms: HashMap::new() };
     let speaking = start(speaker, node(), continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
     speaking.teller().tell(Input::Begin).await; // told before anything it hears can stop it
     speaking
@@ -68,8 +68,16 @@ struct Reply {
     quiet: Option<Instant>,
     /// The sentence sent and not heard yet.
     sent: Option<Sent>,
+    /// When the newest sentence began to be heard, if its send was not answered yet: its row waits for that.
+    heard_first: Option<Heard>,
     /// A sentence of it has been sent.
     started: bool,
+}
+
+/// A sentence as the call heard it begin.
+struct Heard {
+    since_posted: u64,
+    gap: Option<u64>,
 }
 
 /// A sentence as it was voiced and sent.
@@ -99,24 +107,44 @@ impl Reply {
     fn began(&mut self) {
         self.says.began();
         let gap = self.quiet.take().map(|quiet| quiet.elapsed().as_millis() as u64);
-        let Some(Sent { chars, synthesis, audio_ms }) = self.sent.take() else { return };
-        // since_posted_ms on a reply's first sentence is what the listener waited after she had finished writing;
-        // gap_ms is the silence between two sentences, absent when the next was ready in time
-        continuum_base::probe!(class = "live.tts.spoken", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), chars = chars as u64, audio_ms,
-            synth_ms = synthesis.as_millis() as u64, since_posted_ms = EpochMs::now().millis().saturating_sub(self.posted), gap_ms = ?gap, "a sentence of a room line is heard in the call");
+        let heard = Heard { since_posted: EpochMs::now().millis().saturating_sub(self.posted), gap };
+        match self.sent.take() {
+            Some(sent) => self.spoken(&sent, &heard),
+            None => self.heard_first = Some(heard),
+        }
+    }
+
+    /// Its newest sentence was sent.
+    fn sent(&mut self, sent: Sent) {
+        self.started = true;
+        match self.heard_first.take() {
+            Some(heard) => self.spoken(&sent, &heard),
+            None => self.sent = Some(sent),
+        }
+    }
+
+    /// since_posted_ms on a reply's first sentence is what the listener waited after she had finished writing; gap_ms is
+    /// the silence between two sentences, absent when the next was ready in time.
+    fn spoken(&self, sent: &Sent, heard: &Heard) {
+        continuum_base::probe!(class = "live.tts.spoken", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), chars = sent.chars as u64, audio_ms = sent.audio_ms,
+            synth_ms = sent.synthesis.as_millis() as u64, since_posted_ms = heard.since_posted, gap_ms = ?heard.gap, "a sentence of a room line is heard in the call");
+    }
+
+    /// Everything of it was heard, and the call has gone quiet after it (or none of it was ever sent).
+    fn is_over(&self) -> bool {
+        self.says.is_done() && (self.quiet.is_some() || !self.started)
     }
 }
 
 pub(crate) struct ReplySpeaker {
     state: Arc<VoiceState>,
-    /// Handed to the wait for the next posted line, and back with it.
-    posted: Option<Receiver<BusEvent>>,
+    bus: Arc<MessageBus>,
     /// Each call's replies, in the order posted; the first is being said.
     rooms: HashMap<Uuid, VecDeque<Reply>>,
 }
 
 pub(crate) enum Input {
-    /// Started: wait for the first line.
+    /// Listen to the bus from now on.
     Begin,
     Posted(Receiver<BusEvent>, Result<BusEvent, RecvError>),
     Heard(Arc<VoiceHeard>),
@@ -131,11 +159,11 @@ impl From<Event<VoiceHeard>> for Input {
 }
 
 impl ReplySpeaker {
-    fn listen(&mut self, ctx: &mut Ctx<Self>) {
-        let Some(mut posted) = self.posted.take() else { return };
+    /// Wait for the next posted line on `posted`.
+    fn listen(mut posted: Receiver<BusEvent>, ctx: &mut Ctx<Self>) {
         ctx.run(async move { let next = posted.recv().await; (posted, next) }, |ended| match ended {
             Ok((posted, next)) => Input::Posted(posted, next),
-            Err(_) => Input::Begin, // the wait panicked and took the receiver with it: `listen` finds none
+            Err(_) => Input::Begin, // the wait panicked and took the receiver with it: listen anew
         });
     }
 
@@ -161,7 +189,7 @@ impl ReplySpeaker {
             None => {
                 let mut says = Utterances::default();
                 says.post(&text);
-                replies.push_back(Reply { by, name, posted: posted.timestamp, says, quiet: None, sent: None, started: false });
+                replies.push_back(Reply { by, name, posted: posted.timestamp, says, quiet: None, sent: None, heard_first: None, started: false });
             }
         }
         Some(room)
@@ -175,17 +203,11 @@ impl ReplySpeaker {
                 return;
             }
             let now = EpochMs::now().millis();
-            if !fresh_enough(reply.posted, now) {
-                let sentences = reply.says.hush();
-                if sentences > 0 {
-                    continuum_base::probe!(class = "live.tts.stale_dropped", module = "live", room = reply.by.call.as_str(), persona = reply.name.as_str(), age_ms = now.saturating_sub(reply.posted),
-                        sentences, "what is left of a line older than MAX_LINE_AGE_MS is not begun — it stays text-only (backlog, not silence)");
-                }
-                // nothing of hers is being heard: the next reply is due
-                if reply.says.is_done() && (reply.quiet.is_some() || !reply.started) {
-                    self.next_reply(room);
-                    continue;
-                }
+            if !reply.started && reply.says.is_idle() && !fresh_enough(reply.posted, now) {
+                continuum_base::probe!(class = "live.tts.stale_dropped", module = "live", room = reply.by.call.as_str(), persona = reply.name.as_str(), age_ms = now.saturating_sub(reply.posted),
+                    "a reply older than MAX_LINE_AGE_MS reached the speaker — stays text-only (backlog, not silence)");
+                self.next_reply(room);
+                continue;
             }
             let Some(sentence) = reply.says.next() else { return };
             let (state, by, name, chars, began) = (Arc::clone(&self.state), reply.by.clone(), reply.name.clone(), sentence.chars().count(), Instant::now());
@@ -201,18 +223,12 @@ impl ReplySpeaker {
     fn voiced(&mut self, room: Uuid, sent: Result<Sent, Unsaid>, ctx: &mut Ctx<Self>) {
         let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut) else { return };
         reply.says.voiced(sent.is_ok());
-        let is_quiet = reply.quiet.is_some() || !reply.started;
         match sent {
-            Ok(sent) => {
-                reply.sent = Some(sent);
-                reply.started = true;
-            }
-            Err(why) => {
-                reply.unsaid(&why);
-                if reply.says.is_done() && is_quiet {
-                    self.next_reply(room);
-                }
-            }
+            Ok(sent) => reply.sent(sent),
+            Err(why) => reply.unsaid(&why),
+        }
+        if reply.is_over() {
+            self.next_reply(room);
         }
         self.step(room, ctx);
     }
@@ -239,8 +255,12 @@ impl ReplySpeaker {
         let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut).filter(|reply| reply.by == *by) else { return };
         match playout {
             Playout::Began { .. } => reply.began(),
-            Playout::Quiet { .. } if reply.says.is_done() => self.next_reply(room),
-            Playout::Quiet { .. } => reply.quiet = Some(Instant::now()),
+            Playout::Quiet { .. } => {
+                reply.quiet = Some(Instant::now());
+                if reply.is_over() {
+                    self.next_reply(room);
+                }
+            }
             Playout::Failed { why, .. } => reply.unsaid(&Unsaid::Unplayed(why.clone())),
         }
         self.step(room, ctx);
@@ -258,7 +278,7 @@ impl Component for ReplySpeaker {
 
     async fn handle(&mut self, input: Input, ctx: &mut Ctx<Self>) {
         match input {
-            Input::Begin => self.listen(ctx),
+            Input::Begin => Self::listen(self.bus.receiver(), ctx),
             Input::Posted(posted, next) => {
                 let room = match next {
                     Ok(event) => self.admit(&event),
@@ -268,8 +288,7 @@ impl Component for ReplySpeaker {
                     }
                     Err(RecvError::Closed) => return, // the bus is gone, and every line with it
                 };
-                self.posted = Some(posted);
-                self.listen(ctx);
+                Self::listen(posted, ctx);
                 if let Some(room) = room {
                     self.step(room, ctx);
                 }
