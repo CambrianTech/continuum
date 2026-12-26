@@ -32,9 +32,8 @@ impl SignatureMint {
         self.texts.extend(self.corpus.add(examples));
     }
 
-    /// The signature of every part added, or `None` when the mint failed: the learning proceeds and
-    /// the gene routes by fallback.
-    pub(crate) async fn finish(mut self, trait_kind: &str) -> Option<GeneSignature> {
+    /// The signature of every part added, or why there is none: what is learned without one is compared with nothing.
+    pub(crate) async fn finish(mut self) -> Result<GeneSignature, crate::genome::signature::MintRefusal> {
         let bytes = self.corpus.hasher.bytes() as usize; // as: a probe's byte count
         self.trace.reached("framed", self.texts.len(), bytes);
         let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
@@ -43,13 +42,7 @@ impl SignatureMint {
         let minted = GeneSignature::mint(&self.texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;
         self.trace.reached("embedded", self.texts.len(), bytes);
         self.trace.done = true;
-        match minted {
-            Ok(sig) => Some(sig),
-            Err(e) => {
-                tracing::warn!(trait_kind = %trait_kind, error = %e, "gene signature mint failed — learning proceeds, gene will route by fallback");
-                None
-            }
-        }
+        minted
     }
 }
 
