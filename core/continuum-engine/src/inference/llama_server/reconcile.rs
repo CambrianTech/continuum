@@ -12,6 +12,7 @@ use super::*;
 /// Split from the process impl so the branch logic is unit-tested against a
 /// fake. `Unreachable` from the probe means "nothing up" → serve; any other
 /// probe error degrades rather than blindly relaunching over a sick server.
+#[cfg(test)]
 pub async fn ensure_model_serving<C: LlamaServerControl + ?Sized>(
     ctrl: &C,
     target: &ServingTarget,
@@ -23,7 +24,9 @@ pub async fn ensure_model_serving<C: LlamaServerControl + ?Sized>(
     // lane forever. `false` is the steady state (no per-tick decode load).
     force_probe: bool,
 ) -> EnsureOutcome {
-    ensure_model_serving_if_current(ctrl, target, force_probe, &|| true).await
+    let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
+    let operation = gate.try_operation().expect("test: a fresh gate is free");
+    ensure_model_serving_if_current(ctrl, target, force_probe, Reconciling { current: &|| true, operation: &operation }).await
 }
 
 
@@ -31,15 +34,16 @@ pub async fn ensure_model_serving_if_current<C: LlamaServerControl + ?Sized>(
     ctrl: &C,
     target: &ServingTarget,
     force_probe: bool,
-    current: &ServingLifecycleCheck<'_>,
+    reconciling: Reconciling<'_>,
 ) -> EnsureOutcome {
-    let outcome = serve_or_adopt(ctrl, target, force_probe, current).await;
+    let outcome = serve_or_adopt(ctrl, target, force_probe, reconciling).await;
     // Every adoption, whichever rail took it (an owned child, a decode-proven orphan, a busy
     // one), records the lane's placement when its record lacks one (card 22aa3379).
     // Every adoption also follows the engine's log relay: a no-op for one already followed.
     if matches!(outcome, EnsureOutcome::AlreadyServing) {
         ctrl.record_observed_placement().await;
         ctrl.follow_engine_log();
+        ctrl.publish_served_lane();
     }
     outcome
 }
@@ -54,8 +58,14 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
     // 500s, so without re-proving decode the owned-child trust would re-adopt the wedged
     // lane forever. `false` is the steady state (no per-tick decode load).
     force_probe: bool,
-    current: &ServingLifecycleCheck<'_>,
+    reconciling: Reconciling<'_>,
 ) -> EnsureOutcome {
+    let Reconciling { current, operation } = reconciling;
+    match ctrl.finish_pending_readiness(current).await {
+        Ok(()) => {}
+        Err(LlamaServerError::Superseded) => return EnsureOutcome::Superseded,
+        Err(error) => return EnsureOutcome::Degraded { reason: error.to_string() },
+    }
     let mut convergence_pair = None;
     let active = match ctrl.active_model().await {
         Ok(active) => active,
@@ -84,8 +94,10 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                 // A KNOWN set that differs: the engine takes the change in place (fork #26:
                 // /lora-adapters/load and /unload) instead of a relaunch that kills every
                 // turn in flight and re-prefills every slot (charter S1, card 49b5e806).
-                // Only an engine that cannot falls through to the relaunch.
-                match ctrl.adopt_genome_in_place(target).await {
+                // Only an explicit Unsupported answer falls through to relaunch. A failed
+                // mutation may already have changed the set; it is not authority to replace
+                // the engine and discard the residents' retained state.
+                match ctrl.adopt_genome_in_place(target, operation).await {
                     Ok(GenomeInPlace::Adopted) => {
                         continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.genome.adopted_in_place",
                             model = target.model_id(),
@@ -104,6 +116,19 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                         );
                         true
                     }
+                    Ok(GenomeInPlace::Refused(why)) => {
+                        // The catalog's owner refused (no owner, a replaced engine, memory not
+                        // granted, the engine's own refusal): the running engine and every
+                        // resident's KV stay; never a relaunch over them (4.10 P4a).
+                        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.genome.in_place_refused",
+                            model = target.model_id(),
+                            reason = %why,
+                            "the gene catalog's owner refused the change: retaining the running engine"
+                        );
+                        return EnsureOutcome::Degraded {
+                            reason: format!("in-place genome change refused: {why}"),
+                        };
+                    }
                     Ok(GenomeInPlace::Unsupported) => {
                         // The costliest fall-through this function has (every turn in flight
                         // killed, every slot re-prefilled), so it is named like its siblings:
@@ -120,9 +145,11 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                         continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.genome.in_place_failed",
                             model = target.model_id(),
                             error = %e,
-                            "the in-place gene change failed: relaunching onto the target set"
+                            "the in-place gene change failed: retaining the running engine"
                         );
-                        false
+                        return EnsureOutcome::Degraded {
+                            reason: format!("in-place genome change failed: {e}"),
+                        };
                     }
                 }
             }
@@ -192,23 +219,6 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                     true
                 }
             };
-            // THE POOL'S ONE UPWARD TEST (S2 debt, `pool_growth`): the daemon asked this engine
-            // process to grow, and the target's pool is strictly larger than the one it reports
-            // holding. Decided once per process; downward never relaunches.
-            let running_pid = ctrl.served_incarnation().map(|engine| engine.pid);
-            let running_pool = ctrl.served_pool_tokens().await.ok();
-            let target_pool = u64::from(target.context_window) * u64::from(target.lanes);
-            let grow_ok = !super::pool_growth::growth_due(running_pid, running_pool, target_pool);
-            if let (false, Some(pid)) = (grow_ok, running_pid) {
-                super::pool_growth::spend(pid);
-                continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.pool.grow",
-                    model = target.model_id(),
-                    pid = u64::from(pid),
-                    from_tokens = running_pool.map_or(0, u64::from), // map_or: grow_ok=false implies the pool is known
-                    to_tokens = target_pool,
-                    "the first steady plan proves a larger pool than this engine launched with: relaunching once into it (S2 debt)"
-                );
-            }
             // THE ENGINE ITSELF — the fourth operand (card 7c5f139d). A deploy installs the
             // engine the pin names (install-llama-server.sh, stamp-gated, atomic), but every
             // deploy leaves the lane up for the next core, so an adopted lane keeps running
@@ -269,21 +279,20 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                      onto the installed binary"
                 );
             }
-            if !engine_ok || !sight_ok || !kv_ok || !pool_ok || !grow_ok {
+            if !engine_ok || !sight_ok || !kv_ok || !pool_ok {
                 continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.relaunch",
                     model = target.model_id(),
                     engine_ok,
                     sight_ok,
                     kv_ok,
                     pool_ok,
-                    grow_ok,
                     planned_kv = %planned_kv.cache_type,
                     planned_flash_attn = planned_kv.flash_attn,
                     running_kv = running_kv.as_ref().map(|r| r.cache_type_or_default().to_string()).unwrap_or_default(), // unwrap_or_default: "" = the running decision is unknown (no live argv); kv_ok is then true
                     running_flash_attn = running_kv.as_ref().map(|r| r.flash_attn).unwrap_or(false), // unwrap_or: unknown reads false alongside the empty type above
                     "the running engine is not the one a launch would start now (its binary, its \
-                     sight, its KV decision, a cache not yet on the shared pool, or its one upward \
-                     pool test) — relaunching once; a window or lane change never relaunches",
+                     sight, its KV decision, or a cache not yet on the shared pool) — relaunching \
+                     once; a window or lane change never relaunches",
                 );
                 // fall through to relaunch on the installed binary, with eyes, on the decided
                 // cache type, on the shared pool.

@@ -45,38 +45,77 @@ path = "src/bin/cargo-continuum-vdd.rs"
 name = "forge-custodian"
 path = "src/bin/forge_custodian.rs"
 
+# The avatar examples drive the Bevy renderer directly — they only exist with it.
+[[example]]
+name = "avatar_breathe"
+required-features = ["avatar-3d"]
+
+[[example]]
+name = "avatar_emote"
+required-features = ["avatar-3d"]
+
+[[example]]
+name = "avatar_livekit"
+required-features = ["avatar-3d"]
+
+# Integration tests that link a `test-fixtures`-gated lib symbol (the
+# HeuristicInferenceAdapter stand-in, or the ChatQueueItem `compute_calls`
+# instrumentation counter). Inside continuum-core's own `#[cfg(test)] mod`s the
+# gate is free via `cfg(test)`, but an integration test in `tests/` is a SEPARATE
+# crate — the lib is built as a plain dependency with `cfg(test)` OFF, so the
+# gated items don't exist unless `test-fixtures` is on. Without these
+# `required-features` lines a bare `cargo test` tries to compile these targets,
+# hits the missing symbols, and fails the whole `tests/` build. Declaring the
+# requirement makes cargo SKIP them cleanly when the feature is off and build
+# them when it's on (`cargo test --features test-fixtures`) — compile-time
+# gating, the same doctrine as `test-fixtures`/`stress-tests` above, not
+# `#[ignore]`. Add a target here the moment a `tests/*.rs` reaches for a gated
+# lib symbol; do NOT gate one that only mentions the symbol in a comment.
+[[test]]
+name = "airc_remote_inference_end_to_end"
+required-features = ["test-fixtures"]
+
+[[test]]
+name = "persona_command_inbound_pump"
+required-features = ["test-fixtures"]
+
 [dependencies]
-continuum-process = { path = "../continuum-process" }
-continuum-git = { path = "../continuum-git" } # the deploy tree's stale index.lock and its submodules (bin/continuum deploy_ledger, deploy_consume; deploy_tracker)
-tool-working-set = { path = "../tool-working-set" }  # one relevance seam: commands/help ranks a query the way the learned tool head reads relevance
-continuum-tool-protocol = { path = "../continuum-tool-protocol" }
+continuum-process = { workspace = true }
+continuum-git = { workspace = true } # the deploy tree's stale index.lock and its submodules (bin/continuum deploy_ledger, deploy_consume; deploy_tracker)
+tool-working-set = { workspace = true }  # one relevance seam: commands/help ranks a query the way the learned tool head reads relevance
+continuum-tool-protocol = { workspace = true }
 tokio.workspace = true
-expert-pager-policy = { path = "../expert-pager-policy" }
+expert-pager-policy = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk format)
 uuid.workspace = true
-continuum-base = { path = "../continuum-base" }
-continuum-host = { path = "../continuum-host" }
-continuum-saved-state = { path = "../continuum-saved-state" } # main names the build every saved value records
-continuum-kernel = { path = "../continuum-kernel" }
-continuum-perception = { path = "../continuum-perception" }
-continuum-sentinel = { path = "../continuum-sentinel" }
-continuum-mind = { path = "../continuum-mind" }
-continuum-memory = { path = "../continuum-memory" }
-continuum-academy = { path = "../continuum-academy" }  # commands::hf re-exports its hf/* (#5452): a normal dependency, not only a test one
-continuum-dreaming = { path = "../continuum-dreaming" }
-continuum-live = { path = "../continuum-live" }
-continuum-hands = { path = "../continuum-hands" }
-continuum-engine = { path = "../continuum-engine" }
-continuum-service = { path = "../continuum-service" }  # each resident's window judged, and the alarm the beacon carries (card 1c157668)
-continuum-models = { path = "../continuum-models" }
-continuum-serving = { path = "../continuum-serving" }
-continuum-gateway = { path = "../continuum-gateway" }
-continuum-embedding = { path = "../continuum-embedding" }
-continuum-store = { path = "../continuum-store" }  # the data layer and its commands (card 2709ec6d)
-continuum-grid = { path = "../continuum-grid" }  # grid discovery, trust and routing with their commands (plan phase 2)
-continuum-context = { path = "../continuum-context" }
+continuum-base = { workspace = true }
+continuum-fetch = { workspace = true } # verified downloads and host rate limits (one owner, below models/pull)
+continuum-proving-types = { workspace = true } # closed Sha256 / GitSha: a fetched model is the exact file its catalog pinned
+continuum-host = { workspace = true }
+continuum-saved-state = { workspace = true } # main names the build every saved value records
+continuum-kernel = { workspace = true }
+continuum-flow = { workspace = true }
+continuum-sage = { workspace = true } # the node's Owner: its parts start at boot and stop with the core
+continuum-perception = { workspace = true }
+continuum-sentinel = { workspace = true }
+continuum-mind = { workspace = true }
+continuum-memory = { workspace = true }
+continuum-academy = { workspace = true }  # commands::hf re-exports its hf/* (#5452): a normal dependency, not only a test one
+continuum-dreaming = { workspace = true }
+continuum-live = { workspace = true }
+continuum-hands = { workspace = true }
+continuum-engine = { workspace = true }
+continuum-service = { workspace = true }  # each resident's window judged, and the alarm the beacon carries (card 1c157668)
+continuum-models = { workspace = true }
+continuum-serving = { workspace = true }
+continuum-gateway = { workspace = true }
+continuum-embedding = { workspace = true }
+continuum-store = { workspace = true }  # the data layer and its commands (card 2709ec6d)
+continuum-grid = { workspace = true }  # grid discovery, trust and routing with their commands (plan phase 2)
+continuum-context = { workspace = true }
+continuum-capture = { workspace = true }  # boot registers the captures pool with the pressure broker
 # JSON Schema generation from serde types — the runtime param schema every SDK
 # (CLI/web/mobile/RAG-tools) adapts from. Derived automatically by the command
 # base traits; uuid1 so Uuid fields schema-ize as string. See COMMAND-ORGANIZATION.md.
@@ -84,8 +123,8 @@ schemars = { workspace = true }
 # Procedural derive macros for ORM entities — #[derive(Entity)].
 # Same crate would be path-deps elsewhere; explicit path makes the
 # dev loop tight (no version juggle while the macro evolves).
-continuum-orm-derive = { path = "../continuum-orm-derive" }
-continuum-airc-protocol = { path = "../continuum-airc-protocol" }
+continuum-orm-derive = { workspace = true }
+continuum-airc-protocol = { workspace = true }
 # The positron substrate side (task #29 Layer 1): `Substrate` (snapshot +
 # live broadcast), `run_session` (the transport-generic live session task),
 # and the `CommandDispatch` seam. The WS ingress owns the transport: it
@@ -93,14 +132,14 @@ continuum-airc-protocol = { path = "../continuum-airc-protocol" }
 # channel and serializes its `ServerMessage::State` output back as
 # `WsServerMessage`. The `CommandDispatch` seam keeps continuum-positron free
 # of a continuum-core dependency (no cycle — this crate implements the trait).
-continuum-positron = { path = "../continuum-positron" }
-continuum-text-analysis = { path = "../continuum-text-analysis" }
+continuum-positron = { workspace = true }
+continuum-text-analysis = { workspace = true }
 # The client SDK. `InProcessTransport` (runtime/in_process_transport.rs)
 # implements `continuum_client::Transport` so an in-core citizen (persona,
 # foundry) holds the SAME `Connection` every external client uses — citizens
 # use clients ([[persona-is-a-client]]). No cycle: continuum-client does not
 # depend on continuum-core.
-continuum-client = { path = "../../client/continuum-client" }
+continuum-client = { workspace = true }
 reqwest = { workspace = true, features = ["json", "multipart", "stream"] }
 thiserror.workspace = true
 dashmap = { workspace = true }  # Lock-free concurrent HashMap
@@ -115,7 +154,7 @@ inventory = { workspace = true }
 libc = { workspace = true }     # Process group management (setsid, kill -pgid)
 fs2 = { workspace = true }      # Cross-platform advisory file locks (flock / LockFileEx)
 toml = { workspace = true }     # Avatar model manifest parsing
-continuum-cli-lifecycle = { path = "../continuum-cli-lifecycle" }  # the CLI's platform lifecycle; its tests must not link this crate
+continuum-cli-lifecycle = { workspace = true }  # the CLI's platform lifecycle; its tests must not link this crate
 base64 = { workspace = true }  # Base64 encoding for audio data
 sha2 = { workspace = true }   # SHA-256 for OAuth 2.0 PKCE code challenges (RFC 7636) + L1-6 contract canonical hash
 zip = "0.6"     # Extract .vrm from downloaded VRoid avatar archives (provisioning fetch executor)
@@ -179,7 +218,7 @@ sysinfo = { workspace = true }  # Cross-platform CPU, memory, system resource mo
 
 # llama — our owned substrate for inference (67.8 tok/s on M5 Metal).
 # Vendored llama.cpp built via cmake, features gate metal/cuda.
-llama = { path = "../llama" }
+llama = { workspace = true }
 
 # Candle — kept for training, Orpheus TTS, and legacy backends.
 # Inference flows through the llama crate above.
@@ -216,7 +255,7 @@ ts-rs.workspace = true  # TypeScript type generation
 livekit-api = { workspace = true, optional = true }
 
 # Bridge protocol — shared types for livekit-bridge IPC (no heavy deps)
-continuum-bridge-protocol = { path = "../livekit-protocol" }
+continuum-bridge-protocol = { workspace = true }
 
 # Bevy 3D engine — headless rendering for VRM avatar video frames
 # One shared Bevy instance renders all 14 avatars via RenderLayers isolation
@@ -267,6 +306,11 @@ rustpython-parser = { workspace = true }
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = "0.6"
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# A citizen's child processes are confined in-kernel (code/confinement.rs): landlock
+# needs no helper binary, so a fresh clone confines on first boot.
+landlock = { workspace = true }
+
 # Windows commit-charge sampling (GetPerformanceInfo) for the governed host-cache
 # lease (#287): pagefile overcommit thrashes SILENTLY instead of OOMing loud, so
 # the lease clamps against live commit — the binding term of the 2026-08-01
@@ -280,41 +324,53 @@ windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Secu
 # Mio #1946 creates sockets with WSA_FLAG_NO_HANDLE_INHERIT (since 1.2.1).
 mio = { version = "1.2.3", default-features = false }
 
-# Metal API — GPU detection (VRAM), compute shaders (RGBA→NV12 on GPU)
-# Version 0.32 matches wgpu-hal 27 (Bevy 0.18) for type compatibility
-[target.'cfg(target_os = "linux")'.dependencies]
-# A citizen's child processes are confined in-kernel (code/confinement.rs): landlock
-# needs no helper binary, so a fresh clone confines on first boot.
-landlock = { workspace = true }
+[dev-dependencies]
+continuum-persona-engine = { workspace = true } # the one activity identity, for fixtures that build a prompt view
+continuum-kernel = { workspace = true, features = ["test-fixtures"] }
+continuum-engine = { workspace = true, features = ["test-fixtures"] }
+continuum-serving = { workspace = true, features = ["test-fixtures"] }
+continuum-hands = { workspace = true, features = ["test-fixtures"] }
+continuum-live = { workspace = true, features = ["test-fixtures"] }
+continuum-frame = { workspace = true } # the frame ids a perception test names
+continuum-mind = { workspace = true, features = ["test-fixtures"] }
+continuum-dreaming = { workspace = true, features = ["test-fixtures"] }
+continuum-genome = { workspace = true, features = ["test-fixtures"] }
+continuum-experience = { workspace = true, features = ["test-fixtures"] }
+continuum-academy = { workspace = true, features = ["test-fixtures"] }
+continuum-positron = { workspace = true, features = ["test-fixtures"] }
+# The hygiene ratchets moved to their own std-only crate so a contributor learns an
+# unwrap count rose in seconds instead of after a 12.4-minute build. Two `#[cfg(test)]`
+# call sites here still use its scanner helpers, so it is a DEV dependency — production
+# builds of continuum-core do not link it and never did.
+source-hygiene = { workspace = true }
+tokio-test = "0.4"
+tempfile = { workspace = true }                   # Temp directories for code module tests
 
-[target.'cfg(target_os = "macos")'.dependencies]
-metal = { workspace = true }
-# MLX — Apple Silicon native inference runtime. Phase A of continuum#897
-# only flags the module on via the `mlx` feature; the actual `mlx-rs` crate
-# dep lands in phase B when we implement forward() and have the full-Xcode
-# build prerequisite (mlx-sys transitively needs `xcrun metal` for shader
-# compilation, which the Command Line Tools don't include).
-#
-# mlx-rs = { version = "0.25", optional = true }  # phase B
+# Enable continuum-client's test-fixtures (the `mock` transport) in TEST builds
+# only — production links the regular dep above without it. Lets tests drive a
+# real `Connection` over `MockTransport` (e.g. the MCP ConnectionDispatch test).
+continuum-client = { workspace = true, features = ["test-fixtures"] }
+
+# Cross-airc integration tests (tests/airc_ipc_roundtrip.rs). The fixture
+# spawns two real Airc peers on LAN loopback. `continuum-client` is now a
+# regular dependency (see [dependencies]) because `InProcessTransport` — the
+# in-core citizen's connection to its own substrate — implements
+# `continuum_client::Transport` in production code, not just tests.
+airc-test-fixtures = { workspace = true }
+airc-protocol = { workspace = true }
+futures = { workspace = true }
 
 [features]
-# `metal` is NOT default — earlier comment claimed it was harmless on
-# non-Mac targets, empirically false (2026-04-22 docker CI failure):
-# `candle-core/metal` pulls `objc2-foundation` unconditionally, which
-# fires `compile_error!("objc2 only works on Apple platforms")` on
-# Linux + Windows builds. The "no harm" assertion never tested.
+# The four kinds of feature are in the root Cargo.toml ("Features"). This crate is the binary a node builds, so it
+# is where a node's choices are named; each forwards to the crates that implement it.
 #
-# Build the right way per platform:
-#   macOS:                 cargo build --features metal,accelerate
-#   Linux + CUDA:          cargo build --features cuda,load-dynamic-ort
-#   Linux CPU / WSL2-Ubuntu / Windows: cargo build  (no GPU features)
-#
+# NODE PROFILE: what this node hosts.
 # HEADLESS BY DEFAULT (Joel 2026-10-19: "headless with desktop clients, so you can operate
 # more easily in things like AWS"). Calls (`livekit-webrtc`) and 3D avatars (`avatar-3d`)
 # are what a NODE hosts, not what the crate is: every deploy path takes them from the
 # node's profile, `CONTINUUM_NODE_FEATURES` in ~/.continuum/config.env, through ONE
 # function, tools/scripts/lib/core-features.sh `select_core_features` (which also detects
-# the platform GPU set above). A node with no profile builds headless and the build says
+# the device backends below). A node with no profile builds headless and the build says
 # so. A plain `cargo check` / `cargo test` therefore compiles neither Bevy+wgpu nor
 # LiveKit; name them to work on those paths:
 #   cargo check -p continuum-core --features metal,accelerate,livekit-webrtc,avatar-3d
@@ -333,6 +389,10 @@ livekit-webrtc = ["dep:livekit-api", "continuum-live/livekit-webrtc"]
 # request for 3D rendering fails loudly naming this feature — never a silent
 # substitute.
 avatar-3d = ["continuum-live/avatar-3d"]
+# Compile-time logging levels for the whole build (continuum-base, src/probe.rs); a node names one in
+# CONTINUUM_NODE_FEATURES. logs-off: text logs out, probes and timing kept. tracing-off: everything out.
+logs-off = ["continuum-base/logs-off"]
+tracing-off = ["continuum-base/tracing-off"]
 # Pocket-TTS (117M Candle, voice cloning, 23x slower than realtime on CPU). Backwards
 # compatibility only: Kokoro is the voice floor (#4698) and learned voices are the plan
 # (docs/planning/VOICE-ENGINE-PLAN.md). OFF by default because pocket-tts 0.6 pulls
@@ -345,38 +405,26 @@ pocket-tts = ["continuum-live/pocket-tts"]
 # and web depend on. Regenerate after a command changes:
 # `cargo test -p continuum-core --features ts-codegen generates_live_typescript_sdk`.
 ts-codegen = ["continuum-kernel/ts-codegen"]
-metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "llama/metal", "ort/coreml", "continuum-engine/metal", "continuum-serving/metal", "continuum-live/metal", "continuum-mind/metal", "continuum-dreaming/metal", "continuum-grid/metal"]
-cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda", "llama/cuda", "ort/cuda", "continuum-kernel/cuda", "continuum-engine/cuda", "continuum-mind/cuda", "continuum-dreaming/cuda", "continuum-grid/cuda"]
-# Vulkan is llama.cpp-only (Candle has no Vulkan backend). Used by the
-# Mac-Carl-in-container path: Podman + krunkit routes Vulkan API calls out
-# to MoltenVK on the host, which translates to Metal. Also valid on Linux
-# Nvidia/AMD hosts with libvulkan available.
-vulkan = ["llama/vulkan", "continuum-kernel/vulkan", "continuum-engine/vulkan", "continuum-mind/vulkan", "continuum-dreaming/vulkan", "continuum-grid/vulkan"]
-# ORT execution providers for the broader Carl-OOTB matrix (#964 series
-# follow-up). Each adds a cfg branch in inference/ort_providers.rs so
-# fastembed / Piper-TTS / Moonshine-STT / Kokoro / Orpheus / Silero VAD
-# pick up the right GPU EP per platform — no silent CPU fallback per
-# the architectural rule. Linux runs continuum-core in containers with
-# the matching GPU passthrough; native dev hosts pick whichever feature
-# matches their hardware.
-#
-#   rocm     → AMD GPU (Linux). ort/rocm needs ROCm runtime libs at link.
-#   directml → Windows native + DirectX 12 (Nvidia / AMD / Intel).
-#   openvino → Intel CPU/GPU/VPU (Linux + Windows). Different from CPU
-#              fallback: OpenVINO is Intel's GPU/NPU acceleration path.
-rocm = ["ort/rocm", "continuum-engine/rocm"]
-directml = ["ort/directml", "continuum-engine/directml"]
-openvino = ["ort/openvino", "continuum-engine/openvino"]
-# MLX — Apple Silicon native inference path (phases A–E of continuum#897).
-# Only compiles on macOS/aarch64; the adapter module is guarded by this feature
-# AND by cfg(target_os = "macos") so non-Mac targets simply don't see the code.
-# Phase A: flag only, no mlx-rs dep yet. Phase B will add `dep:mlx-rs` back
-# once we're writing forward() and can ensure full Xcode is installed.
-mlx = ["continuum-engine/mlx"]
-accelerate = ["candle-core/accelerate", "candle-nn/accelerate", "candle-transformers/accelerate"]
-# Linux: swap ORT from static (download-binaries) to dynamic loading.
-# Avoids protobuf symbol conflict with webrtc-sys. macOS uses static (default).
+
+# DEVICE BACKENDS: what this node's hardware runs. Never default: `candle-core/metal` pulls objc2, which is a
+# compile error off Apple platforms (docker CI, 2026-04-22). tools/scripts/shared/cargo-features.sh detects the
+# set (macOS: metal,accelerate; Linux NVIDIA: cuda,load-dynamic-ort; Linux AMD: rocm or vulkan; Windows:
+# directml, with cuda on NVIDIA). The engine, the kernel and live implement them; nothing in between repeats one.
+metal = ["continuum-engine/metal", "continuum-live/metal", "llama/metal"]
+cuda = ["continuum-engine/cuda", "continuum-kernel/cuda", "llama/cuda"]
+# llama only (candle has no Vulkan backend): Linux hosts with libvulkan, and the Mac container path, where
+# Podman + krunkit route Vulkan to MoltenVK on the host.
+vulkan = ["continuum-engine/vulkan", "continuum-kernel/vulkan", "llama/vulkan"]
+# ONNX Runtime execution providers for speech and VAD (inference/ort_providers.rs), never a silent CPU run.
+rocm = ["continuum-engine/rocm"]
+directml = ["continuum-engine/directml"]
+openvino = ["continuum-engine/openvino"]
+accelerate = ["continuum-engine/accelerate"]
+# How the binary links ONNX Runtime on Linux: loaded dynamically, which avoids the protobuf symbol conflict
+# with webrtc-sys. macOS links it statically (the default).
 load-dynamic-ort = ["ort/load-dynamic"]
+
+# BUILD KINDS: code that exists only for tests and validators.
 
 # test-fixtures: opts in non-production code that exists for CI / debug /
 # replay contexts. Most prominent: HeuristicInferenceAdapter (the
@@ -420,83 +468,7 @@ test-fixtures = ["continuum-kernel/test-fixtures", "continuum-engine/test-fixtur
 resident-parity-live = []
 stress-tests = ["continuum-kernel/stress-tests", "continuum-mind/stress-tests", "continuum-dreaming/stress-tests", "continuum-store/stress-tests"]
 
-# Integration tests that link a `test-fixtures`-gated lib symbol (the
-# HeuristicInferenceAdapter stand-in, or the ChatQueueItem `compute_calls`
-# instrumentation counter). Inside continuum-core's own `#[cfg(test)] mod`s the
-# gate is free via `cfg(test)`, but an integration test in `tests/` is a SEPARATE
-# crate — the lib is built as a plain dependency with `cfg(test)` OFF, so the
-# gated items don't exist unless `test-fixtures` is on. Without these
-# `required-features` lines a bare `cargo test` tries to compile these targets,
-# hits the missing symbols, and fails the whole `tests/` build. Declaring the
-# requirement makes cargo SKIP them cleanly when the feature is off and build
-# them when it's on (`cargo test --features test-fixtures`) — compile-time
-# gating, the same doctrine as `test-fixtures`/`stress-tests` above, not
-# `#[ignore]`. Add a target here the moment a `tests/*.rs` reaches for a gated
-# lib symbol; do NOT gate one that only mentions the symbol in a comment.
-[[test]]
-name = "airc_remote_inference_end_to_end"
-required-features = ["test-fixtures"]
-
-[[test]]
-name = "architecture_demand_pull_cognition"
-required-features = ["test-fixtures"]
-
-[[test]]
-name = "architecture_killer_loop_burst_cognition"
-required-features = ["test-fixtures"]
-
-[[test]]
-name = "persona_command_inbound_pump"
-required-features = ["test-fixtures"]
-
-# The avatar examples drive the Bevy renderer directly — they only exist with it.
-[[example]]
-name = "avatar_breathe"
-required-features = ["avatar-3d"]
-
-[[example]]
-name = "avatar_emote"
-required-features = ["avatar-3d"]
-
-[[example]]
-name = "avatar_livekit"
-required-features = ["avatar-3d"]
-
 [lints.rust]
 # objc 0.2's msg_send! macro uses the deprecated cargo-clippy cfg check.
 # Allow until we migrate to objc2.
 unexpected_cfgs = "allow"
-
-[dev-dependencies]
-continuum-kernel = { path = "../continuum-kernel", features = ["test-fixtures"] }
-continuum-engine = { path = "../continuum-engine", features = ["test-fixtures"] }
-continuum-serving = { path = "../continuum-serving", features = ["test-fixtures"] }
-continuum-hands = { path = "../continuum-hands", features = ["test-fixtures"] }
-continuum-live = { path = "../continuum-live", features = ["test-fixtures"] }
-continuum-mind = { path = "../continuum-mind", features = ["test-fixtures"] }
-continuum-dreaming = { path = "../continuum-dreaming", features = ["test-fixtures"] }
-continuum-genome = { path = "../continuum-genome", features = ["test-fixtures"] }
-continuum-experience = { path = "../continuum-experience", features = ["test-fixtures"] }
-continuum-academy = { path = "../continuum-academy", features = ["test-fixtures"] }
-continuum-positron = { path = "../continuum-positron", features = ["test-fixtures"] }
-# The hygiene ratchets moved to their own std-only crate so a contributor learns an
-# unwrap count rose in seconds instead of after a 12.4-minute build. Two `#[cfg(test)]`
-# call sites here still use its scanner helpers, so it is a DEV dependency — production
-# builds of continuum-core do not link it and never did.
-source-hygiene = { path = "../source-hygiene" }
-tokio-test = "0.4"
-tempfile = { workspace = true }                   # Temp directories for code module tests
-
-# Enable continuum-client's test-fixtures (the `mock` transport) in TEST builds
-# only — production links the regular dep above without it. Lets tests drive a
-# real `Connection` over `MockTransport` (e.g. the MCP ConnectionDispatch test).
-continuum-client = { path = "../../client/continuum-client", features = ["test-fixtures"] }
-
-# Cross-airc integration tests (tests/airc_ipc_roundtrip.rs). The fixture
-# spawns two real Airc peers on LAN loopback. `continuum-client` is now a
-# regular dependency (see [dependencies]) because `InProcessTransport` — the
-# in-core citizen's connection to its own substrate — implements
-# `continuum_client::Transport` in production code, not just tests.
-airc-test-fixtures = { path = "../airc-test-fixtures" }
-airc-protocol = { workspace = true }
-futures = { workspace = true }

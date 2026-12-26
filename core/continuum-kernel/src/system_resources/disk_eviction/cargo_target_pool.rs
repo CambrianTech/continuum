@@ -1,6 +1,10 @@
 use super::*;
 
 impl ResourcePool for CargoTargetPool {
+    fn root(&self) -> Option<std::path::PathBuf> {
+        Some(self.tracked.path().to_path_buf())
+    }
+
     fn tier_name(&self) -> &str {
         &self.tier
     }
@@ -11,6 +15,11 @@ impl ResourcePool for CargoTargetPool {
 
     fn usage_bytes(&self) -> u64 {
         self.tracked.bytes()
+    }
+
+    /// Build output: cargo makes it again.
+    fn recovery(&self) -> crate::paging::pool::Recovery {
+        crate::paging::pool::Recovery::Remade
     }
 
     /// A CACHE ON A CRITICAL VOLUME IS A CRITICAL POOL. The broker relieves a pool
@@ -36,14 +45,13 @@ impl ResourcePool for CargoTargetPool {
     /// found running under a profile is watched by identity: its exit reopens a settled pool at
     /// once, with the measurement unchanged.
     fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        use std::sync::atomic::Ordering::Relaxed;
         let observation = self.tracked.observation();
-        if self.settled_at.load(Relaxed) == observation && !self.a_watched_image_exited() {
+        if self.settled.at(observation) && !self.a_watched_image_exited() {
             return self.declined(DeclinedEviction::AwaitingMeasurement);
         }
         let pass = self.evict_pass(want_bytes);
         if pass.settles {
-            self.settled_at.store(observation, Relaxed);
+            self.settled.settle(observation);
         }
         pass.freed
     }
@@ -122,14 +130,62 @@ impl CargoTargetPool {
         None
     }
 
+    /// A root holding cargo trees it did not write itself holds one tree per worktree
+    /// (`cargo-target-wt/<card>`, each built through its own `CARGO_TARGET_DIR`): each is cut
+    /// under its own locks, the longest unbuilt first. On the IntelMac (2026-11-24) the pass
+    /// laddered `cargo-target-wt/debug`, which no build writes, and freed 0 of 74 GB wanted on
+    /// every relief pass while 60 GB of per-card trees sat below it.
     fn evict_pass(&self, want_bytes: u64) -> PassEnd {
         let mut table = crate::system_resources::process_tree::PassTable::new(self.process_table);
         let root = self.tracked.path().to_path_buf();
-        // The cheap declines first: no root, an unsafe path or a held lock never pays for the
-        // node's quiescence (a table read).
         if !root.exists() {
             return PassEnd::settled(self.declined(DeclinedEviction::NoSuchDirectory));
         }
+        let trees = if is_cargo_target(&root) { Vec::new() } else { Self::trees_longest_unbuilt_first(&root) };
+        if trees.is_empty() {
+            return self.evict_tree(&root, want_bytes, &mut table);
+        }
+        let (mut freed, mut settles) = (0u64, true);
+        for tree in trees {
+            if freed >= want_bytes.max(1) {
+                return PassEnd::open(freed);
+            }
+            let pass = self.evict_tree(&tree, want_bytes - freed, &mut table);
+            freed = freed.saturating_add(pass.freed);
+            settles &= pass.settles;
+        }
+        PassEnd { freed, settles: settles && freed < want_bytes.max(1) }
+    }
+
+    /// The cargo trees directly under a root that holds them, the one built longest ago first:
+    /// a tree's last build touches its profile directories, so their newest mtime is its age.
+    pub(super) fn trees_longest_unbuilt_first(root: &Path) -> Vec<PathBuf> {
+        let Ok(entries) = std::fs::read_dir(root) else {
+            return Vec::new();
+        };
+        let built = |tree: &Path| {
+            let profiles = profiles::found(tree).unwrap_or_default(); // unwrap_or_default: an unreadable tree is dated by its own mtime alone; its pass then names the fault
+            std::iter::once(tree.to_path_buf())
+                .chain(profiles.into_iter().map(|profile| profile.dir))
+                .filter_map(|dir| std::fs::symlink_metadata(dir).and_then(|meta| meta.modified()).ok())
+                .max()
+        };
+        let mut trees: Vec<(Option<std::time::SystemTime>, PathBuf)> = entries
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+            .map(|entry| entry.path())
+            .filter(|tree| is_cargo_target(tree))
+            .map(|tree| (built(&tree), tree))
+            .collect();
+        trees.sort();
+        trees.into_iter().map(|(_, tree)| tree).collect()
+    }
+
+    /// One cargo tree's ladder, under that tree's own locks.
+    fn evict_tree(&self, root: &Path, want_bytes: u64, table: &mut crate::system_resources::process_tree::PassTable) -> PassEnd {
+        let root = root.to_path_buf();
+        // The cheap declines first: an unsafe path or a held lock never pays for the node's
+        // quiescence (a table read).
         let citizen_custody = self.tracked.eviction_custody();
         let _hands = if let Some(peer) = *citizen_custody {
             let Some(hands) = PersonaHandsLease::try_take(peer) else {
@@ -141,12 +197,16 @@ impl CargoTargetPool {
             };
             Some((hands, home))
         } else { None };
+        let profiles = match profiles::found(&root) {
+            Ok(profiles) => profiles,
+            Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
+        };
         // Validate lock locations before opening them: a profile or lock symlink
         // must not redirect custody to an unrelated file outside this cache.
-        for path in [&root, &root.join(".cargo-lock"), &root.join("debug"),
-            &root.join("debug/.cargo-lock"), &root.join("release"), &root.join("release/.cargo-lock")] {
-            match std::fs::symlink_metadata(path) {
-                Ok(_) => if let Err(error) = Self::owned_metadata(path, &root) {
+        let custody_paths = [root.clone(), root.join(".cargo-lock")].into_iter().chain(profiles.iter().flat_map(|profile| [profile.dir.clone(), profile.lock()]));
+        for path in custody_paths {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => if let Err(error) = Self::owned_metadata(&path, &root) {
                     return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error)));
                 },
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {},
@@ -164,23 +224,21 @@ impl CargoTargetPool {
                 return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why)))
             }
         };
+        // Every profile's own lock, held for the whole pass: a build in any of them owns the tree.
         let mut profile_locks = Vec::new();
-        for (profile, held_reason) in [
-            ("debug", DeclinedEviction::BuildHoldsDebugLock),
-            ("release", DeclinedEviction::BuildHoldsReleaseLock),
-        ] {
-            let lock_path = root.join(profile).join(".cargo-lock");
-            if lock_path.parent().is_some_and(Path::exists) {
-                match try_exclusive_flock_detailed(&lock_path) {
-                    LockAttempt::Acquired(lock) => profile_locks.push(lock),
-                    LockAttempt::HeldByAnother => return PassEnd::open(self.declined(held_reason)),
-                    LockAttempt::Unavailable(why) => return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why))),
+        for profile in &profiles {
+            match try_exclusive_flock_detailed(&profile.lock()) {
+                LockAttempt::Acquired(lock) => profile_locks.push(lock),
+                LockAttempt::HeldByAnother => {
+                    let held = DeclinedEviction::BuildHoldsProfileLock { profile: profile.dir.clone() };
+                    return PassEnd::open(self.declined(held));
                 }
+                LockAttempt::Unavailable(why) => return PassEnd::open(self.declined(DeclinedEviction::LockUnavailable(why))),
             }
         }
 
         if let Some((_, home)) = &_hands {
-            if let Err(declined) = self.citizen_quiet(home, &mut table) {
+            if let Err(declined) = self.citizen_quiet(home, table) {
                 return PassEnd::open(declined);
             }
         }
@@ -190,9 +248,9 @@ impl CargoTargetPool {
         let mut transient = false;
         let debug = root.join("debug");
         let release = root.join("release");
-        for rung in Self::ladder(&root) {
+        for rung in profiles::ladder(&root, &profiles) {
             if let Some((_, home)) = &_hands {
-                if self.citizen_quiet(home, &mut table).is_err() {
+                if self.citizen_quiet(home, table).is_err() {
                     transient = true;
                     break;
                 }
@@ -241,11 +299,7 @@ impl CargoTargetPool {
         }
         if freed > 0 {
             self.tracked.record_freed(freed);
-            crate::clog_warn!(
-                "💾 cargo-target eviction freed {} GB (budget {} GB) — derived artifacts only; next build recreates them",
-                freed / (1024 * 1024 * 1024),
-                self.capacity_bytes() / (1024 * 1024 * 1024)
-            );
+            continuum_base::probe!(class = "disk.cargo.freed", tier = %self.tier, tree = %root.display(), freed, "a cargo tree gave back build output; the next build makes it again");
             self.note_eviction();
         }
         PassEnd { freed, settles: !met && !transient }
@@ -430,7 +484,7 @@ impl NvmeServingTierPool {
                 } else {
                     meta.len()
                 };
-                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+                let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH); // unwrap_or: a platform without mtime ages the entry as oldest, so eviction can still reclaim it
                 Some((path, size, mtime))
             })
             .collect();

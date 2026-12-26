@@ -3,6 +3,12 @@
 
 use super::*;
 
+/// `expected`'s record removed under the registry's write lock, as `remove` does for the default directory.
+fn remove_under_lock(dir: &Path, expected: &LaneRecord) -> bool {
+    let _writes = writes();
+    remove_locked(dir, expected)
+}
+
 // what this catches (Astra, #4069): a destructive census must fail CLOSED. A `.lane`
 // file that does not parse is a lane the lenient read silently drops — and a sweep
 // reading that inventory would delete the page dir of a lane it never saw. The
@@ -51,7 +57,7 @@ fn a_restamp_writes_only_onto_the_record_it_read() {
     assert!(!restamp_placement_in(dir.path(), &kept, LanePlacement::Gpu).expect("restamp"), "the record changed since it was read");
     let replaced = LaneRecord { started_s: 8, ..kept.clone() };
     assert!(!restamp_placement_in(dir.path(), &replaced, LanePlacement::Cpu).expect("restamp"), "another incarnation's read");
-    remove_in(dir.path(), kept.pid);
+    remove_under_lock(dir.path(), &kept);
     assert!(!restamp_placement_in(dir.path(), &kept, LanePlacement::Cpu).expect("restamp"), "a removed record");
     assert_eq!(records_in(dir.path()), vec![other], "a removed record is never recreated");
 }
@@ -64,6 +70,32 @@ fn temp_dir(tag: &str) -> PathBuf {
         "continuum-lane-registry-test-{tag}-{}",
         std::process::id()
     ))
+}
+
+/// A real process named `llama-server` that lives until it is killed: this test binary, copied under that name, running
+/// only [`a_stand_in_engine_lives_until_killed`]. Never a copied system binary: macOS kills a copied Apple binary at
+/// exec (it loses its platform signature: `/bin/sh` and `/bin/sleep` exit 137, the M5 2026-12-16, card 19f04cfd), and a
+/// multi-call coreutils exits when its copy is named llama-server. The test binary is the build's own, on every host.
+#[cfg(unix)]
+fn stand_in_engine(dir: &std::path::Path) -> std::process::Child {
+    let program = dir.join("llama-server");
+    std::fs::copy(std::env::current_exe().expect("test: its own binary"), &program).expect("test: a process named llama-server");
+    // libtest names a test by its module path without the crate
+    let module = module_path!().split_once("::").map_or(module_path!(), |(_, rest)| rest);
+    std::process::Command::new(&program)
+        .args(["--exact", &format!("{module}::a_stand_in_engine_lives_until_killed"), "--ignored", "--test-threads=1", "--quiet"])
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .expect("test: spawn")
+}
+
+// what this catches: nothing on its own; it is the body of [`stand_in_engine`]'s process, run only by name.
+#[test]
+#[ignore = "the stand-in engine's body: runs only when stand_in_engine names it"]
+fn a_stand_in_engine_lives_until_killed() {
+    loop {
+        std::thread::park();
+    }
 }
 
 fn rec(pid: u32, port: u16, role: LaneRole) -> LaneRecord {
@@ -234,7 +266,7 @@ async fn shutdown_confirmation_waits_for_exit_and_preserves_replacements() {
 }
 
 // what this catches: record_in → the file exists and round-trips through JSON;
-// remove_in deletes it and is idempotent. The accounting is useless if a
+// a locked remove deletes it and is idempotent. The accounting is useless if a
 // recorded lane can't be read back or cleaned up.
 #[test]
 fn record_round_trips_and_remove_is_idempotent() {
@@ -247,10 +279,23 @@ fn record_round_trips_and_remove_is_idempotent() {
     let back: LaneRecord = serde_json::from_str(&raw).expect("parse");
     assert_eq!(back, r, "record round-trips through JSON");
 
-    remove_in(&dir, 4242);
+    assert!(remove_under_lock(&dir, &r));
     assert!(!record_path(&dir, 4242).exists(), "removed");
-    remove_in(&dir, 4242); // idempotent — second remove must not panic
+    assert!(!remove_under_lock(&dir, &r), "idempotent: nothing left to remove");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// what this catches: a teardown of the ORIGINAL lane deleting its REPLACEMENT's record, written under the same
+// reused pid (Codex on #6099 6853fa3c8). Removal deletes only the incarnation it was given.
+#[test]
+fn removing_an_original_never_deletes_the_replacement_under_its_reused_pid() {
+    let dir = tempfile::tempdir().expect("test: tempdir");
+    let original = LaneRecord { started_s: 7, ..rec(4243, 58_201, LaneRole::Ephemeral) };
+    let replacement = LaneRecord { started_s: 8, ..original.clone() };
+    record_in(dir.path(), &replacement).expect("test: the replacement's record");
+    assert!(!remove_under_lock(dir.path(), &original), "the original's teardown finds another incarnation");
+    assert_eq!(records_in(dir.path()), vec![replacement.clone()], "the replacement's record survives");
+    assert!(remove_under_lock(dir.path(), &replacement), "its own teardown removes it");
 }
 
 // what this catches: a LIVE lane is singular — recording a new live lane
@@ -518,4 +563,157 @@ mod census_for_admission {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+}
+
+// what this catches: the live-lane watch page IO's retained custody waits on (Codex on #6099). A waiter that
+// subscribed while no lane was verified must WAKE when an adopted engine verifies; a recycled pid running another
+// llama-server (same image, another start time) must never be published; a removal must clear the watch in the
+// same locked step. A REAL process named llama-server stands in for the engine.
+#[cfg(unix)]
+#[tokio::test]
+async fn the_live_lane_watch_publishes_only_the_verified_incarnation() {
+    let dir = temp_dir("live-watch");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("test: a clean dir");
+    }
+    std::fs::create_dir_all(&dir).expect("test: dir");
+    let pidfile = dir.join("lane.pid");
+    let mut child = stand_in_engine(&dir);
+    let pid = child.id();
+    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    let live = LiveLane::new();
+    let mut waiter = live.subscribe();
+    std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
+
+    // the same image under the same pid but another start time: a recycled pid, never published
+    record_in(&dir, &LaneRecord { started_s: started_s + 1, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    sync_live_locked(&dir, &pidfile, &live);
+    assert!(!waiter.has_changed().expect("test: watch open"), "a start-time mismatch publishes nothing");
+    assert_eq!(*waiter.borrow(), None);
+
+    // the adopted engine verifies: the waiter that subscribed at None wakes with its exact incarnation
+    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    sync_live_locked(&dir, &pidfile, &live);
+    assert!(
+        waiter.has_changed().expect("test: watch open"),
+        "the waiter wakes (pidfile pid {:?}, is_llama_server {}, start now {:?} vs recorded {started_s})",
+        lane_pidfile::read_at(&pidfile),
+        lane_process::is_llama_server(pid),
+        crate::inference::engine_residency::process_start_s(pid),
+    );
+    assert_eq!(*waiter.borrow_and_update(), Some(crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_081 }));
+
+    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_081 };
+    assert!(live.trusts(Some(engine)), "a published engine whose exit is awaited is trusted without a probe");
+
+    // the record removed: cleared in the same step
+    std::fs::remove_file(record_path(&dir, pid)).expect("test: remove the record");
+    sync_live_locked(&dir, &pidfile, &live);
+    assert!(waiter.has_changed().expect("test: watch open"), "the removal wakes the waiter");
+    assert_eq!(*waiter.borrow_and_update(), None, "no live lane once its record is gone");
+
+    // published again; then the engine EXITS with its pidfile and record unchanged: the exit revokes it
+    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_081, LaneRole::Live) }).expect("test: record");
+    sync_live_locked(&dir, &pidfile, &live);
+    assert_eq!(*waiter.borrow_and_update(), Some(engine));
+    child.kill().expect("test: end the fixture process");
+    child.wait().expect("test: reap it");
+    tokio::time::timeout(std::time::Duration::from_secs(10), waiter.wait_for(Option::is_none)) // test watchdog only
+        .await
+        .expect("the engine's exit revokes it, with its files unchanged")
+        .expect("test: watch open");
+    assert!(!live.trusts(Some(engine)), "a dead engine is never trusted from its unchanged files");
+    std::fs::remove_dir_all(&dir).expect("test: clean up");
+}
+
+// what this catches (Codex on #6099 c41d1e29f): a cancelled exit waiter leaving its engine trusted forever. The
+// waiter's guard is built before the spawn, so a runtime dropped before the task's first poll still clears it,
+// and only its own watch generation.
+#[cfg(unix)]
+#[test]
+fn an_exit_watch_whose_waiter_never_runs_stops_being_trusted() {
+    let dir = temp_dir("live-watch-abort");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("test: a clean dir");
+    }
+    std::fs::create_dir_all(&dir).expect("test: dir");
+    let pidfile = dir.join("lane.pid");
+    let mut child = stand_in_engine(&dir);
+    let pid = child.id();
+    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
+    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_082, LaneRole::Live) }).expect("test: record");
+    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_082 };
+
+    let live = LiveLane::new();
+    // a runtime nobody drives: the waiter is spawned but never polled
+    let runtime = tokio::runtime::Builder::new_current_thread().build().expect("test: runtime");
+    {
+        let _entered = runtime.enter();
+        let _writes = writes();
+        sync_live_locked(&dir, &pidfile, &live);
+    }
+    assert_eq!(*live.subscribe().borrow(), Some(engine), "armed, then published");
+    assert!(live.trusts(Some(engine)), "trusted while its waiter exists");
+    drop(runtime); // the waiter is dropped before its first poll
+    assert!(!live.trusts(Some(engine)), "its guard cleared the watch: no longer trusted without a probe");
+
+    child.kill().expect("test: end the fixture process");
+    child.wait().expect("test: reap it");
+    std::fs::remove_dir_all(&dir).expect("test: clean up");
+}
+
+// what this catches (Codex on #6099 b4c75bc57): a persistent exit-watch failure spinning. A waiter that ends
+// Unobservable must leave the engine published but untrusted and NEVER re-arm it: repeated syncs make one arm
+// attempt in all, not a thread per sync.
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unobservable_exit_watch_is_armed_once_and_never_trusted() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    struct FailingWatcher(std::sync::Arc<AtomicUsize>);
+    impl EngineExitWatcher for FailingWatcher {
+        fn arm(
+            &self,
+            pid: u32,
+            _is_expected: &dyn Fn() -> bool,
+        ) -> Result<std::pin::Pin<Box<dyn std::future::Future<Output = continuum_host::process_exit::ExitObserved> + Send>>, continuum_host::process_exit::ArmRefusal> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::pin(std::future::ready(continuum_host::process_exit::ExitObserved::Unobservable(
+                continuum_host::process_exit::Unobservable::WatcherLost { pid },
+            ))))
+        }
+    }
+
+    let dir = temp_dir("live-watch-unobservable");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).expect("test: a clean dir");
+    }
+    std::fs::create_dir_all(&dir).expect("test: dir");
+    let pidfile = dir.join("lane.pid");
+    let mut child = stand_in_engine(&dir);
+    let pid = child.id();
+    let started_s = crate::inference::engine_residency::process_start_s(pid).expect("test: its start time");
+    std::fs::write(&pidfile, pid.to_string()).expect("test: pidfile");
+    record_in(&dir, &LaneRecord { started_s, ..rec(pid, 58_083, LaneRole::Live) }).expect("test: record");
+    let engine = crate::inference::engine_residency::EngineIncarnation { pid, started_s, port: 58_083 };
+
+    let arms = std::sync::Arc::new(AtomicUsize::new(0));
+    let live = LiveLane::with_watcher(Box::new(FailingWatcher(arms.clone())));
+    let sync = |live: &std::sync::Arc<LiveLane>| {
+        let _writes = writes();
+        sync_live_locked(&dir, &pidfile, live);
+    };
+    sync(&live);
+    tokio::task::yield_now().await; // the waiter runs: its wait ends Unobservable
+    for _ in 0..3 {
+        sync(&live);
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(arms.load(Ordering::SeqCst), 1, "one arm attempt in all: an unobservable engine is never re-armed");
+    assert_eq!(*live.subscribe().borrow(), Some(engine), "still published: it is verified live on every sync");
+    assert!(!live.trusts(Some(engine)), "never trusted without a probe");
+
+    child.kill().expect("test: end the fixture process");
+    child.wait().expect("test: reap it");
+    std::fs::remove_dir_all(&dir).expect("test: clean up");
 }

@@ -57,7 +57,7 @@ use tokio::sync::{mpsc, watch};
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 use crate::paging::PressureBroker;
 use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger, DEFAULT_QUARANTINE_LIMIT};
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 use super::capacity::CapacitySource;
 use super::consumer::{ConsumerFootprint, ReclaimOutcome, ResourceConsumer};
@@ -77,14 +77,9 @@ const DEFAULT_TICK_MS: u64 = 1_000;
 /// fan-out.
 const MIN_RECLAIM_BUDGET_MS: u64 = 100;
 
-/// Materiality threshold for re-emitting the `resource_drift` probe. The reconcile
-/// tick runs every second; a stable untracked residency (e.g. serving holding the
-/// base model without a lease) would otherwise log an identical drift 1/sec forever.
-/// The probe re-fires only when the drift moves by at least this much since its last
-/// emission — enough to catch a real allocation change (a model load/unload, a lane
-/// spin-up) while ignoring per-tick jitter. The live board still carries the exact
-/// current drift every tick for readers.
-const DRIFT_REPORT_DELTA_BYTES: u64 = 64 * 1024 * 1024;
+/// The arbiter contract's contention interval: nothing committed against the ceiling, and all of it.
+const NO_CONTENTION: f64 = 0.0;
+const FULL_CONTENTION: f64 = 1.0;
 
 /// Daemon policy knobs. Constructed in code (defaults via `Default`); never env
 /// vars. The `governor` field carries the dwell/grace the inner core applies.
@@ -177,12 +172,9 @@ pub struct ResourceDaemon {
     /// an await.
     evict_rx: Mutex<mpsc::UnboundedReceiver<(ResourceKind, u64)>>,
     config: DaemonConfig,
-    /// Last-emitted `resource_drift` bytes per kind (indexed by [`kind_idx`]), so the
-    /// drift probe fires on a MATERIAL CHANGE, not every tick. A persistent untracked
-    /// residency (e.g. serving holding the base model with no lease) is real, but an
-    /// identical drift re-logged 1/sec is noise, not a new event — the live board still
-    /// carries the current drift for readers every tick.
-    last_drift_bytes: Mutex<[u64; 3]>,
+    /// The last REPORTED shape of each place's account, so `resources.account` fires when an account moves
+    /// (`AccountShape::moved_from`), not every tick.
+    last_account_shapes: Mutex<std::collections::BTreeMap<ResourceKind, crate::resources::ledger::AccountShape>>,
     /// The base "decide under the authority's tick" pattern (MEMORY-AUTHORITY-DAEMON):
     /// closures that run EVERY tick with the authoritative fresh board. A consumer whose
     /// job needs a memory DECISION — serving's lane plan (model / lanes / window), an eval
@@ -192,6 +184,11 @@ pub struct ResourceDaemon {
     /// what it decides. Grows after startup (no restart), like `consumers`; each observer is
     /// panic-isolated so one broken consumer can't abort the reconcile tick.
     tick_observers: RwLock<Vec<Arc<dyn Fn(&LeaseBoard) + Send + Sync>>>,
+    /// The holders of elastic leases, by their lease's core entry, with what each declared: who the law's shrinks
+    /// and offers of room are delivered to.
+    holders: Mutex<std::collections::HashMap<continuum_sage::place::AskId, (Arc<dyn shrink::Holder>, super::ledger::Elastic)>>,
+    /// What is free, said on the node bus once boot gives it one ([`Self::say_on`]).
+    said: Mutex<Option<said::Said>>,
 }
 
 static GLOBAL_RESOURCE_DAEMON: std::sync::OnceLock<std::sync::Arc<ResourceDaemon>> =
@@ -230,6 +227,7 @@ impl ResourceDaemon {
         for src in &sources {
             governor.set_capacity(src.kind(), src.ceiling_bytes());
             governor.set_physical_used(src.kind(), src.used_bytes());
+            governor.set_backing(src.kind(), src.backed_by());
         }
         let channel = DaemonChannel::new(governor.board(), board_over_budget);
         let (evict_tx, evict_rx) = mpsc::unbounded_channel();
@@ -243,8 +241,10 @@ impl ResourceDaemon {
             evict_tx,
             evict_rx: Mutex::new(evict_rx),
             config,
-            last_drift_bytes: Mutex::new([0; 3]),
+            last_account_shapes: Mutex::new(std::collections::BTreeMap::new()),
             tick_observers: RwLock::new(Vec::new()),
+            holders: Mutex::new(std::collections::HashMap::new()),
+            said: Mutex::new(None),
         });
 
         // The canonical runner owns the loop: interval + Skip + PER-TICK
@@ -268,7 +268,19 @@ impl ResourceDaemon {
     /// `publish` is an atomic store plus a `watch::send`, cheap enough to hold
     /// the lock across.
     fn publish_locked(&self, governor: &ResourceGovernor) {
-        self.channel.publish(governor.board());
+        let board = governor.board();
+        if let Some(said) = self.said.lock().as_mut() {
+            said.board(&board);
+        }
+        self.channel.publish(board);
+    }
+
+    /// Say what is free on `bus` (`resources/free`) from now on, starting with the current board.
+    /// Boot gives the authority the node bus once; a second writer on that bus is refused.
+    pub fn say_on(&self, bus: &continuum_sage::component::Bus) -> Result<(), continuum_sage::component::Taken> {
+        let governor = self.governor.lock(); // held: no board is published between the first said and the rest
+        *self.said.lock() = Some(said::Said::on(bus, &governor.board())?);
+        Ok(())
     }
 
     /// Grant a lease (or fail-loud refusal). Microsecond in-memory critical
@@ -311,10 +323,52 @@ impl ResourceDaemon {
         })
     }
 
+    /// [`Self::acquire_guarded`] decided on what is physically resident NOW: every source is
+    /// measured and ingested first, so an admission between ticks never reads a sample up to a
+    /// tick old (memory another process took since, or a lease granted since that became
+    /// resident). The owners' attributions stay as last polled; physical growth they have not yet
+    /// reported still counts as pending, so the stale side only ever over-counts (refuses), never
+    /// over-grants. For admissions that run long work on the grant (a learning step); the hot
+    /// path keeps the tick's sample.
+    pub fn acquire_measured_now(
+        self: &std::sync::Arc<Self>,
+        req: &LeaseRequest,
+    ) -> Result<LeaseGuard, LeaseError> {
+        let now = EpochMs::now().millis();
+        let mut g = self.measured_now();
+        let lease = g.acquire(req, now)?;
+        self.publish_locked(&g);
+        Ok(LeaseGuard { daemon: std::sync::Arc::clone(self), lease_id: lease.lease_id, released: false })
+    }
+
+    /// The kind whose physical bytes `kind` draws on: two leases on kinds with one pool compete for the same bytes
+    /// (unified memory: VRAM on RAM), so a holder sizing what it waits for sums them.
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.governor.lock().pool_of(kind)
+    }
+
+    /// The holder of `lease_id` declares its bytes resident (see [`LeaseGuard::landed`]).
+    pub fn landed(&self, lease_id: &str) -> Result<(), LeaseError> {
+        // only a reading observed from here on was taken after the declaration and can show the bytes
+        let from = super::observed::Observed::now();
+        let mut g = self.governor.lock();
+        g.landed(lease_id, from)?;
+        self.publish_locked(&g);
+        Ok(())
+    }
+
     pub fn renew(&self, lease_id: &str, expires_at_ms: u64) -> Result<(), LeaseError> {
         let now = EpochMs::now().millis();
         let mut g = self.governor.lock();
         g.renew(lease_id, expires_at_ms, now)
+    }
+
+    /// Hold native resident allocations and the additional headroom each needs.
+    /// Multiple loaded instances of the same consumer contribute independently.
+    pub fn hold_residency<const N: usize>(self: &Arc<Self>, consumer: &'static str, pools: [ResidentFloor; N]) -> ResidencyGuard<N> {
+        let guard = ResidencyGuard { daemon: Arc::clone(self), consumer, pools };
+        guard.adjust(u64::saturating_add);
+        guard
     }
 
     pub fn reserve(&self, consumer_id: impl Into<String>, kind: ResourceKind, min_bytes: u64) {
@@ -344,6 +398,13 @@ impl ResourceDaemon {
     /// for the measured incident.
     pub fn budget_for_replacing(&self, consumer_id: &str, kind: ResourceKind) -> u64 {
         self.governor.lock().budget_for_replacing(consumer_id, kind)
+    }
+
+    /// What `consumer_id` may size a successor into before its own bytes are on the board: the
+    /// pool's capacity less every other consumer's floor, grant or residency (see
+    /// [`ResourceLeaseLedger::room_beside_others`](super::ledger::ResourceLeaseLedger::room_beside_others)).
+    pub fn room_beside_others(&self, consumer_id: &str, kind: ResourceKind) -> u64 {
+        self.governor.lock().room_beside_others(consumer_id, kind)
     }
 
     /// Replacement budget, the caller's own bytes it added back, and the leases charged, all
@@ -384,7 +445,6 @@ impl ResourceDaemon {
         // default.
         self.quarantine.lock().clear(&id);
         self.consumers.write().push(consumer);
-        clog_info!("🧮 ResourceDaemon: consumer '{id}' registered");
     }
 
     /// Register a closure to run EVERY reconcile tick with the authoritative fresh
@@ -441,10 +501,11 @@ impl ResourceDaemon {
     /// pressure relief reaches the lease pool. Each view's `evict_at_least` is
     /// the non-blocking queue post.
     pub fn register_with_broker(self: &Arc<Self>, broker: &PressureBroker) {
-        for kind in ResourceKind::ALL {
+        let kinds = self.governor.lock().kinds();
+        for kind in kinds {
             broker.register(Arc::new(LeasePoolView {
                 kind,
-                tier_name: format!("leases-{}", kind.label()),
+                tier_name: format!("leases-{}", kind.name()),
                 daemon: Arc::downgrade(self),
             }));
         }
@@ -477,10 +538,10 @@ impl ResourceDaemon {
         // 2. Read every source's fixed ceiling AND live physical usage OFF the
         //    accounting lock (cached monitor reads). Both feed the governor below;
         //    the ceiling is near-constant, the usage moves with external pressure.
-        let scans: Vec<(ResourceKind, u64, u64)> = self
+        let scans: Vec<(ResourceKind, u64, super::observed::PhysicalSample, Option<ResourceKind>)> = self
             .sources
             .iter()
-            .map(|s| (s.kind(), s.ceiling_bytes(), s.used_bytes()))
+            .map(|s| (s.kind(), s.ceiling_bytes(), s.sample(), s.backed_by()))
             .collect();
 
         // 2.5 Snapshot live (non-quarantined) consumers ONCE — reused for both the
@@ -504,6 +565,9 @@ impl ResourceDaemon {
         // panicking one is isolated per-consumer so a single broken consumer can
         // never abort the whole reconcile tick. On panic we skip that consumer
         // (preserving its last-good measurement) rather than wiping it.
+        // the instant this poll began: every footprint read in it carries it, and a consumer it misses keeps
+        // its last read's instant, so that reading's age advances
+        let read_at = crate::resources::Observed::now();
         let measured: Vec<(String, Vec<ConsumerFootprint>)> = live
             .iter()
             .filter_map(|(id, c)| {
@@ -522,19 +586,23 @@ impl ResourceDaemon {
 
         // 3. Brief lock: ingest capacity + measured footprints, compute per-kind
         //    pressure, plan the reclaims, snapshot the board. No await inside.
-        let (plans, board) = {
+        let (plans, board, accounts) = {
             let mut g = self.governor.lock();
-            for (kind, ceil, used) in &scans {
+            for (kind, ceil, sample, backing) in &scans {
                 g.set_capacity(*kind, *ceil);
                 // The un-inversion ground truth: everything physically resident,
                 // netted against the fixed ceiling to yield `available`.
-                g.set_physical_used(*kind, *used);
+                g.set_physical_sample(*kind, *sample);
+                g.set_backing(*kind, *backing);
+            }
+            if let Some(walk) = super::mapped::latest() {
+                g.set_mapped(walk);
             }
             // Feed the self-declared attribution axis: each consumer's freshly-polled
             // residency. Surfaces per-consumer on the board (the WHO); the physical
             // total above is what drives `available`.
             for (id, fps) in measured {
-                g.set_measured(&id, fps);
+                g.set_measured(&id, fps, read_at);
             }
 
             // Per-kind contention for the arbiter: committed / ceiling, clamped to
@@ -543,45 +611,54 @@ impl ResourceDaemon {
             // lease — the arbiter weighs victims against true oversubscription, not
             // just our own grants. Precomputed into a Copy array so the reconcile
             // closures don't borrow the guard.
-            let mut pmap = [0.0f64; 3];
-            for kind in ResourceKind::ALL {
-                let ceil = g.capacity(kind);
-                if ceil > 0 {
-                    pmap[kind_idx(kind)] = (g.committed(kind) as f64 / ceil as f64).clamp(0.0, 1.0);
-                }
-            }
+            let pmap: std::collections::BTreeMap<ResourceKind, f64> = g
+                .kinds()
+                .into_iter()
+                .filter_map(|kind| {
+                    let ceil = g.capacity(kind);
+                    (ceil > 0).then(|| (kind, (g.committed(kind) as f64 / ceil as f64).clamp(NO_CONTENTION, FULL_CONTENTION)))
+                })
+                .collect();
 
             let plans = g.reconcile_for_demand(
                 now,
-                |k| pmap[kind_idx(k)],
-                |k| demand.get(&k).copied().unwrap_or(0),
+                |k| match pmap.get(&k) {
+                    Some(&pressure) => pressure,
+                    None => NO_CONTENTION, // an axis with no ceiling: no contention to weigh
+                },
+                |k| demand.get(&k).copied().unwrap_or(0), // unwrap_or: a kind no consumer asked for this tick is a demand of 0 bytes, not an unknown
             );
-            (plans, g.board())
+            (plans, g.board(), g.accounts())
         };
 
-        // Drift report: per kind, measured (self-declared residency) vs granted
-        // (what leases account for). A positive drift = bytes physically held that
-        // NO lease tracks — exactly serving holding a resident model with no
-        // lease, the "0 tracked while the GPU is full" blindness this task fixes.
-        // Reporting-only through the observability seam; it steers nothing.
+        // Each place's account (step 1 part 3): what this process holds that no placed claim covers
+        // (`unowned`, the cutover's gate number), what other processes hold, and per holder what it declares
+        // against what the core places for it. Reporting only; it steers nothing. It fires when an account
+        // changes shape (see `AccountShape`), so a steady account is one event, not one a tick.
         {
-            let mut last = self.last_drift_bytes.lock();
-            for k in &board.kinds {
-                let drift = k.measured_bytes.saturating_sub(k.granted_bytes);
-                let idx = kind_idx(k.kind);
-                // Emit only on a MATERIAL change since the last emission — a stable
-                // untracked residency is one event, not one-per-second. The board
-                // (published every tick below) stays the live source of truth.
-                if drift_should_report(drift, &mut last[idx]) {
-                    continuum_base::probe!(
-                        class = "resource_drift",
-                        kind = k.kind.label(),
-                        measured_bytes = k.measured_bytes,
-                        granted_bytes = k.granted_bytes,
-                        drift_bytes = drift,
-                        "untracked residency: measured exceeds leased"
-                    );
+            let mut last = self.last_account_shapes.lock();
+            for account in &accounts {
+                let shape = account.shape();
+                if last.get(&account.place).is_some_and(|reported| !shape.moved_from(reported)) {
+                    continue;
                 }
+                last.insert(account.place, shape);
+                let drifting = account.holders.iter().filter(|holder| holder.drift.is_some_and(|drift| drift != 0)).count();
+                let unread = account.holders.iter().filter(|holder| holder.measured.is_none()).count();
+                continuum_base::probe!(
+                    class = "resources.account",
+                    place = account.place.label(),
+                    physical = ?account.physical,
+                    ours = ?account.ours,
+                    mapped = ?account.mapped,
+                    placed = account.placed,
+                    external = ?account.external,
+                    unowned = ?account.unowned,
+                    holders = account.holders.len() as u64,
+                    drifting = drifting as u64,
+                    unread = unread as u64,
+                    "a place's account changed: what this process holds beyond what the core places"
+                );
             }
         }
 
@@ -716,6 +793,13 @@ impl LeaseGuard {
         &self.lease_id
     }
 
+    /// Declare the held bytes resident: the holder calls it once its allocation has landed (the engine
+    /// confirmed the buffers, the lane reported loaded). Until then the lease is owed on top of physical
+    /// use; a holder that never declares is over-counted, never under-counted.
+    pub fn landed(&self) -> Result<(), LeaseError> {
+        self.daemon.landed(&self.lease_id)
+    }
+
     /// The bytes this guard holds, read from the governor itself (0 once the lease
     /// is released or swept). Not the published board: a board is a copy, and a copy
     /// can lag the grant it describes (card 26df: an admitted 6.1 GB train run read
@@ -724,6 +808,10 @@ impl LeaseGuard {
         self.daemon.governor.lock().lease(&self.lease_id).map(|l| l.bytes).unwrap_or(0) // unwrap_or: no lease means nothing held, the documented answer once it is released or swept
     }
 
+    /// A native callback can inspect this reservation without taking custody of it.
+    pub fn view(&self) -> Option<super::ledger::LeaseView> {
+        self.daemon.governor.lock().lease_view(&self.lease_id)
+    }
     /// Release the reservation early (idempotent). `Drop` calls this if the guard
     /// is dropped without an explicit release.
     pub fn release(mut self) {
@@ -773,6 +861,7 @@ impl Daemon for ResourceDaemon {
 
     async fn tick(&self) {
         self.reconcile().await;
+        self.deliver_resizes();
     }
 }
 
@@ -796,7 +885,7 @@ impl ResourcePool for LeasePoolView {
         self.daemon
             .upgrade()
             .map(|d| d.governor.lock().capacity(self.kind))
-            .unwrap_or(0)
+            .unwrap_or(0) // unwrap_or: the daemon is gone (shutdown); the broker's pool is empty and has nothing to relieve
     }
 
     fn usage_bytes(&self) -> u64 {
@@ -807,7 +896,7 @@ impl ResourcePool for LeasePoolView {
         self.daemon
             .upgrade()
             .map(|d| d.governor.lock().committed(self.kind))
-            .unwrap_or(0)
+            .unwrap_or(0) // unwrap_or: the daemon is gone (shutdown); nothing is committed in a pool that no longer exists
     }
 
     /// NON-BLOCKING. Queue the relief ask and return best-effort `0` — the
@@ -843,30 +932,42 @@ impl ResourcePool for LeasePoolView {
 
 // ---- small helpers ----------------------------------------------------------
 
-fn kind_idx(kind: ResourceKind) -> usize {
-    match kind {
-        ResourceKind::Vram => 0,
-        ResourceKind::Ram => 1,
-        ResourceKind::Disk => 2,
-    }
-}
 
-/// Decide whether an untracked-residency drift is worth re-emitting on the
-/// `resource_drift` probe, updating the per-kind last-reported value in place. Fires
-/// on the FIRST drift and whenever it moves by at least [`DRIFT_REPORT_DELTA_BYTES`]
-/// since the last emission; a stable drift stays silent (no 1/sec flood); a resolved
-/// drift (→ 0) silently resets so the NEXT untracked residency re-fires.
-fn drift_should_report(drift: u64, last: &mut u64) -> bool {
-    if drift > 0 && drift.abs_diff(*last) >= DRIFT_REPORT_DELTA_BYTES {
-        *last = drift;
-        true
-    } else {
-        if drift == 0 {
-            *last = 0;
-        }
-        false
-    }
-}
+pub mod ask;
+pub mod shrink;
+mod said;
+pub use said::{Free, KindFree, FREE};
 
 #[cfg(test)]
 mod tests;
+
+/// Native bytes already allocated and the unused window the owner must keep available.
+pub struct ResidentFloor {
+    pub kind: ResourceKind,
+    pub resident: u64,
+    pub headroom: u64,
+    /// Of `resident`, what nothing can demote while the owner stays loaded (its weights): the part the
+    /// kind's ceiling is always short of (UNIFIED-PAGING.md, "never here" is a proven limit only).
+    pub fixed: u64,
+}
+
+/// Releases precisely this instance's contribution when its owner unloads.
+pub struct ResidencyGuard<const N: usize> {
+    daemon: Arc<ResourceDaemon>,
+    consumer: &'static str,
+    pools: [ResidentFloor; N],
+}
+
+impl<const N: usize> ResidencyGuard<N> {
+    fn adjust(&self, change: fn(u64, u64) -> u64) {
+        let mut governor = self.daemon.governor.lock();
+        governor.adjust_residency(self.consumer, &self.pools, change, crate::resources::Observed::now());
+        self.daemon.publish_locked(&governor);
+    }
+}
+
+impl<const N: usize> Drop for ResidencyGuard<N> {
+    fn drop(&mut self) {
+        self.adjust(u64::saturating_sub);
+    }
+}

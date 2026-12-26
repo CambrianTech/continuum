@@ -31,7 +31,9 @@ _core_features_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # The features a node profile may name, in the ONE order every string is written in (a
 # published core is judged by string equality, so the node and CI must spell a set alike).
-CONTINUUM_NODE_FEATURE_VOCABULARY="livekit-webrtc avatar-3d"
+# logs-off: text logs compiled out, probes and timing kept; tracing-off: everything compiled out (continuum-base
+# src/probe.rs, Joel 2026-12-11).
+CONTINUUM_NODE_FEATURE_VOCABULARY="livekit-webrtc avatar-3d logs-off tracing-off"
 
 # The node profile CI publishes per platform: what that platform's fleet node hosts, so a
 # deployed core keeps every capability its node had before `default = []` (#5180 plan line
@@ -153,6 +155,18 @@ select_core_features() {
       fi
       # A Windows node judges CI's Windows-NVIDIA core by the profile CI publishes for it.
       case "$platform" in MINGW*|MSYS*|CYGWIN*) published="$(published_node_features "Windows-NVIDIA x86_64")" ;; esac
+      ;;
+  esac
+  # A Mac's avatar frames are converted by the metal backend's adapter (continuum-live,
+  # live/video/metal_gpu_convert, in a build with avatar-3d, livekit-webrtc and metal) and
+  # published through the IOSurface bridge it fills. A Mac build with avatars and calls but
+  # no `metal` has the bridge and nothing filling it, so it is refused here, by name.
+  case "$platform" in
+    Darwin*)
+      if _core_features_subset "livekit-webrtc,avatar-3d" "$node" && ! _core_features_subset "metal" "$gpu"; then
+        echo "✗ CONTINUUM_NODE_FEATURES names avatar-3d with livekit-webrtc, and this Mac builds without \`metal\` ($gpu): its avatar frame converter is the metal backend's. Host calls without avatar-3d here." >&2
+        return 1
+      fi
       ;;
   esac
   CONTINUUM_FEATURES="$(_core_feature_flags "$gpu" "$node")"

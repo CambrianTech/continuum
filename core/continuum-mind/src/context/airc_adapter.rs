@@ -151,8 +151,8 @@ impl crate::persona::held_work::AircWorkReader for AircHandleAdapter {
             .unwrap_or_default()) // the roster has no row for her: she holds no claims, the fact rather than a guess
     }
 
-    async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, AircError> {
-        crate::persona::work_board::board_index::boards(self.inner.as_ref()).await
+    async fn boards(&self) -> Result<Vec<crate::persona::held_work::ScopedBoard>, AircError> {
+        crate::persona::work_board::her_boards::boards(self.inner.as_ref()).await
     }
 }
 
@@ -184,6 +184,10 @@ impl crate::persona::room_board_source::RoomBoardReader for AircHandleAdapter {
 
 #[async_trait]
 impl AircCitizen for AircHandleAdapter {
+    fn agent_name(&self) -> &str {
+        self.inner.agent_name()
+    }
+
     fn peer_id(&self) -> Uuid {
         self.inner.peer_id().as_uuid()
     }
@@ -192,12 +196,20 @@ impl AircCitizen for AircHandleAdapter {
         crate::routing::airc_subscription::subscribe_every_room(&self.inner).await
     }
 
+    async fn subscribed_tip(&self) -> Result<Option<u64>, AircError> {
+        Ok(self.inner.latest_subscribed_cursor().await?.map(|cursor| cursor.lamport))
+    }
+
     async fn say_in(&self, room_id: Uuid, text: &str) -> Result<EventId, AircError> {
-        crate::persona::airc_citizen::publish_text_in_room(&self.inner, room_id, text).await
+        crate::persona::airc_citizen::publish_line_in_room(&self.inner, room_id, continuum_airc_protocol::LineKind::Spoken, text).await
+    }
+
+    async fn standing(&self) -> Result<crate::persona::work_board::her_boards::Standing, AircError> {
+        crate::persona::work_board::her_boards::standing(&self.inner).await
     }
 
     async fn held_cards(&self) -> Result<Vec<(Uuid, airc_lib::WorkCard)>, AircError> {
-        Ok(crate::persona::work_board::board_index::scoped_board_held_by(&self.inner)
+        Ok(crate::persona::work_board::her_boards::scoped_board_held_by(&self.inner)
             .await?
             .into_iter()
             .map(|(room, card)| (room.channel.as_uuid(), card))

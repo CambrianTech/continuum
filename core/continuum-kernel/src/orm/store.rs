@@ -162,7 +162,24 @@ where
     /// specific order should drop down to QueryBuilder + sort_asc /
     /// sort_desc on the relevant field.
     pub async fn find_all(&self) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
+        // bounded: the verb itself; each caller of find_all is counted where it reads (source-hygiene store_reads/reads.rs)
         self.find_matching(QueryBuilder::new(T::COLLECTION).build()).await
+    }
+
+    /// Load the rows `query` matches as projection `P`, the columns its select names, paired with
+    /// their row ids: no other column is decoded, so a reader that needs counts never pays for a
+    /// payload (card d1e5675c: decoding one bucket's payloads took 34.7 s and freeing them 340.4 s).
+    pub async fn find_projected<P: DeserializeOwned>(&self, query: StorageQuery) -> Result<Vec<(Uuid, P)>, OrmStoreError> {
+        let result = self.adapter.query(query).await;
+        let records = unwrap_adapter(result, "query", T::COLLECTION)?;
+        records
+            .into_iter()
+            .map(|r| -> Result<(Uuid, P), OrmStoreError> {
+                let id = Uuid::parse_str(&r.id).map_err(OrmStoreError::InvalidUuid)?;
+                let projected: P = r.decode().map_err(OrmStoreError::DeserializeFailed)?;
+                Ok((id, projected))
+            })
+            .collect()
     }
 
     /// Load the rows `query` selects, paired with their row ids. The query must
@@ -175,7 +192,7 @@ where
             .map(|r| -> Result<(Uuid, T), OrmStoreError> {
                 let id = Uuid::parse_str(&r.id).map_err(OrmStoreError::InvalidUuid)?;
                 let entity: T =
-                    serde_json::from_value(r.data).map_err(OrmStoreError::DeserializeFailed)?;
+                    r.decode().map_err(OrmStoreError::DeserializeFailed)?;
                 Ok((id, entity))
             })
             .collect()
@@ -187,6 +204,7 @@ where
         field: &str,
         value: impl Into<serde_json::Value>,
     ) -> Result<Vec<(Uuid, T)>, OrmStoreError> {
+        // bounded: the verb itself; each caller of find_eq is counted where it reads (source-hygiene store_reads/reads.rs)
         self.find_matching(QueryBuilder::new(T::COLLECTION).filter_eq(field, value).build())
             .await
     }
@@ -208,7 +226,7 @@ where
         let mut records = unwrap_adapter(result, "query", T::COLLECTION)?;
         match records.pop() {
             Some(r) => Ok(Some(
-                serde_json::from_value(r.data).map_err(OrmStoreError::DeserializeFailed)?,
+                r.decode().map_err(OrmStoreError::DeserializeFailed)?,
             )),
             None => Ok(None),
         }
@@ -257,6 +275,11 @@ where
             id: Some(id.to_string()),
             data: Some(row_data(entity)?),
         })
+    }
+
+    /// The removal of a row ([`OrmStore::delete`]), as one operation of an atomic [`commit`].
+    pub fn delete_op(&self, id: Uuid) -> BatchOperation {
+        BatchOperation { operation_type: BatchOperationType::Delete, collection: T::COLLECTION.to_string(), id: Some(id.to_string()), data: None }
     }
 
     /// The sequenced append of a new row ([`BatchOperationType::Append`]), as the last operation
@@ -362,7 +385,7 @@ fn unwrap_adapter<T>(
         Err(OrmStoreError::AdapterFailed {
             operation,
             collection: collection.to_string(),
-            detail: result.error.unwrap_or_else(|| "unknown".to_string()),
+            detail: result.error.unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
         })
     }
 }
@@ -384,7 +407,7 @@ fn unwrap_storage<T>(
     } else {
         Err(OrmStoreError::SchemaFailed {
             collection: collection.to_string(),
-            detail: result.error.unwrap_or_else(|| "unknown".to_string()),
+            detail: result.error.unwrap_or_else(|| "the adapter gave no reason".to_string()), // unwrap_or_else: a failure without a message is reported as one
         })
     }
 }

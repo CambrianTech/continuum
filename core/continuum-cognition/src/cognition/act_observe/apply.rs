@@ -3,11 +3,13 @@
 //! return the observation text so the caller can fold it into the next perception.
 //! Extracted verbatim from `act_observe` (pure code-motion, #386 decomposition).
 
+use continuum_airc_protocol::LineKind;
 use continuum_base::time::EpochMs;
 use uuid::Uuid;
 
 use crate::ai::types::{ToolCall, ToolResult};
-use crate::cognition::workspace::WorkspaceCycle;
+use crate::cognition::extensions::RoomReceipt;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 
 use super::observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
@@ -22,7 +24,7 @@ const PROPRIOCEPTION_RECALL_SALIENCE: f32 = 0.25;
 ///
 /// `room_id` is the room THIS act is about — passed per-call because one mind is
 /// in many rooms at once (a persona, like a Claude tab, is in multiple rooms
-/// simultaneously); the [`ActingBody`](crate::cognition::workspace::ActingBody) itself is
+/// simultaneously); the [`ActingBody`](crate::cognition::workspace_cycle::ActingBody) itself is
 /// room-agnostic.
 ///
 /// Returns [`ActOutcome`] — `NoHands` when the mind has no hands, `ExecutorError`
@@ -57,7 +59,7 @@ fn is_long_running(command: &str) -> bool {
 /// cross turns or rooms by construction — the wire is the scope, never an
 /// inference over timestamps.
 #[derive(Default)]
-pub struct ActChain(std::sync::Mutex<Option<Uuid>>, Option<super::EffectGate>);
+pub struct ActChain(parking_lot::Mutex<Option<Uuid>>, Option<crate::cognition::workspace::EffectGate>);
 
 impl ActChain {
     /// A chain with no recorded antecedent — its first act links to nothing.
@@ -79,30 +81,30 @@ impl ActChain {
     /// what counts as a root lives in ONE place (`Cause::root`) instead of at every
     /// driver that builds a chain.
     pub fn rooted_in(cause: &crate::cognition::workspace::Cause) -> Self {
-        Self(std::sync::Mutex::new(cause.root()), None)
+        Self(parking_lot::Mutex::new(cause.root()), None)
     }
 
     /// The turn's pre-effect mark (stop-drain S2): held by the chain the turn owns, so it is
     /// dropped when the turn settles and can never mark another turn's effects.
-    pub fn with_effects(mut self, gate: Option<super::EffectGate>) -> Self {
+    pub fn with_effects(mut self, gate: Option<crate::cognition::workspace::EffectGate>) -> Self {
         self.1 = gate;
         self
     }
 
     /// Record `effect` before it happens, through this turn's mark when it has one.
-    pub async fn mark_before(&self, effect: &super::Effect) -> Result<(), String> {
-        super::EffectGate::before(self.1.as_ref(), effect).await
+    pub async fn mark_before(&self, effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
+        crate::cognition::workspace::EffectGate::before(self.1.as_ref(), effect).await
     }
 
     /// The CAUSE of whatever act comes next in this chain: the latest admitted act
     /// engram, or — before any act has run — the trigger the chain was rooted in.
     /// `None` only when the chain has no antecedent at all.
     pub fn prior(&self) -> Option<Uuid> {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner())
+        *self.0.lock()
     }
 
     fn advance(&self, id: Uuid) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(id);
+        *self.0.lock() = Some(id);
     }
 }
 
@@ -114,7 +116,7 @@ pub async fn apply_act(
     room_id: Uuid,
     chain: &ActChain,
     hands: Option<crate::identity::hands_context::HandsContext>,
-    issuing_generation: Option<String>,
+    issuing_generation: Option<crate::ai::RequestId>,
 ) -> ActOutcome {
     // no hands → cannot act (and tools were never offered)
     let Some(body) = cycle.acting() else {
@@ -191,7 +193,7 @@ pub async fn apply_act(
         .collect();
     let marked = match effect_calls.is_empty() {
         true => Ok(()),
-        false => chain.mark_before(&super::Effect::ToolBatch { calls: effect_calls }).await,
+        false => chain.mark_before(&crate::cognition::workspace::Effect::ToolBatch { calls: effect_calls }).await,
     };
     if let Err(refusal) = marked {
         continuum_base::probe!(
@@ -249,12 +251,6 @@ pub async fn apply_act(
                          on it — the result will appear in my working memory when it completes, and \
                          I can carry on meanwhile."
                     ));
-                    continuum_base::probe!(
-                        class = "persona.act.dispatched_background",
-                        persona = %body.persona_name,
-                        command = %cmd,
-                        "long-running command dispatched fire-and-poll; result streams back to working memory"
-                    );
                 } else {
                     fg.push(call.clone());
                 }
@@ -282,7 +278,7 @@ pub async fn apply_act(
     const TOOL_BATCH_CEILING: std::time::Duration = std::time::Duration::from_secs(30 * 60);
     // Every result this batch saves stays live from before its file is written until working
     // memory has recorded the batch below (card 12b080c3).
-    let pin = crate::cognition::tool_executor::spill::LivePin::new();
+    let pin = crate::cognition::result_store::LivePin::new();
     // Her calls run exactly as she made them: a read returns the selection she asked for, and
     // her view alone decides what of it stays verbatim (HER-TOOLS §Answer, ONE-ACT stage 2).
     let foreground = batch.without_committed(|committed| {
@@ -342,17 +338,12 @@ pub async fn apply_act(
     // Each carries the call (INCLUDING `.id`), the id-correlated ToolResult, the precomputed
     // verb, and the typed paths, so no downstream consumer re-parses the receipt string.
     let mut acts: Vec<Observation> = Vec::new();
-    // Loop-awareness (experience structure): fingerprint each call (name+args) so the mind
-    // perceives when it is RE-ISSUING an identical call. The result HEAD varies turn to turn,
-    // so `entries`/`#seq` alone make a repeat look "new"; the fingerprint keys on the call.
-    let mut max_repeat = 0usize;
+    // Each call's fingerprint (name+args) into the recent window her verb tally reads. Whether an
+    // act repeats one she holds is her view's to say (CONTINUUM-ENGINE section 5 invariant 4), never here.
     for call in fg_calls.iter() {
-        let fp = format!(
-            "{}|{}",
-            call.name,
-            serde_json::to_string(&call.input).unwrap_or_default()
-        );
-        max_repeat = max_repeat.max(body.working_memory.note_action_fingerprint(&fp));
+        // The tally reads only the tool name (`action_verb_tally`); the arguments were serialized
+        // for nothing.
+        body.working_memory.note_action_fingerprint(&call.name);
         // The TYPED act is the SINGLE source now (Step 5). Correlate the result by
         // `tool_use_id == call.id` (NOT the positional `.get(i)` the old string render
         // used) — id-correlation is immune to the fg-vs-original index hazard (invariant
@@ -366,7 +357,7 @@ pub async fn apply_act(
             .iter()
             .find(|r| r.tool_use_id == call.id)
             .cloned()
-            .unwrap_or_else(|| ToolResult {
+            .unwrap_or_else(|| ToolResult { // unwrap_or_else: a call the executor returned no result for is told to her as exactly that, never dropped
                 tool_use_id: call.id.clone(),
                 content: "(no result returned)".to_string(),
                 is_error: None,
@@ -381,6 +372,11 @@ pub async fn apply_act(
             .iter()
             .find(|v| v.tool_use_id == call.id);
         let verdict = projected.map(|v| v.verdict).unwrap_or_default(); // JUSTIFIED: no record for this call means the command never opted in (or a test double built the batch) — `Unprojected` IS the right answer there, never a failure
+        // A refusal's next moves are callable on her next act: the commands it names load into
+        // her tool head's tail, as a verb `commands/help` found does, whatever her surface holds.
+        if let Some(next) = projected.map(|v| v.next_commands.as_slice()).filter(|next| !next.is_empty()) {
+            body.working_memory.tool_head().load(next);
+        }
 
         // PUSHED SHELL COMPLETION, receive side (2026-08-24): a `code/shell` whose
         // inline window elapsed hands back a RUNNING handle. Register that handle as a
@@ -488,7 +484,7 @@ pub async fn apply_act(
                 thought: reasoning.take(),
                 timestamp: now_ms,
             };
-            match serde_json::to_value(&update) {
+            match serde_json::to_value(&update) { // boundary: persona:act is published to clients over the event wire
                 Ok(payload) => bus.publish_async_only(crate::cognition::mind_events::PERSONA_ACT, payload),
                 Err(e) => {
                     tracing::warn!(error = %e, "persona:act receipt failed to serialize — receipt dropped, act unaffected")
@@ -514,56 +510,28 @@ pub async fn apply_act(
         // 6; Joel: "Why would thinking be broadcast?"). Her reasoning reaches her own next
         // turn through working memory and the human through the act receipt above. A batch
         // she said nothing about leads with its acts.
-        let mut lines: Vec<String> = Vec::with_capacity(acts.len() + 1);
-        if let Some(said) = body.working_memory.action_statement(room_id) {
-            lines.push(crate::cognition::presence_glyph::said_line(said.trim()));
-        }
-        lines.extend(acts.iter().map(|obs| {
-                let object = act_object(obs);
-                crate::cognition::presence_glyph::act_line(
-                    &obs.call.name,
-                    &object,
-                    // The command's own word where it gave one; the transport bool
-                    // only where it did not (an unprojected command is unchanged).
-                    if obs.output.verdict == crate::sdk_codegen::ActVerdict::Unprojected
-                        && obs.output.result.is_error == Some(true)
-                    {
-                        crate::sdk_codegen::ActVerdict::Declared(
-                            crate::sdk_codegen::ToolVerdict::Failed,
-                        )
-                    } else {
-                        obs.output.verdict
-                    },
-                )
-            }));
+        let said = body.working_memory.action_statement(room_id);
+        let super::receipt_lines::BatchLines { said, acts: took } = super::receipt_lines::batch_lines(said.as_deref(), &acts);
         // The vitals ACT PULSE: executed acts are the thinking-right-now
         // signal during a held-work turn (the cycle-delta is blind inside one).
         crate::cognition::vitals_pulse::record_acts(body.persona_id, acts.len() as u64);
+        // How each call went, for her parts (Curiosity): private acts included, they are hers.
+        super::observed::say(body.persona_id, &acts);
         // Receipts radiate into the CARD's activity room when a held card
         // rooted her hands — the room her reviewer and teammates watch — not
         // the room whose line triggered the turn (`acting_card_of`).
         let receipt_room = room_id;
         if private {
             crate::cognition::mind_room::note_withheld(body.persona_id, "thought_line");
-        } else if !lines.is_empty() {
-            if let Some(published) =
-                crate::cognition::extensions::publish_in_room(body.persona_id, receipt_room, lines.join("\n")).await
-            {
-                match published {
-                    Ok(()) => continuum_base::probe!(
-                        class = "room.work_receipt.published",
-                        room = %receipt_room,
-                        actor = %body.persona_id,
-                        acts = lines.len() as u64,
-                        "act receipts radiated into the activity transcript — roommates see the work"
-                    ),
-                    Err(e) => continuum_base::probe!(
-                        class = "room.work_receipt.failed",
-                        room = %room_id,
-                        actor = %body.persona_id,
-                        error = %e,
-                        "act receipts did not reach the room transcript — console feed unaffected"
-                    ),
+        } else {
+            let receipts = took.len() as u64;
+            let trace = (!took.is_empty()).then(|| took.join("\n"));
+            // Her words are conversation; her acts are a trace, which wakes nobody (#6383).
+            for (line, text) in [(LineKind::Spoken, said), (LineKind::Receipt, trace)] {
+                let Some(text) = text else { continue };
+                let receipt = RoomReceipt { persona: body.persona_id, room: receipt_room, line, text };
+                if let Some(published) = crate::cognition::extensions::publish_in_room(receipt).await {
+                    receipt_probe(ReceiptProbe { persona_id: body.persona_id, room: receipt_room, line, acts: receipts, published: &published });
                 }
             }
         }
@@ -578,17 +546,8 @@ pub async fn apply_act(
         recall_observation.push_str(note);
         recall_observation.push_str("\n\n");
     }
-    let mut observation = observation.trim().to_string();
+    let observation = observation.trim().to_string();
     let recall_observation = recall_observation.trim().to_string();
-
-    // Count requests without claiming their results are identical or still retained.
-    // The actual result below is authoritative, including errors and changed state.
-    if max_repeat >= 2 {
-        observation = format!(
-            "[repetition] A call in this batch has been requested {max_repeat} times. \
-             This execution's result follows.\n\n{observation}"
-        );
-    }
 
     // Admit the outcome as an Episodic engram through the ONE production admit
     // path (a self-observation message from the persona to itself). This is the
@@ -609,7 +568,7 @@ pub async fn apply_act(
     let tool_name = fg_calls
         .first()
         .map(|c| c.name.clone())
-        .unwrap_or_else(|| "action".to_string());
+        .unwrap_or_else(|| "action".to_string()); // unwrap_or_else: an act with no foreground call is recalled by its kind, never an invented tool
     let obs_hash = crate::cognition::inbox_admission::content_hash_sha256(&recall_observation);
     let self_observation = crate::cognition::engram::Engram {
         id: Uuid::new_v4(),
@@ -688,17 +647,11 @@ pub async fn apply_act(
     // ALONGSIDE the typed acts, so `active_act()`/`recent_acts()` read the tool result
     // by field instead of re-parsing this prose (run-18057-f1). `observation` is the
     // one-time recency rendering; `acts` are the id-correlated typed observations.
-    // The ring keeps this exact text; save THAT, so the pointer it leaves when it collapses
-    // resolves to what she saw, every call of the batch included.
-    // An act that only reopened one saved output is a view of it: its receipt's custody is that
-    // output, so reopening the act reopens the source, never her earlier selection of it.
-    let reopened = crate::cognition::tool_executor::tool_output::reopened_by_every_call(
-        acts.iter().map(|act| (act.call.name.as_str(), &act.output.result.custody)),
-    );
-    let custody = match reopened {
-        Some(source) => crate::ai::types::ResultCustody::Whole { handle: source },
-        None => pin.retain(body.persona_id, observation.trim()),
-    };
+    // What the receipt leaves behind is the one owner's to say (`receipt_output`): no id when
+    // nothing ran, the source when every call that ran reopened one output, else its own text,
+    // where a read names its source instead of holding it again. So an id never names her read of
+    // another id, and a read never nests.
+    let custody = super::receipt_output::ReceiptOutput::of(&acts, &observation).custody(&pin, body.persona_id);
     let disk = super::disk_change::DiskChange::between(
         disk_before,
         super::disk_change::fingerprint_at(acting_root).await,
@@ -825,10 +778,44 @@ mod tests {
     }
 }
 
+/// One probe per published line; `line` says what it was published as, and `acts` counts the batch's act
+/// lines on both planes (a said-only receipt still reports the batch it rode). Fable's #6383 review:
+/// the two match blocks differed only by line and acts — one site now says it once. The five values
+/// travel together, so they travel together in a struct — the very rule this helper was added under.
+struct ReceiptProbe<'a> {
+    persona_id: Uuid,
+    room: Uuid,
+    line: LineKind,
+    acts: u64,
+    published: &'a Result<(), crate::cognition::extensions::InRoomError>,
+}
+
+fn receipt_probe(p: ReceiptProbe<'_>) {
+    match p.published {
+        Ok(()) => continuum_base::probe!(
+            class = "room.work_receipt.published",
+            room = %p.room,
+            actor = %p.persona_id,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt radiated on its plane — words as conversation, acts as a trace no agent is woken by"
+        ),
+        Err(e) => continuum_base::probe!(
+            class = "room.work_receipt.failed",
+            room = %p.room,
+            actor = %p.persona_id,
+            error = %e,
+            acts = p.acts,
+            line = ?p.line,
+            "act receipt did not reach the room transcript"
+        ),
+    }
+}
+
 /// The human object of an act, for the clients' act line and presence glyph: its first extracted
 /// path (a read, a write, an edit), else its shell command, else empty, never raw JSON arguments.
 /// Whole: how much of it a client shows is that client's rendering, not a cut made here.
-fn act_object(obs: &Observation) -> String {
+pub(super) fn act_object(obs: &Observation) -> String {
     obs.output
         .paths
         .first()

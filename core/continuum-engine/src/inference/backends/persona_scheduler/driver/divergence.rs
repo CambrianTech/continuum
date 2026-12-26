@@ -1,0 +1,33 @@
+//! Where her new prompt left what she holds, in words. A context is a FIFO (CONTINUUM-ENGINE.md, "the
+//! governing law"): the head never changes, the middle only appends, only the tail may change. When a
+//! prompt diverges inside what she holds, everything after that point is prefilled again (the M5,
+//! 2026-11-25 22:00 to 22:10Z: 137k of 493k resident prompt tokens, 27% of the Core, rewritten 3 to 12k
+//! tokens before the previous act's end). One probe a turn names what changed there, so the codec's
+//! act-boundary rewrite (plan S1) is read from the live node, never guessed.
+//! cold: once a turn, at her bind, never per step.
+
+use continuum_persona_engine::persona::PersonaId;
+use llama::Model;
+
+/// The words read on each side of the divergence: enough to name the item that changed.
+const AROUND: usize = 96;
+
+/// Probe a divergence inside what she holds; a prompt that extends all of it (an append) is silent.
+pub(super) fn probe(model: &Model, persona: PersonaId, held: &[i32], prompt: &[i32], shared: usize) {
+    if shared >= held.len() {
+        return;
+    }
+    // the tokens of `of` between `from` and `to`, as far as it reaches: a window, never past its end
+    let words = |of: &[i32], from: usize, to: usize| {
+        let to = to.min(of.len());
+        of[from.min(to)..to].iter().map(|&token| model.token_to_piece(token)).collect::<String>()
+    };
+    let before = words(held, shared.saturating_sub(AROUND), shared);
+    let held_after = words(held, shared, shared + AROUND);
+    let prompt_after = words(prompt, shared, shared + AROUND);
+    use crate::inference::engine_turn::{say_diverged, Around, EngineDiverged};
+    say_diverged(
+        EngineDiverged { persona: persona.0, held_tokens: held.len() as u64, prompt_tokens: prompt.len() as u64, shared_tokens: shared as u64 },
+        Around { before: &before, held_after: &held_after, prompt_after: &prompt_after },
+    );
+}

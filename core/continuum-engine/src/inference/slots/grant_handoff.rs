@@ -2,13 +2,25 @@
 //! receipt can produce ReclaimedGrant. Caller cancellation does not cancel endpoint-owned IO.
 use super::{directory, page_io, EndpointAdmission, KvSlotPool, PageKey, SlotPermit, SlotPin};
 use crate::capacity::window_grant::GrantHandoff;
-use crate::inference::turn_admission::{kv_page_action, PageOutcome, PageResolution};
+use crate::inference::turn_admission::{kv_page_action, PageAction, PageOutcome, PageResolution};
 use std::sync::Arc;
 
 /// Constructed only after a confirmed save followed by the engine's erase receipt.
 pub(crate) struct ReclaimedGrant(GrantHandoff);
 impl ReclaimedGrant {
     pub(crate) fn into_ticket(self) -> GrantHandoff { self.0 }
+}
+
+/// The dyno's scripted actuator delivers its physical receipts through these same sealed proofs.
+/// The HTTP save-then-erase ordering that constructs them in production is pinned by this
+/// module's tests; a virtual-clock scenario scripts only when, and whether, a receipt arrives.
+#[cfg(test)]
+impl ReclaimedGrant {
+    pub(crate) fn scripted(ticket: GrantHandoff) -> Self { Self(ticket) }
+}
+#[cfg(test)]
+impl RefusedGrant {
+    pub(crate) fn scripted(ticket: GrantHandoff) -> Self { Self(ticket) }
 }
 
 /// No save/erase was submitted, or the engine positively refused the action. This returns
@@ -105,7 +117,7 @@ async fn reclaim(
     // An interrupted overwrite must not leave an older save marked valid.
     pool.note_page_lost(&key);
     custody.pending = true;
-    let (returned, saved) = resolve(kv_page_action(client, root, slot, &key, "save").await, custody).await?;
+    let (returned, saved) = resolve(kv_page_action(client, root, slot, &key, PageAction::Save).await, custody).await?;
     custody = returned;
     if !saved {
         let ticket = custody.ticket.take().ok_or_else(|| "handoff ticket already consumed".to_string())?;
@@ -117,7 +129,7 @@ async fn reclaim(
     pool.forget_resident(slot, key);
     pool.note_overwritten(slot);
     custody.pending = true;
-    let (mut custody, erased) = resolve(kv_page_action(client, root, slot, &key, "erase").await, custody).await?;
+    let (mut custody, erased) = resolve(kv_page_action(client, root, slot, &key, PageAction::Erase).await, custody).await?;
     if !erased {
         let ticket = custody.ticket.take().ok_or_else(|| "handoff ticket already consumed".to_string())?;
         return return_refused(ticket, "handoff erase refused; holder claim will be restored".into());

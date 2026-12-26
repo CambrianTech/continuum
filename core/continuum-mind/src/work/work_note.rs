@@ -10,9 +10,12 @@ pub struct WorkNote {
 pub struct WorkNoteParams {
     /// Card id (8-char short id accepted).
     pub card_id: String,
-    /// Established facts: `file:range → what it showed`, `test → assertion`.
-    #[serde(default)]
-    pub known: Vec<String>,
+    // The newest note is the card's ledger, so a note that establishes nothing would erase the one before it (M5
+    // 2026-11-17: a resident posted empty notes over her card's ledger). A plain comment: only `///` reaches the schema.
+    /// Established facts, at least one: `file:range → what it showed`, `test → assertion`.
+    #[schemars(schema_with = "known_facts_schema")]
+    #[ts(type = "Array<string>")]
+    pub known: continuum_base::non_empty_list::NonEmptyList<continuum_base::non_empty_text::NonEmptyText>,
     /// Competing explanations, each with its settling test.
     #[serde(default)]
     pub hypotheses: Vec<HypothesisParam>,
@@ -25,6 +28,26 @@ pub struct WorkNoteParams {
     /// Decided fix: `file:line` + intent.
     #[serde(default)]
     pub decided_fix: Option<String>,
+}
+
+/// `known`'s schema, the decoder's contract as the model reads it: at least one fact, none empty. (A whitespace-only
+/// fact is refused at the parse; a pattern is not used, so grammar generators that skip patterns still apply it.)
+fn known_facts_schema(_: &mut schemars::gen::SchemaGenerator) -> schemars::schema::Schema {
+    use schemars::schema::{ArrayValidation, InstanceType, Schema, SchemaObject, SingleOrVec, StringValidation};
+    let fact = SchemaObject {
+        instance_type: Some(InstanceType::String.into()),
+        string: Some(Box::new(StringValidation { min_length: Some(1), ..Default::default() })),
+        ..Default::default()
+    };
+    Schema::Object(SchemaObject {
+        instance_type: Some(InstanceType::Array.into()),
+        array: Some(Box::new(ArrayValidation {
+            items: Some(SingleOrVec::Single(Box::new(Schema::Object(fact)))),
+            min_items: Some(1),
+            ..Default::default()
+        })),
+        ..Default::default()
+    })
 }
 
 /// A hypothesis as the VERB takes it — snake_case like every other work/* parameter.
@@ -55,16 +78,23 @@ impl From<HypothesisParam> for crate::experience::ledger::LedgerHypothesis {
     }
 }
 
+/// What her note did to the card's ledger.
 #[derive(Debug, Clone, Serialize, TS)]
-pub struct WorkNoteResult {
-    pub recorded: bool,
-    pub room: String,
+#[serde(tag = "noted", rename_all = "snake_case")]
+pub enum WorkNoteResult {
+    /// Written: the card's ledger now says this.
+    Recorded { room: String },
+    /// She wrote this same ledger for this card at `since_ms`: nothing was published again.
+    Unchanged {
+        room: String,
+        #[ts(type = "number")]
+        since_ms: u64,
+    },
 }
 
 #[async_trait]
 impl ActionCommand for WorkNote {
     const NAME: &'static str = "work/note";
-    const ALIASES: &'static [&'static str] = crate::cognition::work_preconditions::WorkVerb::Note.aliases();
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -86,7 +116,7 @@ impl ActionCommand for WorkNote {
         };
         let ledger = crate::experience::ledger::CardLedger {
             card_id: card_id.as_uuid(),
-            known: p.known,
+            known: p.known.into_vec().into_iter().map(String::from).collect(),
             hypotheses: p.hypotheses.into_iter().map(Into::into).collect(),
             unknown: p.unknown,
             next_test: p.next_test,
@@ -94,6 +124,16 @@ impl ActionCommand for WorkNote {
             at_ms: EpochMs::now().millis(),
             by: airc.peer_id().as_uuid(),
         };
+        if let Some(since_ms) = crate::cognition::handoff::noted_already(ledger.by, &ledger) {
+            continuum_base::probe!(
+                class = "work.ledger.unchanged",
+                card = %short8(card_id.as_uuid()),
+                by = %short8(ledger.by),
+                since_ms = since_ms,
+                "a note saying what the card's ledger already says: nothing published again"
+            );
+            return Ok(WorkNoteResult::Unchanged { room: room.name.clone(), since_ms });
+        }
         crate::experience::ledger::WallLedgerStore::new(airc.clone())
             .write(&room, &ledger)
             .await
@@ -110,9 +150,6 @@ impl ActionCommand for WorkNote {
             has_next = !ledger.next_test.trim().is_empty(),
             "the card's ledger was written — the next turn opens from it"
         );
-        Ok(WorkNoteResult {
-            recorded: true,
-            room: room.name.clone(),
-        })
+        Ok(WorkNoteResult::Recorded { room: room.name.clone() })
     }
 }

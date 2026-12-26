@@ -1,4 +1,4 @@
-//! MIND-CONTEXT invariant 4: a cycle cannot be presented as progress.
+//! CONTINUUM-ENGINE section 5 invariant 4: a cycle cannot be presented as progress.
 //!
 //! An act that asks a tool which only observes for exactly what an earlier act in its chain asked
 //! (equal [`Fingerprint`](crate::cause::Fingerprint)), and gets the same outcome (equal content
@@ -11,12 +11,17 @@
 //! repeat is chosen for an act's first arrival in an epoch, and only when the occurrence it
 //! repeats is held WHOLE in that epoch, so it was in the context she was sent. An ancestor that is
 //! folded, collapsed, summarized or gone with a turnover gives no repeat: she needs the content
-//! again and it arrives whole. A turnover re-renders every item as itself, and a reopen is never a
-//! repeat ([`ToolEffect::Reopens`]).
+//! again and it arrives whole. A turnover re-renders every item as itself. A reopen
+//! ([`ToolEffect::Reopens`]) repeats only an identical reopen whose whole is held: a first reopen,
+//! after a repeat's pointer, always arrives whole, while reopening the same saved output again
+//! with its whole in front of her is the repeat (IntelMac, 2026-11-11: 20+ identical reopens).
+//!
+//! Her newest act is judged the same way as her act's tail arrives ([`View::judge_tail`](super::View::judge_tail)):
+//! an act judged only once it reached her sources was never seen as a repeat on its own arrival.
 
 use std::collections::HashMap;
 
-use crate::cause::{Cause, Content, ContentHash, ElementId, Fingerprint, ToolEffect};
+use crate::cause::{Cause, Content, ContentHash, ElementId, Fingerprint, RefusalKey, ToolEffect};
 use crate::epoch::Block;
 use crate::source::{Item, Source};
 
@@ -93,12 +98,25 @@ fn ancestors<T>(
         .collect()
 }
 
-/// An item's repeat identity, only for an act whose tool declares it observes and whose content is
-/// hashed. Anything else is never a repeat and never repeated.
-fn observed<T>(item: &Item<T>) -> Option<(Fingerprint, ContentHash)> {
+/// What a repeat must match beside the request: the same observation, or the same refusal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    /// A tool that only observes saw content with this hash.
+    Observed(ContentHash),
+    /// Its producer refused it before any effect, with this typed key (THE-WHOLE-MIND.md §7, "One history").
+    Refused(RefusalKey),
+}
+
+/// An item's repeat identity: an act its producer refused before any effect, whatever its tool declares; or an act
+/// whose tool declares it observes and whose content is hashed. Anything else (a change, an undeclared call, an error
+/// after dispatch) is never a repeat and never repeated.
+fn observed<T>(item: &Item<T>) -> Option<(Fingerprint, Outcome)> {
     let act = item.act?;
-    match (act.effect, item.content) {
-        (ToolEffect::Observes, Content::Hashed(hash)) => Some((act.fingerprint, hash)),
-        _ => None,
+    match (act.refused, act.effect, item.content) {
+        (Some(key), _, _) => Some((act.fingerprint, Outcome::Refused(key))),
+        (None, ToolEffect::Observes | ToolEffect::Reopens, Content::Hashed(hash)) => {
+            Some((act.fingerprint, Outcome::Observed(hash)))
+        }
+        (None, _, _) => None,
     }
 }

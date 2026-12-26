@@ -9,18 +9,14 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     use crate::cognition::working_memory::WorkingMemory;
     use crate::cognition::workspace::{Arbiter, FocusContext, SalienceArbiter, Situation};
     let wm = Arc::new(WorkingMemory::new(8));
-    wm.record("weighing the next step");
+    wm.record("weighing the next step", uuid::Uuid::nil());
     wm.record_fact("[no-deliverable] No workspace change yet.");
     wm.pin_fact("hands", "[hands] The workspace remains bound.");
     // Arbitrary ledger author text uses the source-owned expansion route.
-    use crate::experience::ledger::{CardLedger, render_for_turn, render_reference_for_turn};
-    let ledger = CardLedger {
-        card_id: Uuid::new_v4(), by: Uuid::new_v4(),
-        decided_fix: Some("large-ledger-detail ".repeat(4_000)),
-        ..Default::default()
-    };
-    let reference = render_reference_for_turn(&ledger, ledger.by);
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
+    let card_id = Uuid::new_v4();
+    let reference = format!("[ledger] Full saved note is expandable with work/get(card_id=\"{card_id}\")");
+    let detail = || format!("[ledger] Decided fix: {}", "large-ledger-detail ".repeat(4_000));
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
 
     let faculty = LlmDeliberationFaculty::new(
         Uuid::new_v4(), "T", "You are T.", Arc::new(HeuristicInferenceAdapter::new()),
@@ -50,7 +46,7 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
             assert_eq!(text.matches("[no-deliverable]").count(), 1, "window {window}");
             assert_eq!(text.matches("[hands]").count(), 1, "window {window}");
             assert_eq!(text.matches(crate::cognition::framing_echo::NOTICES_HEADER).count(), 1, "window {window}");
-            assert!(text.contains(&format!("work/get(card_id=\"{}\")", ledger.card_id)), "window {window}");
+            assert!(text.contains(&format!("work/get(card_id=\"{card_id}\")")), "window {window}");
         }
         assert!(sent > 0, "some window holds her notices");
         // Cormac on #5376: both sides, so a refusal path that never runs cannot pass.
@@ -62,8 +58,8 @@ async fn substrate_notices_survive_attention_and_history_pressure_once() {
     assert!(fitted.messages.iter().any(|message| message.content_text().contains("large-ledger-detail")));
     wm.pin_fact("ledger", "[ledger] No saved note remains.");
     assert!(wm.notice_details().is_empty(), "replacement retires old expandable detail");
-    wm.pin_expandable_fact("ledger", &reference, Some(render_for_turn(&ledger, ledger.by)));
-    wm.end_of_work_turn();
+    wm.pin_expandable_fact("ledger", &reference, Some(detail()));
+    wm.end_of_turn();
     assert!(wm.notice_details().is_empty(), "detail and reference share expiry");
     assert!(!wm.notices().iter().any(|notice| notice.contains("work/get")));
     // A notice-only memory still fits: its notices are her view's required source.
@@ -123,8 +119,7 @@ async fn a_busy_room_cannot_make_a_citizen_mute() {
     // Every update is a conversation turn of her view keyed by its event, so the room
     // cannot inflate the required input at all (it was required under a quarter-window
     // share); the newest reaches the prompt whole.
-    let text: Vec<String> = view.messages.iter().map(|m| m.content_text().to_string()).collect();
-    assert!(text.iter().any(|t| t.contains("update 39")), "the newest update reaches her prompt");
+    assert!(view.messages.iter().any(|m| m.content_text().contains("update 39")), "the newest update reaches her prompt");
     assert!(
         !view.messages.last().is_some_and(|m| m.content_text().contains("[Room message received during this turn")),
         "room updates ride her view, not the required tail"
@@ -269,23 +264,20 @@ async fn own_history_preserves_corrections_at_each_inference_step() {
                 "history retains event dates across later turns"
             );
         }
-        let history: Vec<_> = request
-            .messages
-            .iter()
-            .filter(|message| message.role == "assistant" && matches!(&message.content, crate::ai::types::MessageContent::Text(_)))
-            .map(|message| message.content_text())
-            .collect();
-        let expected: Vec<_> = own_reports[..=step]
-            .iter()
-            .enumerate()
-            .map(|(index, report)| {
-                format!(
-                    "[occurred 2023-11-{:02}T22:13:20.123Z] {report}",
-                    14 + index
-                )
-            })
-            .collect();
-        assert_eq!(history, expected);
+        assert!(
+            request
+                .messages
+                .iter()
+                .filter(|message| message.role == "assistant" && matches!(&message.content, crate::ai::types::MessageContent::Text(_)))
+                .map(|message| message.content_text())
+                .eq(own_reports[..=step].iter().enumerate().map(|(index, report)| {
+                    format!(
+                        "[occurred 2023-11-{:02}T22:13:20.123Z] {report}",
+                        14 + index
+                    )
+                })),
+            "her own turns keep their dates at step {step}"
+        );
         for update in &peer_updates[..=step] {
             assert!(request.messages.iter().any(|message| {
                 message.role == "user"
@@ -346,10 +338,12 @@ async fn deliberates_through_a_real_adapter() {
 // cancellation are distinct. Reading playback cannot call the adapter.
 #[tokio::test]
 async fn playback_captures_actual_dispatch_before_completion_and_cancellation() {
-    use crate::cognition::prompt_capture::{self, CallStatus, JsonlPromptCaptureSink};
+    use crate::cognition::prompt_capture::{CallStatus, FramePromptCaptureSink, Playback};
     let dir = tempfile::tempdir().expect("capture fixture directory");
     let persona = Uuid::new_v4();
     let room = Uuid::new_v4();
+    let ten = std::num::NonZeroUsize::new(10).expect("ten");
+    let playback = Playback::at(dir.path(), persona);
     let calls = Arc::new(Mutex::new(Vec::new()));
     let adapter = Arc::new(
         HeuristicInferenceAdapter::new()
@@ -357,9 +351,7 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
             .with_request_recorder(Arc::clone(&calls)),
     );
     let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter)
-        .with_prompt_capture(Arc::new(
-            JsonlPromptCaptureSink::open(dir.path(), persona).expect("real capture writer"),
-        ));
+        .with_prompt_capture(Arc::new(FramePromptCaptureSink::at(dir.path(), persona)));
     let ws = Workspace::in_room("Review this real task and its receipt.", room)
         .with_cycle(crate::cognition::workspace::CycleId(17));
     let mut turn = Box::pin(faculty.contribute(&ws));
@@ -368,69 +360,42 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
         _ = &mut turn => panic!("delayed fixture must remain in flight"),
         _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
     }
-    let pending =
-        prompt_capture::page(dir.path(), persona, None, false, 10).expect("pending page");
+    let pending = playback.page(None, false, ten).expect("pending page");
     assert_eq!(pending.entries.len(), 1);
     let first = &pending.entries[0];
     assert!(matches!(first.status, CallStatus::Submitted));
     assert_eq!(first.cycle_id, Some(17));
     assert_eq!(first.room_id, room);
-    let input =
-        prompt_capture::detail(dir.path(), persona, &first.cursor).expect("pending input");
+    let input = playback.detail(&first.cursor).expect("pending input");
     assert!(input.terminal.is_none());
-    assert!(
-        input.submitted.as_ref().expect("submitted")["request"]["messages"]
-            .to_string()
-            .contains("Review this real task")
-    );
+    assert!(serde_json::to_string(&input.submitted.as_ref().expect("submitted").request.messages)
+        .expect("messages")
+        .contains("Review this real task"));
     let verdict = turn.await.expect("completed deliberation");
     assert!(verdict.decision.is_some());
-    let completed =
-        prompt_capture::page(dir.path(), persona, Some(&first.cursor), true, 10)
-            .expect("terminal page");
-    assert_eq!(completed.entries.len(), 1);
+    let completed = playback.page(None, false, ten).expect("terminal page");
+    assert_eq!(completed.entries.len(), 1, "one entry per call, upserted by its cursor");
+    assert_eq!(completed.entries[0].cursor, first.cursor);
     assert!(matches!(completed.entries[0].status, CallStatus::Completed));
-    let detail = prompt_capture::detail(dir.path(), persona, &completed.entries[0].cursor)
-        .expect("completed payload");
+    let detail = playback.detail(&completed.entries[0].cursor).expect("completed payload");
     assert!(detail.issues.is_empty());
     {
         let actual = calls.lock().expect("fixture request recorder");
         assert_eq!(actual.len(), 1, "playback reads never invoke inference");
         assert_eq!(
-            actual[0].request_id.as_deref(),
-            Some(first.request_id.as_str())
+            actual[0].request_id,
+            first.request_id
         );
-        // Match the actual serialized wire representation: f32 JSON
-        // numbers need not equal serde_json::to_value's widened f64.
-        let wire_request: serde_json::Value = serde_json::from_str(
-            &serde_json::to_string(&actual[0]).expect("typed request wire serialization"),
-        )
-        .expect("serialized wire request JSON");
         assert_eq!(
-            wire_request,
-            detail.submitted.as_ref().expect("submitted")["request"]
+            serde_json::to_value(&actual[0]).expect("the request sent"),
+            serde_json::to_value(&detail.submitted.as_ref().expect("submitted").request).expect("the request captured"),
+            "the capture holds the request exactly as dispatched"
         );
     }
-    let legacy =
-        prompt_capture::completed_file(&dir.path().join(format!("{persona}.jsonl")), 10)
-            .expect("existing prompt/dataset reader");
-    assert_eq!(legacy.len(), 1);
-    assert!(legacy[0]["messages"]
-        .to_string()
-        .contains("Review this real task"));
-    assert!(legacy[0]["response"]["text"].is_string());
-
-    let mut malformed =
-        prompt_capture::detail(dir.path(), persona, &completed.entries[0].cursor)
-            .expect("completed payload for integrity check");
-    malformed.submitted.as_mut().expect("submitted request")["request"]
-        .as_object_mut()
-        .expect("typed request object")
-        .remove("messages");
-    assert!(
-        prompt_capture::legacy_projection(malformed).is_err(),
-        "missing required payload must stay explicit, not resemble a filtered provider failure"
-    );
+    let learned = playback.completed(ten).expect("the completed calls training reads");
+    assert_eq!(learned.len(), 1);
+    assert!(serde_json::to_string(&learned[0].request.messages).expect("messages").contains("Review this real task"));
+    assert!(learned[0].response.is_some());
 
     let mut cancelled = Box::pin(faculty.contribute(&ws));
     tokio::select! {
@@ -439,51 +404,42 @@ async fn playback_captures_actual_dispatch_before_completion_and_cancellation() 
         _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
     }
     drop(cancelled);
-    let page =
-        prompt_capture::page(dir.path(), persona, None, false, 10).expect("cancelled page");
+    let page = playback.page(None, false, ten).expect("cancelled page");
     assert!(matches!(
         page.entries.last().expect("terminal").status,
         CallStatus::Cancelled
     ));
     assert_ne!(
-        page.entries[0].request_id, page.entries[2].request_id,
+        page.entries[0].request_id, page.entries[1].request_id,
         "two calls on one workspace have distinct actual request IDs"
     );
 }
 
 #[tokio::test]
 async fn playback_records_inference_failure_without_a_fake_response() {
-    use crate::cognition::prompt_capture::{self, CallStatus, JsonlPromptCaptureSink};
+    use crate::cognition::prompt_capture::{CallStatus, FramePromptCaptureSink, Playback};
     let dir = tempfile::tempdir().expect("capture fixture directory");
     let persona = Uuid::new_v4();
+    let ten = std::num::NonZeroUsize::new(10).expect("ten");
+    let playback = Playback::at(dir.path(), persona);
     let faculty = LlmDeliberationFaculty::new(
         persona,
         "Ivar",
         "You are Ivar.",
         Arc::new(HeuristicInferenceAdapter::new().with_responses(Vec::new())),
     )
-    .with_prompt_capture(Arc::new(
-        JsonlPromptCaptureSink::open(dir.path(), persona).expect("capture sink"),
-    ));
+    .with_prompt_capture(Arc::new(FramePromptCaptureSink::at(dir.path(), persona)));
     let ws = Workspace::in_room("Review the pending task.", Uuid::new_v4());
     let result = faculty.contribute(&ws).await.expect("fault contribution");
     assert!(result.fault.is_some());
-    let page = prompt_capture::page(dir.path(), persona, None, false, 10)
-        .expect("failed call page");
+    let page = playback.page(None, false, ten).expect("failed call page");
     let last = page.entries.last().expect("failed terminal");
     assert!(matches!(last.status, CallStatus::Failed));
-    let detail =
-        prompt_capture::detail(dir.path(), persona, &last.cursor).expect("failure detail");
-    let terminal = detail.terminal.expect("failed terminal payload");
-    assert!(terminal["response"].is_null());
-    assert!(terminal["error"]
-        .as_str()
-        .expect("failure cause")
-        .contains("exhausted"));
+    let terminal = playback.detail(&last.cursor).expect("failure detail").terminal.expect("failed terminal payload");
+    assert!(terminal.response.is_none(), "no response is manufactured for a failed inference");
+    assert!(terminal.head.error.as_deref().expect("failure cause").contains("exhausted"));
     assert!(
-        prompt_capture::completed_file(&dir.path().join(format!("{persona}.jsonl")), 10)
-            .expect("compatibility reader")
-            .is_empty(),
+        playback.completed(ten).expect("the completed calls").is_empty(),
         "failed calls must not become training examples"
     );
 }
@@ -492,13 +448,15 @@ async fn playback_records_inference_failure_without_a_fake_response() {
 // for inspection without accepting it as a decision or training example.
 #[tokio::test]
 async fn playback_excludes_typed_error_responses_from_completed_training_rows() {
-    use crate::cognition::prompt_capture::{self, CallStatus, JsonlPromptCaptureSink};
+    use crate::cognition::prompt_capture::{CallStatus, FramePromptCaptureSink, Playback};
     let dir = tempfile::tempdir().expect("capture fixture directory");
     let persona = Uuid::new_v4();
+    let ten = std::num::NonZeroUsize::new(10).expect("ten");
+    let playback = Playback::at(dir.path(), persona);
     let mut response = HeuristicInferenceAdapter::new()
         .generate_text(TextGenerationRequest {
             messages: vec![ChatMessage::text("user", "fixture input")],
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }, crate::ai::adapter::Dispatched::fixture())
         .await
         .expect("shared fixture response");
@@ -520,9 +478,7 @@ async fn playback_excludes_typed_error_responses_from_completed_training_rows() 
             response,
         ])),
     )
-    .with_prompt_capture(Arc::new(
-        JsonlPromptCaptureSink::open(dir.path(), persona).expect("capture sink"),
-    ));
+    .with_prompt_capture(Arc::new(FramePromptCaptureSink::at(dir.path(), persona)));
     let ws = Workspace::in_room("Review the task.", Uuid::new_v4());
     for _ in 0..2 {
         let contribution = faculty
@@ -540,9 +496,8 @@ async fn playback_excludes_typed_error_responses_from_completed_training_rows() 
     assert!(
         matches!(accepted.decision, Some(Decision::Speak { text }) if text == "Ship it.")
     );
-    let page = prompt_capture::page(dir.path(), persona, None, false, 10)
-        .expect("typed error page");
-    assert_eq!(page.entries.len(), 6);
+    let page = playback.page(None, false, ten).expect("typed error page");
+    assert_eq!(page.entries.len(), 3, "one entry per call");
     let failures: Vec<_> = page
         .entries
         .iter()
@@ -550,23 +505,20 @@ async fn playback_excludes_typed_error_responses_from_completed_training_rows() 
         .collect();
     assert_eq!(failures.len(), 2);
     for terminal in failures {
-        let detail = prompt_capture::detail(dir.path(), persona, &terminal.cursor)
-            .expect("actual error response");
+        let detail = playback.detail(&terminal.cursor).expect("actual error response");
         assert_eq!(
-            detail.terminal.expect("terminal record")["response"]["text"],
+            detail.terminal.and_then(|end| end.response).expect("its partial response").text,
             "Ship it.",
             "the actual failed partial response remains inspectable"
         );
     }
-    let completed =
-        prompt_capture::completed_file(&dir.path().join(format!("{persona}.jsonl")), 10)
-            .expect("completed reader");
+    let completed = playback.completed(ten).expect("completed reader");
     assert_eq!(
         completed.len(),
         1,
         "only the successful control can become a training candidate"
     );
-    assert_eq!(completed[0]["response"]["text"], "Ship it.");
+    assert_eq!(completed[0].response.as_ref().expect("its response").text, "Ship it.");
 }
 
 // what this catches: the live-airc bug where a grown room burst + many full
@@ -636,18 +588,19 @@ fn prompt_view_stays_within_the_served_window() {
 #[test]
 fn the_reply_claims_her_measured_need_and_no_cap() {
     use crate::cognition::working_set::OutputNeed;
-    let floor = LlmDeliberationFaculty::COMPLETION_FLOOR_TOKENS;
-    let prior = LlmDeliberationFaculty::COMPLETION_COLD_PRIOR_TOKENS;
+    // Nothing measured on this node: nothing reserved, nothing wanted (never a guessed size).
+    let floor = 1; // a pass begins in the engine's one free cell
+    let prior = 1;
     // (floor, wanted, priority)
     let shape = |c: continuum_context::flex::FlexClaim| {
         assert_eq!(c.min_tokens, c.floor_tokens, "above its floor the reply grows by priority");
         assert!(c.required, "the reply always gets its floor");
         (c.floor_tokens, c.max_tokens, c.priority)
     };
-    // Unmeasured: a reply-sized prior, never a window fraction.
+    // Unmeasured on this node: nothing reserved or wanted, never a window fraction.
     assert_eq!(shape(reply_claim(TurnKind::Pass, None, 0, false, false, None)), (floor, prior, 4));
     assert_eq!(shape(reply_claim(TurnKind::Pass, None, 0, false, true, None)), (floor, prior, 6));
-    assert_eq!(shape(reply_claim(TurnKind::Act, None, 0, false, false, None)), (0, prior, 8), "an unmeasured act reserves nothing");
+    assert_eq!(shape(reply_claim(TurnKind::Act, None, 0, false, false, None)), (0, 0, 8), "an unmeasured act reserves nothing");
     assert_eq!(shape(reply_claim(TurnKind::Act, None, 0, true, false, None)).2, 10, "live held work");
     assert_eq!(shape(reply_claim(TurnKind::Act, None, 1, false, false, None)).2, 10, "a pending cut");
     // Measured: her think + answer, whole; an act floors at both, one claim (never her answer alone).
@@ -665,8 +618,9 @@ fn the_reply_claims_her_measured_need_and_no_cap() {
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(832))).1, 832, "up to the time term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, Some(2_000))).1, 917, "to the lower bound under a roomy term");
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(benchy), 0, false, false, None)).1, 737, "no rate, no upward test");
-    // An act floors at the bound (917) and tests upward at its double, under the same term.
-    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (917, 1_617, 8), "an act's floor holds the bound, its want doubles it");
+    // An act floors at what landed (737) and wants the bound doubled, under the same term: a bound
+    // is never a refusal floor (`OutputNeed::landed`).
+    assert_eq!(shape(reply_claim(TurnKind::Act, Some(benchy), 0, false, false, Some(2_000))), (737, 1_617, 8), "an act's floor is what landed, its want doubles the bound");
     let uncut = OutputNeed { reasoning_at_least: None, ..benchy };
     assert_eq!(shape(reply_claim(TurnKind::Pass, Some(uncut), 0, false, false, Some(832))).1, 737, "an uncut need is unchanged");
     // A pending cut's measured peak is retained as demand, not doubled again (cf9e's 3,587).
@@ -731,7 +685,7 @@ async fn an_unmeasured_turn_carries_its_measured_grant_and_no_cap() {
     .with_context_window(window);
     let ws = Workspace::new("act on the card");
     let view = faculty.prompt_view(&ws);
-    assert_eq!(view.completion_reserve, LlmDeliberationFaculty::COMPLETION_COLD_PRIOR_TOKENS, "an unmeasured reply claims the prior, no cap");
+    assert_eq!(view.completion_reserve, 1, "an unmeasured reply on a node with nothing measured claims only the cell it begins in");
     let binding = faculty.binding.load_full();
     for (kind, purpose) in [
         (TurnKind::Act, "cognition/act"),

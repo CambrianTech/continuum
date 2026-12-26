@@ -36,7 +36,7 @@ enum Input {
 }
 
 impl Wire for Responses {
-    const NAME: &'static str = "openai_responses";
+    const NAME: &'static str = continuum_capture::origin::DriverWire::OpenAiResponses.cause();
 
     fn decode(body: Value) -> Result<Call, BadRequest> {
         let Required { model, input, rest } = decode::fields(body)?;
@@ -47,7 +47,7 @@ impl Wire for Responses {
             ));
         }
         let messages = match input {
-            Input::Text(text) => vec![ChatMessage { role: "user".into(), content: MessageContent::Text(text), name: None }],
+            Input::Text(text) => vec![ChatMessage { role: "user".into(), content: MessageContent::Text(text), name: None, generated: None  }],
             Input::Items(items) => items_to_messages(&items)?,
         };
         let mut request = TextGenerationRequest {
@@ -58,11 +58,11 @@ impl Wire for Responses {
             tools: decode::tools(&body, tool)?,
             tool_choice: chat::tool_choice(&body)?,
             purpose: Some(continuum_engine::inference::slots::DRIVER_PURPOSE.into()),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         decode::sampling(&body, &mut request)?;
         (request.system_prompt, request.messages) = place_system(request.system_prompt.take(), std::mem::take(&mut request.messages));
-        Ok(Call { request, stream: decode::streamed(&body)? })
+        Call::new(request, decode::streamed(&body)?)
     }
 
     fn answer(response: &TextGenerationResponse, finish: Finish, id: &str) -> Value {
@@ -163,9 +163,14 @@ fn envelope(id: &str, model: &str, created: u64, status: &str, output: Vec<Value
     json!({
         "id": id, "object": "response", "created_at": created, "status": status, "model": model,
         "output": output,
-        "usage": response.map(|(r, _)| json!({"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens,
-            "total_tokens": r.usage.input_tokens + r.usage.output_tokens,
-            "input_tokens_details": {"cached_tokens": super::cached_tokens(r).unwrap_or(0)}})), // unwrap_or: no measured reuse reads as none
+        "usage": response.map(|(r, _)| {
+            let mut counts = json!({"input_tokens": r.usage.input_tokens, "output_tokens": r.usage.output_tokens,
+                "total_tokens": r.usage.input_tokens + r.usage.output_tokens});
+            if let Some(cached) = super::cached_tokens(r) {
+                counts["input_tokens_details"] = json!({"cached_tokens": cached});
+            }
+            counts
+        }),
         "incomplete_details": response.filter(|&(r, finish)| finish == Finish::Length && !stopped_for_tools(r, finish))
             .map(|_| json!({"reason": "max_output_tokens"})),
     })
@@ -195,7 +200,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
         match kind {
             "message" => {
                 let role = item.get("role").and_then(Value::as_str).ok_or_else(|| BadRequest("a message item has no `role`".into()))?;
-                out.push(ChatMessage { role: role.to_owned(), content: content(&item["content"]), name: None });
+                out.push(ChatMessage { role: role.to_owned(), content: content(&item["content"]), name: None, generated: None  });
             }
             "function_call" => {
                 let arguments = item.get("arguments").and_then(Value::as_str).unwrap_or("{}"); // unwrap_or: a call with no arguments
@@ -207,7 +212,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                 match out.last_mut() {
                     Some(ChatMessage { role, content: MessageContent::Parts(parts), .. })
                         if role == "assistant" && parts.iter().any(|p| matches!(p, ContentPart::ToolUse { .. })) => parts.push(call),
-                    _ => out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(vec![call]), name: None }),
+                    _ => out.push(ChatMessage { role: "assistant".into(), content: MessageContent::Parts(vec![call]), name: None, generated: None  }),
                 }
             }
             "function_call_output" => out.push(ChatMessage {
@@ -218,6 +223,7 @@ fn items_to_messages(items: &[Value]) -> Result<Vec<ChatMessage>, BadRequest> {
                     is_error: None,
                 }]),
                 name: None,
+                generated: None,
             }),
             _ => {} // reasoning and other items carry nothing the engine renders
         }

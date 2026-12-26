@@ -8,6 +8,7 @@ impl TrainingTriggerState {
     pub(crate) async fn run_owned<T, F, Fut>(
         self: &Arc<Self>,
         key: BucketKey,
+        kind: super::super::OwnedKind,
         operation: F,
     ) -> Result<T, String>
     where
@@ -16,7 +17,7 @@ impl TrainingTriggerState {
         Fut: std::future::Future<Output = T> + Send + 'static,
     {
         let lease = self.submit_gates.acquire(&key).await;
-        self.run_leased(lease, key, operation).await
+        self.run_leased(lease, key, kind, operation).await
     }
 
     /// [`Self::run_owned`] for a caller that already holds the bucket's lease (taken by
@@ -25,6 +26,7 @@ impl TrainingTriggerState {
         self: &Arc<Self>,
         lease: crate::runtime::Lease<BucketKey>,
         key: BucketKey,
+        kind: super::super::OwnedKind,
         operation: F,
     ) -> Result<T, String>
     where
@@ -32,70 +34,145 @@ impl TrainingTriggerState {
         F: FnOnce(Arc<Self>, BucketKey) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = T> + Send + 'static,
     {
-        let mut operations = self.operations.lock().await;
-        self.require_ready()?;
+        self.require_ready()?; // a bucket's operation needs recovered state; shutdown is rechecked under the lock
+        let state = self.clone();
+        let persona = Some(key.persona_id);
+        Ok(self
+            .run_operation(kind, persona, async move {
+                let _lease = lease;
+                operation(state, key).await
+            })
+            .await?)
+    }
+
+    /// Run `operation` as an owned operation: admitted only while the trigger is ready, held in
+    /// `operations` so shutdown's join waits for it, named for its kind. What every owned operation
+    /// runs through, a bucket's or the trainer's recovery pass, which holds no bucket (Codex on #6240:
+    /// a pass outside `operations` let shutdown return while its storage read went on).
+    pub(crate) async fn run_operation<T, Fut>(self: &Arc<Self>, kind: super::super::OwnedKind, persona: Option<Uuid>, operation: Fut) -> Result<T, OperationRefused>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = T> + Send + 'static,
+    {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        {
+            let mut operations = self.operations.lock();
+            // under the lock shutdown drains: admitted before it, or refused. Readiness is the caller's:
+            // the recovery pass runs before it to retry an interrupted schema setup.
+            // What the engine answers is still heard while its seats save (`closed` ends that): refused, a stop's
+            // checkpoint was written and never committed (card 7b8ab14c).
+            let refused = match kind {
+                super::super::OwnedKind::Settle => self.closed.load(Ordering::Acquire),
+                _ => self.stopping.load(Ordering::Acquire),
+            };
+            if refused {
+                return Err(OperationRefused::ShuttingDown);
+            }
+            while let Some(joined) = operations.try_join_next() {
+                if let Err(error) = joined {
+                    tracing::error!(%error, "training owner operation failed; durable recovery retains its work");
+                }
+            }
+            let handle = operations.spawn(self.running.named(kind, persona, async move {
+                let result = operation.await;
+                let _ = send.send(result); // a disconnected caller does not cancel ownership
+            }));
+            if kind.at_stop() == super::super::owned::AtStop::Cancel {
+                let mut cancel = self.cancel_at_stop.lock();
+                cancel.retain(|held| !held.is_finished());
+                cancel.push(handle);
+            }
+        }
+        receive.await.map_err(|_| OperationRefused::Lost)
+    }
+
+    /// Admit no new owned operation, and count the ones still running.
+    pub(crate) async fn stop_admitting(&self) -> usize {
+        self.stopping.store(true, Ordering::Release);
+        self.ready.store(false, Ordering::Release);
+        let mut operations = self.operations.lock();
         while let Some(joined) = operations.try_join_next() {
             if let Err(error) = joined {
                 tracing::error!(%error, "training owner operation failed; durable recovery retains its work");
             }
         }
-        let (send, receive) = tokio::sync::oneshot::channel();
-        let state = self.clone();
-        operations.spawn(async move {
-            let _lease = lease;
-            let result = operation(state, key).await;
-            let _ = send.send(result); // a disconnected caller does not cancel ownership
-        });
-        drop(operations);
-        receive.await.map_err(|_| "training owner operation ended without a result; inspect durable status before retry".into())
+        continuum_base::probe!(class = "training.shutdown.operations", at = "stop_admitting", in_flight = operations.len() as u64,
+            running = ?self.running.now(), "the trainer admits nothing new; these operations still run");
+        operations.len()
     }
 
+    /// Stop: the operations are joined (drain, before the save checkpoints the seats, so what an in-flight step
+    /// learned is in the checkpoint), then every seat is let go. Idempotent: a second call joins an empty set.
     pub(crate) async fn drain_operations(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::Release);
+        let failure = self.join_operations().await.err();
+        // nothing learns now: leave no seat held
+        let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
+        continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Whether the trainer is stopping: its seats save what they learned and are told no further lesson.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
+    }
+
+    /// Admit nothing new, abort what would run again, and wait for every operation still running. The count left
+    /// after it is zero by construction; a failed operation is the error (its work stays in the journal).
+    pub(crate) async fn join_operations(&self) -> Result<(), String> {
         self.stopping.store(true, Ordering::Release);
         self.ready.store(false, Ordering::Release);
         // Keep the set in the owner if the runtime's shutdown deadline expires.
         // Dropping the shutdown wait does not abort still-running operations.
-        let mut operations = self.operations.lock().await;
-        let mut failure = None;
-        while let Some(joined) = operations.join_next().await {
-            if let Err(error) = joined {
-                failure = Some(error.to_string());
+        // A running step can register a fence before it finishes. Release the set
+        // between polls so the fence can join the same shutdown.
+        let failure = super::super::shutdown_step("shutdown.join_operations", async {
+            // read inside the step: a stall acquiring the set's lock is then named too
+            let in_flight = self.operations.lock().len();
+            // what runs again at its next wake is aborted, never waited for (owned::AtStop)
+            let cancelled: Vec<tokio::task::AbortHandle> = std::mem::take(&mut *self.cancel_at_stop.lock());
+            let cancelled = cancelled.iter().filter(|held| !held.is_finished()).inspect(|held| held.abort()).count();
+            continuum_base::probe!(class = "training.shutdown.operations", at = "join", in_flight = in_flight as u64, cancelled = cancelled as u64,
+                running = ?self.running.now(), "the trainer's shutdown cancels what runs again and waits for the rest");
+            let mut failure = None;
+            while let Some(joined) = std::future::poll_fn(|cx| self.operations.lock().poll_join_next(cx)).await {
+                match joined {
+                    Err(error) if error.is_cancelled() => {} // cancelled at this stop, by its kind
+                    Err(error) => failure = Some(error.to_string()),
+                    Ok(()) => {}
+                }
             }
-        }
-        // nothing learns now: leave no learner seated
-        let quiesced = self.in_place.quiesce(self).await;
-        continuum_base::probe!(class = "training.in_place.quiesced", stopped = quiesced.stopped, unpublished = quiesced.unpublished,
-            unconfirmed = quiesced.unconfirmed, "the trigger stopped: every learner checkpointed and stopped, every workspace released");
+            failure
+        })
+        .await;
         failure.map_or(Ok(()), Err)
     }
 
-    /// Every bucket holding examples not yet learned, read from the journal's pending rows.
+    /// Every bucket holding examples not yet learned, counted from the journal's pending rows' columns;
+    /// her name is read from each bucket's oldest row alone. On the 5090 (Codex, 2026-12-07) this read
+    /// whole rows, and one 256-row page was 3.82 GB of batches.
     pub(crate) async fn pending_views(&self) -> Result<Vec<crate::commands::training_trigger::status::PendingBucketView>, String> {
         use crate::commands::training_trigger::status::PendingBucketView;
         let store = self.durable.require()?;
         let mut views: Vec<PendingBucketView> = Vec::new();
-        let mut after = 0u64;
-        loop {
-            let page = store.arrivals(after, 256).await?;
-            let full = page.len() == 256;
-            for row in &page {
-                let unlearned = (row.examples.len() as u32).saturating_sub(row.learned);
-                match views.iter_mut().find(|v| v.persona_id == row.key.persona_id && v.trait_kind == row.key.trait_kind && v.base_model == row.key.base_model) {
-                    Some(view) => view.examples_pending += unlearned,
-                    None => views.push(PendingBucketView {
+        for row in store.pending_counts_all().await.map_err(|why| why.to_string())? {
+            let unlearned = u32::try_from(row.examples.saturating_sub(u64::from(row.learned)))
+                .map_err(|_| format!("submission {} holds more unlearned examples than a status count names", row.id))?;
+            match views.iter_mut().find(|v| v.persona_id == row.key.persona_id && v.trait_kind == row.key.trait_kind && v.base_model == row.key.base_model) {
+                Some(view) => view.examples_pending = view.examples_pending.saturating_add(unlearned),
+                None => {
+                    let persona_name = store.arrival_of(row.id).await.map_err(|why| why.to_string())?.persona_name;
+                    views.push(PendingBucketView {
                         persona_id: row.key.persona_id,
-                        persona_name: row.persona_name.clone(),
-                        trait_kind: row.key.trait_kind.clone(),
-                        base_model: row.key.base_model.clone(),
+                        persona_name,
+                        trait_kind: row.key.trait_kind,
+                        base_model: row.key.base_model,
                         examples_pending: unlearned,
-                    }),
+                    });
                 }
-                after = after.max(row.sequence);
-            }
-            if !full {
-                return Ok(views);
             }
         }
+        Ok(views)
     }
 
     pub(crate) fn require_ready(&self) -> Result<(), String> {
@@ -219,6 +296,7 @@ impl TrainingTriggerState {
                     "training submission sequence exhausted".to_string(),
                 )
             })?;
+        let example_count = batch.examples.len() as u64; // as: a usize fits a u64 on every target this builds for
         let row = Submission {
             base,
             sequence,
@@ -230,10 +308,15 @@ impl TrainingTriggerState {
             dispatch_id: None,
             retirement_id: None,
             learned: 0,
+            example_count: Some(example_count),
+            carried_to: None,
+            carried_from: None,
+            carried_offset: 0,
         };
         if let Err(error) = store.submissions.save(id, &row).await {
             return Err(("PersistenceFailed", error.to_string()));
         }
+        self.note_arrival(sequence);
         #[cfg(test)]
         self.pause_operation(OperationPoint::AcceptanceCommitted)
             .await;
@@ -243,9 +326,30 @@ impl TrainingTriggerState {
         })
     }
 
-    /// How many examples bucket `key` holds pending and not yet learned.
-    pub(crate) async fn unlearned_in(&self, key: &BucketKey) -> Result<u32, String> {
-        self.durable.require()?.unlearned_in(key).await
+    /// Take the trainer's arrivals output and say the current sequence at once: the trainer's first
+    /// wake recovers whatever was already waiting.
+    pub(crate) fn install_out(&self, mut out: super::super::trainer::TrainerOut) {
+        out.arrived(self.next_sequence.load(Ordering::Relaxed));
+        *self.out.lock() = Some(out);
+    }
+
+    /// Say something on the trainer's bus; nothing is said before a trainer is installed.
+    pub(crate) fn say(&self, what: impl FnOnce(&mut super::super::trainer::TrainerOut)) {
+        if let Some(out) = self.out.lock().as_mut() {
+            what(out);
+        }
+    }
+
+    /// Say that example `sequence` was accepted, waking the trainer; nothing is said before a
+    /// trainer is installed.
+    pub(crate) fn note_arrival(&self, sequence: u64) {
+        self.say(|out| out.arrived(sequence));
+    }
+
+    /// How many examples bucket `key` holds pending and not yet learned, counted from its rows' columns.
+    pub(crate) async fn unlearned_in(&self, key: &BucketKey) -> Result<u64, super::JournalRead> {
+        let store = self.durable.get().ok_or(super::JournalRead::NotInstalled)?;
+        Ok(store.pending_counts(key).await?.iter().map(|row| row.examples.saturating_sub(u64::from(row.learned))).sum())
     }
 
     /// What holds this bucket's learning: a gene of hers on trial for it, or her surprise too low
@@ -258,17 +362,30 @@ impl TrainingTriggerState {
         }
     }
 
+    fn trials(&self) -> Option<crate::genome::gene_trial::GeneTrials> {
+        #[cfg(not(test))]
+        return crate::genome::gene_trial::GeneTrials::default_store();
+        #[cfg(test)]
+        return Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
+    }
+
+    /// How long until the first of the genes now settling stops holding its bucket; `None` when none holds one. An
+    /// unreadable file has no end to wait for: the pass that decides a bucket says so, and holds it.
+    pub(crate) fn first_settled_in(&self) -> Option<std::time::Duration> {
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        let all = self.trials()?.load().ok()?;
+        let opened = all.iter().filter(|trial| trial.is_settling(now_ms)).map(|trial| trial.opened_at_ms).min()?; // the first to end
+        let held_ms = now_ms.saturating_sub(opened);
+        Some(std::time::Duration::from_millis(crate::genome::gene_trial::SETTLE_WINDOW_MS.saturating_sub(held_ms)))
+    }
+
     /// The gene of hers that just landed for this bucket's `(persona, trait, base)` and is
     /// still settling (its id). The trial file is one small JSON read, bounded by the genes
     /// ever trialled. Past its settling window a gene holds nothing (`is_settling`); it
     /// stays in her head regardless. An UNREADABLE file holds the bucket, loudly: nothing
     /// dispatches beside a gene nobody can see (Cormac on #4794, point 5).
     pub(super) fn trial_open_for(&self, key: &BucketKey) -> Result<Option<Uuid>, ()> {
-        #[cfg(not(test))]
-        let trials = crate::genome::gene_trial::GeneTrials::default_store();
-        #[cfg(test)]
-        let trials = Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
-        let Some(trials) = trials else {
+        let Some(trials) = self.trials() else {
             return Ok(None); // no home directory: no trial file can exist, nothing to hold
         };
         let all = match trials.load() {
@@ -295,3 +412,19 @@ impl TrainingTriggerState {
 }
 
 
+
+/// Why an owned operation did not run to its result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum OperationRefused {
+    #[error("training-trigger is shutting down")]
+    ShuttingDown,
+    #[error("training owner operation ended without a result; inspect durable status before retry")]
+    Lost,
+}
+
+/// The bucket operations' existing text contract, at its one boundary.
+impl From<OperationRefused> for String {
+    fn from(refused: OperationRefused) -> Self {
+        refused.to_string()
+    }
+}

@@ -28,6 +28,7 @@ crate::action_command! {
     pub struct SystemPressureBrokerState { broker: Arc<PressureBroker> }
     name: "system/pressure-broker-state",
     access: AiSafe,
+    effect: Observes,
     params: SystemQuery,
     output: BrokerSnapshot,
     run(this, _ctx, _p) => {

@@ -1,0 +1,144 @@
+#![cfg(test)]
+
+// A cluster or a belief list larger than one generation: only what the generation was shown is marked.
+
+use super::*;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+/// Two of [`episodes`]' lines fit, a third does not.
+const TWO_EPISODES: usize = 230;
+
+fn episodes() -> Vec<Engram> {
+    (0..4u8).map(|n| episodic(Uuid::new_v4(), &char::from(b'a' + n).to_string().repeat(100), &["k"])).collect()
+}
+
+/// One lesson as the fixture writes it, for a scripted answer.
+async fn a_lesson() -> crate::ai::types::TextGenerationResponse {
+    HeuristicInferenceAdapter::new()
+        .generate_text(
+            TextGenerationRequest {
+                messages: vec![ChatMessage::text("user", "a reusable observation")],
+                response_format: Some(super::super::lesson::DistilledLesson::format(0).expect("the lesson schema serializes")),
+                ..TextGenerationRequest::mint(Vec::new())
+            },
+            crate::ai::adapter::Dispatched::fixture(),
+        )
+        .await
+        .expect("test: the fixture answers")
+}
+
+struct Marks {
+    end: PassEnd,
+    consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    reviewed: HashSet<Uuid>,
+    persona: Uuid,
+}
+
+/// One pass over `cluster`, with `beliefs` already hers, each generation reading [`TWO_EPISODES`].
+async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter) -> Marks {
+    let persona = measured(Uuid::new_v4());
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
+    let distiller = SemanticDistiller::new(Arc::clone(&adapter), TWO_EPISODES);
+    let reflector = PersonaReflector { admission: seeded_admission(&[cluster, beliefs].concat()), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let (consolidated, reviewed) = (Arc::default(), Arc::default());
+    let dream = Dream { reflector, distiller, persona_id: persona, consolidated: Arc::clone(&consolidated), reviewed: Arc::clone(&reviewed) };
+    let end = dream_pass(dream, vec![cluster.to_vec()], cluster.to_vec(), None).await;
+    let reviewed = reviewed.lock().remove(&persona).into_iter().flatten().collect();
+    Marks { end, consolidated, reviewed, persona }
+}
+
+// what this catches (Codex, 2026-12-21, reproduced on f86d7d15a4): four episodes, two shown, all four marked
+// digested, so the unread two never reached a lesson.
+#[tokio::test]
+async fn episodes_no_generation_was_shown_stay_undigested() {
+    let cluster = episodes();
+    let marks = dreamt(&cluster, &[], HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await])).await;
+    assert!(matches!(marks.end, PassEnd::Incomplete(_)), "the second half met a failing engine: {:?}", marks.end);
+    let pending: Vec<_> = fresh_episodics(&marks.consolidated, marks.persona, &cluster).iter().map(|e| e.id).collect();
+    assert_eq!(pending, [cluster[2].id, cluster[3].id]);
+}
+
+// what this catches: a pass that finishes (and so finishes her review boundary) with part of a cluster unread.
+#[tokio::test]
+async fn a_cluster_larger_than_one_generation_is_read_to_its_end() {
+    let (cluster, asked) = (episodes(), Arc::new(AtomicUsize::new(0)));
+    let marks = dreamt(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked))).await;
+    assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
+    assert!(fresh_episodics(&marks.consolidated, marks.persona, &cluster).is_empty());
+    assert!(asked.load(Ordering::SeqCst) >= 2, "two at a time");
+}
+
+// what this catches: a rotating belief marked reviewed though the list had no room for it.
+#[tokio::test]
+async fn a_belief_never_listed_is_not_reviewed() {
+    let mut belief = episodic(Uuid::new_v4(), &"z".repeat(500), &["elsewhere"]);
+    belief.kind = EngramKind::Semantic;
+    let marks = dreamt(&episodes()[..2], &[belief], HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await])).await;
+    assert!(marks.reviewed.is_empty(), "{:?}", marks.reviewed);
+}
+
+fn belief(content: &str) -> Engram {
+    let mut belief = episodic(Uuid::new_v4(), content, &["belief"]);
+    belief.kind = EngramKind::Semantic;
+    belief
+}
+
+// what this catches (Codex on efc3d0287d): a belief too large to list beside its own reading stalls the
+// oldest-first review queue forever, or is marked reviewed though no verdict named it.
+#[test]
+fn a_belief_no_review_can_list_is_passed_over() {
+    let (big, small) = (belief(&"z".repeat(500)), belief("a small belief"));
+    let admission = seeded_admission(&[big, small.clone()]);
+    let distiller = SemanticDistiller::new(Arc::new(HeuristicInferenceAdapter::new()), TWO_EPISODES);
+    let picked: Vec<_> = reviewable(&admission, &distiller, &HashSet::new(), BELIEF_REVIEW_BATCH).iter().map(|b| b.id).collect();
+    assert_eq!(picked, [small.id]);
+}
+
+// what this catches (Codex on efc3d0287d): a review whose restatement duplicates a belief demoting that very
+// belief, the one fact that holds what the verdict kept.
+#[tokio::test]
+async fn a_restatement_never_demotes_the_belief_it_duplicates() {
+    let persona = measured(Uuid::new_v4());
+    let held = belief("the restated belief.");
+    let admission = seeded_admission(&[held.clone()]);
+    let mut answer = a_lesson().await;
+    answer.text = r#"{"sentences":["the restated belief."],"supersedes":[1]}"#.to_owned();
+    let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter: Arc::new(HeuristicInferenceAdapter::new().with_responses(vec![answer])), model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let salience = || admission.recall_metadata().get(held.id).map(|m| m.salience);
+    let before = salience();
+    let reviewed = Arc::default();
+    assert!(review_pass(&reflector, persona, vec![held.clone()], &reviewed).await.is_ok());
+    assert_eq!(salience(), before, "the surviving belief keeps its standing");
+    assert!(reviewed.lock()[&persona].contains(&held.id), "the verdict named it");
+}
+
+// what this catches (Codex on 02060287eb): two beliefs each listable alone, together not. The reading took both
+// within its three quarters, the list then had no room for the first, so nothing was judged and the same batch
+// came back every review.
+#[tokio::test]
+async fn a_review_lists_each_belief_once_and_credits_only_that_list() {
+    let (first, second) = (belief(&"x".repeat(346)), belief(&"y".repeat(346)));
+    let adapter = HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await]);
+    let distiller = SemanticDistiller::new(Arc::new(adapter), 1_000);
+    assert!(distiller.can_review(&first) && distiller.can_review(&second));
+    let third = belief(&"z".repeat(346));
+    assert_eq!(distiller.review_fit(&[first.clone(), second.clone(), third.clone()]), 2);
+    let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second.clone(), third]).await;
+    let judged = fact.as_ref().map(|fact| (fact.source_ids.as_slice(), fact.reviewed.as_slice()));
+    assert!(matches!(judged, Ok((read, listed)) if read == [first.id, second.id] && listed == read), "{fact:?}");
+}
+
+#[test]
+fn oversized_episode_does_not_block_smaller_fresh_experience() {
+    let a = episodic(Uuid::new_v4(), "one", &["k"]);
+    let b = episodic(Uuid::new_v4(), "two", &["k"]);
+    let large = episodic(Uuid::new_v4(), &"a".repeat(4096), &["k"]);
+    let admission = seeded_admission(&[a.clone(), b.clone(), large.clone()]);
+    let budget = 2 * (std::mem::size_of::<Engram>() + std::mem::size_of::<String>() + 4);
+    let (episodes, limited) = admission.recall_episodes(None, budget);
+    assert!(limited);
+    assert_eq!(episodes.iter().map(|e| e.id).collect::<Vec<_>>(), [b.id, a.id]);
+    let (rest, limited) = admission.recall_episodes(Some(&HashSet::from([b.id])), usize::MAX);
+    assert!(!limited);
+    assert_eq!(rest.iter().map(|e| e.id).collect::<Vec<_>>(), [large.id, a.id]);
+}

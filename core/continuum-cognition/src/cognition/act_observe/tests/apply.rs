@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::workspace::WorkspaceCycle;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use crate::cognition::workspace::SalienceArbiter;
 use crate::cognition::tool_executor::CallVerdict;
 use crate::cognition::tool_executor::NativeBatchOutcome;
@@ -23,11 +23,11 @@ use std::sync::Mutex;
 async fn a_batch_whose_effect_mark_is_refused_never_reaches_the_executor() {
     struct Refused;
     #[async_trait]
-    impl crate::cognition::act_observe::EffectMark for Refused {
+    impl crate::cognition::workspace::EffectMark for Refused {
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::act_observe::Effect) -> Result<(), String> {
+        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
             Err("obligation store unreachable".into())
         }
     }
@@ -38,7 +38,7 @@ async fn a_batch_whose_effect_mark_is_refused_never_reaches_the_executor() {
     let adm = admission();
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), adm.clone()));
-    let chain = ActChain::new().with_effects(Some(crate::cognition::act_observe::EffectGate(Arc::new(Refused))));
+    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
     let outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", Uuid::new_v4(), &chain, None, None).await;
     assert!(!outcome.produced_an_act(), "a refused mark is an unfulfilled act: {outcome:?}");
     assert!(exec.seen_context.lock().unwrap().is_none(), "the executor was never called"); // unwrap: test lock
@@ -57,11 +57,11 @@ async fn a_batch_whose_effect_mark_is_refused_never_reaches_the_executor() {
 async fn a_sentinel_only_batch_is_no_effect_and_takes_no_mark() {
     struct Refused;
     #[async_trait]
-    impl crate::cognition::act_observe::EffectMark for Refused {
+    impl crate::cognition::workspace::EffectMark for Refused {
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::act_observe::Effect) -> Result<(), String> {
+        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
             Err("a sentinel must never be marked".into())
         }
     }
@@ -71,7 +71,7 @@ async fn a_sentinel_only_batch_is_no_effect_and_takes_no_mark() {
     });
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(exec.clone(), admission()));
-    let chain = ActChain::new().with_effects(Some(crate::cognition::act_observe::EffectGate(Arc::new(Refused))));
+    let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
     let cut = ToolCall {
         id: "tool-attempt-cut-at-limit".into(),
         name: crate::cognition::tool_executor::command_executor::CUT_AT_LIMIT_SENTINEL.into(),
@@ -93,11 +93,11 @@ async fn valid_json_from_an_uncommitted_generation_takes_no_effect_at_the_act_se
     use crate::ai::types::{CallBatch, CallOrigin, GenerationEnd};
     struct Refused;
     #[async_trait]
-    impl crate::cognition::act_observe::EffectMark for Refused {
+    impl crate::cognition::workspace::EffectMark for Refused {
         fn turn(&self) -> Uuid {
             Uuid::nil()
         }
-        async fn before(&self, _effect: &crate::cognition::act_observe::Effect) -> Result<(), String> {
+        async fn before(&self, _effect: &crate::cognition::workspace::Effect) -> Result<(), String> {
             Err("a held call must never be marked as an effect".into())
         }
     }
@@ -127,7 +127,7 @@ async fn valid_json_from_an_uncommitted_generation_takes_no_effect_at_the_act_se
     for end in [GenerationEnd::OutputLimit, GenerationEnd::Failed, GenerationEnd::Unreported] {
         let exec = Disposition::default();
         let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(Arc::new(exec.clone()), admission()));
-        let chain = ActChain::new().with_effects(Some(crate::cognition::act_observe::EffectGate(Arc::new(Refused))));
+        let chain = ActChain::new().with_effects(Some(crate::cognition::workspace::EffectGate(Arc::new(Refused))));
         apply_act(&cycle, std::slice::from_ref(&write), CallOrigin::Generated(end), "write the file", Uuid::new_v4(), &chain, None, None).await;
         let told = cycle.acting().expect("the test cycle has hands").working_memory.recent_entries(); // expect: built with_acting above
         assert!(!told.iter().any(|entry| entry.text.contains("[not run]")), "{end:?}: a held call took an effect mark");
@@ -252,6 +252,7 @@ impl ToolExecutor for FoldedRunningExecutor {
                         crate::sdk_codegen::ToolVerdict::Running,
                     ),
                     dispatch_handle: Some(self.handle),
+                    next_commands: Vec::new(),
                 })
                 .collect(),
         })
@@ -343,6 +344,80 @@ async fn a_folded_running_alias_still_registers_its_dispatch_handle() {
     );
 }
 
+/// A hand that refuses every call with typed next moves naming `next`, as the live executor
+/// carries them from a command's refusal.
+struct RefusingExecutor {
+    next: Vec<String>,
+}
+
+#[async_trait]
+impl ToolExecutor for RefusingExecutor {
+    async fn execute_native_batch(
+        &self,
+        batch: &crate::ai::types::CallBatch,
+        _context: &ToolExecutionContext,
+    ) -> Result<NativeBatchOutcome, ToolError> {
+        let calls: Vec<crate::ai::types::ToolCall> = batch.committed().map(|c| c.call().clone()).collect();
+        Ok(NativeBatchOutcome {
+            results: calls
+                .iter()
+                .map(|c| crate::ai::types::ToolResult {
+                    tool_use_id: c.id.clone(),
+                    content: "[invalid] nothing to submit".into(),
+                    is_error: Some(true),
+                    custody: crate::ai::types::ResultCustody::Unsaved,
+                })
+                .collect(),
+            media: Vec::new(),
+            stored_ids: Vec::new(),
+            verdicts: calls
+                .iter()
+                .map(|c| CallVerdict {
+                    image: None,
+                    additional_images: None,
+                    tool_use_id: c.id.clone(),
+                    verdict: crate::sdk_codegen::ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
+                    dispatch_handle: None,
+                    next_commands: self.next.clone(),
+                })
+                .collect(),
+        })
+    }
+
+    async fn parse_response(&self, _response_text: &str, _model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+        unreachable!("native only")
+    }
+
+    async fn store_outcome(&self, _outcome: &ToolOutcome, _context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        Ok(Uuid::nil())
+    }
+}
+
+// what this catches (Aiko on the M5, 2026-11-13 22:40-23:26Z, review card 149f1391): a refusal
+// whose next moves she cannot call, so she repeats the refused call. The commands a refusal names
+// as her next moves load into her tool head at the act seam, callable on her next act.
+#[tokio::test]
+async fn a_refusals_next_moves_load_into_her_tool_head() {
+    let exec = Arc::new(RefusingExecutor { next: vec!["work/note".to_owned(), "work/state".to_owned()] });
+    let the_body = body(exec, admission());
+    let wm = the_body.working_memory.clone();
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(the_body);
+    let call = ToolCall { id: "submit-1".into(), name: "work_submit".into(), input: serde_json::json!({ "card_id": "149f1391" }) };
+    let outcome = apply_act(
+        &cycle,
+        std::slice::from_ref(&call),
+        crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished),
+        "submitting",
+        Uuid::new_v4(),
+        &ActChain::new(),
+        None,
+        None,
+    )
+    .await;
+    assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
+    assert_eq!(wm.tool_head().loaded(), ["work/note", "work/state"], "every move the refusal names is loaded");
+}
+
 // what this catches: with no hands (no ActingBody on the cycle), the driver
 // ABSTAINS rather than fabricating a result — the no-hands path that used to
 // live in the faculty now lives here (the faculty only emits the Act verdict).
@@ -402,12 +477,12 @@ async fn apply_act_abstains_when_the_hand_fails() {
 async fn an_acts_calls_carry_the_generation_that_issued_them() {
     #[derive(Clone)]
     struct StampingExecutor {
-        issued: Option<String>,
-        seen: Arc<Mutex<Vec<Option<String>>>>,
+        issued: Option<crate::ai::RequestId>,
+        seen: Arc<Mutex<Vec<Option<crate::ai::RequestId>>>>,
     }
     #[async_trait]
     impl ToolExecutor for StampingExecutor {
-        fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
+        fn issued_by(&self, generation: crate::ai::RequestId) -> Option<Arc<dyn ToolExecutor>> {
             Some(Arc::new(Self { issued: Some(generation), seen: self.seen.clone() }))
         }
         async fn execute_native_batch(
@@ -452,12 +527,13 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
         ToolCall { id: "submit-2".into(), name: "work/submit".into(), input: serde_json::json!({"card_id": "b"}) },
     ];
 
+    let generation = crate::ai::RequestId::mint();
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
         .with_acting(body(Arc::new(exec.clone()), admission()));
-    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some("gen-1".into())).await;
+    let stamped = apply_act(&cycle, &two_submits, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "submit both", Uuid::new_v4(), &ActChain::new(), None, Some(generation)).await;
     assert!(matches!(stamped, ActOutcome::Acted { .. }), "{stamped:?}");
-    assert_eq!(seen_of(&exec), vec![Some("gen-1".to_string()); 2], "one act, one issuing generation, every call");
+    assert_eq!(seen_of(&exec), vec![Some(generation); 2], "one act, one issuing generation, every call");
 
     let exec = StampingExecutor { issued: None, seen: Arc::new(Mutex::new(Vec::new())) };
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
@@ -468,6 +544,97 @@ async fn an_acts_calls_carry_the_generation_that_issued_them() {
 
     let plain = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
     let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter)).with_acting(body(plain, admission()));
-    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some("gen-2".into())).await;
+    let acted = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "cannot stamp", Uuid::new_v4(), &ActChain::new(), None, Some(crate::ai::RequestId::mint())).await;
     assert!(matches!(acted, ActOutcome::Acted { .. }), "hands that cannot stamp still act: {acted:?}");
+}
+
+// what this catches (card e7a53122, #6383): her words and her acts published as one kind of line. Her words are
+// conversation; her act lines are a receipt, which wakes nobody (airc #1726 wakes on any conversation). The slot is a
+// process-global fn pointer, so a reader takes only its own rooms: parallel tests' lines never reach an assertion.
+static CAPTURED: parking_lot::Mutex<Vec<crate::cognition::extensions::RoomReceipt>> = parking_lot::Mutex::new(Vec::new());
+
+fn capture(receipt: crate::cognition::extensions::RoomReceipt) -> crate::cognition::extensions::SlotFuture<Option<Result<(), crate::cognition::extensions::InRoomError>>> {
+    CAPTURED.lock().push(receipt);
+    Box::pin(async move { Some(Ok(())) })
+}
+
+/// What was published into `room` as `line`. The guard is dropped on return: the next batch publishes through the same
+/// capture, and parking_lot is not reentrant.
+fn published(room: Uuid, line: continuum_airc_protocol::LineKind) -> Vec<String> {
+    CAPTURED.lock().iter().filter(|r| r.room == room && r.line == line).map(|r| r.text.to_string()).collect()
+}
+
+// The receipt block only radiates through an executor that EXPOSES the core CommandExecutor
+// with a message bus wired — the live persona's wiring. RecordingExecutor alone returns None
+// from command_executor(), so both planes stay silent behind apply.rs's bus gate and this test
+// would prove nothing (CI proved exactly that: messages 0, right 1). This double keeps
+// RecordingExecutor's canned success and adds exactly that exposure, no more — an empty
+// registry, since nothing dispatches through it; the bus is what the gate reads.
+struct BusExposedExecutor {
+    inner: RecordingExecutor,
+    cmd: Arc<crate::runtime::command_executor::CommandExecutor>,
+}
+
+fn bus_exposed() -> Arc<BusExposedExecutor> {
+    let cmd = Arc::new(
+        crate::runtime::command_executor::CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new()))
+            .with_message_bus(Arc::new(crate::runtime::message_bus::MessageBus::new())),
+    );
+    Arc::new(BusExposedExecutor {
+        inner: RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok\n".into() },
+        cmd,
+    })
+}
+
+#[async_trait]
+impl ToolExecutor for BusExposedExecutor {
+    fn command_executor(&self) -> Option<Arc<crate::runtime::command_executor::CommandExecutor>> {
+        Some(self.cmd.clone())
+    }
+    async fn execute_native_batch(
+        &self,
+        batch: &crate::ai::types::CallBatch,
+        context: &ToolExecutionContext,
+    ) -> Result<NativeBatchOutcome, ToolError> {
+        self.inner.execute_native_batch(batch, context).await
+    }
+    async fn parse_response(&self, response_text: &str, model_family: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+        self.inner.parse_response(response_text, model_family).await
+    }
+    async fn store_outcome(&self, outcome: &ToolOutcome, context: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+        self.inner.store_outcome(outcome, context).await
+    }
+}
+#[tokio::test]
+async fn a_batch_speaks_her_words_and_traces_her_acts() {
+    use crate::cognition::extensions;
+    use crate::cognition::working_memory::WorkingMemory;
+    use continuum_airc_protocol::LineKind;
+
+    let room = Uuid::new_v4();
+    let quiet_room = Uuid::new_v4(); // a batch that only acted: no words recorded for it
+    extensions::install_room_voice(capture);
+
+    let wm = Arc::new(WorkingMemory::new(3));
+    wm.record_action_statement("I checked the math", room);
+    let exec = bus_exposed();
+    let cycle = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(exec, admission(), wm));
+    let _outcome = apply_act(&cycle, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check the math", room, &ActChain::new(), None, None).await;
+
+    let spoken = published(room, LineKind::Spoken);
+    assert_eq!(spoken.len(), 1, "her words lead as conversation: exactly one spoken line");
+    assert!(spoken[0].contains("I checked the math"), "the spoken line carries her words");
+    assert!(!spoken[0].contains('⚙'), "no act rides her words");
+    assert_eq!(published(room, LineKind::Receipt).len(), 1, "the act lines ride one receipt per batch");
+
+    // A batch with only acts speaks no line at all.
+    let wm2 = Arc::new(WorkingMemory::new(3));
+    let exec2 = bus_exposed();
+    let cycle2 = WorkspaceCycle::new(Vec::new(), Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(exec2, admission(), wm2));
+    let _outcome = apply_act(&cycle2, &[tool_call()], crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished), "check again", quiet_room, &ActChain::new(), None, None).await;
+
+    assert!(published(quiet_room, LineKind::Spoken).is_empty(), "a batch that only acted says nothing");
+    assert_eq!(published(quiet_room, LineKind::Receipt).len(), 1, "its acts are still traced");
 }

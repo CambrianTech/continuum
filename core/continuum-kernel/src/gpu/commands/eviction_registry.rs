@@ -23,6 +23,7 @@ crate::action_command! {
     pub struct GpuEvictionRegistry { manager: Arc<GpuMemoryManager> }
     name: "gpu/eviction-registry",
     access: AiSafe,
+    effect: Observes,
     params: GpuEvictionRegistryParams,
     output: EvictionRegistrySnapshot,
     run(this, _ctx, _p) => {

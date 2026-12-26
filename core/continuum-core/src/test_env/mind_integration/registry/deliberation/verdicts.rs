@@ -17,9 +17,9 @@ async fn a_writing_turn_after_a_cut_gets_its_reply_on_a_46848_window() {
     let persona = Uuid::new_v4();
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 2_702, 0, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(2_702, 0, EmissionStop::Landed), tick);
     }
-    let cut = reg.record_emission_in_memory(persona, 5_404, 0, EmissionStop::CutMidAnswer, 4);
+    let cut = reg.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(5_404, 0, EmissionStop::CutMidAnswer), 4);
     assert_eq!(cut.peak_tokens, 5_404, "a cut mid-answer records what was written");
     assert_eq!(reg.need_of(persona).map(|n| n.answer_room()), Some(10_808), "her answer room is the median past the bound");
     let wm = Arc::new(WorkingMemory::new(8));
@@ -74,7 +74,9 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
     let room = crate::identity::ActivityRoom::mint();
     let pass = writing_workspace(room, 200, false);
     let act = writing_workspace(room, 200, true);
-    assert_eq!((faculty.turn_kind(&pass), faculty.turn_kind(&act)), (TurnKind::Pass, TurnKind::Act));
+    // Every turn she has hands for is an act (60cf344aa): the ambient pass is a mind with none.
+    let handless = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![]))).with_context_window(window);
+    assert_eq!((handless.turn_kind(&pass), faculty.turn_kind(&act)), (TurnKind::Pass, TurnKind::Act));
     wm.retain_truncated_emission(act.activity_room_id, 5_404);
 
     let required = |ws: &Workspace| faculty.messages_unfitted(ws, None).required_tokens();
@@ -87,16 +89,16 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
     // Each turn on its own faculty: her view carries an epoch from one prompt to the next,
     // so the act on the pass's faculty would inherit the pass's epoch. What this test
     // pins is the allocation, which each turn makes from its own state.
-    let fresh = || {
-        LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![])))
+    let fresh = |hands: bool| {
+        let faculty = LlmDeliberationFaculty::new(persona, "Benchy", "You are Benchy.", Arc::new(ScriptedAdapter::new(vec![])))
             .with_context_window(window)
-            .with_tools(vec![read_tool()])
-            .with_working_memory(Arc::clone(&wm))
+            .with_working_memory(Arc::clone(&wm));
+        if hands { faculty.with_tools(vec![read_tool()]) } else { faculty }
     };
-    let pass_view = fresh().prompt_view_within(&pass, window);
+    let pass_view = fresh(false).prompt_view_within(&pass, window);
     // Working memory keeps her view for her checkpoint; this act starts its own.
-    wm.take_view();
-    let act_faculty = fresh();
+    wm.take_view(continuum_persona_engine::protocol::ActivityId(pass.activity_room_id));
+    let act_faculty = fresh(true);
     let act_view = act_faculty.prompt_view_within(&act, window);
     for view in [&pass_view, &act_view] {
         assert!(view.capacity_error.is_none(), "{:?}", view.capacity_error);
@@ -105,16 +107,16 @@ fn reply_priority_grows_the_reply_not_at_history_or_required_input() {
             "required input is never traded"
         );
     }
+    // Her act's reply grows toward the pending cut's measured peak (5,404) at the act's priority,
+    // never left at the cell a reply begins in.
     assert!(
-        act_view.completion_reserve > pass_view.completion_reserve,
-        "the act's reply outranks the ambient pass's: {} vs {}",
+        act_view.completion_reserve > 1_000,
+        "the act's reply grows toward her pending cut: {} (the handless pass: {})",
         act_view.completion_reserve,
         pass_view.completion_reserve
     );
-    // An epoch start sizes history against the reply's runaway bound, the same on both
-    // turns (`fit_view`, epoch.rs), so one turn's priority never reshuffles her prefix:
-    // the act's larger reply comes out of the growth reserve, not out of her history.
-    assert_eq!(history(&act_view), history(&pass_view), "the act's reply leaves her history as it was");
+    // Her history is kept on both (the pass, with no hands, holds at least as much).
+    assert!(history(&act_view) > 0 && history(&pass_view) >= history(&act_view), "the act's reply never takes her history");
     let again = act_faculty.prompt_view_within(&act, window);
     assert_eq!(
         format!("{:?} {:?} {}", again.system, again.messages, again.completion_reserve),
@@ -155,7 +157,7 @@ async fn provider_context_feedback_bounds_replay_and_scales_next_turn() {
         ]);
     let registry = WorkingSetRegistry::new();
     for tick in 0..3 {
-        registry.record_emission_in_memory(persona, 834, 0, crate::cognition::working_set::EmissionStop::Landed, tick);
+        registry.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(834, 0, crate::cognition::working_set::EmissionStop::Landed), tick);
     }
     let faculty =
         LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
@@ -205,10 +207,21 @@ async fn provider_context_feedback_bounds_replay_and_scales_next_turn() {
     {
         let seen = adapter.seen.lock().expect("actual requests");
         assert_eq!(seen.len(), 3);
+        // What was sent: her messages and her tool surface. With her messages already at their
+        // floor (history granted nothing), the next tick fits by narrowing her tools, so the
+        // messages alone can stay the same while the prompt shrinks.
+        let sent = |request: &crate::ai::types::TextGenerationRequest| {
+            let tools = match request.tools.as_deref() {
+                Some(specs) => crate::cognition::tool_surface::tool_surface_tokens_of(specs),
+                None => 0,
+            };
+            PromptCalibration::default().estimate_all(&request.messages) + tools
+        };
         assert!(
-            PromptCalibration::default().estimate_all(&seen[2].messages)
-                < PromptCalibration::default().estimate_all(&seen[1].messages),
-            "the previously rejected prompt must not be sent unchanged next tick"
+            sent(&seen[2]) < sent(&seen[1]),
+            "the previously rejected prompt must not be sent unchanged next tick: {} then {}",
+            sent(&seen[1]),
+            sent(&seen[2])
         );
     }
     let small = Workspace::in_room("What changed?", ws.room_id);
@@ -288,7 +301,7 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
         // cold half-window prior must yield to optional conversation.
         let registry = WorkingSetRegistry::new();
         for now in 1..=3 {
-            registry.record_emission_in_memory(persona, 1_000, 0, crate::cognition::working_set::EmissionStop::Landed, now);
+            registry.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(1_000, 0, crate::cognition::working_set::EmissionStop::Landed), now);
         }
         let faculty =
             LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
@@ -359,13 +372,7 @@ async fn standing_activity_grounding_survives_history_on_the_wire() {
             vec![roster, wall]
         };
         if history_count > 0 {
-            let framing = faculty.compose_system_split(
-                &faculty.expanded_categories(&ws),
-                ws.directed_at_self(),
-                ws.self_initiated,
-                ws.now_ms,
-                LlmDeliberationFaculty::holds_live_work(&ws),
-            );
+            let framing = faculty.compose_system_split(&faculty.expanded_categories(&ws), ws.now_ms);
             let unfitted = faculty.messages_unfitted(&ws, Some(&framing.trailing));
             let history: Vec<_> = unfitted
                 .history

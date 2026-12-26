@@ -16,9 +16,9 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-/// The three physical resource axes one machine (or one container) hands out.
-/// Ports/handles can join later; these are the memory/disk axes the authority
-/// must account for first (the ones that OOM or ENOSPC a node).
+/// The physical resource axes one machine (or one container) hands out: device memory, host memory, and
+/// disk on each volume. Ports/handles can join later; these are the axes the authority must account for
+/// first (the ones that OOM or ENOSPC a node).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, TS)]
 #[serde(rename_all = "kebab-case")]
 #[ts(
@@ -31,18 +31,26 @@ pub enum ResourceKind {
     Vram,
     /// System RAM (resident set the consumer holds).
     Ram,
-    /// On-disk footprint (model weights, caches, spill).
-    Disk,
+    /// On-disk footprint on one volume (model weights, caches, spill): each drive is its own axis, so a
+    /// full system drive refuses only what must live on it (the 5090, 2026-12-14: C: past its line
+    /// refused every region 1,238 times while D: had 7.9 TB free).
+    Disk(crate::system_resources::volume::Volume),
 }
 
 impl ResourceKind {
-    pub const ALL: [ResourceKind; 3] = [ResourceKind::Vram, ResourceKind::Ram, ResourceKind::Disk];
-
     pub fn label(self) -> &'static str {
         match self {
             ResourceKind::Vram => "vram",
             ResourceKind::Ram => "ram",
-            ResourceKind::Disk => "disk",
+            ResourceKind::Disk(_) => "disk",
+        }
+    }
+
+    /// The axis's name, unique on this node: a disk axis carries its volume.
+    pub fn name(self) -> String {
+        match self {
+            ResourceKind::Disk(volume) => format!("disk-{volume}"),
+            ResourceKind::Vram | ResourceKind::Ram => self.label().to_owned(),
         }
     }
 }
@@ -95,9 +103,14 @@ pub struct ResourceLease {
     pub reclaim_policy: ReclaimPolicy,
 }
 
+/// The one expiry rule: a lease is past its deadline from `expires_at_ms` on.
+pub(crate) fn expired(expires_at_ms: u64, now_ms: u64) -> bool {
+    now_ms >= expires_at_ms
+}
+
 impl ResourceLease {
     pub fn is_expired(&self, now_ms: u64) -> bool {
-        now_ms >= self.expires_at_ms
+        expired(self.expires_at_ms, now_ms)
     }
 
     /// Can pressure take this back right now? Expired leases always yes (the
@@ -222,10 +235,8 @@ mod tests {
             serde_json::to_string(&ResourceKind::Vram).unwrap(),
             "\"vram\""
         );
-        assert_eq!(
-            serde_json::to_string(&ResourceKind::Disk).unwrap(),
-            "\"disk\""
-        );
+        let volume = crate::system_resources::volume::Volume::of(&std::env::temp_dir()).unwrap();
+        assert!(serde_json::to_string(&ResourceKind::Disk(volume)).unwrap().starts_with("{\"disk\":"));
         assert_eq!(
             serde_json::to_string(&ReclaimPolicy::Graceful).unwrap(),
             "\"graceful\""

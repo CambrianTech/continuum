@@ -13,7 +13,6 @@
     }
 
     use super::*;
-    use tokio::sync::Semaphore;
     use uuid::Uuid;
 
     mod one_act_per_mind;
@@ -120,7 +119,7 @@
         let pool = Arc::new(KvSlotPool::new("test://scratch-owner", 3)); // index 2 is scratch
         let scratch = pool.scratch_slot().expect("three slots reserve a scratch slot"); // test: pool contract
         let held = pool.acquire_slot(scratch).await.expect("test: the probe holds scratch");
-        let sem = Arc::new(Semaphore::new(4));
+        let sem = crate::inference::slots::DecodeBound::with_permits(4);
         let client = reqwest::Client::new();
         let waiting = admit_turn(&sem, crate::inference::slots::SlotClass::Background, None, Some(pool.clone()), &client, "test://scratch-owner", 0, std::time::Duration::ZERO);
         tokio::pin!(waiting);
@@ -174,26 +173,25 @@
                 }
             }),
         );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
-        let root = format!("http://{}", listener.local_addr().expect("test: addr"));
-        let server = tokio::spawn(async move { axum::serve(listener, app).await });
+        let engine = crate::inference::slots::FixtureEngine::serve(app).await.expect("test: serve");
+        let root = engine.root.clone();
         let pool = crate::inference::slots::directory().ensure_pool(&root, 2);
         assert!(crate::inference::slots::directory()
             .negotiate_page_admission(&root, &pool, None, None).await,
             "this fixture advertises the legacy paging protocol");
         assert!(pool.scratch_slot().is_none(), "two lanes reserve no scratch slot");
-        let sem = Arc::new(Semaphore::new(4));
+        let sem = crate::inference::slots::DecodeBound::with_permits(4);
         let client = reqwest::Client::new();
         let a = PageKey::mind(Uuid::from_u128(1)).expect("test: non-nil ids");
         let b = PageKey::mind(Uuid::from_u128(3)).expect("test: non-nil ids");
         // Exact pre-write admission uses the same HTTP boundary and policy, with
         // supplied volume evidence instead of mutating the process-wide monitor.
-        assert!(matches!(kv_page_action_with_capacity(&client, &root, 0, &a, "save", true, |bytes| {
+        assert!(matches!(kv_page_action_with_capacity(&client, &root, 0, &a, PageAction::Save, true, |bytes| {
             crate::paging::pool::ensure_projected_disk_capacity("fixture", 900, 1000, bytes)
                 .map_err(|error| error.to_string())
         }).await, PageOutcome::Rejected));
         assert!(saves.lock().unwrap().is_empty(), "capacity refusal must not issue a save");
-        assert!(matches!(kv_page_action_with_capacity(&client, &root, 0, &a, "save", true, |bytes| {
+        assert!(matches!(kv_page_action_with_capacity(&client, &root, 0, &a, PageAction::Save, true, |bytes| {
             assert_eq!(bytes, 100);
             crate::paging::pool::ensure_projected_disk_capacity("fixture", 800, 1000, bytes)
                 .map_err(|error| error.to_string())
@@ -231,7 +229,6 @@
             "the resident was saved first, and only that one"
         );
         drop(transient);
-        server.abort();
     }
 
     // what this catches (card 8fa1c147): a refused page save that cannot say why. Each way a
@@ -284,7 +281,7 @@
     #[tokio::test]
     async fn a_pinned_slot_survives_a_contending_lease_until_the_turn_drops() {
         let pool = Arc::new(KvSlotPool::new("test://admit", 1)); // ONE citizen slot
-        let sem = Arc::new(Semaphore::new(1));
+        let sem = crate::inference::slots::DecodeBound::with_permits(1);
         let client = reqwest::Client::new();
         let a = PageKey::mind(Uuid::from_u128(1)).unwrap();  // test: non-nil ids
         let b = PageKey::mind(Uuid::from_u128(3)).unwrap();  // test: non-nil ids
@@ -334,7 +331,7 @@
         let transition = endpoint.transition();
         tokio::pin!(transition);
         assert!(futures::poll!(&mut transition).is_pending());
-        let other_adapter = Arc::new(Semaphore::new(1));
+        let other_adapter = crate::inference::slots::DecodeBound::with_permits(1);
         assert!(
             admit_turn(&other_adapter, crate::inference::slots::SlotClass::Background, None, None, &client, "test://admit", 0, std::time::Duration::ZERO)
                 .await
@@ -360,7 +357,7 @@
     async fn a_turn_that_finds_every_slot_pinned_waits_and_lands_pinned() {
         let root = "test://all-pinned";
         let pool = Arc::new(KvSlotPool::new(root, 1)); // ONE citizen slot
-        let sem = Arc::new(Semaphore::new(2)); // lanes free: only the slot is contended
+        let sem = crate::inference::slots::DecodeBound::with_permits(2); // lanes free: only the slot is contended
         let client = reqwest::Client::new();
         let a = PageKey::mind(Uuid::from_u128(11)).unwrap(); // test: non-nil ids
         let b = PageKey::mind(Uuid::from_u128(13)).unwrap(); // test: non-nil ids
@@ -392,8 +389,8 @@
     {
         let root = format!("test://admission-drain-{}", Uuid::new_v4());
         let pool = Arc::new(KvSlotPool::new(&root, 1));
-        let first_adapter = Arc::new(Semaphore::new(1));
-        let waiting_adapter = Arc::new(Semaphore::new(1));
+        let first_adapter = crate::inference::slots::DecodeBound::with_permits(1);
+        let waiting_adapter = crate::inference::slots::DecodeBound::with_permits(1);
         let client = reqwest::Client::new();
         let first_key = PageKey::mind(Uuid::new_v4()).ok_or("first key")?;
         let waiting_key = PageKey::mind(Uuid::new_v4()).ok_or("waiting key")?;
@@ -450,7 +447,7 @@
         -> Result<(), Box<dyn std::error::Error>>
     {
         let root = format!("test://admission-queue-drain-{}", Uuid::new_v4());
-        let sem = Arc::new(Semaphore::new(1));
+        let sem = crate::inference::slots::DecodeBound::with_permits(1);
         let client = reqwest::Client::new();
         let running = admit_turn(&sem, crate::inference::slots::SlotClass::Background, None, None, &client, &root, 0, std::time::Duration::ZERO).await?;
         let mut first = Box::pin(admit_turn(&sem, crate::inference::slots::SlotClass::Background, None, None, &client, &root, 0, std::time::Duration::ZERO));
@@ -496,7 +493,7 @@
         initial.ready(&root, &old, contract.clone())?;
         drop(initial);
         let old_pool = endpoint.admit().await?.pool.ok_or("initial pool")?;
-        let sem = Arc::new(Semaphore::new(2));
+        let sem = crate::inference::slots::DecodeBound::with_permits(2);
         let client = reqwest::Client::new();
         let first_key = PageKey::mind(Uuid::new_v4()).ok_or("first key")?;
         let waiting_key = PageKey::mind(Uuid::new_v4()).ok_or("waiting key")?;
@@ -541,7 +538,7 @@
     {
         let root = format!("test://admission-patience-{}", Uuid::new_v4());
         let pool = Arc::new(KvSlotPool::new(&root, 1));
-        let sem = Arc::new(Semaphore::new(2));
+        let sem = crate::inference::slots::DecodeBound::with_permits(2);
         let client = reqwest::Client::new();
         let first_key = PageKey::mind(Uuid::new_v4()).ok_or("first key")?;
         let waiting_key = PageKey::mind(Uuid::new_v4()).ok_or("waiting key")?;
@@ -578,7 +575,7 @@
     {
         for permits in [1, 2] {
             let root = format!("test://admission-deadline-{}", Uuid::new_v4());
-            let sem = Arc::new(Semaphore::new(permits));
+            let sem = crate::inference::slots::DecodeBound::with_permits(permits);
             let pool = Arc::new(KvSlotPool::new(&root, 1));
             let client = reqwest::Client::new();
             let first_key = PageKey::mind(Uuid::new_v4()).ok_or("first key")?;
@@ -606,7 +603,7 @@
     async fn a_cancelled_pin_holder_wakes_a_turn_parked_on_an_all_pinned_pool() {
         let root = "test://cancelled-pin";
         let pool = Arc::new(KvSlotPool::new(root, 1)); // ONE citizen slot, index 0
-        let sem = Arc::new(Semaphore::new(3));
+        let sem = crate::inference::slots::DecodeBound::with_permits(3);
         let client = reqwest::Client::new();
         let a = PageKey::mind(Uuid::from_u128(21)).unwrap(); // test: non-nil ids
         let b = PageKey::mind(Uuid::from_u128(23)).unwrap(); // test: non-nil ids
@@ -723,7 +720,7 @@
             .expect("ready pool")
             .pool
             .expect("managed pool");
-        let sem = Arc::new(Semaphore::new(2));
+        let sem = crate::inference::slots::DecodeBound::with_permits(2);
         let client = reqwest::Client::new();
         let key = PageKey::mind(Uuid::new_v4()).expect("fixture activity");
 
@@ -822,7 +819,7 @@
         let mut turn = admit_turn(&sem, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), &client, &root, 100, std::time::Duration::ZERO)
             .await
             .expect("turn restore");
-        let other_adapter = Arc::new(Semaphore::new(2));
+        let other_adapter = crate::inference::slots::DecodeBound::with_permits(2);
         let before = calls.load(Ordering::SeqCst);
         tokio::time::timeout(std::time::Duration::from_secs(5), warm_ahead(&other_adapter, key, pool.clone(), &client, &root))
             .await
@@ -871,10 +868,9 @@
             checkpointing
                 .ready(&root, &generation, contract.clone())
                 .expect("verified replacement");
-            let residents = crate::inference::slots::directory()
-                .get(&root)
-                .flatten()
-                .expect("verified pool");
+            let continuum_base::probed::Probed::Known(residents) = crate::inference::slots::directory().get(&root) else {
+                panic!("verified pool");
+            };
             residents.plan_paging(0, key);
             residents.plan_paging(1, other);
             residents.note_saved(key);
@@ -898,9 +894,16 @@
                     let saving = checkpointing.checkpoint_residents(&client, &root);
                     tokio::pin!(saving);
                     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-                        tokio::select! {
-                            _ = &mut saving => panic!("checkpoint completed before fixture release"),
-                            _ = entered.notified() => {}
+                        // Both saves are issued at once: the cut lands once slot 1's save is held
+                        // AND slot 0's answered save is confirmed, so the cut proves what it cuts.
+                        let mut held = std::pin::pin!(entered.notified());
+                        let mut slot_1_held = false;
+                        while !(slot_1_held && residents.confirms(&key)) {
+                            tokio::select! {
+                                _ = &mut saving => panic!("checkpoint completed before fixture release"),
+                                _ = &mut held, if !slot_1_held => slot_1_held = true,
+                                _ = tokio::task::yield_now(), if slot_1_held => {}
+                            }
                         }
                     }).await.expect("second save reached fixture");
                     assert!(

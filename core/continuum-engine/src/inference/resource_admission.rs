@@ -13,10 +13,10 @@
 
 mod gate;
 mod lane_handoff;
+mod lane_tally;
 mod lanes;
 mod metrics;
 mod progress;
-mod quiesce;
 mod serving_lane_permit;
 #[cfg(test)]
 mod tests;
@@ -26,8 +26,5 @@ pub(crate) use lane_handoff::take_serving_lane;
 pub use lane_handoff::with_serving_lane;
 pub use lanes::*;
 pub use metrics::*;
-pub use progress::{LaneProgress, LaneWait};
-#[cfg(any(test, feature = "test-fixtures"))]
-pub use quiesce::quiesced_fixture;
-pub use quiesce::{AdmissionEntry, Quiesced};
+pub use progress::LaneWait;
 pub use serving_lane_permit::ServingLanePermit;

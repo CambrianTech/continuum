@@ -85,11 +85,14 @@ async fn run_window(mut window: impl RestoringWindow) -> Result<(), String> {
     let result = window.observe().await;
     match (result, window.restore().await) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(work), Ok(())) => Err(format!(
-            "maintenance refused: {work}; original serving restored"
-        )),
+        // The work error says its own truth now: since card 6d74072a a stop on an INCOMPLETE
+        // receipt ENDS the core, and a "refused" frame in front of those words would tell the
+        // operator nothing ran when something did. Each failure names itself; this seam only adds
+        // what restore did with the machine. (Cormac's send-back on #6587 — the failure matrix
+        // asserts containment of each error, not any frame.)
+        (Err(work), Ok(())) => Err(format!("{work}; original serving restored")),
         (Ok(()), Err(restore)) => Err(restore),
-        (Err(work), Err(restore)) => Err(format!("maintenance refused: {work}; {restore}")),
+        (Err(work), Err(restore)) => Err(format!("{work}; {restore}")),
     }
 }
 

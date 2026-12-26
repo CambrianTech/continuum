@@ -9,7 +9,7 @@
 //! piece of it, and Aiko read one 51,827-char file whole 9 times in 43 acts.
 //!
 //! These ratchets count the ways around the codec. Each may only fall
-//! (docs/architecture/MIND-CONTEXT-AND-ENGINE-CONFIG.md, "one codec for every layer", has the
+//! (docs/architecture/CONTINUUM-ENGINE.md, "one codec for every layer", has the
 //! recipe for adding a layer the right way):
 //! - `prompt_messages_outside_the_view`: a prompt message built by hand in the prompt assembly.
 //!   A layer is a `Source`, and the view renders it.
@@ -69,7 +69,7 @@ mod tests {
     use super::*;
     use crate::scan;
 
-    const RECIPE: &str = "The recipe: docs/architecture/MIND-CONTEXT-AND-ENGINE-CONFIG.md, \"How to add a layer\".";
+    const RECIPE: &str = "The recipe: docs/architecture/CONTINUUM-ENGINE.md, section 5, \"How to add a layer\".";
 
     fn hold(rule: &dyn SourceRule, instead: &str) {
         let violations = scan(&[rule]);
@@ -102,10 +102,11 @@ mod tests {
     }
 
     // what this catches: a restart order by label; the roster was labelled stable and changed with
-    // every room switch (5 of 12 turnovers kept 3-6%).
+    // every room switch (5 of 12 turnovers kept 3-6%). The churn table is deleted, so it reads 0:
+    // a zero gate once a base tree reads 0 too (the runner measures the base with these rules).
     #[test]
     fn hand_churn_labels_never_increase() {
-        hold(&HandChurnLabels, "The view orders a start by measured motion (continuum_context::motion).");
+        hold(&HandChurnLabels, "The view orders a start by measured motion (continuum_context::motion); order by name within an epoch.");
     }
 
     // what this catches: the predicates that make the rules useful rather than noise.

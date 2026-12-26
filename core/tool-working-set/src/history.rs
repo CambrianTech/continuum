@@ -1,15 +1,13 @@
 //! What a policy may know when it chooses a head: her past, never her future.
 
-use uuid::Uuid;
 
 use crate::epoch::Epoch;
 use crate::vocab::{ToolId, Vocabulary};
 
 pub use continuum_base::time::EpochMs;
 
-/// The activity (room) an act happened in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct ActivityId(pub Uuid);
+/// The activity an act happened in: the persona-engine protocol's one activity identity.
+pub use continuum_persona_engine::protocol::ActivityId;
 
 /// One tool call she made.
 #[derive(Debug, Clone, PartialEq)]

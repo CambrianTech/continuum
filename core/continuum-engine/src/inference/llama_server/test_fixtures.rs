@@ -15,7 +15,7 @@ pub fn generation_has_exited(generation: &crate::inference::slots::EngineGenerat
 pub(super) fn target(id: &str) -> ServingTarget {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     ServingTarget {
-        host_prompt_cache_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        host_prompt_cache_mib: 0,
         model: Model {
             weights_bytes: None,
             mmproj_bytes: None,
@@ -340,7 +340,7 @@ where
     let pool = endpoint.admit().await.unwrap().pool.unwrap();
     let key = crate::inference::slots::PageKey::mind(uuid::Uuid::new_v4())
         .unwrap();
-    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let sem = crate::inference::slots::DecodeBound::with_permits(4);
     let mut turn = crate::inference::turn_admission::admit_turn(
         &sem, crate::inference::slots::SlotClass::Turn,
         Some(key),

@@ -13,14 +13,15 @@
 //!
 //! Proof, once per saved copy, never under a mind's lock and never in `budget()`: at shed time
 //! each candidate's body is copied out (the lock held only for the copy) and compared with what
-//! its saved copy loads back to through the spill owner's one read (`spill::reproduces`, the
+//! its saved copy loads back to through the spill owner's one read (`result_store::reproduces`, the
 //! same text her view's `load` renders). A proven `(persona, handle)` is cached: the output is
 //! content-addressed and live-protected while a record names it, so the proof holds. Only
 //! proven bodies are planned and moved; an unproven one counts as pinned.
 //!
-//! NOT FULL GOVERNOR COVERAGE: the shed target is the host's RAM overrun past this priority's
-//! gate (`PressureSnapshot::over_gate`). Pressure raised by swap activity alone, with RAM use
-//! under the gate, makes that overrun 0 and sheds nothing here.
+//! The shed target is this reporter's share of the host's memory deficit at its priority
+//! (`PressureSnapshot::deficit_at`): the RAM overrun past its gate, or what the OS has compressed
+//! and swapped since it was last clean once lower priorities have given back all they hold. A
+//! compressing, swapping host with RAM "used" under the gate sheds here (the M5, 2026-11-13).
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -35,7 +36,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use super::PersonaWorkspaceRegistry;
-use crate::cognition::tool_executor::spill;
+use crate::cognition::result_store;
 use crate::cognition::working_memory::{RecordId, ResidentResults, ShedCandidate, WorkingMemory};
 
 const NAME: &str = "mind_results";
@@ -87,7 +88,7 @@ pub(crate) fn prove(
     candidate: &ShedCandidate,
 ) -> Option<Result<(), LastCopy>> {
     let body = memory.resident_body(candidate.id, &candidate.handle)?;
-    Some(match spill::reproduces(persona, &candidate.handle, &body) {
+    Some(match result_store::reproduces(persona, &candidate.handle, &body) {
         Ok(true) => Ok(()),
         Ok(false) => Err(LastCopy::Mismatch),
         Err(error) => Err(LastCopy::Unreadable(error)),
@@ -223,6 +224,9 @@ fn prove_candidates(minds: &Minds, proven: &Mutex<ProvenCopies>) {
     for (persona, memory) in minds {
         // A thought is saved only when a shed may need its copy, never by the act that thought it.
         memory.save_unsaved_thoughts(*persona);
+        // An act's body is proven against its OWN saved copy, named here once per record: never
+        // against a reopened act's raw source, which no rendered body reproduces.
+        memory.save_unsaved_bodies(*persona);
         for candidate in memory.resident_results().candidates {
             let key = (*persona, candidate.handle.clone());
             if !proven.lock().0.contains(&key) {
@@ -289,6 +293,9 @@ pub struct MindResultsReporter {
     pressure: watch::Receiver<PressureSnapshot>,
     /// Saved copies proven at shed time; `budget()` reads only this.
     proven: Mutex<ProvenCopies>,
+    /// The resident bytes at which a shed last moved nothing (CONTINUUM-ENGINE 4.9.9 G4): until new
+    /// results change them it has nothing to give, says so before it is asked, and is not asked.
+    exhausted: Mutex<Option<u64>>,
 }
 
 impl MindResultsReporter {
@@ -300,6 +307,7 @@ impl MindResultsReporter {
             registry,
             pressure,
             proven: Mutex::new(ProvenCopies::default()),
+            exhausted: Mutex::new(None),
         }
     }
 }
@@ -335,25 +343,41 @@ impl MemoryReporter for MindResultsReporter {
         PRIORITY
     }
 
+    /// Whether a shed could move anything: not while the resident bodies are exactly those a shed
+    /// last found nothing to move in.
     fn can_shed(&self) -> bool {
-        true
+        let resident = resident_bytes(&self.registry.resident_working_memories());
+        *self.exhausted.lock() != Some(resident)
     }
 
     fn shed_load(&self, level: PressureLevel) {
         let minds = self.registry.resident_working_memories();
         let before = resident_bytes(&minds);
-        // Its share of its priority's overrun, as every shedder computes it (Cormac on #5697).
-        let over = self.pressure.borrow().share_of_overrun(PRIORITY, before);
+        // Its share of its priority's deficit, as every shedder computes it (Cormac on #5697).
+        let over = self.pressure.borrow().share_of_deficit(PRIORITY, before);
         if over == 0 {
             return;
         }
         shed_to(&minds, before.saturating_sub(over), &self.proven);
+        let after = resident_bytes(&minds);
+        if after == before {
+            *self.exhausted.lock() = Some(before);
+            continuum_base::probe!(
+                class = "wm.results.nothing_to_give",
+                level = %level,
+                deficit_share = %over,
+                resident = %before,
+                "no resident result can move yet (each mind's newest, unsaved or unproven): not asked again until new results arrive"
+            );
+            return;
+        }
+        *self.exhausted.lock() = None;
         continuum_base::probe!(
             class = "wm.results.shed",
             level = %level,
-            over_gate = %over,
+            deficit_share = %over,
             before = %before,
-            after = %resident_bytes(&minds),
+            after = %after,
             "the memory owner moved the oldest resident results to their handles"
         );
     }

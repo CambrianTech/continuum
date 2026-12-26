@@ -73,7 +73,7 @@ impl TrainingTriggerState {
             };
             let reason = reason.clone();
             let part = self
-                .run_owned(key, move |state, key| async move {
+                .run_owned(key, super::super::OwnedKind::Retire, move |state, key| async move {
                     state.retire_in_bucket(&key, card, ids, reason, retired_by).await
                 })
                 .await
@@ -227,7 +227,7 @@ impl RetireReport {
 
 #[cfg(test)]
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum OperationPoint {
+pub(in crate::modules::training_trigger) enum OperationPoint {
     BeforeSchemaSetup,
     AcceptanceCommitted,
 }
@@ -236,14 +236,14 @@ pub(super) enum OperationPoint {
 /// dispatch implementation participates in cancellation regressions.
 #[cfg(test)]
 pub(in crate::modules::training_trigger) struct OperationPause {
-    pub(super) point: OperationPoint,
-    pub(super) entered: tokio::sync::Notify,
-    pub(super) resume: tokio::sync::Notify,
+    pub(in crate::modules::training_trigger) point: OperationPoint,
+    pub(in crate::modules::training_trigger) entered: tokio::sync::Notify,
+    pub(in crate::modules::training_trigger) resume: tokio::sync::Notify,
 }
 
 #[cfg(test)]
 impl TrainingTriggerState {
-    pub(super) async fn pause_operation(&self, point: OperationPoint) {
+    pub(in crate::modules::training_trigger) async fn pause_operation(&self, point: OperationPoint) {
         let pause = {
             let mut slot = self.operation_pause.lock().unwrap();
             if slot.as_ref().is_some_and(|pause| pause.point == point) {

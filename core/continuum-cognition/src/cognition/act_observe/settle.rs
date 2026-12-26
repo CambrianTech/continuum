@@ -11,19 +11,19 @@ use continuum_base::time::EpochMs;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::cognition::workspace::{Burst, Decision, Situation, TurnFraming, TurnMetrics, WorkspaceCycle};
+use crate::cognition::workspace::{Burst, Decision, Situation, TurnFraming, TurnMetrics};
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 
 use super::apply::apply_act;
 use super::perception::{any_real_receipt, batch_evidence, claimed_file_without_act, collect_touched_paths, mutated_workspace, ConcernPhase, wrote_without_observation};
 use super::types::{SettleOutcome, SettleStep};
-use crate::inference::turn_bound::TICK_DEADLINE;
 
-mod tick_deadline;
+mod step_end;
 mod turn_credit;
 pub use turn_credit::TurnCredit;
 mod turn_budget;
 pub use turn_budget::TurnBudget;
-pub use tick_deadline::*;
+pub use step_end::*;
 mod settle_to_outcome;
 use settle_to_outcome::*;
 mod settle_step;

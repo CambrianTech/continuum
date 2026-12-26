@@ -60,10 +60,19 @@ use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, Mo
 use crate::sdk_codegen::DynCommand;
 
 mod durable;
-mod serving_wake;
+/// The disk class the engine writes generations into and the trainer writes their manifests into (kept: her learned
+/// state, `disk_reporters::standard`).
+pub(crate) const ENGINE_TRAIN: &str = "engine-train";
+pub mod trainer;
+/// The engine-train cleaner: a component that releases shadows nothing holds, on its own worker.
+pub mod cleaner;
 pub(crate) mod competence;
 mod in_place;
-pub(crate) use durable::{RetireReport, RetireSelection};
+mod on_engine;
+mod seat_run;
+mod owned;
+pub(crate) use owned::OwnedKind;
+pub(crate) use durable::{Carried, CheckpointedSides, RekeyCandidate, RekeyCounts, RekeyFilter, RekeyRefused, Rekeyed, RetireReport, RetireSelection, TransferRefused};
 
 
 /// Default `validation_split` when the submit doesn't pin one. 0.0
@@ -157,12 +166,30 @@ pub struct TrainingTriggerState {
     initial_adapter: std::sync::OnceLock<Arc<dyn crate::orm::StorageAdapter>>,
     ready: std::sync::atomic::AtomicBool,
     stopping: std::sync::atomic::AtomicBool,
+    /// Its seats are let go at a stop: from here not even an engine's answer is admitted.
+    closed: std::sync::atomic::AtomicBool,
+    /// This node has accepted examples and no engine to learn them on, and has said so once
+    /// ([`TrainingTriggerState::note_no_learning_engine`]); cleared when a learning engine appears.
+    no_learning_engine_noted: std::sync::atomic::AtomicBool,
+    /// The LIVE model catalog every submit resolves its base against (`base_identity::canonical_base`):
+    /// the one the serving daemon and `models/*` mutate, so a model pulled after boot resolves at once.
+    models: Arc<crate::model_registry::live::ModelCatalog>,
     next_sequence: std::sync::atomic::AtomicU64,
+    /// What the trigger says on the trainer's bus (arrivals, seated shadows, page-outs); installed
+    /// when the trainer component is built on its owner's bus.
+    out: parking_lot::Mutex<Option<trainer::TrainerOut>>,
     /// The learners seated in place and the engines' workspaces (card 4114a2c6).
-    in_place: in_place::InPlace,
+    /// The authorities learning answers to: the resource authority, the serving gate and custody.
+    authority: crate::genome::learner::seat::Authority,
+    /// The seats this trigger holds on the node's in-process engine.
+    on_engine: on_engine::OnEngine,
     /// Finite admitted operations outlive a cancelled caller. Shutdown drains
     /// this set; dropping a caller never aborts a writer or releases its lease.
-    operations: tokio::sync::Mutex<tokio::task::JoinSet<()>>,
+    operations: parking_lot::Mutex<tokio::task::JoinSet<()>>,
+    /// The operations in `operations` a stop aborts rather than joins (`owned::AtStop::Cancel`), by handle.
+    cancel_at_stop: parking_lot::Mutex<Vec<tokio::task::AbortHandle>>,
+    /// What each operation in `operations` (and the serving wake's pass) is, while it runs.
+    running: owned::Running,
     #[cfg(test)]
     operation_pause: std::sync::Mutex<Option<Arc<durable::OperationPause>>>,
     /// Test-only: the trial file `ready_to_dispatch` reads, so a test can open a trial
@@ -178,7 +205,12 @@ impl TrainingTriggerState {
     pub(crate) async fn bucket_example_count(&self, persona_id: Uuid, trait_kind: &str, base_model: &str) -> Option<usize> {
         let key = BucketKey { persona_id, trait_kind: trait_kind.to_string(), base_model: base_model.to_string() };
         let unlearned = self.unlearned_in(&key).await.ok()?;
-        (unlearned > 0).then_some(unlearned as usize)
+        (unlearned > 0).then_some(unlearned as usize) // as: a test fixture's count fits
+    }
+
+    /// The live model catalog, as it reads now: what a submit resolves its base against.
+    pub(crate) fn models_now(&self) -> Arc<crate::model_registry::live::CatalogSnapshot> {
+        self.models.snapshot()
     }
 
     /// Test-only: record submission `id`'s first `learned` examples as learned in place.
@@ -187,8 +219,9 @@ impl TrainingTriggerState {
         self.durable.require()?.record_learned(id, learned).await
     }
 
-    pub(crate) fn new(authority: crate::genome::learner::seat::Authority) -> Self {
+    pub(crate) fn new(authority: crate::genome::learner::seat::Authority, models: &Arc<crate::model_registry::live::ModelCatalog>) -> Self {
         Self {
+            models: Arc::clone(models),
             submit_gates: PerKeyGate::new(),
             executor: LateBound::new("training-trigger::executor"),
             durable: LateBound::new("training-trigger::durable-store"),
@@ -198,9 +231,15 @@ impl TrainingTriggerState {
             initial_adapter: std::sync::OnceLock::new(),
             ready: std::sync::atomic::AtomicBool::new(false),
             stopping: std::sync::atomic::AtomicBool::new(false),
+            closed: std::sync::atomic::AtomicBool::new(false),
+            no_learning_engine_noted: std::sync::atomic::AtomicBool::new(false),
             next_sequence: std::sync::atomic::AtomicU64::new(1),
-            in_place: in_place::InPlace::new(authority),
-            operations: tokio::sync::Mutex::new(tokio::task::JoinSet::new()),
+            out: parking_lot::Mutex::new(None),
+            authority,
+            on_engine: on_engine::OnEngine::default(),
+            operations: parking_lot::Mutex::new(tokio::task::JoinSet::new()),
+            cancel_at_stop: parking_lot::Mutex::new(Vec::new()),
+            running: owned::Running::default(),
             #[cfg(test)]
             operation_pause: std::sync::Mutex::new(None),
             #[cfg(test)]
@@ -213,17 +252,47 @@ impl TrainingTriggerState {
 
 
 
-    /// Every recovery pass, in order: what the tick runs AND what a serving change wakes, one
-    /// list, so a pass added for one is never missing from the other (Cormac on #5562: the wake
-    /// ran two of four, and missed the remainder pass a grown window unblocks).
-    /// The trigger's pass: learn every accepted example the live engine's base can learn, in place
-    /// (`in_place`). A node serving nothing learns nothing until it serves.
+    /// The trigger's pass: learn every accepted example the node engine's base can learn, in place,
+    /// through its port (IN-PROCESS-LEARNING.md L3, `on_engine`). A node serving nothing learns
+    /// nothing until it serves.
     pub(crate) async fn recover_pass(self: &Arc<Self>) -> Result<(), String> {
         self.ensure_storage().await?; // an interrupted schema setup is retried here, serving or not
-        let Some(lane) = crate::inference::lane_registry::live_lane() else {
+        // the engine says what it serves: the owner of that fact, never a snapshot that may lag it
+        let (Some(port), Some(model)) = (on_engine::port(), on_engine::served_model().await) else {
+            if !self.no_learning_engine_noted.load(std::sync::atomic::Ordering::Relaxed) {
+                let pending = self.pending_views().await?;
+                self.note_no_learning_engine(&pending);
+            }
             return Ok(());
         };
-        self.learn_in_place(lane.incarnation(), &lane.model).await
+        self.no_learning_engine_noted.store(false, std::sync::atomic::Ordering::Relaxed);
+        if let Err(why) = self.learn_on_engine(&port, &model).await {
+            continuum_base::probe!(class = "training.on_engine.pass_failed", reason = %why,
+                "a pass on the node engine could not read the journal; durable work stays and the next wake tries again");
+        }
+        Ok(())
+    }
+
+    /// No node engine, or none serving yet: in-place learning has no engine on this node. With
+    /// examples waiting this is never a quiet "nothing to do" (the 5090, Codex 2026-11-22: 8 accepted
+    /// examples, learned=0, no checkpoint): say so once per transition, naming what waits.
+    fn note_no_learning_engine(&self, pending: &[crate::commands::training_trigger::status::PendingBucketView]) {
+        let examples: u64 = pending.iter().map(|bucket| u64::from(bucket.examples_pending)).sum();
+        if examples == 0 {
+            return;
+        }
+        self.no_learning_engine_noted.store(true, std::sync::atomic::Ordering::Relaxed);
+        let buckets: Vec<String> = pending
+            .iter()
+            .filter(|bucket| bucket.examples_pending > 0)
+            .map(|bucket| format!("{}/{}/{}: {}", bucket.persona_name, bucket.trait_kind, bucket.base_model, bucket.examples_pending))
+            .collect();
+        continuum_base::probe!(
+            class = "training.in_place.no_learning_engine",
+            examples_waiting = examples,
+            buckets = ?buckets,
+            "accepted examples wait and this node has no learning engine (no llama-server lane; in-process learning is IN-PROCESS-LEARNING.md L2/L3): nothing will be learned here until one exists"
+        );
     }
 
 }
@@ -234,17 +303,20 @@ impl TrainingTriggerState {
 // card 32d2abbb); the trigger reads through them like every other caller.
 pub struct TrainingTriggerModule {
     pub(crate) state: Arc<TrainingTriggerState>,
-    serving_wake: serving_wake::ServingWake,
 }
 
 impl TrainingTriggerModule {
     /// The trigger, learning in place under `authority` (the core's resource authority, serving
     /// lifecycle gate and lease custody).
-    pub fn new(authority: crate::genome::learner::seat::Authority) -> Self {
+    pub fn new(authority: crate::genome::learner::seat::Authority, models: &Arc<crate::model_registry::live::ModelCatalog>) -> Self {
         Self {
-            state: Arc::new(TrainingTriggerState::new(authority)),
-            serving_wake: Default::default(),
+            state: Arc::new(TrainingTriggerState::new(authority, models)),
         }
+    }
+
+    /// The trainer component for this trigger, on `bus`: the caller starts it on its owner.
+    pub fn trainer(&self, bus: &continuum_sage::component::Bus) -> Result<trainer::Trainer, continuum_sage::component::Taken> {
+        trainer::Trainer::on(Arc::clone(&self.state), bus)
     }
 }
 
@@ -258,25 +330,14 @@ impl ServiceModule for TrainingTriggerModule {
             event_subscriptions: &[],
             needs_dedicated_thread: false,
             max_concurrency: 0,
-            tick_interval: Some(std::time::Duration::from_secs(30)),
+            tick_interval: None, // the trainer component wakes on serving changes and arrivals, never on a clock
         }
     }
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         self.state.data.install(ctx.storage("training-trigger")?);
         self.state.ensure_storage().await?;
-        self.serving_wake.start(self.state.clone()).await;
         Ok(())
-    }
-
-    async fn tick(&self) -> Result<(), String> {
-        // The tick and serving changes have one recovery owner: concurrent
-        // passes must not drain each other's ended-job list before requeue.
-        if self.serving_wake.request_recovery() {
-            Ok(())
-        } else {
-            self.state.recover_pass().await
-        }
     }
 
     /// Expose the three dep-holding training-trigger verbs over this
@@ -311,9 +372,51 @@ impl ServiceModule for TrainingTriggerModule {
         self
     }
 
+    /// Stop admitting passes and report the learning operations still running: a step in flight
+    /// is counted, never reported as drained.
+    /// Admit nothing new and wait for every learning operation still running, so the save that follows checkpoints
+    /// what they learned. Was a count without a wait (the M5, 2026-12-06: `drain Incomplete { in_flight: 1 }` on a
+    /// stop whose join then finished after the save).
+    async fn drain(&self) -> Result<u32, String> {
+        shutdown_step("drain.stop_admitting", self.state.stop_admitting()).await;
+        self.state.join_operations().await?;
+        Ok(0)
+    }
+
+    /// Checkpoint every seat on the node engine that holds progress and is between lessons, and wait until each
+    /// told checkpoint is committed: a save that returned once it was told left the journal where it was (card
+    /// 7b8ab14c). A seat mid-lesson is left to it; what it learned since its newest generation is learned again
+    /// from the journal if the core stops first, as it is when the runtime's bound on this phase runs out.
+    async fn save_state(&self) -> Result<(), String> {
+        let told = shutdown_step("save.checkpoint_seats", async { self.state.checkpoint_seats() }).await;
+        match told {
+            Ok(told) => {
+                continuum_base::probe!(class = "training.on_engine.saved", told = told, "at save, every ready seat holding progress was told to checkpoint");
+                shutdown_step("save.committed", self.state.checkpoints_settled()).await;
+                Ok(())
+            }
+            Err(why) => {
+                continuum_base::probe!(class = "training.on_engine.save_failed", reason = %why, "at save, the seats were not checkpointed; the journal still holds their progress");
+                Ok(())
+            }
+        }
+    }
+
     async fn shutdown(&self) -> Result<(), String> {
-        self.serving_wake.stop().await;
         self.state.drain_operations().await
     }
+}
+
+/// One step of the trainer's shutdown, between a `begin` and an `end` probe. The runtime bounds each
+/// phase and drops a phase that overruns, so a step's own end probe never fires when it is the one
+/// that hung: a `begin` with no `end` names it (the 5090, 2026-11-22: drain exceeded 2 s and the join
+/// timed out, with no step named).
+pub(crate) async fn shutdown_step<T>(step: &'static str, work: impl std::future::Future<Output = T>) -> T {
+    let began = std::time::Instant::now();
+    continuum_base::probe!(class = "training.shutdown.step", step, phase = "begin", "a trainer shutdown step begins");
+    let out = work.await;
+    continuum_base::probe!(class = "training.shutdown.step", step, phase = "end", ms = began.elapsed().as_millis() as u64,
+        "a trainer shutdown step ended");
+    out
 }
 

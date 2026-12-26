@@ -2,19 +2,20 @@
 
 use super::*;
 
-/// The verdict for force-serving one specific model on this host RIGHT NOW —
-/// what [`ServingDaemonModule::pin_fit_checker`] returns and `serving/pin` gates
-/// on. Carries the numbers so the command can fail loud with a NAMED shortfall
-/// ("needs ~XGB, host budget is ~YGB") rather than a bare refusal.
-pub struct PinFit {
-    /// The host-fit plan for the model alone. `None` when the model has no GGUF
-    /// on disk (not downloaded → not servable). `Some` with `fits_on_gpu = false`
-    /// when it is on disk but won't fit a lane in the current budget.
-    pub plan: Option<ServingPlan>,
-    /// The model's on-disk weight bytes (0 when not downloaded).
-    pub weights_bytes: u64,
-    /// The host's usable serving budget right now, in bytes.
-    pub budget_bytes: u64,
+/// The verdict for force-serving one specific model on this host RIGHT NOW: what
+/// [`ServingDaemonModule::pin_fit_checker`] returns and `serving/pin` gates on. Each case
+/// carries only the numbers it has, so the command fails loud with a NAMED shortfall and
+/// never prints a weight it never measured.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PinFit {
+    /// The model has no servable footprint (no GGUF on disk): nothing was planned and it
+    /// has no weights to report.
+    NoFootprint { budget_bytes: u64 },
+    /// The planner made no plan for the one candidate it was given.
+    NoPlan { weights_bytes: u64, budget_bytes: u64 },
+    /// The model's footprint was planned against the live budget. The plan can still
+    /// refuse: `fits_on_gpu` is false when it cannot hold a lane.
+    Evaluated { plan: ServingPlan, weights_bytes: u64, budget_bytes: u64 },
 }
 
 /// The cloneable synchronous fit-gate the `serving/pin` command holds — given a

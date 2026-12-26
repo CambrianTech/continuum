@@ -69,8 +69,8 @@
         let result = assemble(&input);
 
         assert!(
-            result.system_message.contains("[Conversational Presence]"),
-            "system_message missing the [Conversational Presence] header — the brain has no way to express PersonaResponse::Silent. Got: {}",
+            result.system_message.contains("[Presence]"),
+            "system_message missing the [Presence] header — the brain has no way to express PersonaResponse::Silent. Got: {}",
             result.system_message
         );
         assert!(

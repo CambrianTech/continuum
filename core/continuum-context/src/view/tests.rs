@@ -3,6 +3,8 @@ use crate::cause::{Cause, Content, ElementId};
 use crate::fixtures::{item, Fake};
 use crate::source::Item;
 
+mod reproduction_7;
+
 fn all_full(claims: &[Claim]) -> Vec<usize> {
     claims.iter().map(|claim| claim.full).collect()
 }
@@ -29,6 +31,29 @@ fn every_act_of_an_epoch_only_appends() -> Result<(), GrantMismatch> {
         view.advance(&[&board, &actions, &notices]);
         assert!(rendered(&view).starts_with(&before), "act {act} rewrote the prefix");
     }
+    Ok(())
+}
+
+// what this catches: an act's allocation granting a live epoch's source less than the epoch
+// already renders for it, so the epoch turns over and the engine re-prefills every token behind
+// it (the M5, 2026-11-10: 65% of re-prefilled tokens, an epoch every second act). A live view's
+// claim holds what its last sent prompt carried, superseded versions included (resident too); an
+// epoch never sent, or a start's claim, holds nothing (a whole unsent receipt took the newest
+// room update's room otherwise).
+#[test]
+fn a_live_claim_holds_what_its_epoch_already_renders() -> Result<(), GrantMismatch> {
+    let mut views = Fake::new("open-views", 4);
+    views.push("a.rs", &"a".repeat(5_000));
+    let (mut view, _) = View::start(&crate::cost::Chars, vec![], &[&views], all_full)?;
+    assert_eq!(view.claims(&crate::cost::Chars, &[&views])[0].held, 0, "an epoch the engine has not received holds nothing");
+    views.push("a.rs", "a.rs lines 1-40");
+    view.advance(&[&views]);
+    view.sent();
+    let rendered: usize = view.render().map(|block| block.chars()).sum();
+    let live = view.claims(&crate::cost::Chars, &[&views]);
+    assert_eq!(live[0].held, rendered, "the epoch's whole rendering of the source, both versions");
+    assert!(live[0].held > live[0].full, "held counts the superseded version no want counts");
+    assert_eq!(claims(&crate::cost::Chars, &[&views])[0].held, 0, "a start recomputes: it holds nothing");
     Ok(())
 }
 
@@ -84,6 +109,28 @@ fn a_collapsed_item_stays_collapsed_and_a_new_one_arrives_in_full() -> Result<()
     let advance = view.advance(&[&actions]);
     assert_eq!(advance, Advance { items: 1, chars: "short".len(), repeats: 0 }, "only the new result, in full");
     assert!(view.chars() - at_start < 100, "the old result did not come back in full");
+    Ok(())
+}
+
+// what this catches (Aris on the M5, 2026-11-13, 2b17c41df): her demand measured from a collapsed
+// render, so each grant sized from it collapsed more and the window fell 109,745 -> 43,807 on an
+// idle pool. What her view holds at full detail is the render plus what its collapses took away;
+// a view that collapsed nothing adds nothing.
+#[test]
+fn a_collapsed_view_says_what_it_holds_at_full_detail() -> Result<(), GrantMismatch> {
+    let mut actions = Fake::new("actions", 1);
+    for act in 1..=3 {
+        actions.push(&format!("#{act}"), &"r".repeat(1_000));
+    }
+    let pointer = |item: &Item<String>| item.pointer.as_ref().map_or(0, String::len);
+    let floor: usize = actions.items().iter().map(pointer).sum();
+    let grant = floor + 2 * (1_000 - pointer(&actions.items()[0]));
+    let (view, start) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![grant])?;
+    assert_eq!(start.collapsed, 1);
+    let whole: usize = actions.items().iter().map(|item| item.full.len()).sum();
+    assert_eq!(view.chars() + view.collapsed_growth(&crate::cost::Chars, &[&actions]), whole, "the render plus its collapses is every item whole");
+    let (roomy, _) = View::start(&crate::cost::Chars, vec![], &[&actions], all_full)?;
+    assert_eq!(roomy.collapsed_growth(&crate::cost::Chars, &[&actions]), 0, "nothing collapsed adds nothing");
     Ok(())
 }
 
@@ -164,7 +211,7 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
             1
         }
         fn items(&self) -> Vec<Item<String>> {
-            self.0.iter().map(|t| item(*t, (*t).to_owned(), None, None)).collect()
+            self.0.iter().map(|t| item(*t, *t, None, None)).collect()
         }
 
         fn fold(&self, _folded: &[Item<String>]) -> Option<String> {
@@ -173,7 +220,7 @@ fn an_item_without_a_pointer_leaves_the_view_when_collapsed() -> Result<(), Gran
     }
     let mut turns = Turns(vec!["one", "two", "three"]);
     let (mut view, start) = View::start(&crate::cost::Chars, vec![], &[&turns], |_| vec!["three".len()])?;
-    assert_eq!((start.collapsed, rendered(&view)), (2, "three".to_owned()));
+    assert_eq!((start.collapsed, rendered(&view).as_str()), (2, "three"));
     turns.0.push("four");
     view.advance(&[&turns]);
     assert_eq!(rendered(&view), "three\nfour", "a new turn arrives whole; the collapsed stay gone");
@@ -234,7 +281,7 @@ impl Source<String> for Leveled {
     fn items(&self) -> Vec<Item<String>> {
         self.0
             .iter()
-            .map(|(key, full, summary)| item(*key, full.clone(), summary.clone(), Some(format!("[{key}]"))))
+            .map(|(key, full, summary)| item(*key, full, summary.to_owned(), Some(format!("[{key}]"))))
             .collect()
     }
 
@@ -256,8 +303,7 @@ fn an_item_too_large_to_keep_whole_takes_its_summary_and_caps_the_older_ones() -
         ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
     ]);
     let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![200])?;
-    let rendered: Vec<String> = view.render().cloned().collect();
-    assert_eq!(rendered, ["older", "small", "outline of the file"]);
+    assert!(view.render().map(String::as_str).eq(["older", "small", "outline of the file"]));
     assert_eq!((start.collapsed, start.summarized), (0, 3));
     Ok(())
 }
@@ -310,8 +356,7 @@ fn a_short_item_without_a_summary_stays_whole_under_a_summary_ceiling() -> Resul
         ("file", "x".repeat(51_827), Some("outline of the file".to_owned())),
     ]);
     let (view, start) = View::start(&crate::cost::Chars, Vec::new(), &[&reads as &dyn Source<String>], |_| vec![300])?;
-    let rendered: Vec<String> = view.render().cloned().collect();
-    assert_eq!(rendered, ["a short old result", "outline of the big result", "a short result", "outline of the file"]);
+    assert!(view.render().map(String::as_str).eq(["a short old result", "outline of the big result", "a short result", "outline of the file"]));
     assert_eq!((start.collapsed, start.summarized), (0, 2));
     Ok(())
 }
@@ -335,11 +380,11 @@ fn renders_is_true_only_for_what_her_view_shows() -> Result<(), GrantMismatch> {
 }
 
 
-// what this catches: a squeezed start keeping her collapsed for the rest of the epoch. The view
-// only appends, so items a tight start collapsed stayed handles while the window had room (Aiko,
-// the M5, 2026-10-29: her last fifteen results as handles in a 42k-char prompt on a 55k-token
-// window). A start under grants with room restores them; under the same grants it does not, so a
-// fitting view is never turned over for nothing.
+// what this catches: a squeezed start keeping her collapsed for good. The view only appends, so
+// items a tight start collapsed stay handles while the window has room (Aiko, the M5, 2026-10-29:
+// her last fifteen results as handles in a 42k-char prompt on a 55k-token window). The start her
+// view next takes gives them back where there is room and receipts each; under the same grants it
+// restores nothing.
 #[test]
 fn a_start_with_room_restores_what_a_squeezed_start_collapsed() -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
@@ -348,13 +393,12 @@ fn a_start_with_room_restores_what_a_squeezed_start_collapsed() -> Result<(), Gr
     let pointer = |item: &Item<String>| item.pointer.as_ref().map_or(0, String::len);
     let floor: usize = actions.items().iter().map(pointer).sum();
     let squeezed = floor + 10;
-    let (view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
+    let (mut view, _) = View::start(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
     assert!(!view.renders("actions", "#1"), "the squeezed start collapsed the big item");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for it: a start gives it back");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![squeezed])?, "the same grants: nothing to restore");
-    // what this catches: an allocator answering for the wrong number of sources read as "nothing
-    // to restore" (Codex on #5564). It is the start's own typed refusal.
-    assert_eq!(view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![]), Err(GrantMismatch { claims: 1, grants: 0 }));
+    let same = view.turn_over(&crate::cost::Chars, vec![], &[&actions], |_| vec![squeezed])?;
+    assert_eq!(same.restored_items, 0, "the same grants: nothing to restore");
+    let roomy = view.turn_over(&crate::cost::Chars, vec![], &[&actions], all_full)?;
+    assert_eq!((roomy.restored_items, view.renders("actions", "#1")), (1, true), "room for it: a start gives it back");
     Ok(())
 }
 
@@ -374,7 +418,7 @@ impl Source<String> for Spilled {
     fn items(&self) -> Vec<Item<String>> {
         let pointer = "[result #3341: saved, reopen by its handle]".to_owned();
         vec![
-            item("3340", "an older result".to_owned(), None, Some("[result #3340]".to_owned())),
+            item("3340", "an older result", None, Some("[result #3340]".to_owned())),
             {
                 let mut stored = item("3341", pointer.clone(), None, Some(pointer));
                 stored.stored = Some(crate::source::StoredWhole { chars: self.body.chars(), handle: "spill/3341".to_owned(), content: Content::Absent });
@@ -415,11 +459,13 @@ fn an_evicted_body_is_priced_whole_and_rendered_whole_when_granted() -> Result<(
 /// items, each with a ~190-char pointer, folding its oldest run into one line.
 struct Folding {
     items: Vec<(u64, String, Option<String>)>,
+    /// The acts she took in her mind room.
+    private: Vec<u64>,
 }
 
 impl Folding {
     fn new(count: u64, size: usize) -> Self {
-        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect() }
+        Self { items: (1..=count).map(|seq| (seq, "r".repeat(size), None)).collect(), private: Vec::new() }
     }
     fn push(&mut self, size: usize) {
         let seq = self.items.len() as u64 + 1;
@@ -440,7 +486,7 @@ impl Source<String> for Folding {
     fn items(&self) -> Vec<Item<String>> {
         self.items
             .iter()
-            .map(|(seq, full, summary)| item(seq.to_string(), full.clone(), summary.clone(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))))
+            .map(|(seq, full, summary)| item(seq.to_string(), full, summary.to_owned(), Some(format!("[result #{seq}; room r; operation code/read; output handle: tool/output {seq:0>16} — collapsed; {}]", "p".repeat(80)))).with_visibility(if self.private.contains(seq) { crate::perceived::Visibility::Private } else { crate::perceived::Visibility::Shared }))
             .collect()
     }
     fn fold(&self, folded: &[Item<String>]) -> Option<String> {
@@ -477,6 +523,30 @@ fn a_hundred_results_under_a_tight_grant_fold_into_one_block_and_the_newest_stay
     Ok(())
 }
 
+// what this catches: a mind's resident log keeping every act she ever took because nothing told
+// its owner which acts her view no longer shows (the M5, 2026-11-10: 4,522-5,686 records per
+// resident, whole, in RAM and in every checkpoint). A start names the newest item it folded; the
+// owner lets the run up to it leave, and `release` forgets their ids while the fold block's bytes,
+// and so the prefix, stay where they were.
+#[test]
+fn a_start_names_its_fold_edge_and_a_released_run_leaves_the_view_unmoved() -> Result<(), GrantMismatch> {
+    let mut actions = Folding::new(100, 1_000);
+    let grant = claims(&crate::cost::Chars, &[&actions])[0].floor + 3 * 1_000;
+    let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    assert_eq!(view.fold_edge("actions"), Some("97"), "the newest folded act is the start's measured edge");
+    assert_eq!(view.fold_edge("thoughts"), None, "a source that folded nothing names no edge");
+    let before: Vec<String> = view.render().cloned().collect();
+    actions.items.retain(|(seq, _, _)| *seq > 97);
+    view.release("actions", |key| key.parse::<u64>().is_ok_and(|seq| seq <= 97));
+    assert!(view.folded.is_empty(), "no id is held for an act that left");
+    assert!(view.log.iter().all(|entry| entry.covers.is_empty()), "the log's fold block covers nothing it must keep");
+    assert_eq!(view.advance(&[&actions]), Advance::default(), "the released run arrives as nothing");
+    assert!(view.render().eq(before.iter()), "her view's bytes did not move");
+    view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    assert!(view.render().any(|block| block.starts_with("[actions #1-#97")), "the logged fold block still names the range");
+    Ok(())
+}
+
 // what this catches: an older item kept more detailed than a newer one under any grant (goal 7:
 // shrink oldest first), which with folding would leave a fold block AFTER a pointer or a whole.
 // Under every grant from the floor to the whole, the folded items are the oldest run and the
@@ -496,7 +566,7 @@ fn no_folded_item_is_newer_than_a_pointer_summary_or_whole_item() -> Result<(), 
     let claim = &claims(&crate::cost::Chars, &[&actions])[0];
     for grant in (claim.floor..=claim.full).step_by(97) {
         let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
-        let ranks: Vec<u8> = actions.items().iter().map(|item| rank(&view.held_level(&key("actions", &item.key))).min(rank(&Level::Summary))).collect();
+        let ranks: Vec<u8> = actions.items().iter().map(|item| view.held_level(&key("actions", &item.key)).detail().min(Level::Summary.detail())).collect();
         assert!(ranks.windows(2).all(|pair| pair[0] <= pair[1]), "grant {grant}: levels oldest -> newest {ranks:?}");
         assert!(fold_blocks(&view) <= 1);
     }
@@ -520,9 +590,8 @@ fn a_source_without_a_fold_floors_at_the_sum_of_its_pointers() -> Result<(), Gra
 }
 
 // what this catches: a squeezed start keeping her results folded while a later window has room
-// for them whole, and the opposite churn (Cormac): a start that would raise folded items only to
-// their pointers is not a restore, or every act that affords one more pointer turns the view over
-// and loses the prefix for a line the fold block already covers.
+// for them whole, and a start's receipt counting folded items raised only to their pointers as
+// restored content (Cormac): the fold block already covered those lines.
 #[test]
 fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Result<(), GrantMismatch> {
     let actions = Folding::new(20, 100_000);
@@ -532,8 +601,9 @@ fn only_a_rise_past_the_pointer_restores_what_a_squeezed_start_folded() -> Resul
     let pointers = actions.pointers();
     let (pointed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
     assert_eq!(fold_blocks(&pointed), 0, "precondition: the pointer grant raises every item to its pointer");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![pointers])?, "pointers only: no turnover");
-    assert!(view.start_would_restore(&crate::cost::Chars, &[&actions], all_full)?, "room for them whole: a start gives them back");
+    let (mut folded, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![floor])?;
+    let whole = folded.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], all_full)?;
+    assert!(whole.restored_items > 0, "room for them whole: a start gives them back");
     let raised = view.turn_over(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![pointers])?;
     assert_eq!((raised.restored_items, raised.restored_chars), (0, 0), "pointers are not restored content");
     Ok(())
@@ -555,7 +625,6 @@ fn an_act_appends_one_result_and_neither_turns_over_nor_grows_the_floor() -> Res
     assert!(rendered(&view).starts_with(&before), "the act rewrote the prefix");
     assert_eq!(fold_blocks(&view), 1, "the fold block is not re-rendered mid-epoch");
     assert_eq!(claims(&crate::cost::Chars, &[&actions])[0].floor, floor, "one more act, the same one-block floor");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &[&actions], |_| vec![grant])?, "the same grant restores nothing");
     Ok(())
 }
 
@@ -588,172 +657,10 @@ fn the_receipt_names_each_shown_occurrence_and_its_level_in_prompt_order() -> Re
     Ok(())
 }
 
-/// MIND-CONTEXT invariant 4: an unchanged observation arrives as a repeat only while the whole it
-/// repeats is in front of her.
-mod repeats {
-    use super::*;
-    use crate::cause::{Act, ContentHash, Fingerprint, ToolEffect};
+mod repeats;
 
-    /// Her acts as one chain, each caused by the one before; each act's content is its raw
-    /// output's hash, never its labelled rendering (two equal outputs compare equal).
-    struct Acts(Vec<(&'static str, &'static str, ToolEffect, String)>);
-
-    impl Acts {
-        fn push(&mut self, verb: &'static str, args: &'static str, effect: ToolEffect, output: &str) {
-            self.0.push((verb, args, effect, output.to_owned()));
-        }
-    }
-
-    impl Source<String> for Acts {
-        fn name(&self) -> &str {
-            "acts"
-        }
-        fn priority(&self) -> u8 {
-            5
-        }
-        fn items(&self) -> Vec<Item<String>> {
-            let id = |seq: usize| ElementId::of(&[b"act", &seq.to_be_bytes()]);
-            self.0
-                .iter()
-                .enumerate()
-                .map(|(i, (verb, args, effect, output))| {
-                    let seq = i + 1;
-                    let cause = if seq == 1 { Cause::Root(crate::cause::Origin::ActivityStart) } else { Cause::Of(id(seq - 1)) };
-                    let act = Act { fingerprint: Fingerprint::of([(*verb, args.as_bytes())]), effect: *effect };
-                    Item::rendered(id(seq), cause, seq.to_string(), format!("[#{seq} {verb}] {output}"), Content::Hashed(ContentHash::of(output)))
-                        .with_pointer(format!("[#{seq} {verb}: collapsed; reopen with tool/output act={seq}]"))
-                        .with_act(act)
-                })
-                .collect()
-        }
-        fn repeat(&self, item: &Item<String>, ancestor: &Item<String>) -> Option<String> {
-            Some(format!(
-                "[#{} repeat of #{}, outcome unchanged; reopen with tool/output act={}]",
-                item.key(),
-                ancestor.key(),
-                ancestor.key()
-            ))
-        }
-
-        fn fold(&self, _folded: &[Item<String>]) -> Option<String> {
-            None // a fixture that does not exercise folding
-        }
-    }
-
-    /// A file she reads whole: far larger than its collapsed pointer, as a real read is.
-    fn body(name: &str) -> String {
-        format!("// {name}\n") + &"fn parse(&mut self) -> Result<Tree, Error> { self.step()?; }\n".repeat(60)
-    }
-
-    fn floors(claims: &[Claim]) -> Vec<usize> {
-        claims.iter().map(|claim| claim.floor).collect()
-    }
-
-    // what this catches: the M5 2026-10-30 read loop, the same unchanged file arriving whole
-    // again and again while the first copy is still in front of her: the second read arrives as
-    // a repeat naming #1, is counted, and never counts as reading a whole.
-    #[test]
-    fn an_unchanged_read_repeated_mid_epoch_arrives_as_a_repeat() {
-        let mut acts = Acts(Vec::new());
-        let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        assert_eq!(view.advance(&[&acts]).repeats, 0);
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        let advance = view.advance(&[&acts]);
-        assert_eq!(advance.repeats, 1);
-        let text = rendered(&view);
-        assert_eq!(text.matches(&body("a.rs")).count(), 1, "the whole arrives once");
-        assert!(text.contains("[#2 repeat of #1, outcome unchanged; reopen with tool/output act=1]"), "{text}");
-        assert!(view.renders("acts", "1"));
-        assert!(!view.renders("acts", "2"), "a repeat is never a read of a whole");
-        // The receipt says so too: #2 was shown as a repeat of #1, never at `Full` (a reader asking
-        // "was this result shown whole?" matches `Full` only).
-        let id = |seq: usize| ElementId::of(&[b"act", &seq.to_be_bytes()]);
-        let levels: Vec<_> = view.receipt().items.iter().filter(|r| r.element.is_some()).map(|r| (r.element, r.level)).collect();
-        assert_eq!(levels, [(Some(id(1)), Level::Full), (Some(id(2)), Level::Repeat { of: id(1) })], "{levels:?}");
-    }
-
-    // what this catches (Codex on #5652): a cause cycle among earlier acts (1 -> 2 -> 1, a malformed
-    // chain) looping the ancestor walk forever when a later act arrives under it. Each step must land
-    // strictly before the last; the walk runs on a thread so a regression fails instead of hanging.
-    #[test]
-    fn a_cause_cycle_beneath_an_arrival_ends_the_walk() {
-        let (sent, got) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let id = |seq: usize| ElementId::of(&[b"act", &seq.to_be_bytes()]);
-            let read = |seq: usize, cause: Cause, output: &str| {
-                let act = Act { fingerprint: Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]), effect: ToolEffect::Observes };
-                Item::rendered(id(seq), cause, seq.to_string(), output.to_owned(), Content::Hashed(ContentHash::of(output))).with_act(act)
-            };
-            let items = vec![read(1, Cause::Of(id(2)), "one"), read(2, Cause::Of(id(1)), "two"), read(3, Cause::Of(id(2)), "three")];
-            let (_, repeated_of) = super::super::repeat::resolve(&Acts(Vec::new()), items, |_| true, |_| true);
-            sent.send(repeated_of).ok();
-        });
-        let repeated_of = got.recv_timeout(std::time::Duration::from_secs(5));
-        assert_eq!(repeated_of, Ok(vec![None, None, None]), "the walk ends at the cycle and finds no repeat");
-    }
-
-    // what this catches: the same output from a tool that changes the world read as "nothing
-    // happened" (Codex: two appends that both answer OK are two appends), and a tool that
-    // declares nothing, or a reopen, ever rendered as a repeat.
-    #[test]
-    fn only_a_declared_observation_can_repeat() {
-        for effect in [ToolEffect::Changes, ToolEffect::Reopens, ToolEffect::Undeclared] {
-            let mut acts = Acts(Vec::new());
-            let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-            acts.push("tool/x", r#"{"line":"a"}"#, effect, "OK");
-            view.advance(&[&acts]);
-            acts.push("tool/x", r#"{"line":"a"}"#, effect, "OK");
-            assert_eq!(view.advance(&[&acts]).repeats, 0, "{effect:?}");
-            assert!(view.renders("acts", "1") && view.renders("acts", "2"), "{effect:?}: both occurrences whole");
-        }
-    }
-
-    // what this catches: a repeat pointing at a whole that is not in front of her (collapsed by
-    // the start, or gone with a turnover), whose reopen would answer another repeat and trap her
-    // (Codex and Fable on the design). The re-read arrives whole; and a turnover renders an
-    // earlier repeat as itself.
-    #[test]
-    fn a_repeat_needs_its_ancestor_whole_in_this_epoch() {
-        let mut acts = Acts(Vec::new());
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        acts.push("code/read", r#"{"path":"b.rs"}"#, ToolEffect::Observes, &body("b.rs"));
-        let (mut view, start) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], floors).unwrap(); // unwrap: one grant per claim cannot mismatch
-        assert_eq!(start.collapsed + start.folded, 2, "the start holds both at their floor");
-        assert!(!view.renders("acts", "1"));
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        assert_eq!(view.advance(&[&acts]).repeats, 0, "#1 is collapsed: the re-read arrives whole");
-        assert!(view.renders("acts", "3"));
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        assert_eq!(view.advance(&[&acts]).repeats, 1, "#3 is whole now: #4 repeats it");
-        assert!(rendered(&view).contains("[#4 repeat of #3,"));
-        view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-        let text = rendered(&view);
-        assert!(!text.contains("repeat of"), "a turnover re-renders every item as itself: {text}");
-        assert!(view.renders("acts", "4"));
-    }
-
-    // what this catches: an item already sent whole rewritten as a repeat on a later act, which
-    // changes text she was already sent and breaks the prefix every act appends to. Two equal
-    // reads arriving in one append both arrive whole (the first was not yet held), and the second
-    // keeps its whole rendering for the epoch.
-    #[test]
-    fn a_rendering_already_sent_is_never_turned_into_a_repeat() {
-        let mut acts = Acts(Vec::new());
-        let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&acts], all_full).unwrap(); // unwrap: one grant per claim cannot mismatch
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        acts.push("code/read", r#"{"path":"a.rs"}"#, ToolEffect::Observes, &body("a.rs"));
-        assert_eq!(view.advance(&[&acts]).repeats, 0);
-        let before = rendered(&view);
-        acts.push("code/read", r#"{"path":"b.rs"}"#, ToolEffect::Observes, &body("b.rs"));
-        let advance = view.advance(&[&acts]);
-        assert_eq!((advance.items, advance.repeats), (1, 0), "only the new read arrives");
-        assert!(rendered(&view).starts_with(&before));
-    }
-}
-
-// Atlas 2026-11-06: a large wall append preceded a fitting-view restore. This
-// exercises the real View owner, not the cognition turnover predicate alone.
+// Atlas 2026-11-06: a large wall append, then a start with room. The start recovers the
+// collapsed result once and receipts it; the changed wall is not restored content.
 #[test]
 fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content() -> Result<(), GrantMismatch> {
     let mut actions = Fake::new("actions", 1);
@@ -771,15 +678,12 @@ fn wall_append_preserves_prefix_until_restore_recovers_collapsed_content() -> Re
     view.advance(&sources);
     let appended = rendered(&view);
     assert!(appended.starts_with(&before), "the wall advance must preserve the held prefix");
-    assert!(view.start_would_restore(&crate::cost::Chars, &sources, all_full)?);
-    assert_eq!(rendered(&view), appended, "the restore probe cannot mutate the view");
     let restored = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
     assert_eq!(restored.restored_items, 1, "the changed wall is not restored content");
     assert_eq!(restored.restored_chars, 9_000);
     assert!(view.renders("actions", "old-result"), "restore must actually recover the old result");
     assert!(view.renders("room-wall", "wall"));
     assert!(!rendered(&view).starts_with(&appended), "restoring content changes the prior prefix");
-    assert!(!view.start_would_restore(&crate::cost::Chars, &sources, all_full)?, "unchanged full grants must not restore twice");
     let repeated = view.turn_over(&crate::cost::Chars, vec!["identity".into()], &sources, all_full)?;
     assert_eq!(repeated.restored_items, 0);
     assert_eq!(repeated.restored_chars, 0);
@@ -802,36 +706,6 @@ fn turnover_receipt_counts_promotions_but_not_new_items() -> Result<(), GrantMis
     assert_eq!(rendered(&view), before, "a refused turnover retains the old owner");
     let full = view.turn_over(&crate::cost::Chars, Vec::new(), &[&reads], all_full)?;
     assert_eq!((full.restored_items, full.restored_chars), (1, 1000));
-    Ok(())
-}
-
-// what this catches: the M5's tail re-prefill (2026-11-06, 2,822 s over 78 acts). Her act's tail
-// (the clock, her call, its result) was sent once as native protocol and re-rendered the next act
-// as a `[result #n]` item of her actions, so the previous prompt was never the next one's prefix.
-// Appended as sent, the tail is the next prompt's prefix; the act it showed never arrives a second
-// time from its source; a start re-renders it from the source and drops the tail.
-#[test]
-fn a_sent_tail_is_the_next_acts_prefix_and_what_it_showed_never_arrives_twice() -> Result<(), GrantMismatch> {
-    let mut actions = Fake::new("actions", 5);
-    actions.push("#1", "result 1");
-    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&actions], all_full)?;
-    view.advance(&[&actions]);
-    let sent = [rendered(&view), "[now 12:00]".into(), "call #2".into(), "result 2 as sent".into()].join("\n");
-    view.append_sent("tail", vec!["[now 12:00]".into(), "call #2".into(), "result 2 as sent".into()], &[("actions", "#2")]);
-    assert_eq!(rendered(&view), sent, "the view now ends with the tail exactly as it was sent");
-    assert!(view.covers("actions", "#2") && view.renders("actions", "#2"), "she read #2 whole, in the tail");
-    assert!(view.holds_sent("tail", &"[now 12:00]".to_string()), "a piece already sent is known");
-    actions.push("#2", "result 2 as the actions source renders it");
-    actions.push("#3", "result 3");
-    view.advance(&[&actions]);
-    let next = rendered(&view);
-    assert!(next.starts_with(&sent), "the next act's prompt extends the sent one");
-    assert!(!next.contains("as the actions source renders it"), "#2 arrived twice:\n{next}");
-    assert!(next.ends_with("result 3"), "{next}");
-    view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&actions], all_full)?;
-    let started = rendered(&view);
-    assert!(started.contains("as the actions source renders it") && !started.contains("as sent"), "a start renders from the source:\n{started}");
-    assert!(!view.covers("actions", "#2"), "a start covers nothing");
     Ok(())
 }
 
@@ -889,17 +763,46 @@ fn a_start_leads_with_every_unchanged_block_the_epoch_before_it_led_with() -> Re
     Ok(())
 }
 
+// what this catches: a hybrid mind with no checkpoint where her next start resumes (Sahar on the 5090, #2507,
+// 2026-12-03: 7,420 tokens shared, none reused). Her settled front ends after the sources that held still and before
+// the one that changes at every start, and the next start renders that front again, message for message.
+#[test]
+fn the_settled_front_is_what_the_next_start_renders_again() -> Result<(), GrantMismatch> {
+    let mut rules = Fake::new("rules", 6);
+    let mut board = Fake::new("board", 6);
+    rules.push("doctrine", &"a rule she keeps\n".repeat(40));
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(view.settled_front(), 1, "before any start is measured, only her head is settled");
+    let messages = |view: &View<String>| view.render().cloned().collect::<Vec<_>>();
+    for start in 1..=4 {
+        board.push("wall", &format!("the wall at start {start}"));
+        view.advance(&[&rules, &board]);
+        view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    }
+    let front = view.settled_front();
+    assert_eq!(front, 2, "her head and the rules, never the wall that changes at every start");
+    let before = messages(&view);
+    board.push("wall", "the wall at the last start");
+    view.turn_over(&crate::cost::Chars, vec!["identity".into()], &[&rules, &board], all_full)?;
+    assert_eq!(messages(&view)[..front], before[..front], "the next start renders her settled front again");
+    Ok(())
+}
+
 // what this catches: the start's lay-down rule itself, whatever the measured order. The previous
 // epoch's unchanged blocks lead in its order even when the start ranks their sources the other
 // way; the first changed block ends the reuse; and an item never passes an earlier item of its
 // own source to be reused (her conversation and her acts stay in their order).
 #[test]
 fn lead_with_what_held_reuses_the_previous_order_until_the_first_change() {
-    let block = |source: usize, id: &str, text: &str| Planned { source, id: SourceId(id.into()), element: None, level: Level::Full, text: text.to_owned() };
-    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.0.clone()).collect::<Vec<_>>();
+    let sid = |id: &str| match SourceId::try_from(id.to_owned()) {
+        Ok(id) => id,
+        Err(refused) => panic!("a fixture id names its source: {refused:?}"),
+    };
+    let block = |source: usize, id: &str, text: &str| Planned { source, id: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared, attribution: None };
+    let ids = |laid: &[Planned<String>]| laid.iter().map(|b| b.id.to_string()).collect::<Vec<_>>();
     let mut previous = Epoch::new(1, Vec::new());
     for (id, text) in [("wall/b", "W"), ("kanban/b", "K"), ("log/1", "one")] {
-        previous.observe(SourceId(id.into()), None, Level::Full, text.to_owned());
+        previous.observe(crate::epoch::Sighting { source: sid(id), element: None, level: Level::Full, text: text.to_owned(), visibility: crate::perceived::Visibility::Shared, attribution: None });
     }
     let ranked_otherwise = vec![block(0, "log/1", "one"), block(1, "kanban/b", "K"), block(2, "wall/b", "W")];
     assert_eq!(ids(&lead_with_what_held(ranked_otherwise, Some(&previous))), ["wall/b", "kanban/b", "log/1"], "the old order leads");
@@ -988,3 +891,105 @@ mod absent_source;
 mod depth;
 /// A source a start shed waits for a start that funds it.
 mod shed;
+/// Her work in hand stays whole through a start; the rest collapses oldest first.
+mod in_hand;
+mod returns;
+mod shown;
+mod decided;
+mod attributed;
+
+// what this catches: her sources splitting the window by flat constants, so her acts (whose reads
+// she keeps asking for again) got the same share as a 300k-token conversation she does not (the
+// M5, 2026-11-09: 70-90% of her file reads re-read one 3-5 acts old). A source's weight is its
+// priority scaled by her measured re-reads of what it would collapse; unmeasured, its priority.
+#[test]
+fn a_source_she_re_reads_from_weighs_more_and_an_unmeasured_one_keeps_its_priority() {
+    use crate::depth::Collapsible;
+    use crate::rereads::{Hazard, Tally};
+    let claim = |hazard: Hazard| Claim {
+        source: "actions".into(),
+        priority: 5,
+        floor: 100,
+        full: 10_000,
+        newest: 500,
+        logged: 0,
+        held: 0,
+        instrumented: true,
+        collapsible: (0..4).map(|age| Collapsible { whole: 2_000, saves: 1_900, age, hazard }).collect(),
+    };
+    assert_eq!(claim(Hazard::Unmeasured).weight(), 5, "unmeasured: its priority, never a guessed rate");
+    // each of four items asked for again (1 + 1) / (3 + 1) = 0.5 of acts: two re-reads per act
+    let measured = claim(Hazard::Measured { tally: Tally { exposure: 3.0, events: 1.0 }, prior: 1.0 });
+    assert_eq!(measured.weight(), 15, "priority x (1 + 2 re-reads per act)");
+}
+
+// what this catches: a thought she had in her mind room reaching a capture of what she was sent,
+// because her view lost which of its blocks were hers alone once one memory holds both her private
+// thinking and her acting (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4); or a shared block, or her
+// head, marked private so a capture of a public turn records nothing.
+#[test]
+fn a_private_item_renders_private_at_a_start_and_appended_and_every_other_block_shared() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Fake::new("actions", 5);
+    actions.push("a1", "read the card");
+    actions.push_private("p1", "worried the review missed the base");
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&actions], all_full)?;
+    actions.push_private("p2", "check the head before merging");
+    actions.push("a2", "merged");
+    view.advance(&[&actions]);
+    let seen: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    // A block is found by its text or its pointer (`[key: …]`): the start may render either level, and both
+    // are hers alone when the item is.
+    let of = |text: &str, key: &str| seen.iter().find(|(shown, _)| shown == text || shown.starts_with(&format!("[{key}:"))).map(|(_, visibility)| *visibility);
+    assert_eq!(of("identity", "-"), Some(Visibility::Shared), "her head is shared");
+    assert_eq!(of("read the card", "a1"), Some(Visibility::Shared));
+    assert_eq!(of("merged", "a2"), Some(Visibility::Shared), "appended mid-epoch, shared");
+    assert_eq!(of("worried the review missed the base", "p1"), Some(Visibility::Private), "private at a start, at whatever level");
+    assert_eq!(of("check the head before merging", "p2"), Some(Visibility::Private), "private appended mid-epoch");
+    Ok(())
+}
+
+// what this catches: a fold block that summarizes a run holding one private act read as shared, so
+// a capture keeps the line that stands for her private thinking.
+#[test]
+fn a_fold_that_covers_a_private_act_is_private() -> Result<(), GrantMismatch> {
+    use crate::perceived::Visibility;
+    let mut actions = Folding::new(100, 1_000);
+    actions.private.push(5);
+    let grant = claims(&crate::cost::Chars, &[&actions])[0].floor + 3 * 1_000;
+    let (view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&actions], |_| vec![grant])?;
+    let blocks: Vec<(String, Visibility)> = view.render_visible().map(|(text, visibility)| (text.clone(), visibility)).collect();
+    let fold = blocks.iter().find(|(text, _)| text.starts_with("[actions #")).ok_or(GrantMismatch { claims: 1, grants: 0 })?;
+    assert_eq!(fold.1, Visibility::Private, "the fold covers act #5");
+    assert!(blocks.iter().filter(|(text, _)| !text.starts_with("[actions #")).all(|(_, visibility)| *visibility == Visibility::Shared), "the whole newest acts are shared");
+    Ok(())
+}
+
+// what this catches (the M5, 2026-12-02, 303ef29327: her previous generation re-encoded every act, about 290 tokens
+// an act, 2 of 95 acts keeping it): her turn re-rendered after what arrived since, or shown again by the source that makes a thought of
+// it. Her generated turn joins her view where she wrote it, the next act appends after it, the thought her sources
+// make of it never arrives, and it stands until a start (a new epoch) re-renders everything.
+#[test]
+fn her_generated_turn_joins_where_she_wrote_it_and_covers_what_her_sources_make_of_it() -> Result<(), GrantMismatch> {
+    let mut thoughts = Fake::new("thoughts", 5);
+    let mut board = Fake::new("board", 3);
+    let (mut view, _) = View::start(&crate::cost::Chars, vec!["identity".into()], &[&thoughts, &board], all_full)?;
+    let turn = SourceId::new("generated", "act-1");
+    view.generated(turn, ElementId::of(&[b"act-1"]), "<think>so</think> I'll read it".into(), crate::perceived::Visibility::default(), 7);
+    let before = rendered(&view);
+    let at = view.her_turn().map(|turn| (turn.message_at, turn.generation, turn.written_under));
+    assert_eq!(at, Some((1 + view.epoch.events().len() - 1, "act-1", 7)), "after the head, the newest block, the generation it is");
+    view.cover(SourceId::new("thoughts", "1"));
+    thoughts.push("1", "so");
+    board.push("card", "card 1b232595 moved");
+    view.advance(&[&thoughts, &board]);
+    let after = rendered(&view);
+    assert!(after.starts_with(&before), "the next act appends after her turn");
+    assert!(after.contains("card 1b232595 moved") && !after[before.len()..].contains("so"), "what arrived appends; her thought, covered by her turn, does not");
+    assert!(view.her_turn().is_some(), "her turn stands while her view only appends");
+    let saved: View<String> = serde_json::from_slice(&serde_json::to_vec(&view).expect("encode view")).expect("decode view"); // JUSTIFIED: test assertion
+    assert_eq!(saved.her_turn().map(|turn| turn.message_at), view.her_turn().map(|turn| turn.message_at), "a restart resumes where her turn stands");
+    view.no_turn();
+    assert!(view.her_turn().is_none(), "a newest generation her view does not hold leaves no turn to follow");
+    Ok(())
+}

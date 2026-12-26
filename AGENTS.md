@@ -32,35 +32,27 @@ because the monolith is why every change is slow, risky and stacked on the last 
 
 Rules, in force now:
 1. No one edits a Rust file over 1,000 lines; the only change that touches one breaks it apart (CI gate).
-2. Agents: don't let your build slow the residents. Build with common sense, beside serving with
-   bounded jobs (`-j 2`, one shared target dir), with serving down, or in CI, whichever proves the fix
-   fastest (a build beside the lanes downgraded the M5's residents to a 7B on 10-20). Joel, 10-26: "Its
-   rules because you lack common sense ... You can build either way too. Ideally you were supposed to
-   break this up into much smaller crates so it wouldn't be so bad." This rule never limits a
-   persona: she codes continuum on the node that hosts her, so she builds while it serves ("Let them
-   build"). Never gate, redirect or cancel a citizen's build; if hers slows serving, that is the
-   scheduler's to share, never a rule to enforce on her.
-3. Every live change gets a 15-minute read on live residents; worse than canary means the node goes
-   back to canary at once. No "clean hours", no stacked fixes.
+2. Build and deploy each coherent runtime change locally on the development node you own before check-in.
+   Use the supported shutdown, build and restart path. Verify the running core and engine, including
+   source revision, build time and artifact identity. Coordinate shared hardware with its owner.
+   The scheduler shares resources with residents performing their own builds.
+3. Replay the fault and compare exact 15-minute windows on real residents at realistic context and load.
+   Record timing, memory, output quality and durable learning. Investigate regressions and fix forward
+   before promotion. After local verification, check in and obtain independent review and CI on the exact head.
 4. No new unwrap, fallback or head clip: the ratchets fail the build; clean crates get compiler denies.
 
-**Development maintenance is authorized (Joel, 2026-10-22).** Development is distinct from
-production installs. Preserving identity, data, jobs and unfinished work does not require
-keeping every development binary running. When a runtime consumes resources needed to repair
-the product, coordinate with its machine/deployment owner, gracefully stop the relevant runtime
-and its automatic restart owner, verify serving is down, build and test, then restart through
-the supported lifecycle and verify the running revision and behavior. Ordinary authorized
-development maintenance does not require another human approval.
+**Restart whenever the work needs it, and never ask** (Joel, 2026-12-24: "Restart all the time"; "Frequent
+deployments are necessary for progress"). On a development node, the agent who owns it owns its deployment
+through restart and live verification: the core or the engine without asking anyone; shared hardware is
+coordinated with its owner (rule 2). A node that is unexpectedly down, or confirmed unresponsive to pending
+work, is restarted before any other work (the M5, 2026-12-24: down 7.7 h while its owner posted PRs); zero
+acts alone is not that, since a mind may be perceiving or resting, and a planned build takes a node down on
+purpose. The whole machine is restarted when the kernel holds a dead core, and that one restart is announced
+first to the person who must log in: a machine with disk encryption returns only after their login (the M5
+needed Joel's). Record an incomplete shutdown receipt and repair the lifecycle that produced it: a restart
+that costs a mind her state, or minutes of dark time, is the defect to fix, never a reason to restart less.
+Keep the restart scoped to its target and check resident state when serving resumes.
 
-Use common sense: broken personas are a reason to repair the system, not a reason to preserve
-broken uptime while the team waits. The rule is that an agent's build must not slow the
-residents (bounded jobs, or serving down, or CI), not CI-only development or a ban on building on
-that machine, and never a limit on a persona's own builds. Choose a coordinated
-serving-down local build, an available non-serving executor, or CI according to what gets the
-fix proven promptly. Do not impose production continuity requirements on development by default.
-Protect unrelated users and owner work; retain durable state and a recovery path. Review and
-validation still apply. A refusal must identify a concrete condition and a usable recovery or
-execution path; repeated polling and manual retry suppression are not a completed repair.
 Phases, in order; each owner works its area in parallel:
 - **0 Stabilize.** Nodes run plain canary; features in a large file wait for its split.
 - **1 Split every file over 1,000 lines** by owner (pure moves, test counts unchanged, one PR per
@@ -100,7 +92,7 @@ done until its gate is met on the live node and the change is MERGED.
 | 8 | Learning | a reviewed correction applied on unseen tasks, retained after restart, vs the same base without the gene | Cormac, BigMama |
 | 9 | One scheduler, the whole grid | every mind on every node (residents and minds leased in from other nodes) is served by ONE RTOS scheduler: one measured activity temperature per mind is its priority, aging means no mind is ever starved, hot minds keep warm KV and cooling minds page to RAM; windows never shrink to seat more; how many minds share the engine at once is the measured admission and sequence-capacity contract of #5188, never a fixed count | Codex — proposed (card b4eed65c) |
 | 10 | Tools are working sets | the native tool surface is the command-namespace SUBTREES the activity declares (code/**, work/**, a game's controls); stable within a phase, a switch is a cached prefix, the long tail appends via help; tool share of the prompt measured before/after (44% on 10-18) | Sneasel (card ecd5dff3) |
-| 11 | Speed is ours | every workstream below has a VALIDATOR that runs in seconds on any machine (no live residents) and proves its speed-up before the live node does; the live receipt follows. Design: `docs/architecture/MIND-CONTEXT-AND-ENGINE-CONFIG.md` | see table below |
+| 11 | Speed is ours | every workstream below has a VALIDATOR that runs in seconds on any machine (no live residents) and proves its speed-up before the live node does; the live receipt follows. Design: `docs/architecture/CONTINUUM-ENGINE.md` | see table below |
 
 **Every major module is distributable** (Joel, 10-19: "really would help with speed and grid
 distribution, independent development amongst our agents and machines, and personas themselves
@@ -222,7 +214,7 @@ single source of truth and this file must not drift from it.
    - persona / cognition / `service_loop` → read
      [docs/architecture/PERSONA-COGNITION-PIPELINE.md](docs/architecture/PERSONA-COGNITION-PIPELINE.md) first
    - any new tokio task, watch channel, pool, region, or background tick → read
-     [docs/architecture/CONCURRENCY-STYLE-GUIDE.md](docs/architecture/CONCURRENCY-STYLE-GUIDE.md) first
+     [docs/architecture/SAGE.md](docs/architecture/SAGE.md) first
    - any new test, fixture, mock, or recorder → the test-infrastructure section
      (the primitives already exist; do not reinvent them)
    - benchmarks / `agent/solve` / grading → read
@@ -231,17 +223,28 @@ single source of truth and this file must not drift from it.
    These exist because agents arriving without context keep re-inferring the
    architecture and rebuilding a chatbot in place of the substrate.
 
-2. **[docs/architecture/CBAR-SUBSTRATE-ARCHITECTURE.md](docs/architecture/CBAR-SUBSTRATE-ARCHITECTURE.md)**
+2. **[docs/architecture/CONTINUUM-ENGINE.md](docs/architecture/CONTINUUM-ENGINE.md)**
    and the canonical-docs list in CLAUDE.md, if you are touching runtime or cognition.
 
 ## Machine-level conventions you cannot infer from the code
 
-**Cargo target dir — always set it first.** In the main checkout:
+**Cargo target dir — preserve the configured cache; set the default only if unset.** In the main checkout:
 
 ```bash
 export CARGO_TARGET_DIR="$HOME/.continuum/cache/cargo-target"
 ```
 
+Preserve an explicitly configured `CARGO_TARGET_DIR`, including a path on another
+volume. Read the effective environment before building; do not silently replace
+an owner-selected cache with the home-directory default.
+
+In PowerShell, set the default only when no target directory is configured:
+
+```powershell
+if (-not $env:CARGO_TARGET_DIR) {
+    $env:CARGO_TARGET_DIR = Join-Path $HOME '.continuum/cache/cargo-target'
+}
+```
 In a worktree, build into its own copy-on-write clone of that dir instead (CLAUDE.md plan
 phase 2, "Each worktree builds into its own target dir"): a shared dir hands one worktree
 another's stale workspace-crate build.

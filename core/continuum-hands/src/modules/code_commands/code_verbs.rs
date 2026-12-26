@@ -15,8 +15,8 @@ pub(super) fn reject_placeholder_path(file_path: &str) -> Result<(), CommandErro
         || p.contains("<path");
     if looks_placeholder {
         return Err(CommandError::Invalid(format!(
-            "code/edit: file_path '{file_path}' is a PLACEHOLDER, not a real path. Use the concrete \
-             workspace-relative path you saw in your code/search or code/glob results (e.g. \
+            "file_path '{file_path}' is a PLACEHOLDER, not a real path. Use the concrete \
+             workspace-relative path you saw in your search or glob results (e.g. \
              'src/flask/blueprints.py'), not a template."
         )));
     }
@@ -25,6 +25,7 @@ pub(super) fn reject_placeholder_path(file_path: &str) -> Result<(), CommandErro
 
 #[async_trait]
 impl ActionCommand for CodeEdit {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/edit";
     const ALIASES: &'static [&'static str] =
         &["edit_file", "str_replace", "apply_patch", "replace_in_file"];
@@ -73,7 +74,7 @@ impl ActionCommand for CodeList {
 
     async fn run(&self, ctx: &Ctx, p: CodeListParams) -> Result<ListResult, CommandError> {
         let engine = engine!(self, ctx);
-        let requested = p.path.as_deref().unwrap_or(".");
+        let requested = p.path.as_deref().unwrap_or("."); // unwrap_or: no path lists the workspace root
         // Ergonomic recovery: models trained on SWE-agent scaffolds reflexively
         // reach for `list_files("**/*.rs")` — a recursive GLOB where code/list
         // wants a single directory. list_dir rightly fails that (it's a flat
@@ -107,7 +108,7 @@ impl ActionCommand for CodeList {
             }
             return Ok(result);
         }
-        match engine.list_dir(requested, p.include_hidden.unwrap_or(false)) {
+        match engine.list_dir(requested, p.include_hidden.unwrap_or(false)) { // unwrap_or: hidden entries show only when she asks for them
             Ok(listing) => Ok(listing),
             // A miss on a NON-glob path is the "empty workspace" confabulation source
             // (glass-boxed 2026-07-13: a persona reached for `src/persona.rs` — no such
@@ -130,14 +131,18 @@ impl ActionCommand for CodeList {
 /// swallow; the miss still fails).
 pub(super) fn teach_layout_on_miss(engine: &FileEngine, requested: &str, original: &str) -> CommandError {
     match top_level_dir_names(engine) {
+        // The root is named whole, so a miss in another checkout than she believes is visible
+        // in the refusal itself (cards c8546b52, 566e390e).
         Some(dirs) if !dirs.is_empty() => CommandError::Invalid(format!(
-            "'{requested}' not found in this workspace. Top-level directories here: {}. \
-             Paths are relative to the root — don't assume source lives under `src/`; \
-             pick one of these or drill in with code/list <dir>.",
+            "'{requested}' not found in {}. Top-level directories there: {}. \
+             Paths are relative to that root — don't assume source lives under `src/`; \
+             pick one of these or list one of them to drill in.",
+            engine.workspace_root().display(),
             dirs.join(", ")
         )),
         Some(_) => CommandError::Invalid(format!(
-            "'{requested}' not found and the workspace root has no directories ({original})"
+            "'{requested}' not found and the workspace root {} has no directories ({original})",
+            engine.workspace_root().display()
         )),
         // Root itself couldn't be listed — never invent a layout, surface the real error.
         None => CommandError::Internal(original.to_string()),
@@ -171,7 +176,7 @@ pub(super) fn list_result_from_glob(pattern: &str, glob: GlobResult) -> ListResu
         .matches
         .iter()
         .map(|path| DirEntry {
-            name: path.rsplit('/').next().unwrap_or(path).to_string(),
+            name: path.rsplit('/').next().unwrap_or(path).to_string(), // unwrap_or: rsplit yields at least the whole path, so the name is its last segment
             path: path.clone(),
             kind: FsEntryKind::File,
             size_bytes: None,
@@ -285,12 +290,12 @@ impl ActionCommand for CodeTree {
         // idiom-forgiveness (redundant "workspace/" prefix, leading '/') and honest,
         // actionable errors live there, not hand-rolled here. No path → the whole tree.
         let target = engine
-            .resolve_dir(p.path.as_deref().unwrap_or("."))
+            .resolve_dir(p.path.as_deref().unwrap_or(".")) // unwrap_or: no path is the whole tree from the workspace root
             .map_err(|e| CommandError::Invalid(e.to_string()))?;
         Ok(tree::generate_tree(
             &target,
-            p.max_depth.unwrap_or(10),
-            p.include_hidden.unwrap_or(false),
+            p.max_depth.unwrap_or(10), // unwrap_or: a guessed depth cap; card 67580505 makes absent mean whole, sized by custody
+            p.include_hidden.unwrap_or(false), // unwrap_or: hidden entries show only when she asks for them
         ))
     }
 }
@@ -341,7 +346,7 @@ impl ActionCommand for CodeSearch {
 
     async fn run(&self, ctx: &Ctx, p: CodeSearchParams) -> Result<SearchResult, CommandError> {
         let engine = engine!(self, ctx);
-        let max = p.max_results.unwrap_or(100);
+        let max = p.max_results.unwrap_or(100); // unwrap_or: a guessed result cap; card 67580505 makes absent mean whole, sized by custody
 
         // FORGIVENESS: models routinely conflate code/search (grep file CONTENTS — `pattern`
         // is the search TERM, `file_glob` filters which files) with code/glob (find files BY
@@ -432,7 +437,7 @@ impl ActionCommand for CodeSearch {
                         .filter(|n| !n.starts_with('.') && n != "target" && n != "node_modules")
                         .collect()
                 })
-                .unwrap_or_default();
+                .unwrap_or_default(); // unwrap_or_default: an unreadable root names no directories; the message still names the root itself
             // Every top-level directory: the layout is the grounding, and the shared executor's
             // whole-or-handle custody sizes what she is handed (no count cut here).
             tops.sort();
@@ -440,7 +445,7 @@ impl ActionCommand for CodeSearch {
                 "No files matched glob {:?}. Workspace root is {} and all paths are \
                  relative to it; its top-level directories are: [{}]. Re-check the \
                  glob against this actual layout.",
-                p.file_glob.as_deref().unwrap_or(""),
+                p.file_glob.as_deref().unwrap_or(""), // unwrap_or: the miss message quotes her glob, empty when she gave none
                 root.display(),
                 tops.join(", "),
             ));
@@ -497,16 +502,17 @@ pub struct CodeShellParams {
 /// Snapshot an execution's current state into the wire response. Used both when a
 /// command COMPLETES within the inline window and when it's still RUNNING (handle
 /// handed back with partial output + `exit_code: None`).
-pub(super) fn shell_response(s: &crate::code::shell_session::ExecutionState) -> ShellExecuteResponse {
+pub(super) fn shell_response(s: &crate::code::shell_session::ExecutionState, cwd: &std::path::Path) -> ShellExecuteResponse {
     ShellExecuteResponse {
         execution_id: s.id.clone(),
         status: s.status.clone(),
+        cwd: cwd.display().to_string(),
         stdout: Some(s.stdout_lines.join("\n")),
         stderr: Some(s.stderr_lines.join("\n")),
         exit_code: s.exit_code,
         next: (s.status == ShellExecutionStatus::Running).then(|| {
             format!(
-                "still running: its result is delivered to you when it finishes; read its progress now with code/shell-poll execution_id={}",
+                "still running as task {}: its end is delivered to you in your [tasks] when it finishes; carry on with other work meanwhile",
                 s.id
             )
         }),
@@ -515,6 +521,7 @@ pub(super) fn shell_response(s: &crate::code::shell_session::ExecutionState) -> 
 
 #[async_trait]
 impl ActionCommand for CodeShell {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/shell";
     const ALIASES: &'static [&'static str] = &[
         "bash",
@@ -544,7 +551,7 @@ impl ActionCommand for CodeShell {
         // Start the command while briefly holding the shell entry, then DROP the
         // DashMap ref before awaiting — never hold a lock across `.await` (the
         // bounded wait below blocks the turn, not the shard). [[concurrency-style-guide]]
-        let state_arc = {
+        let (state_arc, cwd) = {
             let mut shell = self.state.shell_sessions.get_mut(&who).ok_or_else(|| {
                 CommandError::Internal("shell vanished after provisioning".into())
             })?;
@@ -552,23 +559,24 @@ impl ActionCommand for CodeShell {
             let exec_id = shell
                 .execute_as(&p.cmd, p.kill_after_ms, &self.state.rt_handle, resident)
                 .map_err(CommandError::Internal)?;
-            shell
+            let execution = shell
                 .get_execution_state(&exec_id)
-                .map_err(CommandError::Internal)?
+                .map_err(CommandError::Internal)?;
+            (execution, shell.cwd().to_path_buf())
         };
 
         // BOUNDED inline wait: return the moment it completes, or hand back the
         // handle when the window elapses — never block past wait_ms. No DashMap
         // lock held across the await.
         let deadline =
-            Instant::now() + Duration::from_millis(p.wait_ms.unwrap_or(DEFAULT_SHELL_WAIT_MS));
+            Instant::now() + Duration::from_millis(p.wait_ms.unwrap_or(DEFAULT_SHELL_WAIT_MS)); // unwrap_or: no wait_ms takes the default inline window before the handle
         loop {
             let notify = {
                 let s = state_arc
                     .lock()
                     .map_err(|e| CommandError::Internal(format!("execution lock poisoned: {e}")))?;
                 if s.status != ShellExecutionStatus::Running {
-                    return Ok(shell_response(&s)); // completed in-window
+                    return Ok(shell_response(&s, &cwd)); // completed in-window
                 }
                 s.output_notify.clone()
             };
@@ -581,7 +589,7 @@ impl ActionCommand for CodeShell {
                 // dispatch listener folds it into her working memory) instead
                 // of waiting silently to be polled.
                 s.handed_back = true;
-                return Ok(shell_response(&s)); // still running → hand back the handle
+                return Ok(shell_response(&s, &cwd)); // still running → hand back the handle
             }
             // Wake on new output or when the inline window closes, then re-check.
             let _ = tokio::time::timeout(remaining, notify.notified()).await;
@@ -604,9 +612,19 @@ pub struct CodeShellPollParams {
 
 #[async_trait]
 impl ActionCommand for CodeShellPoll {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/shell-poll";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
-    const NATIVE: bool = true; // follow a long command (install, build, server), like Claude's
+    const NATIVE: bool = true;
+    // Never in her hands: a command's end is pushed to her (her `[tasks]` item, an interrupt), so a
+    // read of a running one only invites the next read (Benchy on the M5, 2026-11-11: 7 of 16 calls,
+    // each 'still running', while the end was already being delivered). Joel: "never polling. Use
+    // handles and interrupts."
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Withheld;
+    const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = Some(continuum_base::tool_disclosure::WithheldGuidance {
+        why: "A command you started is never read by polling: its end (exit, crash or loss) is delivered to you in your [tasks], whatever else you are doing.",
+        instead: "Carry on with any other work; when it ends, its result is in your [tasks] item, and its whole output reopens with tool/output by its handle.",
+    });
     const DESCRIPTION: &'static str =
         "Poll a shell execution by its execution_id handle: current status, accumulated \
          stdout/stderr, and exit_code once finished. The non-blocking way to follow a long command.";
@@ -620,14 +638,16 @@ impl ActionCommand for CodeShellPoll {
     ) -> Result<ShellExecuteResponse, CommandError> {
         // The hands these hands reach: a handle from her claim A stays hers after her focus
         // moved to claim B; an isolated eval reaches only itself (Astra on #5026).
-        let state_arc = self
+        let (state_arc, cwd) = self
             .state
-            .with_execution(&hands_of(&self.state, ctx), &p.execution_id, |s, id| s.get_execution_state(id))
+            .with_execution(&hands_of(&self.state, ctx), &p.execution_id, |s, id| {
+                s.get_execution_state(id).map(|execution| (execution, s.cwd().to_path_buf()))
+            })
             .map_err(execution_lookup_error)?;
         let s = state_arc
             .lock()
             .map_err(|e| CommandError::Internal(format!("execution lock poisoned: {e}")))?;
-        Ok(shell_response(&s))
+        Ok(shell_response(&s, &cwd))
     }
 }
 
@@ -637,11 +657,11 @@ pub(super) fn execution_lookup_error(e: crate::modules::code::ExecutionLookup) -
     use crate::modules::code::ExecutionLookup;
     match e {
         ExecutionLookup::NoSession => CommandError::NotFound(
-            "no shell session for caller: start a command with code/shell first".into(),
+            "no shell session for caller: run a shell command first".into(),
         ),
         ExecutionLookup::Unresolved(why) => CommandError::Invalid(format!(
             "{why}. The handle may belong to a finished-and-collected command or be ambiguous; \
-             use the full execution_id from code/shell"
+             use the full execution_id the shell command returned"
         )),
         ExecutionLookup::Failed(why) => CommandError::Internal(why),
     }

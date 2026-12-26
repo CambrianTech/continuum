@@ -109,7 +109,7 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         assert!(
             PromptCalibration::default().estimate_all(&[ChatMessage::text(
                 "user",
-                result.clone()
+                &result
             )]) > crate::inference::prefill_rate::UNMEASURED_FILL_FLOOR_TOKENS,
             "fixture must present a genuinely oversized action result — measured \
                      against the substrate's own unmeasured-box fill floor, since the \
@@ -122,8 +122,7 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         // its measured need (the cold prior here). What the fixture must still prove is that
         // the oversized result rides the wire inside the window (asserted below).
         assert!(
-            (LlmDeliberationFaculty::COMPLETION_FLOOR_TOKENS..=LlmDeliberationFaculty::COMPLETION_COLD_PRIOR_TOKENS)
-                .contains(&view.completion_reserve),
+            view.completion_reserve == 1,
             "the reply keeps its floor and claims no more than its need: {}",
             view.completion_reserve
         );
@@ -187,7 +186,7 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
         // reserve the plan sized her view beside.
         assert_eq!(
             request.max_tokens,
-            request_allowance(TurnKind::Act, view.completion_reserve, window, prompt_tokens).ok(),
+            request_allowance(TurnKind::Act, true, view.completion_reserve, window, prompt_tokens).ok(),
             "the act's cap is the window's room after its prompt"
         );
         assert!(request.max_tokens.unwrap() >= view.completion_reserve);
@@ -209,14 +208,14 @@ async fn prompt_preserves_stimulus_and_large_action_on_the_wire() {
 #[tokio::test]
 async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need() {
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     let home = tempfile::tempdir().expect("isolated fixture emission storage");
     let _native = crate::paths::NativeHomeOverride::install(home.path());
     let window = 8_192u32;
     let persona = Uuid::new_v4();
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 12_000, 9_000, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(12_000, 9_000, EmissionStop::Landed), tick);
     }
     let need = reg.need_of(persona).expect("measured");
     assert!(need.total() > window, "the fixture's need exceeds the whole seat");
@@ -250,7 +249,9 @@ async fn an_8192_window_keeps_required_content_and_refuses_an_act_past_her_need(
     assert!(short.needed > window && short.window == window, "{short:?}");
     let contribution = faculty.contribute(&ws).await.expect("a typed refusal");
     let refusal = contribution.capacity_refusal.as_ref().expect("refused for capacity");
-    let refused = refusal.output_room.clone().expect("typed as her output room"); // JUSTIFIED: test fixture
+    let crate::cognition::workspace::CapacityCause::OutputRoom(refused) = &refusal.cause else {
+        panic!("typed as her output room: {refusal:?}");
+    };
     assert!(refused.needed > window && refused.window == window, "{refused:?}");
     assert_eq!(adapter.call_count(), 0, "never sent with less than her need");
 }
@@ -337,7 +338,6 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
             );
             let mut ws = Workspace::new("");
             ws.turns.clear();
-            ws.self_initiated = true;
             ws
         } else if oversized_part >= 3 {
             let mut ws = Workspace::new("original task stays required");
@@ -439,6 +439,24 @@ async fn prompt_capacity_fault_keeps_demand_and_never_calls_the_adapter() {
     }
 }
 
+// what this catches: her act's request naming the room whose stimulus woke her while her view is her activity's
+// (the M5, 2026-12-25 01:24-04:20Z: 34 of 184 acts). The engine keeps a stream for each room of hers
+// (`mind_room::Stream::of`), so that request continued a stream her view was never on and re-read her whole prompt.
+#[tokio::test]
+async fn her_acts_request_names_her_activitys_room_not_the_room_that_woke_her() {
+    let (woke, activity) = (Uuid::new_v4(), Uuid::new_v4());
+    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
+    let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", Arc::<ScriptedAdapter>::clone(&adapter)).with_context_window(32_768);
+    let mut ws = Workspace::new("a teammate asks in another room while she works a card");
+    ws.room_id = woke;
+    ws.activity_room_id = activity;
+    let Some(_) = faculty.contribute(&ws).await else { panic!("her act is generated") };
+    let Ok(seen) = adapter.seen.lock() else { panic!("the requests the adapter saw") };
+    let [request] = seen.as_slice() else { panic!("one generation, saw {}", seen.len()) };
+    let mut named = [0u8; uuid::fmt::Hyphenated::LENGTH];
+    assert_eq!(request.room_id.as_deref(), Some(&*activity.hyphenated().encode_lower(&mut named)), "the stream her act continues is her activity's");
+}
+
 // what this catches: a native tool-use response (FinishReason::ToolUse with
 // calls) becomes a `Decision::Act` carrying those exact calls — NOT executed
 // here, NOT re-generated. Single shot: exactly one model call. Regression here
@@ -453,8 +471,8 @@ async fn tool_use_response_becomes_an_act_verdict() {
     let memory = Arc::new(crate::cognition::working_memory::WorkingMemory::new(16));
     memory.set_scope(Some("task-a".into()));
     let call = ToolCall {
-        id: "t1".to_string(),
-        name: "code/read".to_string(),
+        id: "t1".into(),
+        name: "code/read".into(),
         input: json!({ "path": "deploy.md" }),
     };
     let mut resp = make_response(FinishReason::ToolUse, public, Some(vec![call.clone()]));
@@ -540,10 +558,12 @@ fn an_over_budget_prompt_is_a_budget_fault_never_a_clipped_prompt() {
     turns.push(BurstTurn::attributed(false, "Peer", "What changed?", Some(41)));
     let view = faculty.prompt_view(&Workspace::new(Burst::from_turns(room, turns)));
     assert!(view.budget_fault.is_none(), "{:?}", view.budget_fault);
-    assert!(view.messages.first().is_some_and(|m| m.content_text().contains("turn_0 ")), "her view leads the prompt");
+    let in_view = |v: &DeliberationPromptView| v.messages[..v.refit.grounding_at].iter().any(|m| m.content_text().contains("turn_0 "));
+    assert!(in_view(&view), "her view leads the prompt");
     let framing = LlmDeliberationFaculty::framing_cost(&view.system);
     let tools = view.estimated_prompt_tokens - framing - PromptCalibration::default().estimate_all(&view.messages);
-    let charged = view.estimated_prompt_tokens + view.completion_reserve as usize;
+    // the engine keeps one cell free past any prompt: a window equal to prompt + reserve is one short (Soren, 2026-12-12)
+    let charged = view.estimated_prompt_tokens + view.completion_reserve as usize + crate::cognition::llm_deliberation_faculty::act_room::ENGINE_FREE_CELLS as usize;
     let ledger = |context_window: usize| BudgetLedger {
         context_window: context_window as u32,
         calibration: PromptCalibration::default(),
@@ -562,7 +582,7 @@ fn an_over_budget_prompt_is_a_budget_fault_never_a_clipped_prompt() {
     assert!(faculty.budget_violation(&ledger(charged)).is_none(), "at its window the prompt complies");
     let fault = faculty.budget_violation(&ledger(charged - 1)).expect("one token over is a budget fault");
     assert!(fault.contains("prompt budget violated"), "{fault}");
-    assert!(view.messages.first().is_some_and(|m| m.content_text().contains("turn_0 ")), "nothing was cut to comply");
+    assert!(in_view(&view), "nothing was cut to comply");
 }
 
 // what this catches (Codex on #5491): a tail her destination can no longer take, either silently
@@ -596,7 +616,7 @@ async fn a_refused_tail_rebuilds_her_request_without_it_once() {
         assert_eq!(seen.len(), 2, "one refusal, one rebuilt send: never a third ({refusals} refusals)");
         let rebuilt = &seen[1];
         assert!(rebuilt.tail_tools.is_none(), "the rebuilt request carries no tail");
-        let offered: Vec<&str> = rebuilt.tools.iter().flatten().map(|tool| tool.name.as_str()).collect();
+        let offered: Vec<&str> = rebuilt.tools.as_deref().into_iter().flatten().map(|tool| tool.name.as_str()).collect();
         let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.held.move_commands());
         let expected: Vec<&str> = activity.specs.iter().flat_map(|specs| specs.iter()).map(|tool| tool.name.as_str()).collect();
         assert!(!offered.is_empty() && offered == expected, "she is offered exactly her activity's surface: {offered:?}");
@@ -643,10 +663,11 @@ async fn an_allocator_answering_for_the_wrong_sources_refuses_the_turn_before_di
 #[test]
 fn an_acts_cap_is_its_windows_room_and_a_pass_keeps_its_grant() {
     let (window, prompt, reserve) = (40_960u32, 25_000usize, 700u32);
-    assert_eq!(request_allowance(TurnKind::Act, reserve, window, prompt), Ok(window - prompt as u32 - 1));
-    assert_eq!(request_allowance(TurnKind::Pass, reserve, window, prompt), Ok(reserve), "a pass carries its grant");
+    assert_eq!(request_allowance(TurnKind::Act, true, reserve, window, prompt), Ok(window - prompt as u32 - 1));
+    assert_eq!(request_allowance(TurnKind::Pass, true, reserve, window, prompt), Ok(reserve), "a measured pass carries its grant");
+    assert_eq!(request_allowance(TurnKind::Pass, false, reserve, window, prompt), Ok(window - prompt as u32 - 1), "an unmeasured pass carries the room its prompt leaves, once");
     assert!(
-        request_allowance(TurnKind::Act, reserve, window, window as usize).is_err(),
+        request_allowance(TurnKind::Act, true, reserve, window, window as usize).is_err(),
         "a prompt that leaves less than the reserve is refused, never a cap past the window"
     );
 }
@@ -654,26 +675,26 @@ fn an_acts_cap_is_its_windows_room_and_a_pass_keeps_its_grant() {
 // what this catches: the same M5 receipt (2026-11-04) end to end. On a 40,960 window a mind whose
 // measured need is read-sized (700 tokens; Aiko's acts carried 676-701) sends an act whose
 // max_tokens is the room past her prompt, while the reserve her view is sized beside stays her
-// measured need; a pass on the same window and need still sends its grant verbatim.
+// measured need; a mind with no hands (a pass) on the same window and need sends its grant verbatim.
 #[tokio::test]
 async fn an_act_on_a_large_window_with_a_small_need_sends_the_room() {
-    use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+    use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
     let home = tempfile::tempdir().expect("isolated fixture emission storage");
     let _native = crate::paths::NativeHomeOverride::install(home.path());
     let window = 40_960u32;
     let persona = Uuid::new_v4();
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, 700, 400, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(700, 400, EmissionStop::Landed), tick);
     }
-    for deliverable in [true, false] {
+    for hands in [true, false] {
         let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(FinishReason::Stop, "PASS", None)]));
         let faculty = LlmDeliberationFaculty::new(persona, "Aiko", "You are Aiko.", adapter.clone())
             .with_context_window(window)
-            .with_tools(vec![read_tool()])
+            .with_tools(if hands { vec![read_tool()] } else { Vec::new() })
             .with_working_set(reg.clone());
-        let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, deliverable);
-        assert_eq!(faculty.turn_kind(&ws) == TurnKind::Act, deliverable, "precondition: the turn's kind");
+        let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 40, false);
+        assert_eq!(faculty.turn_kind(&ws) == TurnKind::Act, hands, "precondition: a mind with hands acts, one without passes");
         let view = faculty.prompt_view(&ws);
         assert!(view.completion_reserve <= 700, "precondition: a read-sized grant: {}", view.completion_reserve);
         let contribution = faculty.contribute(&ws).await.expect("a verdict or named fault");
@@ -682,9 +703,9 @@ async fn an_act_on_a_large_window_with_a_small_need_sends_the_room() {
         let request = &seen[0];
         let prompt = LlmDeliberationFaculty::framing_cost(request.system_prompt.as_ref().unwrap())
             + PromptCalibration::default().estimate_all(&request.messages)
-            + crate::cognition::tool_surface::tool_surface_tokens_of(request.tools.as_ref().unwrap());
+            + request.tools.as_ref().map_or(0, |tools| crate::cognition::tool_surface::tool_surface_tokens_of(tools)); // map_or: a mind with no hands sends no schemas
         let cap = request.max_tokens.expect("the reply is bounded");
-        if deliverable {
+        if hands {
             assert!(cap as usize >= window as usize - prompt - 1, "an act's cap is the window's room: {cap}");
             assert!(cap > view.completion_reserve, "and larger than her read-sized grant");
             assert!(prompt + (cap as usize) < window as usize, "inside the window, under strict admission");

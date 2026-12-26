@@ -4,7 +4,7 @@
 prompt allocation and adaptive attention. Its ownership and acceptance gates guide
 that implementation; the broader proposal below is not evidence of deployment.
 
-> **Companion to** [CBAR-SUBSTRATE-ARCHITECTURE.md](CBAR-SUBSTRATE-ARCHITECTURE.md) (the substrate floor) and [GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md) (the artifact economy on top). This document is the contract for what a persona *is* — what it sees, what it owns, what it decides, what proves the substrate treated it right.
+> **Companion to** [CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md) (the substrate floor) and [GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md) (the artifact economy on top). This document is the contract for what a persona *is* — what it sees, what it owns, what it decides, what proves the substrate treated it right.
 >
 > **Origin.** Asked for explicitly by codex on `#cambriantech` (2026-05-16): "Suggested next canonical design artifact: Persona Cognition Runtime Contract naming RuntimeFrame, PersonaInbox, WorkingMemoryAssembly, RecallBudget, CognitionLease, PersonaDecision, TurnReplayRecord, ResourceGovernor, plus invariants. I'll use that as the gate for Rust implementation slices."
 >
@@ -31,7 +31,7 @@ These principles are enforced by the contract surfaces in §"Core Surfaces" belo
 4. **Zero trust = absolute trust in mathematics, in proof, as best as possible.** The substrate does not trust by reputation, by social proof, by vendor claim, or by federation membership. It trusts cryptographic provenance, deterministic replay, content hashes, and verifiable signatures. Where mathematics is incomplete, the substrate names the gap explicitly and falls back to typed `Provisional` states — never to silent assumption.
 5. **Open-source models with ethical protections.** The foundry preferentially absorbs open-source SOTA. Closed-source imports are permitted but carry a downgraded `provenance_trust` by default and require explicit user opt-in for adoption. Open weights given freely are how we evolve; closed weights are tolerated, not preferred.
 6. **Opposite of palantir.** The substrate is publish-audit-federate, not extract-surveil-hoard. Every cell's actions are recorded for the cell's own use and the substrate's audit — never for third-party surveillance, ranking, or sale. Federation is opt-in. Data leaves the local instance only on explicit consent.
-7. **Evolving threat model.** The substrate assumes adversaries will find ways to cheat — malicious peers in the federation, smuggled artifacts in the genome pool, social-engineering attacks on trust scoring, surveillance via opaque API. The protection invariants are designed to evolve with the threat.
+7. **Evolving threat model.** The substrate assumes adversaries will find ways to cheat — malicious peers in the federation, smuggled artifacts in the gene pool, social-engineering attacks on trust scoring, surveillance via opaque API. The protection invariants are designed to evolve with the threat.
 
 These are not values pinned on the wall. They are constraints the type system enforces.
 
@@ -73,7 +73,7 @@ The frame is **immutable** once published. Personas receive a snapshot; no perso
 
 ### `PersonaInbox`
 
-One inbox per persona. Per the CBAR-SUBSTRATE "Persona-cognition invariants": two personas in one room do not share inbox state.
+One inbox per persona. Per the CONTINUUM-ENGINE "Persona-cognition invariants": two personas in one room do not share inbox state.
 
 ```rust
 // PROPOSED — core/continuum-core/src/cognition/inbox.rs
@@ -133,7 +133,7 @@ pub trait WorkingMemoryAssembler: Send + Sync {
 }
 ```
 
-The assembly is **per-persona, per-turn, never shared**. Two personas in the same room handling the same frame produce two different assemblies — their hippocampus recall is different, their identity state is different, their budget is different. Per CBAR-SUBSTRATE persona-cognition invariants: the frame may share *raw artifacts* across personas; it must not share the *assembled context* itself.
+The assembly is **per-persona, per-turn, never shared**. Two personas in the same room handling the same frame produce two different assemblies — their hippocampus recall is different, their identity state is different, their budget is different. Per CONTINUUM-ENGINE persona-cognition invariants: the frame may share *raw artifacts* across personas; it must not share the *assembled context* itself.
 
 ### `RecallBudget`
 
@@ -309,7 +309,7 @@ The type system gives us the surfaces above. The invariants below are what the r
 
 ### Protection Invariants
 
-**P1 — Mathematical trust.** Every artifact in the genome pool has a verifiable provenance chain. Every `TurnReplayRecord` has a cryptographic signature. Trust scoring uses verifiable evidence, not reputation. Test: an artifact with broken provenance chain is rejected at the foundry's `publish` boundary; a `TurnReplayRecord` with invalid signature fails `verify`.
+**P1 — Mathematical trust.** Every artifact in the gene pool has a verifiable provenance chain. Every `TurnReplayRecord` has a cryptographic signature. Trust scoring uses verifiable evidence, not reputation. Test: an artifact with broken provenance chain is rejected at the foundry's `publish` boundary; a `TurnReplayRecord` with invalid signature fails `verify`.
 
 **P2 — Anti-extraction.** The substrate's outbound network surface (federation pull/publish, trace bus, telemetry) is enumerable and opt-in. No data leaves the local instance silently. Test: an inventory of outbound surfaces matches the documented set; a packet capture during a fresh-install boot shows zero outbound traffic until the user opts into a federation.
 
@@ -361,11 +361,11 @@ Every step is observable on the trace bus. Every step is replayable. Every step 
 
 This contract is the *cognition* layer. It sits on top of the substrate and the artifact economy, and it is consumed by every persona implementation.
 
-- **[CBAR-SUBSTRATE-ARCHITECTURE.md](CBAR-SUBSTRATE-ARCHITECTURE.md)** — defines the runtime modules and the "for free triplet." Every cognition cell is a `RuntimeModule` (after Lane D, the richer trait) and inherits the substrate's concurrency / pressure / telemetry / lifecycle.
+- **[CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md)** — defines the runtime modules and the "for free triplet." Every cognition cell is a `RuntimeModule` (after Lane D, the richer trait) and inherits the substrate's concurrency / pressure / telemetry / lifecycle.
 - **[GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md)** — defines the artifact economy and the resource governor. This contract's `DemandAlignedRecall`, `CompositionPlan`, and `ResourceGovernor` are imported from there. The governor's policy file is where Air-vs-5090 sizing lives.
 - **[ALPHA-GAP-ANALYSIS.md](../planning/ALPHA-GAP-ANALYSIS.md)** — Lane D (CBAR persona runtime frame) is the implementation path for this contract. Lane H (substrate governor + tiered genome cache) is its resource layer.
 
-If this document ever conflicts with CBAR-SUBSTRATE on substrate-shape questions, CBAR-SUBSTRATE wins per the precedence rule. If it conflicts with GENOME-FOUNDRY-SENTINEL on artifact-economy questions, that doc wins. This document is the cognition contract — agency, decision, replay, protection.
+If this document ever conflicts with CONTINUUM-ENGINE on substrate-shape questions, CONTINUUM-ENGINE wins per the precedence rule. If it conflicts with GENOME-FOUNDRY-SENTINEL on artifact-economy questions, that doc wins. This document is the cognition contract — agency, decision, replay, protection.
 
 ## Acceptance Criteria
 
@@ -413,7 +413,7 @@ The contract is "done" when the following are provable on canary, with PR-attach
 
 ## See Also
 
-- [CBAR-SUBSTRATE-ARCHITECTURE.md](CBAR-SUBSTRATE-ARCHITECTURE.md)
+- [CONTINUUM-ENGINE.md](CONTINUUM-ENGINE.md)
 - [GENOME-FOUNDRY-SENTINEL.md](GENOME-FOUNDRY-SENTINEL.md)
 - [ALPHA-GAP-ANALYSIS.md](../planning/ALPHA-GAP-ANALYSIS.md)
 - [CONTINUUM-VISION.md](../CONTINUUM-VISION.md)

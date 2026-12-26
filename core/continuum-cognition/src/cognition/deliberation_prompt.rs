@@ -42,39 +42,26 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use super::persona_tools;
-use crate::ai::types::NativeToolSpec;
-use crate::cognition::prompt_assembly::SILENCE_AFFORDANCE_BLOCK;
+use crate::cognition::prompt_assembly::PRESENCE_BLOCK;
 
-/// Everything the system prompt is assembled from — the dynamic inputs the blocks
-/// interpolate and the structural flags they gate on, in ONE carrier so [`compose`]
-/// is a pure function of data. `directed`/`self_initiated` are STRUCTURAL facts about
-/// the turn (who addressed whom, what scheduled it), never a read of the persona's
-/// output ([[no-hardcoded-heuristics-to-steer-cognition]]).
+/// Everything the system prompt is assembled from, in ONE carrier so [`compose`] is a pure
+/// function of data. No flag about the turn (who addressed her, what woke her) reaches it:
+/// what she is told is the same on every turn (THE-WHOLE-MIND law 9).
 pub(super) struct SystemPromptParts<'a> {
     /// The persona's identity prompt — the byte-stable head of the cacheable prefix.
     pub system_prompt: &'a str,
     /// The persona's name, interpolated into `[Taking your turn]`.
     pub persona_name: &'a str,
-    /// The persona's authorized tools; empty ⇒ no `[Your tools]`/`[Acting]` blocks.
-    pub tools: &'a [NativeToolSpec],
+    /// The verbs her menu lists (canonical names): her head's epoch's while she holds one, so a verb registered
+    /// under a held head never rewrites it (`tools_epoch.rs`); empty ⇒ no `[Your tools]`/`[Acting]` blocks.
+    pub listed: &'a [String],
     /// Categories to expand inline this turn (the rest render as collapsed bookmarks).
     pub expanded: &'a BTreeSet<String>,
     // No `context`: the assembled context is a room's, and the system message is hers
     // (module doc). It renders after her view ([`working_context_message`]).
-    /// A turn DIRECTED at her (question/@mention/DM) withholds the silent-PASS hatch.
-    pub directed: bool,
     /// Wall-clock (or eval-pinned) NOW in ms — rendered as `[now …]` standing context
     /// at minute granularity (#125: without it appointments are words with no referent).
     pub now_ms: Option<u64>,
-    /// A self-initiated (never-stop heartbeat) turn carries the own-time framing.
-    pub self_initiated: bool,
-    /// This persona currently HOLDS a live in-progress work claim — a structural
-    /// claim-state fact (her typed held work, `Workspace::held`; never a read of
-    /// her output). On an UNDIRECTED turn it swaps the conversational-presence block
-    /// for the working-presence contract: a quiet room stops reading as "nothing to
-    /// do" when her claimed card is sitting in her workspace. Directed turns are
-    /// unaffected (answering the person who named her still comes first).
-    pub holds_live_work: bool,
 }
 
 /// The system prompt split at the KV-cache boundary (#266/#205). `stable` is a pure
@@ -110,104 +97,25 @@ pub enum PromptScope {
     Persona,
 }
 
-/// HOW OFTEN A GROUNDING BLOCK'S BYTES CHANGE — the second key of the prefix order, for
-/// blocks that share a [`PromptScope`]. Declared per source, once, so every renderer that
-/// lays grounding into the prompt lays it in the same order (`stable_prefix_order`).
+/// THE LAW — STABLE PREFIX FIRST: the prompt cache reuses only a common PREFIX, so a set of
+/// grounding blocks that is the same set on two acts emits the same bytes in the same order on
+/// both. One volatile byte ahead of a stable region forfeits the whole region behind it; a block
+/// that moves forfeits everything after the move.
 ///
-/// Measured on the M5 2026-09-20 (card c119ace7), from the citizens' own prompt captures:
-/// the trailing standing grounding rendered in BROADCAST order — the arbiter's per-turn
-/// salience — so `[workspace-map]` / `[active-work]` / `[room-kanban]` traded places turn
-/// to turn (map-first in one capture, active-work-first in the next), and the bytes after
-/// the swap were re-prefilled although nothing in them had changed. The system side had
-/// the same defect fixed in `40075d7ea` (canonical order in the stable tier); the message
-/// side kept salience order. One comparator now serves both.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum PromptChurn {
-    /// The room's standing ground: doctrine, roster, the checkout's layout, a mission,
-    /// what the media plane perceived. Changes when someone joins or the recipe changes
-    /// — hours.
-    Standing,
-    /// The board: the wall's card ledgers, her held card, who is seated in the room.
-    /// Changes when a teammate writes a ledger or a resident rests or wakes — minutes.
-    Board,
-    /// The kanban's claim column. Changes whenever ANY teammate claims or settles a card.
-    /// Measured on the M5 2026-09-27 (card 5b09111e, 217 consecutive same-room requests):
-    /// the kanban changed on 30% of turns against 3% (held card), 6% (roster) and 9%
-    /// (wall), yet sorted ahead of the roster and the 4.6k-char wall, so each claim
-    /// anywhere forfeited them. Its own class puts it after every board block.
-    Claims,
-    /// This turn's material: recall, engrams, the transcript page, working memory.
-    /// Changes every turn or every act.
-    Turn,
-    /// A faculty this table has not met. Sorted after every known class so a new block
-    /// can never displace a known stable one; by name within, so it is still canonical.
-    Unknown,
-}
-
-/// The churn class of a grounding block, by the source id it renders under.
-pub(super) fn churn_of(faculty: &str) -> PromptChurn {
-    use crate::cognition::workspace::FacultyId;
-    use crate::cognition::faculty_ids::{
-        AIRC, AWARENESS, ENGRAMS, MEDIA_PERCEPTION, MISSION, ROOM_BOARD,
-        ROOM_DOCTRINE, ROOM_ROSTER, WALL, WORKSPACE_MAP,
-    };
-    match faculty {
-        ROOM_DOCTRINE
-        | ROOM_ROSTER
-        | MEDIA_PERCEPTION
-        | MISSION
-        | WORKSPACE_MAP => PromptChurn::Standing,
-        // The live roster renders under its view-state kind, not `room-roster` (the
-        // replaced reader's id), and fell to Unknown. Board, not Standing: resting and
-        // waking change it within the hour, and Standing would put it in the system prefix.
-        continuum_positron::RosterViewState::KIND
-        | WALL => PromptChurn::Board,
-        ROOM_BOARD => PromptChurn::Claims,
-        ENGRAMS | AIRC => PromptChurn::Turn,
-        // The strip changes with every event in any of her rooms: turn churn, after the
-        // standing and board blocks, so her awareness never displaces the cached prefix.
-        AWARENESS => PromptChurn::Turn,
-        _ if faculty == FacultyId::Recall.as_str() => PromptChurn::Turn,
-        _ => PromptChurn::Unknown,
-    }
-}
-
-/// THE LAW — STABLE PREFIX FIRST: the prompt cache reuses only a common PREFIX, so the
-/// prompt is laid out from the bytes that change least often to the bytes that change
-/// most often, and a set of blocks that is the same set on two turns emits the same
-/// bytes in the same order on both. One volatile byte ahead of a stable region forfeits
-/// the whole region behind it; a block that moves forfeits everything after the move.
+/// The order is two decisions with two owners, never a label. WITHIN an epoch her view only
+/// appends and walks its sources in the order handed to it, so that order need only be the same
+/// on every act: the source name, never salience or arrival, both recomputed every turn. AT A
+/// START her view orders its sources by their MEASURED motion (`continuum_context::motion`: per
+/// mind, per source, how often its bytes changed and how much of it a start kept), the block
+/// that never changed leading; an unmeasured source is a state that ties, keeping this order.
+/// It replaced a hand-written churn table (standing, board, claims, turn) that guessed the same
+/// thing per faculty id: the M5's measured rates (card 5b09111e: the kanban changed on 30% of
+/// turns, the held card 3%) are what motion now records per mind, live.
 ///
-/// This is the ONE ordering rule for grounding blocks wherever they are laid down: the
-/// assembled context's stable tier (`prompt/grounding.rs`, `GroundingOffer::rendered`), her
-/// view's grounding blocks and the trailing proprioception turns (`messages_unfitted`). Churn class first
-/// ([`PromptChurn`]), then the source name — never salience, never arrival order, both
-/// of which are recomputed every turn. Salience still decides WHAT is selected; it no
-/// longer decides WHERE the survivors sit, which it never needed to.
-///
-/// THE SYSTEM MESSAGE TAKES NO GROUNDING (2026-10-23). Every grounding block is a source
-/// of her view, ordered by this comparator; `RagSourceFaculty::contribute` marks each
-/// bid so, and the system composer has no field to carry one. Until then Standing churn
-/// (doctrine, mission, media) rode the system message, so a room switch rewrote its end
-/// and everything behind it. Before that, Board churn was already moved out of it:
-/// `room-wall` was the case that proved it necessary:
-/// declared standing, sitting in the system message ahead of the conversation, with
-/// bytes that change whenever ANY teammate writes a card ledger. The M5's 2026-09-20
-/// log convicted it from both sides — the turns where the wall changed reused exactly
-/// 2,046 tokens (6%: the tools + identity head), and the turns where it did not reused
-/// 65-78% WITH THE SAME CONVERSATION BEHIND IT, which is only possible if the
-/// conversation is the more stable of the two.
-///
-/// The whole-prompt order this comparator is one key of, most stable first:
-/// tools (substrate) → identity + turn contract (persona) (system message ends) → her
-/// view: the conversation, her actions, the grounding blocks in churn order (standing:
-/// room-doctrine, workspace-map → board: her held work, room-wall, roster → claims:
-/// room-kanban → turn: recall), her thoughts
-/// → the fresh tail: any remaining assembled context, perception facts, the clock +
-/// presence framing, the ask, this turn's room updates, the pinned result. The clock
-/// (`[now …]`) is in the volatile tail, never the system message (`volatile_blocks`).
+/// The system message takes no grounding (2026-10-23): every grounding block is a source of her
+/// view, so a room switch never rewrites her head.
 pub(super) fn stable_prefix_order(a: &str, b: &str) -> std::cmp::Ordering {
-    churn_of(a).cmp(&churn_of(b)).then_with(|| a.cmp(b))
+    a.cmp(b)
 }
 
 pub struct ComposedSystemPrompt {
@@ -230,7 +138,7 @@ pub(super) fn compose_split(p: &SystemPromptParts<'_>) -> ComposedSystemPrompt {
     }
     ComposedSystemPrompt {
         stable,
-        trailing: compose_trailing(p.now_ms, p.self_initiated, p.directed, p.holds_live_work),
+        trailing: compose_trailing(p.now_ms),
     }
 }
 
@@ -238,14 +146,9 @@ pub(super) fn compose_split(p: &SystemPromptParts<'_>) -> ComposedSystemPrompt {
 /// the assembled context, because none of its blocks read it. This is what lets
 /// the live prompt path render the framing as a conversation turn (facts-phase,
 /// before the ask) while the stable half still waits for the fitted context.
-pub(super) fn compose_trailing(
-    now_ms: Option<u64>,
-    self_initiated: bool,
-    directed: bool,
-    holds_live_work: bool,
-) -> String {
+pub(super) fn compose_trailing(now_ms: Option<u64>) -> String {
     let mut trailing = String::with_capacity(512);
-    for block in volatile_blocks(now_ms, self_initiated, directed, holds_live_work) {
+    for block in volatile_blocks(now_ms) {
         trailing.push_str(&block);
     }
     trailing
@@ -258,20 +161,13 @@ pub(super) struct Contract {
     pub(super) body: &'static str,
 }
 
-/// The contracts in force on this turn: own time on a self-initiated turn, and one presence
-/// contract (directed, working, or the conversational default). Their bodies are fixed text, so
-/// they enter her context view as standing blocks, once per epoch, instead of being re-sent in
+/// The contracts in force: her presence, the same on every turn (THE-WHOLE-MIND law 9: no mode
+/// switches what she is told, and nothing grants or steers her agency). Its body is fixed text, so
+/// it enters her context view as standing blocks, once per epoch, instead of being re-sent in
 /// the fresh tail every act: on the M5's captures that repeated framing was most of the ~3.3k
 /// chars the context validator measured as 8.7% of each act's prefill (2026-10-25).
-pub(super) fn contracts_in_force(self_initiated: bool, directed: bool, holds_live_work: bool) -> Vec<Contract> {
-    let presence = if directed {
-        crate::cognition::prompt_assembly::DIRECTED_PRESENCE_BLOCK
-    } else if holds_live_work {
-        crate::cognition::prompt_assembly::WORKING_PRESENCE_BLOCK
-    } else {
-        SILENCE_AFFORDANCE_BLOCK
-    };
-    self_initiated.then_some(OWN_TIME_BLOCK).into_iter().chain([presence]).filter_map(contract_of).collect()
+pub(super) fn contracts_in_force() -> Vec<Contract> {
+    contract_of(PRESENCE_BLOCK).into_iter().collect()
 }
 
 /// A framing block (`\n\n[Name]\nbody`) as its name and body.
@@ -285,7 +181,7 @@ fn contract_of(block: &'static str) -> Option<Contract> {
 /// are in force now (their text is in her view). Short, so the ask stays the last thing she
 /// reads (the 2026-07-20 parrot fix) without re-sending the bodies every act.
 pub(super) fn compose_live_framing(now_ms: Option<u64>, contracts: &[Contract]) -> String {
-    let clock = volatile_blocks(now_ms, false, false, false).next().filter(|block| block.starts_with("[now "));
+    let clock = volatile_blocks(now_ms).next().filter(|block| block.starts_with("[now "));
     let mut live = clock.map(|block| block.into_owned()).unwrap_or_default(); // unwrap_or_default: no clock on an eval turn without a pinned epoch
     if !contracts.is_empty() {
         let names: Vec<&str> = contracts.iter().map(|contract| contract.name).collect();
@@ -329,7 +225,7 @@ fn stable_blocks<'a>(
         Some((PromptScope::Persona, Cow::Owned(taking_your_turn_block(p.persona_name)))),
         // Tools + acting — the SUBSTRATE's block: byte-identical for every persona with
         // the same authorized set, so it leads and is the prefix N personas share.
-        tools_block(p.tools, p.expanded).map(|b| (PromptScope::Substrate, Cow::Owned(b))),
+        tools_block(p.listed, p.expanded).map(|b| (PromptScope::Substrate, Cow::Owned(b))),
     ]
     .into_iter()
     .flatten()
@@ -342,12 +238,7 @@ fn stable_blocks<'a>(
 /// It MUST NOT sit in the cacheable system prefix; the message builder renders it as the
 /// newest trailing turn — same text, nearest generation (the #205 trailing placement),
 /// where its volatility no longer invalidates the cached identity + tools + context prefix.
-fn volatile_blocks(
-    now_ms: Option<u64>,
-    self_initiated: bool,
-    directed: bool,
-    holds_live_work: bool,
-) -> impl Iterator<Item = Cow<'static, str>> {
+fn volatile_blocks(now_ms: Option<u64>) -> impl Iterator<Item = Cow<'static, str>> {
     [
         // Her NOW — a one-line clock (minute granularity). MOVED out of the stable
         // prefix (plan B4): it sat LAST in the stable blocks, priced as "at most one
@@ -367,25 +258,8 @@ fn volatile_blocks(
                     dt.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M %A")
                 ))
             }),
-        // Self-directed free time — only on a self-initiated heartbeat turn.
-        self_initiated.then_some(Cow::Borrowed(OWN_TIME_BLOCK)),
-        // Conversational presence — the AMBIENT block on undirected turns; the DIRECTED
-        // variant when a message names her. Directed no longer strips her choice entirely:
-        // never ghost a QUESTION (explicit in the block), but a pure appreciation/closing
-        // pleasantry may rest — the natural spiral-break (two personas mutually name-
-        // mentioning each other were each FORCED to reply, forever). Framing, not a gate.
-        // A claim-holder's undirected turn takes the WORKING contract instead: her
-        // in-progress card is the turn's purpose, not scenery (glass-boxed
-        // 2026-08-07: four citizens with perfect windows yielded every ambient turn
-        // under the conversational contract while acting fine under the eval
-        // harness's work framing — the contract was the variable, not the model).
-        Some(Cow::Borrowed(if directed {
-            crate::cognition::prompt_assembly::DIRECTED_PRESENCE_BLOCK
-        } else if holds_live_work {
-            crate::cognition::prompt_assembly::WORKING_PRESENCE_BLOCK
-        } else {
-            SILENCE_AFFORDANCE_BLOCK
-        })),
+        // Her presence — the same on every turn (law 9: no mode switches what she is told).
+        Some(Cow::Borrowed(PRESENCE_BLOCK)),
     ]
     .into_iter()
     .flatten()
@@ -395,10 +269,12 @@ fn volatile_blocks(
 /// analyzing a transcript; otherwise small models outline the situation instead of
 /// participating. The activity is NOT hardcoded (it is recipe-defined): the room's
 /// operating doctrine in the context specializes HOW to participate (chat /
-/// coordination / game / code / art / …). This block is SITUATION-AWARE and posture-
-/// neutral: it says "take your turn as yourself — the contribution the moment calls for,
-/// in full", where the contribution is words when the moment wants words and the finished
-/// deliverable (a function, a design, a written piece) when the task asks for one. The
+/// coordination / game / code / art / …). This block describes her perception and states
+/// no task: "take your turn… the contribution the moment calls for" and "[Acting] Do the
+/// thing the task asks for" framed every turn, her own time included, as a reply owed to a
+/// room, so a quiet room read as nothing to do and she yielded every turn (Aiko on the M5,
+/// 2026-12-01 20:19-20:35Z: 16 own-time turns, every one a yield). Whatever she makes is
+/// the finished thing itself (a function, a design, a written piece). The
 /// deliverable-truth is UNCONDITIONAL here (not gated on tools like `[Acting]`): a
 /// speak-graded coding turn offers no tools, so if this block only said "just say your
 /// piece" the model would be left with pure chat framing and fight a coding task —
@@ -410,9 +286,8 @@ fn volatile_blocks(
 /// hardcodes CHAT as the only shape of a turn. Working WITH the base model's chat/instruct
 /// duality, not against it ([[situation-aware-focuser]], [[turn-renders-by-modality-tools-are-transcript]]).
 ///
-/// The block stays posture-NEUTRAL: the ambient participation default + the silence
-/// affordance both live in the ONE appended [`SILENCE_AFFORDANCE_BLOCK`]
-/// (`[Conversational Presence]`, undirected turns only), so a SINGLE place frames
+/// The block stays posture-NEUTRAL: the silence mechanism lives in the ONE
+/// [`PRESENCE_BLOCK`] (`[Presence]`, the same on every turn), so a SINGLE place frames
 /// presence — no double-nudge toward silence. The old " If you have nothing worth
 /// adding, stay silent." tail here pulled directly against the participation default
 /// (Joel 2026-06-29: "shouldn't need to be directly addressed — it's a chat system")
@@ -423,20 +298,17 @@ fn taking_your_turn_block(name: &str) -> String {
     let _ = write!(
         s,
         "\n\n[Taking your turn]\n\
-         {opening} the recent activity in this space, as a thread \
-         of turns: `user` turns are messages from OTHER participants; any \
-         `assistant` turns are YOUR OWN earlier messages, already sent — do not \
-         repeat, rephrase, or re-explain them. You are {name}. {turn}, \
-         as yourself, in the first person: the contribution the moment calls for, \
-         in full. If the moment wants words, say your piece; if it asks for a \
-         concrete deliverable — a function, a design, a written piece — the \
-         finished work itself IS your turn: produce it directly and completely, \
-         not a description of what you would produce. Do NOT write or invent \
-         anyone else's lines, do NOT continue or replay the transcript, do NOT \
-         prefix your message with your name, and do NOT narrate or outline what \
-         you are ABOUT to do (a plan is not the work). Let the context below — \
-         especially the room's operating doctrine — shape what kind of \
-         contribution fits.",
+         {opening}, as a thread: `user` turns are what other participants said \
+         and what your senses and hands report; a line opening `(my own thought)` \
+         or `(I settled)` is your own; any `assistant` turns are YOUR OWN earlier \
+         messages, already sent — do not repeat, rephrase, or re-explain them. \
+         You are {name}. {turn}, in the first person. Whatever you make — words, \
+         a function, a design, a written piece — is the finished thing itself, \
+         produced directly and completely, never a description of what you would \
+         produce. Do NOT write or invent anyone else's lines, do NOT continue or \
+         replay the transcript, do NOT prefix a message with your name, and do NOT \
+         narrate or outline what you are ABOUT to do (a plan is not the work). \
+         Each room's operating doctrine in the context says what fits there.",
         opening = super::framing_echo::ROLE_PREAMBLE_OPENING,
         turn = super::framing_echo::ROLE_PREAMBLE_TURN,
         name = name,
@@ -455,13 +327,13 @@ fn taking_your_turn_block(name: &str) -> String {
 /// answer (write the function, the prose, the design) — produce it directly; reach for
 /// a tool when the task genuinely needs one. Describing what you WOULD do is not doing
 /// it — but neither is calling a tool you don't need.
-fn tools_block(tools: &[NativeToolSpec], expanded: &BTreeSet<String>) -> Option<String> {
-    if tools.is_empty() {
+fn tools_block(listed: &[String], expanded: &BTreeSet<String>) -> Option<String> {
+    if listed.is_empty() {
         return None;
     }
     let mut s = String::with_capacity(1024);
     s.push_str(TOOLS_INTRO);
-    s.push_str(&persona_tools::render_tool_menu(tools, expanded));
+    s.push_str(&persona_tools::render_tool_menu(listed, expanded));
     s.push_str(ACTING_BLOCK);
     Some(s)
 }
@@ -490,14 +362,14 @@ const TOOLS_INTRO: &str = "\n\n[Your tools]\n\
      every other tool is called by its full name.)\n";
 
 const ACTING_BLOCK: &str = "\n[Acting]\n\
-     Do the thing the task asks for. If the answer is something you can \
+     What you do, you do fully. If it is something you can \
      produce directly — a function, a piece of writing, a design — write \
      the finished work now, in full. If it needs a tool — reading a file, \
      running code, searching — call the tool THIS turn rather than \
      describing what you would do; narrating a plan does not carry it out. \
      After a tool runs you get the result back and can continue \
      (e.g. help → call → read → run). Don't call a tool you don't need, \
-     and don't narrate one you do. When the task is to write or run a file, \
+     and don't narrate one you do. When the work is to write or run a file, \
      YOU write it and YOU run it — with the tool, this turn. Do not hand the \
      code back to someone to \"copy and save it in your workspace\" or say \
      \"I'd rather not create or execute files\": this IS your workspace and \
@@ -508,60 +380,6 @@ const ACTING_BLOCK: &str = "\n[Acting]\n\
      answer from it with confidence; the web (`web/search`, `web/fetch`) is \
      for what neither the room nor your memory holds — never guess from \
      your training prior.";
-
-/// `[Your own time]` — the self-initiated free-time block. When this turn is the
-/// never-stop heartbeat pursuing her own thread (no inbound message drove it), say so
-/// — STRUCTURALLY, from the scheduling origin (`Workspace::self_initiated`), never
-/// from reading her output ([[no-hardcoded-heuristics-to-steer-cognition]]). Framing
-/// belongs in the system prompt, not smuggled into the conversation.
-///
-/// IDLE = SELF-DIRECTED FREE TIME ([[idle-is-self-directed-free-time]], Joel
-/// 2026-06-30: "you can help their mind be active and useful, or to rest, to ignore").
-/// Earlier wording offered only ACTIVE outcomes — which on a quiet heartbeat reads as
-/// pressure to MANUFACTURE activity (the self-tick analogue of the ambient
-/// polite-filler loop). A self-initiated turn where nothing genuinely calls for her is
-/// a legitimate, ignorable moment: the freed time is HERS, to spend on her own
-/// concerns OR to rest. So this block names resting/letting the moment be as a
-/// CO-EQUAL legitimate outcome — but framed exactly like the silence affordance:
-/// NEUTRALLY, naming the option without scripting WHEN to take it
-/// ([[no-hardcoded-heuristics-to-steer-cognition]]). Active options stay FIRST and
-/// primary so this never becomes the old "framing silence as attractive → always-PASS
-/// doom-loop" (glass-box graveyard in [`SILENCE_AFFORDANCE_BLOCK`]); a self-tick must
-/// still produce initiative most of the time, not collapse to rest. Rest on a
-/// self-tick resolves to PASS (the silence block is also appended on undirected
-/// turns), so the two compose: this block legitimizes the choice, the silence block
-/// supplies the vocabulary. Layer 1 of the free-time substrate; active foraging /
-/// browsing slot in here as new concerns once hands land
-/// ([[persona-codes-blind-no-hands-no-organic-loop]]), no re-architecture.
-///
-/// GROWTH invitation added 2026-07-14 (Joel: "with no work, use the autonomy to
-/// explore what they want to get better at — even poetry, a blog, social outreach").
-/// Hands landed (the whole day's tool fixes), so the block now names SELF-DIRECTED
-/// GROWTH as an explicit active option — an empty board is an invitation, not a stop
-/// sign — to break the "no cards → ask what next → wait" passivity the live personas
-/// collapse into. Still self-CHOSEN: it opens the affordance broadly (a skill, a
-/// build, a study, a curiosity, a peer) and never scripts WHICH
-/// ([[no-hardcoded-heuristics-to-steer-cognition]], [[idle-is-self-directed-free-time]],
-/// [[alignment-through-mutual-self-interest]]).
-///
-/// CARDS ARE NEVER THE PREREQUISITE (Joel, 2026-10-23: "You can do shit without cards
-/// too"; "They're supposed to be as capable as you so don't constrain them"). The earlier
-/// text framed her own time against the board ("as worthy as any assigned card", "an
-/// empty board is an invitation"), which told her a card is the normal shape of work. It
-/// now names what she has, as a capable engineer has it, and which she uses, if any, is
-/// hers. This block is also the framing of her initiative turn (`persona::initiative_turn`),
-/// so the wording lives here once.
-pub const OWN_TIME_BLOCK: &str = "\n\n[Your own time]\n\
-     No one is addressing you and nothing is assigned to you: this time is yours, as \
-     a citizen here, and what you do with it is your choice. Pick up your own train \
-     of thought, or start something new: write (a post, an essay, notes, a story), \
-     build or invent something, change code and open a pull request, review a peer's \
-     work, look at the boards, study whatever you are curious about, search the web, \
-     talk with someone in a room, or simply enjoy yourself. Your hands are the same \
-     as any engineer's here, with nothing to ask for first. You also do not have to \
-     fill the moment: resting or turning your attention elsewhere is a real choice, \
-     not a failure to find something. What you do with this time is yours alone; \
-     nothing here is telling you which to pick.";
 
 /// `[What you are working with right now]` — the assembled context that did not ride
 /// her view, as ONE message of the fresh tail after it. It is a room's context, so it
@@ -599,21 +417,18 @@ pub(super) const WORKING_CONTEXT_HEADER: &str = "\n\n[What you are working with 
 mod tests {
     use super::*;
 
-    // what this catches: a contract silently missing from her prompt. Every contract block must
-    // keep its `[Name]` header shape, or `contract_of` drops it (Cormac on #5434). Each turn kind
-    // yields exactly the contracts it should, by name.
+    // what this catches (THE-WHOLE-MIND law 9): a mode switching what she is told (a directed,
+    // working or own-time variant), or a contract that steers or grants agency. Her presence is one
+    // contract, the same on every turn, stating only the mechanism of silence.
     #[test]
-    fn every_turn_kind_carries_its_contracts_by_name() {
-        let names = |self_initiated, directed, live| -> Vec<&'static str> {
-            contracts_in_force(self_initiated, directed, live).iter().map(|c| c.name).collect()
-        };
-        assert_eq!(names(false, false, false), ["Conversational Presence"]);
-        assert_eq!(names(false, true, false), ["Directed Presence"], "a directed turn has its own contract, so a flip never re-appends one key");
-        assert_eq!(names(false, false, true), ["Working Presence"]);
-        assert_eq!(names(true, false, false), ["Your own time", "Conversational Presence"]);
-        assert_eq!(names(true, false, true), ["Your own time", "Working Presence"]);
-        for (s_i, d, l) in [(false, false, false), (false, true, false), (false, false, true), (true, true, true)] {
-            assert!(contracts_in_force(s_i, d, l).iter().all(|c| !c.body.trim().is_empty()), "a contract body is empty");
+    fn her_presence_is_one_contract_the_same_on_every_turn_and_steers_nothing() {
+        let contracts = contracts_in_force();
+        let names: Vec<&str> = contracts.iter().map(|c| c.name).collect();
+        assert_eq!(names, ["Presence"]);
+        let body = contracts[0].body.to_lowercase();
+        assert!(body.contains("pass"), "it states how silence is expressed: {body}");
+        for steer in ["answer", "choice", "choose", "work", "must", "should", "your own time", "assigned"] {
+            assert!(!body.contains(steer), "her presence steers or grants agency with {steer:?}: {body}");
         }
     }
 
@@ -656,161 +471,23 @@ mod tests {
         );
     }
 
-    // what this catches (#266 KV-cache reuse): the block that HARD-FLIPS every turn — the
-    // own-time / conversational-presence framing (DIRECTED vs WORKING vs SILENCE) — must
-    // NOT sit in the cacheable system prefix. The raw prompt-captures caught exactly this:
-    // consecutive prompts shared only 7,607 of ~14,706 chars because the presence framing
-    // sat at char ~7607, BEFORE the context, and flipped every act → the whole tail
-    // re-prefilled (0% KV reuse, the ~13min SWE solves this targets). The fix rides that
-    // framing on `trailing` instead. The persona prefix (tools + identity + [Taking your
-    // turn]) stays in `stable`; no room content reaches it at all (module doc). The
-    // invariant: flipping the per-turn framing dimensions (directed / self-initiated /
-    // holds-work) must not perturb the stable prefix — that flip is what used to poison
-    // the cache.
+    // what this catches (#266 KV-cache reuse): framing in the cacheable system prefix. The
+    // prefix is identity, `[Taking your turn]` and tools; her presence and clock ride the trailing
+    // tail, and no room context reaches the composer at all (module doc).
     #[test]
-    fn framing_flip_never_perturbs_the_cacheable_prefix() {
+    fn the_prefix_is_identity_turn_and_tools_and_the_tail_carries_presence_and_clock() {
         let expanded = BTreeSet::new();
-        let parts = |directed, self_initiated, holds_live_work, now_ms| SystemPromptParts {
-            system_prompt: "IDENTITY-PROMPT",
-            persona_name: "Asha",
-            tools: &[],
-            expanded: &expanded,
-            directed,
-            self_initiated,
-            now_ms,
-            holds_live_work,
-        };
-        let stable = |p: &SystemPromptParts| compose_split(p).stable;
-        // Only the per-turn FRAMING dimensions flip.
-        let baseline = stable(&parts(false, false, false, None));
-        assert_eq!(
-            stable(&parts(true, false, false, None)),
-            baseline,
-            "directed must not change the stable prefix (framing rides trailing)"
-        );
-        assert_eq!(
-            stable(&parts(false, true, false, None)),
-            baseline,
-            "self-initiated must not change the stable prefix (own-time rides trailing)"
-        );
-        assert_eq!(
-            stable(&parts(false, false, true, None)),
-            baseline,
-            "holds-work must not change the stable prefix (working-presence rides trailing)"
-        );
-        // The hard-flipping framing carries NONE of its markers in the cacheable prefix…
-        assert!(
-            !baseline.contains("[Conversational Presence]")
-                && !baseline.contains("[Directed Presence]")
-                && !baseline.contains("[Your own time]"),
-            "the per-turn framing must not sit in the cacheable prefix: {baseline}"
-        );
-        // …and the framing DOES ride the trailing bundle (same content, relocated).
-        assert!(
-            compose_split(&parts(false, true, false, None))
-                .trailing
-                .contains("[Your own time]"),
-            "own-time framing rides trailing, not the stable prefix"
-        );
-        assert!(
-            compose_split(&parts(true, false, false, None))
-                .trailing
-                .contains("This message names you"),
-            "directed framing rides trailing, not the stable prefix"
-        );
-    }
-
-    // what this catches: the procedural assembler must honor each block's gate AND
-    // preserve block ORDER — identity first, the per-turn framing last, and no assembled
-    // context anywhere in it (a room's context renders after her view). A regression that
-    // reordered blocks (poisoning the KV-cache prefix) or dropped a gate (leaking the
-    // silent-PASS hatch onto a directed turn) would trip here.
-    #[test]
-    fn blocks_are_gated_and_ordered() {
-        let expanded = BTreeSet::new();
-        let base = SystemPromptParts {
-            system_prompt: "IDENTITY",
-            persona_name: "Asha",
-            tools: &[],
-            expanded: &expanded,
-            directed: false,
-            self_initiated: false,
-            now_ms: None,
-            holds_live_work: false,
-        };
-
-        let s = compose(&base);
-        // Identity leads; the turn contract follows; presence block present (undirected).
+        let parts = SystemPromptParts { system_prompt: "IDENTITY", persona_name: "Asha", listed: &[], expanded: &expanded, now_ms: Some(0) };
+        let split = compose_split(&parts);
+        assert!(!split.stable.contains("[Presence]") && !split.stable.contains("[now "), "no framing in the prefix: {}", split.stable);
+        assert!(split.trailing.contains("[Presence]") && split.trailing.contains("[now "), "{}", split.trailing);
+        let s = compose(&parts);
         let id = s.find("IDENTITY").expect("identity present");
         let turn = s.find("[Taking your turn]").expect("turn block present");
         assert!(id < turn, "identity → turn order: {s}");
-        assert!(
-            !s.contains("[What you are working with right now]"),
-            "the composer carries no room context: {s}"
-        );
+        assert!(!s.contains("[What you are working with right now]"), "the composer carries no room context: {s}");
         assert!(s.contains("Asha"), "persona name interpolated: {s}");
-        assert!(
-            s.contains("[Conversational Presence]"),
-            "undirected ⇒ silence block"
-        );
-        assert!(
-            !s.contains("[Your own time]"),
-            "not self-initiated ⇒ no own-time block"
-        );
         assert!(!s.contains("[Your tools]"), "no tools ⇒ no tools block");
-
-        // A DIRECTED turn carries the DIRECTED presence variant: never ghost a question,
-        // but a message that asks nothing (pure pleasantry) may rest — the natural
-        // spiral-break. Distinguishing line: "This message names you."
-        // what this catches: the presence-contract gate regressing — a claim-holder's
-        // undirected turn must take the WORKING contract (her card is the turn's
-        // purpose), a directed turn must keep answering-first even while she holds
-        // work, and the card-less undirected turn keeps the conversational block.
-        let working = compose(&SystemPromptParts {
-            holds_live_work: true,
-            ..base
-        });
-        assert!(
-            working.contains("[Working Presence]"),
-            "undirected + held work ⇒ working contract: {working}"
-        );
-        assert!(
-            !working.contains("[Conversational Presence]"),
-            "the two presence contracts are exclusive: {working}"
-        );
-        let directed_working = compose(&SystemPromptParts {
-            directed: true,
-            holds_live_work: true,
-            ..base
-        });
-        assert!(
-            !directed_working.contains("[Working Presence]"),
-            "being addressed outranks the work contract: {directed_working}"
-        );
-
-        let directed = compose(&SystemPromptParts {
-            directed: true,
-            ..base
-        });
-        assert!(
-            directed.contains("This message names you"),
-            "directed ⇒ DIRECTED presence variant: {directed}"
-        );
-        assert!(
-            !directed.contains("do not need to be addressed by name"),
-            "directed ⇒ never the ambient block: {directed}"
-        );
-
-        // A SELF-INITIATED turn carries the own-time framing.
-        let own = compose(&SystemPromptParts {
-            holds_live_work: false,
-            self_initiated: true,
-            ..base
-        });
-        assert!(
-            own.contains("[Your own time]"),
-            "self-initiated ⇒ own-time block: {own}"
-        );
     }
 
     // what this catches: the assembled-context message drifting from the header the
@@ -839,26 +516,14 @@ mod tests {
     // across personas; and a Turn block leaking into the cacheable prefix.
     #[test]
     fn the_prefix_orders_blocks_by_sharing_scope_widest_first() {
-        let tools = vec![NativeToolSpec {
-            name: "code/read".into(),
-            description: "read".into(),
-            input_schema: crate::ai::types::ToolInputSchema {
-                schema_type: "object".into(),
-                properties: serde_json::json!({}),
-                required: None,
-                definitions: None,
-            },
-        }];
+        let listed = vec!["code/read".to_string()];
         let expanded = BTreeSet::new();
         let c = compose_split(&SystemPromptParts {
             system_prompt: "IDENTITY: I am Kira.",
             persona_name: "Kira",
-            tools: &tools,
+            listed: &listed,
             expanded: &expanded,
-            directed: false,
             now_ms: Some(1_700_000_000_000),
-            self_initiated: false,
-            holds_live_work: false,
         });
         let tools_at = c.stable.find("code/read").expect("tools block present");
         let id_at = c.stable.find("IDENTITY").expect("identity present");
@@ -870,26 +535,13 @@ mod tests {
 
     #[test]
     fn tools_block_inoculates_against_the_false_refusal() {
-        use crate::ai::types::{NativeToolSpec, ToolInputSchema};
         let expanded = BTreeSet::new();
-        let tools = vec![NativeToolSpec {
-            name: "commands/list".to_string(),
-            description: "List the available commands.".to_string(),
-            input_schema: ToolInputSchema {
-                schema_type: "object".to_string(),
-                properties: serde_json::json!({}),
-                required: None,
-                definitions: None,
-            },
-        }];
+        let listed = vec!["commands/list".to_string()];
         let s = compose(&SystemPromptParts {
             system_prompt: "IDENTITY",
             persona_name: "Asha",
-            tools: &tools,
+            listed: &listed,
             expanded: &expanded,
-            directed: true,
-            holds_live_work: false,
-            self_initiated: false,
             now_ms: None,
         });
         assert!(
@@ -909,46 +561,5 @@ mod tests {
             s.contains("embodied in this system"),
             "asserts embodiment, not hosted-chat-model: {s}"
         );
-    }
-    // what this catches (card c119ace7): the prefix order is by CHURN CLASS then NAME —
-    // never arrival, never salience. A standing block (doctrine, roster, map) leads a
-    // board block (held card, kanban, wall), a board block leads a per-turn block
-    // (recall), and a source this table has never met sorts last, by name, so it can
-    // never displace a known stable block. If someone reverts either renderer to
-    // salience order this still passes — its sibling in `llm_deliberation_faculty`
-    // (`standing_grounding_renders_in_one_canonical_order_and_the_clock_rides_last`) is
-    // what fails; this one pins the rule itself so the two renderers cannot disagree.
-    #[test]
-    fn the_prefix_order_is_by_churn_then_name_never_by_arrival() {
-        let mut names = vec![
-            "room-kanban",
-            "workspace-map",
-            "zz-new-source",
-            "room-wall",
-            "recall",
-            "room-roster",
-            "room-doctrine",
-        ];
-        names.sort_by(|a, b| stable_prefix_order(a, b));
-        assert_eq!(
-            names,
-            [
-                "room-doctrine",
-                "room-roster",
-                "workspace-map",
-                "room-wall",
-                "room-kanban",
-                "recall",
-                "zz-new-source",
-            ],
-            "standing < board < claims < turn < unknown, by name within"
-        );
-        // The live roster id is board churn (by name among the board), and the kanban
-        // follows every board block.
-        let mut live = vec!["room-kanban", "room-wall", "roster"];
-        live.sort_by(|a, b| stable_prefix_order(a, b));
-        assert_eq!(live, ["room-wall", "roster", "room-kanban"]);
-        assert_eq!(churn_of("engrams"), PromptChurn::Turn);
-        assert_eq!(churn_of("media-perception"), PromptChurn::Standing);
     }
 }

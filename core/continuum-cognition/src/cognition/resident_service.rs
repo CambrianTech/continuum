@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
 use crate::cognition::act_observe::SettleOutcome;
-use crate::cognition::workspace::{CapacityRefusal, TurnMetrics};
+use crate::cognition::workspace::{CapacityCause, CapacityRefusal, PromptCapacityError, TurnMetrics};
 
 static LEDGERS: LazyLock<DashMap<Uuid, ResidentLedger>> = LazyLock::new(DashMap::new);
 
@@ -97,11 +97,18 @@ fn turn_of(
         model: (*model).to_string(),
     });
     let refusal = match capacity {
-        Some(refusal) => Some(Refusal::PromptCapacity {
-            required_tokens: saturating_u32(refusal.required_tokens),
-            budget_tokens: saturating_u32(refusal.budget_tokens),
-            context_window: refusal.readiness.as_ref().map(|r| r.observed_window()),
-        }),
+        Some(refusal) => {
+            let window = |tokens: PromptCapacityError| Refusal::PromptCapacity {
+                required_tokens: saturating_u32(tokens.required_tokens),
+                budget_tokens: saturating_u32(tokens.budget_tokens),
+                context_window: refusal.readiness.as_ref().map(|r| r.observed_window()),
+            };
+            Some(match &refusal.cause {
+                CapacityCause::Window(error) => window(*error),
+                CapacityCause::OutputRoom(short) => window(PromptCapacityError::from(short)),
+                CapacityCause::NoPlace { bytes } => Refusal::NoPlace { bytes: *bytes },
+            })
+        }
         None if inference_failed => Some(Refusal::InferenceFailed),
         None if deferred_before_dispatch => Some(Refusal::LaneStarved),
         None => None,
@@ -120,8 +127,8 @@ mod tests {
 
     fn served(model: &str) -> GenerationReceipt {
         GenerationReceipt {
-            submitted_request_id: "r".into(),
-            outcome: GenerationOutcome::Served { model: model.into(), provider: "llamacpp".into(), provider_request_id: None },
+            submitted_request_id: crate::ai::RequestId::mint(),
+            outcome: GenerationOutcome::Served { model: model.into(), provider: "llamacpp".into() },
             capture: None,
             genes: Vec::new(),
             gene_scales: Vec::new(),
@@ -149,5 +156,23 @@ mod tests {
 
         let starved = turn_of(None, false, true, &[], &metrics, 0, 600_000);
         assert_eq!((starved.completion, starved.refusal), (None, Some(Refusal::LaneStarved)));
+    }
+
+    // what this catches (card 421fa7ee): a refusal resumed before the window closed must not keep her stall record
+    // parked — resume_input emits "resumed" through note_transition, and that transition clears the ledger's custody,
+    // so the next close reads her as running rather than waiting on a change that already happened.
+    #[test]
+    fn a_resumed_refusal_clears_the_parked_ledger_before_the_window_closes() {
+        let persona = Uuid::from_u128(0x421f_e7ee); // unique to this test: LEDGERS is process-wide
+        LEDGERS.entry(persona).or_default().note(Turn { completion: None, refusal: Some(Refusal::NoPlace { bytes: 66_228 }) });
+        let parked = LEDGERS.get_mut(&persona).expect("her ledger").close(Window { start_ms: 0, end_ms: 60_000 }, None);
+        assert!(parked.parked, "the refusal parks her until a transition clears it");
+
+        let refusal = CapacityRefusal::from(CapacityCause::NoPlace { bytes: 66_228 });
+        assert!(refusal.note_transition(Some(persona), Uuid::from_u128(7), "resumed", "room"));
+
+        let resumed = LEDGERS.get_mut(&persona).expect("her ledger").close(Window { start_ms: 60_000, end_ms: 120_000 }, None);
+        assert!(!resumed.parked, "a resumed refusal must not keep the stall record parked");
+        LEDGERS.remove(&persona);
     }
 }

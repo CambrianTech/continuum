@@ -138,6 +138,10 @@ impl FilesystemTierPool {
 }
 
 impl ResourcePool for FilesystemTierPool {
+    fn root(&self) -> Option<std::path::PathBuf> {
+        Some(self.dir.clone())
+    }
+
     fn tier_name(&self) -> &str {
         &self.tier_name
     }
@@ -156,6 +160,7 @@ impl ResourcePool for FilesystemTierPool {
         }
         let snap = self.refresh();
         let mut freed: u64 = 0;
+        let (mut kept, mut kept_bytes) = (0u64, 0u64);
         for (path, size, _mtime) in &snap.files {
             if freed >= want_bytes {
                 break;
@@ -166,12 +171,8 @@ impl ResourcePool for FilesystemTierPool {
             };
             match removal {
                 Removal::Protected => {
-                    continuum_base::probe!(
-                        class = "pool.evict_protected",
-                        tier = %self.tier_name,
-                        path = %path.display(),
-                        "a file something live still points at is not evicted"
-                    );
+                    kept += 1;
+                    kept_bytes = kept_bytes.saturating_add(*size);
                 }
                 Removal::Removed => {
                     freed = freed.saturating_add(*size);
@@ -183,16 +184,7 @@ impl ResourcePool for FilesystemTierPool {
                     );
                 }
                 Removal::Failed(e) => {
-                    // Don't bail — operator may have locked a file; try
-                    // the next-oldest. Logging the failure keeps the
-                    // evidence trail per
-                    // `[[every-error-is-an-opportunity-to-battle-harden]]`.
-                    tracing::warn!(
-                        tier = %self.tier_name,
-                        path = %path.display(),
-                        error = %e,
-                        "FilesystemTierPool: eviction skip"
-                    );
+                    // Don't bail: an operator may have locked a file; try the next-oldest. The probe is the evidence.
                     continuum_base::probe!(
                         class = "pool.evict_failed",
                         tier = %self.tier_name,
@@ -201,6 +193,18 @@ impl ResourcePool for FilesystemTierPool {
                     );
                 }
             }
+        }
+        // One record a pass: one per file was 30,297 of 52,101 records on the M5 (2026-12-17), and rotated the rest out.
+        if kept > 0 {
+            continuum_base::probe!(
+                class = "pool.evict_protected",
+                tier = %self.tier_name,
+                files = kept,
+                bytes = kept_bytes,
+                freed,
+                want = want_bytes,
+                "files something live still points at were not evicted"
+            );
         }
         if freed > 0 {
             self.invalidate();
@@ -250,7 +254,7 @@ fn walk(dir: &Path, out: &mut Vec<(PathBuf, u64, SystemTime)>, total: &mut u64) 
             continue;
         }
         let size = metadata.len();
-        let mtime = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+        let mtime = metadata.modified().unwrap_or(SystemTime::UNIX_EPOCH); // unwrap_or: a platform without mtime ages the file as oldest, so eviction can still reclaim it
         *total = total.saturating_add(size);
         out.push((path, size, mtime));
     }

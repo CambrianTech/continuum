@@ -1,3 +1,4 @@
+use crate::inference::backends::persona_scheduler::lane_capture::LaneCapture;
 use super::*;
 
 /// Explicit prebuilt validation, with no scheduler, persona, network or persistence.
@@ -10,14 +11,15 @@ pub fn validate_embedding_model(
         path,
         ModelParams {
             n_gpu_layers: 0,
-            use_mmap: true,
+            load: llama::WeightLoad::ByDevice,
+            purpose: llama::Purpose::Serves,
         },
     )?;
     let load_ms = started.elapsed().as_millis() as u64;
     let started = Instant::now();
     let vectors = embed_model(
         &model,
-        &["Continuum prebuilt embedding validation.".to_string()],
+        &["Continuum prebuilt embedding validation.".to_string()], // cold: once, validating the embedding model at load
     )?;
     let dimensions = vectors
         .first()
@@ -42,14 +44,23 @@ pub(super) fn embed_model(model: &Model, texts: &[String]) -> Result<Vec<Vec<f32
 
 /// A caller-issued nonzero generation window; model metadata cannot create one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GenerationAllocation(std::num::NonZeroU32);
+pub struct GenerationAllocation {
+    tokens: std::num::NonZeroU32,
+    streams: std::num::NonZeroU32,
+}
 
 impl GenerationAllocation {
-    pub fn new(tokens: std::num::NonZeroU32) -> Self {
-        Self(tokens)
+    /// Each mind's whole window of `tokens`, and `streams` minds bound at once, each on a stream of a whole window.
+    pub fn new(tokens: std::num::NonZeroU32, streams: std::num::NonZeroU32) -> Self {
+        Self { tokens, streams }
     }
+    /// One mind's window.
     pub fn tokens(self) -> u32 {
-        self.0.get()
+        self.tokens.get()
+    }
+    /// How many minds the Core binds at once.
+    pub fn streams(self) -> std::num::NonZeroU32 {
+        self.streams
     }
 }
 
@@ -73,11 +84,6 @@ pub struct LlamaCppConfig {
     pub n_seq_max: u32,
     /// Flash attention. `Auto` lets llama.cpp pick per-backend.
     pub flash_attn: FlashAttn,
-    /// Fused Gated Delta Net graph toggles. Defaults match upstream; callers
-    /// can disable for model/backend combinations whose fused Metal kernels
-    /// throw across FFI while preserving GPU residency.
-    pub fused_gdn_ar: bool,
-    pub fused_gdn_ch: bool,
     /// KV cache K element type. F16 = lossless. Q8_0 halves K memory.
     pub type_k: KvCacheType,
     /// KV cache V element type. V is more sensitive than K — keep F16
@@ -89,6 +95,13 @@ pub struct LlamaCppConfig {
     /// image bytes natively. None = text-only model (the common case);
     /// `generate_with_image()` returns an error.
     pub mmproj_path: Option<PathBuf>,
+    /// Which lane algorithm decides the Core's next step, by its registered name
+    /// (`continuum_sage::decide::cases::lane::algorithms`): configuration, never a type in code.
+    pub lane_algorithm: &'static str,
+    /// Where the scheduler's lane captures its decisions.
+    pub lane_capture: LaneCapture,
+    /// What every mind's shadow grows with (MIND-PARTS §8c); `None`: minds serve without learning.
+    pub in_work: Option<crate::inference::learning::InWorkPolicy>,
 }
 
 impl Default for LlamaCppConfig {
@@ -101,8 +114,6 @@ impl Default for LlamaCppConfig {
             // 3 = M5 Pro tier (48GB+). CandleAdapter overrides per-RAM.
             n_seq_max: 3,
             flash_attn: FlashAttn::Auto,
-            fused_gdn_ar: true,
-            fused_gdn_ch: true,
             // F16/F16 measured fastest for single-token decode on M5 Pro.
             // K=Q8_0 was slower (44 vs 47.5 tok/s) due to per-token dequant
             // overhead. Q8_0 only pays off when KV memory pressure is the
@@ -110,6 +121,9 @@ impl Default for LlamaCppConfig {
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
             mmproj_path: None,
+            lane_algorithm: continuum_sage::decide::cases::lane::SERVING,
+            lane_capture: LaneCapture::none(),
+            in_work: None,
         }
     }
 }
@@ -233,26 +247,39 @@ impl ModelCapabilities {
 /// The backend: owns a `Model` plus a continuous-batching `Scheduler`.
 ///
 /// Models are Send+Sync (read-only after load). The scheduler owns the
-/// shared Context (n_seq_max sequences, single OS-thread driver loop)
-/// and is the only place llama.cpp decode happens. Generate calls
-/// enqueue requests and stream tokens back over channels — there's no
-/// per-call context creation, no Rust-side semaphore.
+/// context (two execution streams, one OS-thread driver loop; see `persona_scheduler`) and is the
+/// only place llama.cpp decode happens. Generate calls enqueue turns and stream tokens back over
+/// channels; one mind decodes at a time.
 ///
-/// LoRAs are loaded into `loras` for genome paging, but per-request LoRA
-/// activation is a v2 follow-up — the scheduler currently ignores
-/// `active_loras` (see `llamacpp_scheduler` module docs).
+/// LoRAs are loaded into `loras` for genome paging; a turn's genes are applied for her decodes
+/// when she is bound.
 pub struct LlamaCppBackend {
     /// One temporary embedding context is admitted per loaded model.
     pub(super) embedding_lane: super::embedding_lane::EmbeddingLane,
+    /// The model's chat templates (its GGUF template, or the catalog's), loaded at the first chat
+    /// turn and kept for every render. `ChatTemplates` is `Send`, not `Sync`: renders take this
+    /// lock and release it before decode. Declared before `model`, so it drops first.
+    pub(super) chat: OnceLock<Result<Mutex<llama::ChatTemplates>, llama::ChatRefusal>>,
     pub(super) model: Arc<Model>,
     pub(super) config: LlamaCppConfig,
+    /// Each persona's view tokens from her last act: her next act tokenizes only past them.
+    pub(super) held_views: Arc<super::super::persona_scheduler::HeldViews>,
+    /// Her generated spans as blocks under this model (`TurnBlocks`), made at her first answered act.
+    pub(super) turn_blocks: OnceLock<Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>>,
     pub(super) model_id: String,
+    /// Native weight buffer allocations reported by the loaded model.
+    pub(super) weights: llama::WeightAllocation,
+    /// Model metadata used to quote a pooled context before leasing its buffers.
+    pub(super) embed_planner: OnceLock<llama::PooledContextPlanner>,
+    /// The embed lane's resident claim, made at its first embed and cleared when this backend is
+    /// dropped: the embedder's whole need stays reserved between embeds.
+    pub(super) embed_residency: OnceLock<crate::inference::embed_lane_memory::EmbedResidency>,
     /// Real model capabilities, read once at load. The authority for the
     /// context window — never a per-tier guess.
     pub(super) caps: ModelCapabilities,
     /// Lazy-spawned scheduler. Lives behind OnceLock because spawning
     /// touches the Model Arc and we want a single instance per backend.
-    pub(super) scheduler: OnceLock<(GenerationAllocation, Scheduler)>,
+    pub(super) scheduler: OnceLock<(GenerationAllocation, Result<Scheduler, SchedulerError>)>,
     /// Lazy-loaded multimodal projector. Built on first `generate_with_image`
     /// call from `config.mmproj_path` (so text-only backends pay zero cost).
     /// Sits behind a Mutex<Option<...>> so concurrent first-call requests
@@ -266,7 +293,9 @@ pub struct LlamaCppBackend {
     /// drops first), upholding the "adapter must not outlive model"
     /// invariant — and the scheduler holds its own `Arc<Model>` clone, so
     /// the model outlives every handed-out adapter handle regardless.
-    pub(super) loras: Mutex<HashMap<String, Arc<LoraAdapter>>>,
+    /// The genes this engine serves, each loaded once with its memory leased (`gene_load`).
+    /// Shared with the scheduler, so a resumed mind's reload finds the same copy.
+    pub(super) genes: Arc<parking_lot::Mutex<super::gene_load::GeneTable>>,
 }
 
 // SAFETY: Model is Send+Sync (llama.cpp models are immutable after load).

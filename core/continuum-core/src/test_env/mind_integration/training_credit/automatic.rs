@@ -33,6 +33,10 @@ impl Resident {
         let wire = home.path().join("isolated-airc");
         let airc = Arc::new(airc_lib::Airc::open_with_wire_root_for_test(&wire, &wire).await?);
         let room = airc.join("ordinary-project").await?;
+        // These tests drive her own review's credit path, which only a room declaring `self: true`
+        // admits (card 0174211f: no policy is no permission).
+        let binding = json!({"recipe": "project", "params": {"review": {"self": true}}});
+        airc.publish_wall_post_in(&room, crate::experience::binding::RECIPE_WALL_CATEGORY.to_string(), binding.to_string(), None).await?;
         let persona = airc.peer_id().as_uuid();
         let name = "ordinary-resident";
         let registry = crate::persona::PersonaAircRuntimeRegistry::new();
@@ -75,7 +79,7 @@ impl Resident {
 
     /// Her act: the generation that emits the call rides the caller, bound by the act seam.
     fn act(&self, generation: &str) -> Ctx {
-        Ctx { caller: Some(CallerIdentity::local_persona(self.airc.peer_id()).issued_by(generation.into())), ..Default::default() }
+        Ctx { caller: Some(CallerIdentity::local_persona(self.airc.peer_id()).issued_by(crate::persona::training_producer::test_support::id(generation).to_string())), ..Default::default() }
     }
 
     fn submit(&self) -> WorkSubmit {
@@ -113,13 +117,14 @@ impl Resident {
                 claim: Some(ClaimReceipt { claim_id: self.claim.as_uuid(), owner: self.airc.peer_id(), role: CreditRole::Owner }),
             },
         );
-        if !turn.record(&settlement_acts(4), &[captured(self.persona, served_receipt(generation, "served-model"))], None, true).await {
+        let receipt = captured(self.persona, served_receipt(generation, "served-model")).await;
+        if !turn.record(&settlement_acts(4), &[receipt], None, true).await {
             return Err("her turn staged".into());
         }
         Ok(stored_credit_rows(&self.data(), self.name)
             .await
             .into_iter()
-            .find(|row| row.receipts.iter().any(|r| r.submitted_request_id == generation))
+            .find(|row| row.receipts.iter().any(|r| r.submitted_request_id == crate::persona::training_producer::test_support::id(generation)))
             .ok_or("the staged row carries the generation")?)
     }
 
@@ -142,6 +147,8 @@ impl Resident {
             outcome,
             evidence_text: None,
             evidence: self.params.artifact.clone(),
+            // A pass names the head it verified: the fixture's submitted head.
+            verified_head: matches!(outcome, ReviewOutcome::Passed).then(|| "b".repeat(40)),
         })
     }
 
@@ -158,7 +165,7 @@ impl Resident {
 // nothing yet; a review that arrives before her turn is staged holds (ProvenanceHeld, never
 // Unbound or passed); once the turn stages, the next review binds exactly the issuing turn's
 // row; the binding reads back through a new runtime (not a process restart); a same-id retry from a later act keeps
-// the first generation. (Her own review: IndependentReviewRequired; acceptance is the
+// the first generation. (Her own review, in a room declaring `self: true`; acceptance is the
 // second-identity test below.)
 #[tokio::test]
 pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_review() -> TestResult {
@@ -168,7 +175,7 @@ pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_rev
     let recorded: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &published.submission_id.to_string())
         .await?
         .ok_or("work/submit recorded the issuing generation before publishing")?;
-    assert_eq!(recorded.selection.issuing_generation, "issuing-gen");
+    assert_eq!(recorded.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"));
 
     let review_card = r.review_card(published.submission_id);
     let held = r.airc.claim_work_card(airc_lib::ClaimWorkCard { card_id: review_card, ttl_ms: 60_000 }).await?;
@@ -177,10 +184,13 @@ pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_rev
     assert_eq!(early.credit.map(|c| c.state), Some(State::ProvenanceHeld), "{:?}", early.credit_error);
 
     let issuing_row = r.stage("issuing-gen").await?;
-    let passed = r.reviewer().run(&plain, r.review(published.submission_id, review_card, held, ReviewOutcome::Passed)?).await?;
-    assert!(passed.credit_error.is_none(), "{:?}", passed.credit_error);
-    let credit = passed.credit.ok_or("the review reached her credit")?;
-    assert_eq!(credit.state, State::IndependentReviewRequired);
+    // A send-back binds without settling: what binds is the issuing turn, whatever the verdict.
+    // (Her own PASS settles where the room admits self-review, which needs the training
+    // destination this runtime does not serve; the independent pass is the test below.)
+    let judged = r.reviewer().run(&plain, r.review(published.submission_id, review_card, held, ReviewOutcome::Failed)?).await?;
+    assert!(judged.credit_error.is_none(), "{:?}", judged.credit_error);
+    let credit = judged.credit.ok_or("the review reached her credit")?;
+    assert_eq!(credit.state, State::FailedReview);
     assert_eq!(credit.staged_revision_id, Some(issuing_row.id), "bound to the turn that issued the submission");
 
     let reopened = conn_as(data_runtime(), r.persona);
@@ -196,7 +206,7 @@ pub(super) async fn an_ordinary_submit_binds_the_turn_that_issued_it_through_rev
     let kept: reviewed::PendingCreditBinding = reviewed::read_one(&reopened, r.name, &published.submission_id.to_string())
         .await?
         .ok_or("the pending record is retained")?;
-    assert_eq!(kept.selection.issuing_generation, "issuing-gen", "a retry never reattributes the work");
+    assert_eq!(kept.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"), "a retry never reattributes the work");
     Ok(())
 }
 
@@ -308,7 +318,7 @@ pub(super) async fn a_retry_from_a_persisted_unpublished_record_keeps_the_first_
         &r.data(),
         r.name,
         r.persona,
-        reviewed::PendingSelection { publication: r.publication(submission)?, issuing_generation: "first-gen".into() },
+        reviewed::PendingSelection { publication: r.publication(submission)?, issuing_generation: crate::persona::training_producer::test_support::id("first-gen") },
     )
     .await?;
     let board = r.airc.work_board_in(&r.room).await?;
@@ -325,12 +335,12 @@ pub(super) async fn a_retry_from_a_persisted_unpublished_record_keeps_the_first_
     let kept: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &submission.to_string())
         .await?
         .ok_or("the record is retained")?;
-    assert_eq!(kept.selection.issuing_generation, "first-gen", "the act that made it, not the retry");
+    assert_eq!(kept.selection.issuing_generation, crate::persona::training_producer::test_support::id("first-gen"), "the act that made it, not the retry");
 
     let review_card = r.review_card(submission);
     let held = r.airc.claim_work_card(airc_lib::ClaimWorkCard { card_id: review_card, ttl_ms: 60_000 }).await?;
     let plain = Ctx { caller: Some(CallerIdentity::local_persona(r.airc.peer_id())), ..Default::default() };
-    let reviewed = r.reviewer().run(&plain, r.review(submission, review_card, held, ReviewOutcome::Passed)?).await?;
+    let reviewed = r.reviewer().run(&plain, r.review(submission, review_card, held, ReviewOutcome::Failed)?).await?;
     let credit = reviewed.credit.ok_or("the review reached her credit")?;
     assert_eq!(credit.staged_revision_id, Some(first_row.id), "{:?}", reviewed.credit_error);
     Ok(())
@@ -348,7 +358,7 @@ pub(super) async fn a_refused_record_publishes_nothing() -> TestResult {
         &r.data(),
         r.name,
         r.persona,
-        reviewed::PendingSelection { publication: other, issuing_generation: "other-gen".into() },
+        reviewed::PendingSelection { publication: other, issuing_generation: crate::persona::training_producer::test_support::id("other-gen") },
     )
     .await?;
     let mut attempt = r.params.clone();
@@ -423,7 +433,7 @@ pub(super) async fn a_checkout_derived_submit_publishes_her_patch_and_records_it
     let recorded: reviewed::PendingCreditBinding = reviewed::read_one(&r.data(), r.name, &published.submission_id.to_string())
         .await?
         .ok_or("the issuing generation is recorded")?;
-    assert_eq!(recorded.selection.issuing_generation, "issuing-gen");
+    assert_eq!(recorded.selection.issuing_generation, crate::persona::training_producer::test_support::id("issuing-gen"));
     Ok(())
 }
 

@@ -33,14 +33,13 @@
 //! routes via a sharded `DashMap` registry on `&self`); this makes intra-turn
 //! concurrent too. 14 personas firing tool batches never serialize on each other.
 
-use std::borrow::Cow;
 
 use async_trait::async_trait;
-use futures::future::join_all;
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::spill;
+use crate::cognition::result_store;
+use super::dispatch::{dispatch_committed, Refused};
 use super::types::{
     CallVerdict, NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolOutcome,
 };
@@ -231,74 +230,6 @@ impl CommandToolExecutor {
 /// "did you mean" — NOT output steering: it never reads her generated text to
 /// puppet her, it only rewrites what the tool layer hands back when a call she
 /// already made could not run. [[no-hardcoded-heuristics-to-steer-cognition]]
-/// Reserved pseudo-name for "arguments were emitted with NO tool name anywhere".
-/// Namespaced with a space so it can never collide with a real command, and so a
-/// citizen cannot summon this arm by guessing it.
-pub(crate) const NAMELESS_ARGS_SENTINEL: &str = "tools/<no name given>";
-
-/// Reserved pseudo-name for "the generation ended INSIDE the reasoning channel" —
-/// content empty, reasoning present, no liftable call anywhere in the thinking.
-/// Same uncallable namespace as [`NAMELESS_ARGS_SENTINEL`]; same contract:
-/// REPORTED, never executed. The teacher arm below is the accommodation for
-/// thinking models (any of them — the reasoning channel is an adapter fact, not a
-/// model sniff): her thinking already landed in working memory, so the next
-/// generation `drive_to_settle` grants starts from her own conclusions.
-pub(crate) const THINK_ONLY_SENTINEL: &str = "tools/<think-only turn>";
-
-/// Reserved pseudo-name for "the generation ended AT the output limit with text but no
-/// committed tool call" — a cut act. Same uncallable namespace and contract as its
-/// siblings: REPORTED, never executed. The deliberation faculty records what she was
-/// composing into her working memory before routing this, so the teacher below names
-/// the event and the retry starts from that record instead of re-deriving the world
-/// (Kimi, 2026-09-25: "every Length cut is a micro-deploy with no wake-up record").
-pub(crate) const CUT_AT_LIMIT_SENTINEL: &str = "tools/<cut at the output limit>";
-
-/// Reserved pseudo-name for "the generation ended AT the output limit while she was still
-/// THINKING": content empty, the reasoning cut mid-way. Nothing is lifted out of a cut
-/// thought: the last call she was weighing is not a call she chose (BigMama and Cormac,
-/// 2026-10-06: an 8,504-token think cut at the cap, then a half-formed code/run lifted from
-/// its tail, which failed). Same uncallable namespace and contract as its siblings: REPORTED,
-/// never executed; her thinking is already in working memory, and she decides.
-pub(crate) const THOUGHT_CUT_SENTINEL: &str = "tools/<thought cut at the output limit>";
-
-/// A reported note: the substrate REPORTING a turn's shape (no name given, a think-only turn, a
-/// cut at the output limit), never a command that runs. Typed once here, from the exact reserved
-/// name the faculty wrote, and handled BEFORE dispatch: it never reaches the router, so it is
-/// never permission-checked as a command path (the M5, 2026-11-04: every cut note logged
-/// `routing.acl.refused` for `tools/<thought cut at the output limit>`) and never refused as one.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ReportedNote {
-    NamelessArgs,
-    ThinkOnly,
-    CutAtLimit,
-    ThoughtCut,
-}
-
-impl ReportedNote {
-    pub(crate) const ALL: [Self; 4] = [Self::NamelessArgs, Self::ThinkOnly, Self::CutAtLimit, Self::ThoughtCut];
-
-    /// The reserved name the faculty writes for this note.
-    pub(crate) const fn name(self) -> &'static str {
-        match self {
-            Self::NamelessArgs => NAMELESS_ARGS_SENTINEL,
-            Self::ThinkOnly => THINK_ONLY_SENTINEL,
-            Self::CutAtLimit => CUT_AT_LIMIT_SENTINEL,
-            Self::ThoughtCut => THOUGHT_CUT_SENTINEL,
-        }
-    }
-
-    /// The note a call's name reports, if it is one: the one decoding of the reserved names.
-    pub(crate) fn of(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|note| note.name() == name)
-    }
-}
-
-/// Whether `name` is a [`ReportedNote`]. The one owner of that test: the refusal probe skips them,
-/// dispatch answers them without the router, and stop-drain S2 never records one as an effect.
-pub(crate) fn is_reported_sentinel(name: &str) -> bool {
-    ReportedNote::of(name).is_some()
-}
-
 pub fn persona_tool_error(attempted: &str, raw: String) -> String {
     let note = ReportedNote::of(attempted);
     // The MISSING-name case, which is not the wrong-name case and must not borrow its
@@ -314,17 +245,6 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
     // nothing), and silence would be the dead turn this sentinel exists to break. Name
     // what happened and the three commitment affordances; her reasoning is already in
     // working memory, so the retry starts from her own conclusions.
-    if note == Some(ReportedNote::ThinkOnly) {
-        return "Your whole generation was private reasoning — the turn ended inside the \
-                thinking channel, so nothing was said and nothing ran. Your thinking is \
-                saved in your working memory, but nobody else can see it, and it is not \
-                an answer or an action. Commit now: call a tool \
-                (`tool/name({\"arg\": \"value\"})`), or state your conclusion as plain \
-                text, or PASS. You have already done the thinking — put the conclusion \
-                in the answer."
-            .to_string();
-    }
-
     // The CUT case: she was composing an act and the generation reached the output
     // limit before the call was committed. Nothing ran, and nothing about the world
     // changed — the failure mode after this is replaying work that already landed, or
@@ -336,23 +256,8 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
     // thinking, before she had committed anything. Whatever call she was weighing at the
     // cut was NOT run on her behalf: it was a thought, not a choice. Say so, and hand the
     // decision back.
-    if note == Some(ReportedNote::ThoughtCut) {
-        return "Your thinking reached the output limit before you decided anything, so \
-                nothing ran and nothing changed. Any tool call you were weighing when it \
-                was cut was NOT run for you. Your thinking so far is saved in your working \
-                memory. Decide from where you got to: call a tool, state your conclusion \
-                as plain text, or PASS."
-            .to_string();
-    }
-
-    if note == Some(ReportedNote::CutAtLimit) {
-        return "Your last generation reached the output limit before a tool call was \
-                committed, so NOTHING ran and nothing changed — the act did not land. \
-                What you were composing is noted in your working memory. Do not \
-                re-check or redo earlier work that already landed. Commit the call \
-                first, with a smaller payload: state only what changed, not the full \
-                history, or split a large note across calls."
-            .to_string();
+    if let Some(teaching) = note.and_then(ReportedNote::teaching) {
+        return teaching.to_string();
     }
 
     if note == Some(ReportedNote::NamelessArgs) {
@@ -374,7 +279,9 @@ pub fn persona_tool_error(attempted: &str, raw: String) -> String {
     // Omission from the default menu is not an authorization failure. These verbs
     // remain discoverable; preserve the actual refusal (or transport failure) so
     // a legitimate reviewer can recover, alongside purpose/own-work guidance.
-    if let Some(withheld) = crate::ai::tool_dialect::withheld_from_hands(&normalized) {
+    // The command declares why it is withheld and what to use instead, beside its disclosure.
+    let declared = command_registry().into_iter().find(|d| d.name == normalized || d.aliases.iter().any(|a| a.replace('_', "/") == normalized));
+    if let Some(withheld) = declared.and_then(|d| d.withheld) {
         return format!("{raw}\n{}\n{}", withheld.why, withheld.instead); // the status line already says it was refused
     }
 
@@ -513,15 +420,6 @@ pub(crate) fn manual_blanks_in(input: &Value) -> Vec<String> {
     out
 }
 
-/// Why a call in her batch did not run: its arguments, refused typed before dispatch, or the
-/// substrate's refusal of the dispatch itself.
-enum Refused {
-    /// The classifier held it: its generation never committed it (cut, errored, unreported, or
-    /// malformed). Never dispatched.
-    Held(crate::ai::types::CallEnding),
-    Arguments { canonical: String, refusal: crate::sdk_codegen::ArgumentsRefusal },
-    Client(ClientError),
-}
 
 #[async_trait]
 impl ToolExecutor for CommandToolExecutor {
@@ -543,10 +441,11 @@ impl ToolExecutor for CommandToolExecutor {
         Some(Arc::new(Self::for_persona_bound(core, persona, context)))
     }
 
-    fn issued_by(&self, generation: String) -> Option<Arc<dyn ToolExecutor>> {
+    fn issued_by(&self, generation: crate::ai::RequestId) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
-        // Exactly this executor's identity (persona and hands), plus the generation.
-        let identity = self.identity.clone()?.issued_by(generation);
+        // Exactly this executor's identity (persona and hands), plus the generation: its text, as the kernel's
+        // identity (below the engine that owns `RequestId`) carries it.
+        let identity = self.identity.clone()?.issued_by(generation.to_string());
         // Borrows the hands for one batch: the executor that owns them keeps the release.
         Some(Arc::new(Self {
             conn: Connection::new(InProcessTransport::new(core.clone(), Some(identity.clone()))),
@@ -563,120 +462,29 @@ impl ToolExecutor for CommandToolExecutor {
         ctx: &ToolExecutionContext,
     ) -> Result<NativeBatchOutcome, ToolError> {
         // No memory records this batch's handles, so its saves are pinned only while it runs.
-        self.execute_native_batch_pinned(batch, ctx, &spill::LivePin::new()).await
+        self.execute_native_batch_pinned(batch, ctx, &result_store::LivePin::new()).await
     }
 
     async fn execute_native_batch_pinned(
         &self,
         batch: &CallBatch,
         ctx: &ToolExecutionContext,
-        pin: &spill::LivePin,
+        pin: &result_store::LivePin,
     ) -> Result<NativeBatchOutcome, ToolError> {
         // Scope the persona's connection to THIS turn's room (the third ID tier);
         // identity is already the persona's, baked into the connection. The
         // scoped view is a cheap clone over the same transport.
         let scoped = self.conn.scoped(ctx.context_id);
 
-        // Dispatch the whole batch CONCURRENTLY. Native parallel tool calls in a
-        // turn are independent; results correlate by tool_use_id so order is
-        // irrelevant. No per-call FIFO — a burst at O(batch). Each future holds
-        // its own cheap Connection clone, so they share zero mutable state beyond
-        // the lock-free executor underneath.
-        let dispatches = batch.entries().iter().map(|entry| {
-            let conn = scoped.clone();
-            async move {
-                let call = entry.call();
-                // Only a committed call is dispatched: a held one answers with why it never ran.
-                if let Disposed::Held(held) = entry {
-                    return (call.id.clone(), Err(Refused::Held(held.ending())));
-                }
-                // Tool name IS the command name. Map the underscore form some
-                // models emit (`code_read`) back to the slash form (`code/read`)
-                // — but only ALLOCATE when there's actually an underscore; the
-                // slash-native common case borrows (no memcopy).
-                let command: Cow<str> = if call.name.contains('_') {
-                    Cow::Owned(call.name.replace('_', "/"))
-                } else {
-                    Cow::Borrowed(call.name.as_str())
-                };
-                // Value-native dispatch: the input is already a Value, so go
-                // through execute_value — no to_value/from_value round-trip. The
-                // one clone is the genuine borrowed→owned boundary copy (we must
-                // own it to stamp the scope). No per-call timing guard here: it
-                // would allocate on every call (TimingGuard is not a no-op when
-                // logging is off), and dispatch latency is already captured by the
-                // executor's command_completed event + measured by the load harness.
-                // THE MANUAL'S BLANK IS NOT A VALUE — refused here, once, for every verb.
-                // The manual says "emit this SHAPE; every `<replace-with-…>` is a blank you
-                // fill in" and small tiers copy the block: `code/edit <replace-with-string>`
-                // (Kimi, 5090, 2026-09-16), `work/release({"card_id":"<string>"})` ×12 in
-                // a turn (09-14), sixty-four-zero artifact hashes on work/submit ×56 in a
-                // day (M5, 09-16). Each verb refused in its own words and she tried again.
-                // One seam names the FIELD and what belongs in it, and never dispatches.
-                let canonical = crate::ai::tool_dialect::resolve_wire_name(&call.name);
-                let accepted = match super::arguments::accept_before_dispatch(&canonical, &call.input) {
-                    Ok(accepted) => accepted,
-                    Err(refusal) => {
-                        continuum_base::probe!(
-                            class = "tool.call.arguments_refused",
-                            persona = %ctx.persona_name,
-                            command = %canonical,
-                            refusal = %refusal,
-                            "a tool call's arguments did not decode as its command's params — refused before it ran"
-                        );
-                        return (call.id.clone(), Err(Refused::Arguments { canonical, refusal }));
-                    }
-                };
-                // Ok carries the command a wrapped call redirected to, so its own projector reads it.
-                let outcome: Result<(Value, Option<&'static str>), Refused> = match manual_blanks_in(&call.input) {
-                    // A reported note is answered here, before the router: never a command path to
-                    // permission-check or resolve, and her teacher text is the whole result.
-                    _ if is_reported_sentinel(&call.name) => Err(Refused::Client(ClientError::Refused {
-                        command: call.name.clone(),
-                        outcome: None,
-                        reason: format!("reported, not run: {}", call.input),
-                    })),
-                    blanks if !blanks.is_empty() => {
-                        continuum_base::probe!(
-                            class = "tool.call.manual_blank",
-                            persona = %ctx.persona_name,
-                            command = %command,
-                            fields = %blanks.join(","),
-                            "a tool call carried the manual's placeholder as a value — refused before dispatch"
-                        );
-                        Err(Refused::Client(ClientError::Refused {
-                            command: command.to_string(),
-                            outcome: None,
-                            reason: format!(
-                                "you sent the manual's blank as a value for {}: the example block is a \
-                                 SHAPE, and `<replace-with-…>` / a run of zeros marks a field YOU fill \
-                                 from your own work (a real path, a real id from work/list, the sha256 of \
-                                 your patch). Nothing was run. Put the real value there — or omit the \
-                                 field where the verb says it derives it — and call again.",
-                                blanks
-                                    .iter()
-                                    .map(|f| format!("`{f}`"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                        }))
-                    }
-                    _ => {
-                        conn.commands()
-                            .execute_value(accepted.redirect.unwrap_or(command.as_ref()), accepted.input.into_owned()) // unwrap_or: no redirect = the call runs as she named it
-                            .await
-                            .map(|value| (value, accepted.redirect))
-                            .map_err(Refused::Client)
-                    }
-                };
-                (call.id.clone(), outcome)
-            }
-        });
+        // Every committed call runs on her hands (MIND-PARTS §8b): each a SAGE call with a handle and a lifecycle her
+        // parts hear on `mind/task`, all of them at once, and the same act already running joins that call instead of
+        // running twice. A mind no Resident runs here (a harness, an eval) has no hands: its calls are awaited as the
+        // same dispatch, directly. Results correlate by tool_use_id, never position.
+        let outcomes = dispatch_committed(batch, &scoped, ctx).await?;
 
         // Filled by the Ok arm below, correlated by tool_use_id (never position).
         let mut verdicts: Vec<CallVerdict> = Vec::with_capacity(batch.len());
-        let results = join_all(dispatches)
-            .await
+        let results = outcomes
             .into_iter()
             // Each result is its call's: zipped, never indexed, so a result can never lack one.
             .zip(batch.entries().iter().map(Disposed::call))
@@ -735,6 +543,7 @@ impl ToolExecutor for CommandToolExecutor {
                         tool_use_id: tool_use_id.clone(),
                         verdict,
                         dispatch_handle,
+                        next_commands: Vec::new(),
                     });
 
                     // boundary: tool-result transcript now contains a durable image reference.
@@ -752,7 +561,7 @@ impl ToolExecutor for CommandToolExecutor {
                         &call.name,
                         &call.input,
                         cause.as_deref(),
-                        &crate::cognition::tool_executor::spill::result_text(&value),
+                        &crate::cognition::result_store::result_text(&value),
                         task.as_deref(),
                     );
                     {
@@ -782,6 +591,12 @@ impl ToolExecutor for CommandToolExecutor {
                     // Index back to the call that failed (the OK path never pays
                     // this — names are only needed to build recovery guidance).
                     let attempted = call.name.as_str();
+                    // The commands her refusal names as her next moves, typed: her hands admit them
+                    // into her next act's tools (`ToolHead::load`), so a next move is callable.
+                    let next_commands: Vec<String> = match &refused {
+                        Refused::Client(ClientError::Refused { refusal: Some(refusal), .. }) => refusal.next.commands().map(str::to_owned).collect(),
+                        _ => Vec::new(),
+                    };
                     let (raw, guidance) = match refused {
                         // A reported sentinel held with its cut generation keeps its own words.
                         Refused::Held(_) if is_reported_sentinel(attempted) => {
@@ -800,6 +615,21 @@ impl ToolExecutor for CommandToolExecutor {
                             (reason.clone(), persona_tool_error(attempted, reason))
                         }
                         Refused::Client(other) => (other.to_string(), persona_tool_error(attempted, other.to_string())),
+                        Refused::Panicked { verb } => {
+                            let raw = format!("{verb} failed while it ran (its run panicked); nothing else stopped");
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
+                        Refused::Joined { to } => {
+                            let raw = format!(
+                                "this exact call is already running as call {to}; it did not run a second time, and its \
+                                 result reaches you when that call lands"
+                            );
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
+                        Refused::Taken { verb } => {
+                            let raw = format!("{verb} ended but its result went to another request (a substrate defect)");
+                            (raw.clone(), persona_tool_error(attempted, raw))
+                        }
                     };
                     // A refusal is a wall in her hands; it must reach the probe stream,
                     // not only her. Kimi's own ledger showed work/create ✗×6 on
@@ -828,11 +658,16 @@ impl ToolExecutor for CommandToolExecutor {
                         tool_use_id: tool_use_id.clone(),
                         verdict: ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
                         dispatch_handle: None,
+                        next_commands,
                     });
-                    // The same custody as a success: saved whole, handed back whole.
-                    // No cause on line 1 yet: a refusal's kind arrives typed with the command's
-                    // refusal enum (HER-TOOLS, the verb macro), never scanned out of its message.
-                    let rendered = super::answer::render(
+                    // Nothing ran, so there is no output to save: the refusal reaches her in this
+                    // act's result only (`ResultCustody::Refused`), never under an id she could
+                    // reopen. Saved, a cut act's refusal became an output she read, and her read of
+                    // it another (IntelMac 0051cdcf, 2026-11-14: `tools/<cut at the output limit>`
+                    // three reads deep). No cause on line 1 yet: a refusal's kind arrives typed with
+                    // the command's refusal enum (HER-TOOLS, the verb macro), never scanned out of
+                    // its message.
+                    let content = super::answer::render(
                         super::answer::Status::Refused,
                         attempted,
                         &call.input,
@@ -840,12 +675,11 @@ impl ToolExecutor for CommandToolExecutor {
                         &guidance,
                         None,
                     );
-                    let (content, custody) = pin.whole_or_handle(rendered, ctx.persona_id).into_parts();
                     NativeToolResult {
                         tool_use_id,
                         content,
                         is_error: Some(true),
-                        custody,
+                        custody: crate::ai::types::ResultCustody::Refused,
                     }
                 }
             })
@@ -884,6 +718,9 @@ impl ToolExecutor for CommandToolExecutor {
         Ok(Uuid::new_v4())
     }
 }
+
+mod reported_note;
+pub(crate) use reported_note::*;
 
 #[cfg(test)]
 mod tests;

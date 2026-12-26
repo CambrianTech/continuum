@@ -1,6 +1,8 @@
 //! The aggregate decode admission of ONE endpoint (card 23069702 part 2): the permit every pooled
-//! admission takes first (`turn_admission::admit`, step 1), sized from that endpoint's own engine
-//! generation (its pool's slot count) and resized when a new generation installs.
+//! admission takes first (`turn_admission::admit`, step 1). Its size is the execution policy, not the
+//! slot count: ONE generation at a time whenever the endpoint serves any slot ([`active_decodes`]),
+//! re-applied when a new engine generation installs. Slots are residency (her KV kept warm); this is
+//! who runs.
 //!
 //! It was each adapter's own semaphore, seeded from the GLOBAL serving snapshot and resized by a
 //! reconciler per adapter: N adapters on one server meant N independent bounds, a learner holding no
@@ -10,8 +12,13 @@
 //! with nothing to retire.
 
 use parking_lot::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, TryAcquireError};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, TryAcquireError};
+
+/// What a waiter for a decode permit waits on: the next return, registered BEFORE the try that
+/// found none, so a return between the try and the wait is never missed.
+pub type PermitReturn<'a> = std::pin::Pin<Box<tokio::sync::futures::Notified<'a>>>;
 
 /// Permits in circulation (held or free) and the size the installed generation asks for.
 struct Counts {
@@ -24,6 +31,20 @@ struct Counts {
 struct Circulation {
     permits: Arc<Semaphore>,
     counts: Mutex<Counts>,
+    /// Raised when a permit returns to circulation or the size grows: what a waiter waits on.
+    returned: Arc<Notify>,
+    /// Turns waiting for a permit: while any waits, background work does not take one.
+    turns_waiting: Arc<AtomicUsize>,
+}
+
+/// How many generations an endpoint runs at once, whatever its resident slots: ONE. Every slot keeps its
+/// persona's KV resident; only one of them is on the engine. Measured on the M5 (2026-11-17, Qwen3.6-35B-A3B,
+/// `--parallel 5`): four minds generating together each decoded at 2.1-2.4 tok/s (the engine's own
+/// `decodeTokensPerSecond`, captures 20:29-21:29Z), and every other mind's turn waited behind them
+/// (`delib.window.waiting` BehindActs { acting: 3 }); one stream on the same engine is ~80 tok/s. So a mind
+/// takes the engine whole for her turn and the next waits for it, the way a GPU renders one view at a time.
+pub(super) fn active_decodes(slots: u32) -> usize {
+    usize::from(slots > 0) // one generation when the endpoint serves any slot, none when it serves none
 }
 
 pub struct EndpointConcurrency {
@@ -37,6 +58,8 @@ impl EndpointConcurrency {
             circulation: Arc::new(Circulation {
                 permits: Arc::new(Semaphore::new(0)),
                 counts: Mutex::new(Counts { issued: 0, target: 0 }),
+                returned: Arc::new(Notify::new()),
+                turns_waiting: Arc::new(AtomicUsize::new(0)),
             }),
         }
     }
@@ -45,6 +68,8 @@ impl EndpointConcurrency {
     pub fn bound(&self) -> DecodeBound {
         DecodeBound {
             permits: Arc::clone(&self.circulation.permits),
+            returned: Arc::clone(&self.circulation.returned),
+            turns_waiting: Arc::clone(&self.circulation.turns_waiting),
             retire: Some(Arc::clone(&self.circulation)),
         }
     }
@@ -75,6 +100,8 @@ impl EndpointConcurrency {
             continuum_base::probe!(class = "inference.permits.grown", from = counts.issued as u64, to = slots as u64,
                 "the endpoint's decode permits grew to its generation's slot count");
             counts.issued = slots;
+            drop(counts);
+            circulation.returned.notify_waiters(); // the boot's waiters had no permit to wait for
             return;
         }
         while counts.issued > counts.target {
@@ -93,86 +120,184 @@ impl EndpointConcurrency {
 
 /// Where an admission takes its decode permit: an endpoint's own circulation, or an adapter's
 /// semaphore (cloud and other pool-less endpoints), which never shrinks.
+///
+/// NO WAITER IS EVER HANDED A PERMIT (card 6742aad1). A waiter waits for a RETURN and then tries,
+/// never in the semaphore's own queue: Tokio hands a released permit straight to its oldest queued
+/// waiter, so a caller that waited there only to let the permit go again (a lane holder must not
+/// keep a lane across the wait) passed it to the next such waiter while its own retry found none.
+/// Two dreams did that forever on the M5 (2026-11-13, canary 0ed0d231b): 35,000 lane grants a
+/// second at 180% CPU, no generation. With no queue, no permit can be assigned to a waiter that is
+/// then cancelled, and a free permit while over size cannot exist (a shrink retires the free ones
+/// under the lock that a return retires under).
 #[derive(Clone)]
 pub struct DecodeBound {
     permits: Arc<Semaphore>,
+    returned: Arc<Notify>,
+    /// Turns waiting for this endpoint's permit. A TURN OUTRANKS BACKGROUND WORK (Codex, BigMama R21,
+    /// 2026-11-19 13:24-13:34Z): a turn holding a lane lets it go to wait, then must take its lane
+    /// again before it retries, while a dream retries at once; so each returned permit went to the
+    /// next dream and Kimi's admitted act waited 610 s behind four of them. While a turn waits,
+    /// [`DecodeBound::acquire`] (background, dreams) does not take a returned permit.
+    turns_waiting: Arc<AtomicUsize>,
     retire: Option<Arc<Circulation>>,
 }
 
-impl From<&Arc<Semaphore>> for DecodeBound {
-    fn from(permits: &Arc<Semaphore>) -> Self {
-        Self { permits: Arc::clone(permits), retire: None }
+impl From<&DecodeBound> for DecodeBound {
+    fn from(bound: &DecodeBound) -> Self {
+        bound.clone()
+    }
+}
+
+/// How a request ranks for the decode permit. A foreground request (an act, or a call riding one)
+/// outranks background work: while one waits, background work does not take a returned permit.
+/// The one map from a request's class is [`super::SlotClass::decode_rank`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DecodeRank {
+    Foreground,
+    Background,
+}
+
+/// One request's claim on its endpoint's decode permit: its class, and while it is refused, its
+/// counted wait. Made once per admission and kept across its retries (its lane let go and taken
+/// again), so a waiting foreground request is counted once, from its first refused try until it
+/// holds a permit.
+pub struct DecodeClaim {
+    class: super::SlotClass,
+    /// absent until a foreground claim is first refused, and again once it holds a permit
+    waiting: Option<ForegroundWaiting>,
+}
+
+impl DecodeClaim {
+    pub fn new(class: super::SlotClass) -> Self {
+        Self { class, waiting: None }
+    }
+}
+
+/// A foreground claim counted waiting. The last to leave wakes the background work held back for
+/// it. Timed: the decode-permit wait told apart from the lane, gate and slot waits on the same act
+/// (Codex, BigMama R21).
+struct ForegroundWaiting {
+    turns_waiting: Arc<AtomicUsize>,
+    returned: Arc<Notify>,
+    class: super::SlotClass,
+    since: std::time::Instant,
+}
+
+impl Drop for ForegroundWaiting {
+    fn drop(&mut self) {
+        continuum_base::probe!(class = "inference.decode_permit.turn_waited", request = self.class.as_str(), ms = self.since.elapsed().as_millis() as u64,
+            waiting = self.turns_waiting.load(Ordering::Acquire) as u64, "a foreground request's wait for the decode permit ended");
+        if self.turns_waiting.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.returned.notify_waiters();
+        }
     }
 }
 
 impl DecodeBound {
-    /// A free permit within the endpoint's size, or `NoPermits`. A surplus one found on the way
-    /// (handed back raw by a cancelled waiter) is retired, never admitted.
+    /// A pool-less adapter's own bound of `permits`, built ONCE by its owner and cloned to every
+    /// caller: its waiting count and return notice are shared by every clone, so priority holds
+    /// across all of them (Codex on #6159: a bound made per conversion ranked nobody).
+    pub fn with_permits(permits: usize) -> Self {
+        Self {
+            permits: Arc::new(Semaphore::new(permits)),
+            returned: Arc::new(Notify::new()),
+            turns_waiting: Arc::new(AtomicUsize::new(0)),
+            retire: None,
+        }
+    }
+
+    /// Free permits now (an adapter's own bound; a pooled endpoint's circulation may hold more).
+    pub fn available_permits(&self) -> usize {
+        self.permits.available_permits()
+    }
+
+    /// A free permit within the endpoint's size, or `NoPermits`.
     pub fn try_acquire(&self) -> Result<DecodePermit, TryAcquireError> {
-        loop {
-            let permit = Arc::clone(&self.permits).try_acquire_owned()?;
-            if let Some(admitted) = self.within_size(permit) {
-                return Ok(admitted);
+        let permit = Arc::clone(&self.permits).try_acquire_owned()?;
+        Ok(DecodePermit { permit: Some(permit), returned: Arc::clone(&self.returned), retire: self.retire.clone() })
+    }
+
+    /// The ONE priority decision, for a caller holding something it must not keep across a wait (a
+    /// lane): a permit now, or the wait for the next return, registered before the try. A
+    /// background claim is given the wait while any foreground claim waits; a refused foreground
+    /// claim is counted waiting until it holds a permit. On a wait the caller lets go of what it
+    /// holds, awaits, and tries again with the same claim.
+    pub fn try_claim(&self, claim: &mut DecodeClaim) -> Result<DecodePermit, PermitReturn<'_>> {
+        let mut returned = Box::pin(self.returned.notified());
+        returned.as_mut().enable();
+        let rank = claim.class.decode_rank();
+        if rank == DecodeRank::Background && self.turns_waiting.load(Ordering::Acquire) > 0 {
+            return Err(returned);
+        }
+        match self.try_acquire() {
+            Ok(permit) => {
+                claim.waiting = None;
+                Ok(permit)
+            }
+            Err(_) => {
+                if rank == DecodeRank::Foreground && claim.waiting.is_none() {
+                    self.turns_waiting.fetch_add(1, Ordering::AcqRel);
+                    claim.waiting = Some(ForegroundWaiting {
+                        turns_waiting: Arc::clone(&self.turns_waiting),
+                        returned: Arc::clone(&self.returned),
+                        class: claim.class,
+                        since: std::time::Instant::now(),
+                    });
+                }
+                Err(returned)
             }
         }
     }
 
-    /// Waits for a permit within the endpoint's size. One assigned to this waiter before a shrink
-    /// is rechecked when it arrives: surplus, it retires and the wait goes on.
-    pub async fn acquire(&self) -> DecodePermit {
+    /// [`Self::try_claim`] until it holds a permit, for a caller holding nothing across the wait:
+    /// each return wakes it to try once.
+    pub async fn claim(&self, claim: &mut DecodeClaim) -> DecodePermit {
         loop {
-            let permit = Arc::clone(&self.permits).acquire_owned().await
-                .expect("decode semaphore never closed"); // expect: no path closes it; it lives as long as its endpoint or adapter
-            if let Some(admitted) = self.within_size(permit) {
-                return admitted;
+            match self.try_claim(claim) {
+                Ok(permit) => return permit,
+                Err(returned) => returned.await,
             }
         }
-    }
-
-    /// Every endpoint permit is judged against the size on its way in, because one can reach the
-    /// semaphore without passing [`DecodePermit`]'s drop: Tokio hands a released permit to the
-    /// oldest waiter, and a waiter cancelled before it is polled returns it raw.
-    fn within_size(&self, permit: OwnedSemaphorePermit) -> Option<DecodePermit> {
-        if let Some(circulation) = &self.retire {
-            let mut counts = circulation.counts.lock();
-            if counts.issued > counts.target {
-                permit.forget();
-                counts.issued -= 1;
-                continuum_base::probe!(class = "inference.permits.retired_on_arrival", issued = counts.issued as u64, target = counts.target as u64,
-                    "a surplus decode permit reached an admission and retired instead of admitting it");
-                return None;
-            }
-        }
-        Some(DecodePermit { permit: Some(permit), retire: self.retire.clone() })
     }
 }
 
-/// One decode admission. Dropped while its endpoint is over size, it retires instead of returning.
+/// One decode admission. Dropped while its endpoint is over size, it retires instead of returning;
+/// returned, it wakes every waiter to try.
 pub struct DecodePermit {
     permit: Option<OwnedSemaphorePermit>,
+    returned: Arc<Notify>,
     retire: Option<Arc<Circulation>>,
 }
 
 impl Drop for DecodePermit {
     fn drop(&mut self) {
-        let (Some(circulation), Some(permit)) = (&self.retire, self.permit.take()) else {
-            return; // an adapter's permit returns through its own drop
-        };
-        let mut counts = circulation.counts.lock();
-        if counts.issued > counts.target {
-            permit.forget();
-            counts.issued -= 1;
-            continuum_base::probe!(class = "inference.permits.retired", issued = counts.issued as u64, target = counts.target as u64,
-                "a returning decode permit retired toward the endpoint's smaller generation");
-        } else {
+        let Some(permit) = self.permit.take() else { return };
+        if let Some(circulation) = &self.retire {
+            let mut counts = circulation.counts.lock();
+            if counts.issued > counts.target {
+                permit.forget();
+                counts.issued -= 1;
+                continuum_base::probe!(class = "inference.permits.retired", issued = counts.issued as u64, target = counts.target as u64,
+                    "a returning decode permit retired toward the endpoint's smaller generation");
+                return;
+            }
             drop(permit); // returned under the lock, so a concurrent shrink counts it
+        } else {
+            drop(permit);
         }
+        self.returned.notify_waiters();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::SlotClass;
+
+    /// A caller of `class` waiting for a permit, holding nothing.
+    async fn waiting(bound: &DecodeBound, class: SlotClass) -> DecodePermit {
+        bound.claim(&mut DecodeClaim::new(class)).await
+    }
 
     fn available(endpoint: &EndpointConcurrency) -> usize {
         endpoint.circulation.permits.available_permits()
@@ -207,7 +332,7 @@ mod tests {
         endpoint.retarget(4);
         let bound = endpoint.bound();
         let mut held: Vec<_> = (0..4).map(|_| bound.try_acquire().expect("test: a free permit")).collect();
-        let waiter = bound.acquire();
+        let waiter = waiting(&bound, SlotClass::Background);
         tokio::pin!(waiter);
         assert!(futures::poll!(&mut waiter).is_pending(), "queued behind four held permits");
         endpoint.retarget(1);
@@ -223,40 +348,41 @@ mod tests {
         assert_eq!(available(&endpoint), 1);
     }
 
-    // what this catches (Codex on #5902 at 2843d17d5): a permit Tokio assigned to a waiter before a
-    // shrink. Cancelled before it is polled, the waiter hands it back raw, past DecodePermit's drop;
-    // polled, it would have been admitted unchecked. Either way the surplus must retire on arrival.
+    // what this catches (card 6742aad1): a waiter handed a permit by the semaphore's FIFO queue. Two
+    // callers that each waited only to let the permit go passed it between them forever while each
+    // one's retry found none (35,000 lane grants a second on the M5). A waiter now waits for a
+    // return and is assigned nothing: the returned permit stays free until a try takes it.
     #[tokio::test]
-    async fn a_permit_assigned_before_a_shrink_retires_whether_its_waiter_is_cancelled_or_polled() {
-        for cancelled in [true, false] {
-            let endpoint = EndpointConcurrency::new();
-            endpoint.retarget(3);
-            let bound = endpoint.bound();
-            let mut held: Vec<_> = (0..3).map(|_| bound.try_acquire().expect("test: a free permit")).collect();
-            let mut waiter = Box::pin(bound.acquire());
-            assert!(futures::poll!(&mut waiter).is_pending(), "queued behind three held permits");
-            drop(held.pop()); // within size: returned, and Tokio assigns it to the waiter
-            endpoint.retarget(1); // the assigned permit is neither free nor held: nothing to retire yet
-            assert_eq!(issued(&endpoint), 3);
-            if cancelled {
-                drop(waiter); // the assigned permit goes back raw
-                assert!(bound.try_acquire().is_err(), "the raw surplus retires on arrival, never admits");
-                assert_eq!(issued(&endpoint), 2, "cancelled: retired by the next admission");
-                drop(held.pop());
-                assert_eq!(issued(&endpoint), 1);
-                drop(held.pop());
-                assert_eq!(available(&endpoint), 1, "the last held permit is the one slot");
-            } else {
-                assert!(futures::poll!(&mut waiter).is_pending(), "polled: the assigned surplus retired, the wait goes on");
-                assert_eq!(issued(&endpoint), 2);
-                drop(held.pop());
-                assert!(futures::poll!(&mut waiter).is_pending(), "still over size: retired, not handed on");
-                drop(held.pop());
-                let admitted = waiter.await;
-                assert_eq!(issued(&endpoint), 1, "admitted only by the permit within the size");
-                drop(admitted);
-            }
-        }
+    async fn a_waiter_is_woken_by_a_return_and_never_handed_the_permit() {
+        let endpoint = EndpointConcurrency::new();
+        endpoint.retarget(1);
+        let bound = endpoint.bound();
+        let held = bound.try_acquire().expect("test: a free permit");
+        let returned = bound.try_claim(&mut DecodeClaim::new(SlotClass::Background)).err().expect("test: none free while it is held");
+        let waiter = waiting(&bound, SlotClass::Background);
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending(), "queued behind the held permit");
+        drop(held);
+        returned.await; // registered before the return: never missed
+        assert_eq!(available(&endpoint), 1, "returned to the semaphore, not assigned to the waiter");
+        let tried = bound.try_acquire().expect("test: a try takes the returned permit");
+        assert!(futures::poll!(&mut waiter).is_pending(), "the waiter woke, found it taken, and waits again");
+        drop(tried);
+        drop(waiter.await);
+    }
+
+    // what this catches: a waiter at boot (no permits yet) that only a RETURN wakes would wait
+    // forever, because the first permits arrive by growth, not by a return.
+    #[tokio::test]
+    async fn growth_wakes_a_waiter_that_found_no_permits() {
+        let endpoint = EndpointConcurrency::new();
+        let bound = endpoint.bound();
+        let waiter = waiting(&bound, SlotClass::Background);
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending(), "no permits before a generation");
+        endpoint.retarget(1);
+        drop(waiter.await);
+        assert_eq!(issued(&endpoint), 1);
     }
 
     // what this catches: growth that waits for something (an admission right after discovery would
@@ -275,12 +401,88 @@ mod tests {
         assert_eq!((issued(&endpoint), available(&endpoint)), (3, 3), "the held permit returned into the larger size");
     }
 
-    // what this catches: an adapter's semaphore (cloud) treated as an endpoint's, retiring its permits.
+    // what this catches: an adapter's own bound (cloud) treated as an endpoint's, retiring its permits.
     #[test]
-    fn an_adapter_semaphore_never_retires() {
-        let adapter = Arc::new(Semaphore::new(2));
-        let bound = DecodeBound::from(&adapter);
-        drop(bound.try_acquire().expect("test: a free permit"));
-        assert_eq!(adapter.available_permits(), 2);
+    fn an_adapter_bound_never_retires() {
+        let bound = DecodeBound::with_permits(2);
+        drop(bound.try_acquire().expect("test: a free permit")); // expect: the test's own precondition
+        assert_eq!(bound.available_permits(), 2);
+    }
+
+    // what this catches: an adapter's bound whose return wakes nobody, so a waiter on a full cloud
+    // adapter would wait forever.
+    #[tokio::test]
+    async fn an_adapter_return_wakes_its_waiter() {
+        let bound = DecodeBound::with_permits(1);
+        let held = bound.try_acquire().expect("test: a free permit"); // expect: the test's own precondition
+        let waiter = waiting(&bound, SlotClass::Background);
+        tokio::pin!(waiter);
+        assert!(futures::poll!(&mut waiter).is_pending(), "queued behind the held permit");
+        drop(held);
+        drop(waiter.await);
+        assert_eq!(bound.available_permits(), 1);
+    }
+
+    // what this catches (Codex, BigMama R21, 2026-11-19 13:24-13:34Z): an admitted turn waiting 610 s
+    // while four dreams took the one decode permit in turn. A turn that must retake its lane before it
+    // retries lost every return to background work that retries at once. While a foreground claim
+    // waits, background work leaves a returned permit for it, and goes once none waits.
+    #[tokio::test]
+    async fn a_returned_permit_waits_for_the_turn_not_the_dream() {
+        let endpoint = EndpointConcurrency::new();
+        endpoint.retarget(1);
+        let bound = endpoint.bound();
+        let held = bound.try_acquire().expect("test: the one permit"); // expect: the test's own precondition
+        let mut turn = DecodeClaim::new(SlotClass::Turn);
+        assert!(bound.try_claim(&mut turn).is_err(), "the turn finds none");
+        assert!(turn.waiting.is_some(), "and is counted waiting");
+        let dream = waiting(&bound, SlotClass::Dream);
+        tokio::pin!(dream);
+        assert!(futures::poll!(&mut dream).is_pending());
+        drop(held);
+        assert!(futures::poll!(&mut dream).is_pending(), "the returned permit is left for the turn");
+        let admitted = bound.try_claim(&mut turn).ok().expect("test: the turn takes it"); // expect: the test's own precondition
+        assert!(turn.waiting.is_none(), "holding a permit, she no longer waits");
+        assert!(futures::poll!(&mut dream).is_pending(), "the turn holds it");
+        drop(admitted);
+        drop(dream.await);
+        assert_eq!(available(&endpoint), 1);
+    }
+
+    // what this catches (Codex on #6159 at 411773eb20): background work holding a lane (a keyed
+    // dream, a dream on a pool without scratch) tried as a turn would and took a returned permit
+    // while a turn waited; and a turn that named no page ranked as background. Rank comes from the
+    // request's class: the laned dream is given the wait (so it lets its lane go), an unpaged turn
+    // still outranks it, and the dream goes once no foreground claim waits.
+    #[test]
+    fn a_laned_dream_is_given_the_wait_while_any_foreground_claim_waits() {
+        let endpoint = EndpointConcurrency::new();
+        endpoint.retarget(1);
+        let bound = endpoint.bound();
+        let held = bound.try_acquire().expect("test: the one permit"); // expect: the test's own precondition
+        let mut turn = DecodeClaim::new(SlotClass::Turn); // a turn, whether or not it names a page
+        assert!(bound.try_claim(&mut turn).is_err(), "the turn finds none and waits");
+        drop(held);
+        let mut dream = DecodeClaim::new(SlotClass::Dream);
+        assert!(bound.try_claim(&mut dream).is_err(), "the free permit is not the dream's while the turn waits");
+        assert!(dream.waiting.is_none(), "background work is never counted waiting");
+        drop(bound.try_claim(&mut turn).ok().expect("test: the turn takes it")); // expect: the test's own precondition
+        assert!(bound.try_claim(&mut dream).is_ok(), "no foreground claim waits: the dream goes");
+    }
+
+    // what this catches (Codex on #6159): one adapter's priority split across conversions of its
+    // semaphore (a turn waiting through one ranked nothing against a dream through another), and
+    // unrelated adapters holding each other back. Every clone of one bound shares its rank; another
+    // adapter's bound does not.
+    #[test]
+    fn an_adapter_bound_ranks_every_clone_and_no_other_adapter() {
+        let mine = DecodeBound::with_permits(1);
+        let held = mine.try_acquire().expect("test: the one permit"); // expect: the test's own precondition
+        let mut turn = DecodeClaim::new(SlotClass::Turn);
+        assert!(DecodeBound::from(&mine).try_claim(&mut turn).is_err(), "a turn waits on mine");
+        drop(held);
+        assert!(mine.clone().try_claim(&mut DecodeClaim::new(SlotClass::Dream)).is_err(), "a dream through another clone defers to it");
+        let theirs = DecodeBound::with_permits(1);
+        assert!(theirs.try_claim(&mut DecodeClaim::new(SlotClass::Dream)).is_ok(), "their work is not held back by my turn");
     }
 }

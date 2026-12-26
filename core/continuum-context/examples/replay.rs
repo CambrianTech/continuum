@@ -1,5 +1,5 @@
 //! Replay a resident's captured prompts through the view and measure what each request
-//! shares with the one before it: the design gate of MIND-CONTEXT-AND-ENGINE-CONFIG.md
+//! shares with the one before it: the design gate of CONTINUUM-ENGINE.md
 //! ("offline replay at >= 90% prefix").
 //!
 //! `cargo run -p continuum-context --example replay -- [--room <id prefix>] [--purpose <suffix>] [--tools <schemas.json>] <prompt-capture.jsonl>...`
@@ -75,8 +75,12 @@ mod paged;
 mod price;
 #[path = "replay/allocate.rs"]
 mod allocate;
+#[path = "replay/epoch.rs"]
+mod epoch;
 #[path = "replay/sediment.rs"]
 mod sediment;
+#[path = "replay/perceived.rs"]
+mod perceived;
 use continuum_context::view::View;
 
 struct Captured {
@@ -98,11 +102,14 @@ fn priority(source: &str) -> u8 {
 enum Order {
     /// Before 2026-10-24: her conversation, her actions, each block, her thoughts.
     ConversationFirst,
-    /// The core's `view_sources`: the settled blocks (standing and board churn, as
-    /// `deliberation_prompt::churn_of` classes them), her actions, her conversation, the
-    /// blocks that count or change within an epoch (the kanban, recall), her thoughts. A turnover keeps the prefix up to the
-    /// first source whose front changed, and a growing source changes at its front.
+    /// Before 2026-11-09: the settled blocks (standing and board churn, by a hand-written label
+    /// table), her actions, her conversation, the blocks that count or change within an epoch
+    /// (the kanban, recall), her thoughts.
     SettledFirst,
+    /// The core's `view_sources` since the label table went: every block by name, her held
+    /// work, her actions, her conversation, her thoughts. Only a first start's tie: the view
+    /// re-ranks every later start by measured motion (`motion`), as it does here.
+    ByName,
 }
 
 fn order(rule: Order, source: &str) -> u8 {
@@ -121,6 +128,13 @@ fn order(rule: Order, source: &str) -> u8 {
             "conversation" => 4,
             "working-memory" => 6,
             _ => 5,
+        },
+        Order::ByName => match source {
+            "held-work" => 1,
+            "actions" => 2,
+            "conversation" => 3,
+            "working-memory" => 4,
+            _ => 0,
         },
     }
 }
@@ -233,7 +247,7 @@ fn measured(claims: &[continuum_context::view::Claim], available: usize, per_act
     let at: Vec<usize> = (0..claims.len()).filter(|&index| claims[index].priority == lowest).collect();
     let weighed: Vec<Growing<'_>> = at.iter().map(|&index| claims[index].growing(grants[index])).collect();
     let half: usize = weighed.iter().map(|source| source.share).sum();
-    match choose(Room { growable, per_act }, &weighed) {
+    match choose(Room { growable, per_act, hold: continuum_context::depth::Hold::Unpriced }, &weighed) {
         Depth::Unmeasured => (grants, None),
         Depth::Chosen(chosen) => {
             for (&index, &chosen_share) in at.iter().zip(&chosen.shares) {
@@ -299,7 +313,7 @@ struct Cut {
 fn standing(text: &str) -> Option<String> {
     let first = text.trim_start().lines().next()?;
     let standing = first.starts_with("[work turn]")
-        || first.starts_with("[Your own time]")
+        || first.starts_with("[Presence]")
         || first.starts_with("[context]")
         || first.starts_with("[now ");
     standing.then(|| first.chars().take(120).collect())
@@ -447,7 +461,14 @@ fn replay(label: &str, cuts: &[Cut], window: usize, (rule, placed): (Rule, Order
                 Captured { name: name.clone(), items }
             })
             .collect();
-        sources.sort_by_key(|source| order(placed, &source.name));
+        // A stable sort: within one rank a source keeps its captured order, except the blocks of
+        // `ByName`, which the core lays by name.
+        sources.sort_by(|a, b| {
+            order(placed, &a.name).cmp(&order(placed, &b.name)).then_with(|| match placed {
+                Order::ByName => a.name.cmp(&b.name),
+                Order::ConversationFirst | Order::SettledFirst => std::cmp::Ordering::Equal,
+            })
+        });
         let refs: Vec<&dyn Source<String>> = sources.iter().map(|s| s as &dyn Source<String>).collect();
         let tail = cut.tail.join("\n");
         let tail_chars = tail.chars().count();
@@ -557,6 +578,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if args.iter().any(|arg| arg == "--act-price") {
         return price::main(args.into_iter().filter(|arg| arg != "--act-price").collect());
     }
+    if args.iter().any(|arg| arg == "--perceived") {
+        return perceived::main(args.into_iter().filter(|arg| arg != "--perceived").collect());
+    }
     if args.iter().any(|arg| arg == "--allocate") {
         return allocate::main(args.into_iter().filter(|arg| arg != "--allocate").collect());
     }
@@ -565,7 +589,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut share = 2usize;
     let mut priced: Option<f64> = None;
     // `--validate <prefill tok/s>`: compare the growing shares on one line each, priced at a
-    // measured prefill rate (the node's `state/serving-rates.json`, or a live read).
+    // measured prefill rate (the node's `state/serving-rates.state`, or a live read).
     let mut validate_tps: Option<f64> = None;
     let mut append_tps: Option<f64> = None;
     let mut reply_override: Option<u64> = None;
@@ -673,7 +697,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     if let Some(tps) = append_tps {
         // The core's rule as it renders today, then the same rule with the act loop appended.
-        let today = replay(&label, &cuts, window, (Rule::Reserved, Order::SettledFirst), keyed_turn, true, trace, share)?;
+        let today = replay(&label, &cuts, window, (Rule::Reserved, Order::ByName), keyed_turn, true, trace, share)?;
         let resident = paths.iter().map(|path| path.rsplit('/').next().unwrap_or(path).chars().take(8).collect::<String>()).collect::<Vec<_>>().join("+"); // unwrap_or: rsplit always yields one piece
         let rate = (chars_per_token, tps);
         let whole = append::Options { outline: outline::Mode::Whole, generational: false, paged: false, measured: false };
@@ -711,11 +735,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if let Some(tps) = validate_tps {
-        // The validator: the core's rule (reserved, settled first, admission) at each growing share,
+        // The validator: the core's rule (reserved, by name then motion, admission) at each growing share,
         // one comparable line each. Prefill seconds at the measured rate `tps`.
         let seconds_per_char = 1.0 / (chars_per_token * tps);
         for share in [2usize, 3, 4, 6] {
-            let o = replay(&label, &cuts, window, (Rule::Reserved, Order::SettledFirst), keyed_turn, true, trace, share)?;
+            let o = replay(&label, &cuts, window, (Rule::Reserved, Order::ByName), keyed_turn, true, trace, share)?;
             println!(
                 "VALIDATE {label} share 1/{share}: {} acts, {} turnovers, prefill {:.1} s/act mean ({:.0} chars), re-reads {} held {}",
                 cuts.len(),
@@ -729,7 +753,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     for rule in [Rule::Whole, Rule::Reserved] {
-        for placed in [Order::ConversationFirst, Order::SettledFirst] {
+        for placed in [Order::ConversationFirst, Order::SettledFirst, Order::ByName] {
             for admit in [false, true] {
                 replay(&label, &cuts, window, (rule, placed), keyed_turn, admit, trace, share)?;
             }

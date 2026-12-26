@@ -29,13 +29,6 @@ pub const RUNNING: &str = "⋯";
 /// an absence of information, which must look like one.
 pub const UNKNOWN: &str = "·";
 
-/// Presence plane: a line whose head is a thought or an act receipt — state
-/// radiated while working, not a message to anyone.
-pub fn is_presence_line(text: &str) -> bool {
-    let t = text.trim_start();
-    t.starts_with(THOUGHT) || t.starts_with(ACT)
-}
-
 /// What she said as she acted, as a presence line: `💭 <her words>`, whole. Her words, never
 /// her reasoning: what she thinks stays hers (docs/architecture/PRIVACY-OF-THOUGHT.md, sink 6),
 /// reaching her own next turn through working memory and a human through the UI's act
@@ -69,19 +62,9 @@ mod tests {
     use super::*;
     use continuum_kernel::sdk_codegen::{ActVerdict, ToolVerdict};
 
-    // what this catches: the plane sniff drifting from the writer — a thought
-    // or act line the writer emits must read as presence at the head of the
-    // line, and speech must not.
+    // what this catches: the writer's line shapes drifting (its class is its kind on the wire, never its glyph).
     #[test]
-    fn what_the_writer_emits_the_sniff_classes_as_presence() {
-        assert!(is_presence_line(&said_line("let me look at fields.py")));
-        assert!(is_presence_line(&act_line(
-            "code/read",
-            "swe/x.py",
-            ActVerdict::Declared(ToolVerdict::Succeeded)
-        )));
-        assert!(is_presence_line("  ⚙ code/edit swe/x.py ✗"));
-        assert!(!is_presence_line("Joel here — which card do you hold?"));
+    fn the_writer_emits_its_line_shapes() {
         assert_eq!(said_line("checking the parser first"), "💭 checking the parser first");
         assert_eq!(
             act_line("code/edit", "a.py", ActVerdict::Declared(ToolVerdict::Failed)),

@@ -50,7 +50,7 @@ pub(super) fn verified_capture(
 /// still serves every slot it has: that is the residency the board charges and the
 /// ambient budget the citizens get.
 pub fn published_lanes(served: Option<u32>, target_lanes: u32) -> u32 {
-    served.filter(|n| *n > 0).unwrap_or(target_lanes)
+    served.filter(|n| *n > 0).unwrap_or(target_lanes) // unwrap_or: an engine naming no slots serves the count it was launched with, a fact of its own launch
 }
 
 /// PURE: each sequence's window inside the engine's one shared pool, and the sequences. An
@@ -60,8 +60,11 @@ pub fn published_lanes(served: Option<u32>, target_lanes: u32) -> u32 {
 /// fixed at its one launch (the seated minds, those leased in, and the scratch traffic), so
 /// the share never moves with the plan's per-tick lane guess, and the shares never sum past
 /// the pool: a pool every sequence fills at once fails the WHOLE decode batch ("Context size
-/// has been exceeded", llama.cpp server-context.cpp; Cormac on #5720). Per-mind grants from
-/// measured demand (#5718's contract) replace this equal share.
+/// has been exceeded", llama.cpp server-context.cpp; Cormac on #5720). The share is a KV CHARGE,
+/// never a mind's window or a seat's width: each mind is granted her measured need
+/// (`capacity::window_grant`), and a seat is as wide as one sequence holds
+/// (`window_grant::SeatWindow`; the M5, 2026-11-14: 132,300 read as the widest lane named two minds
+/// unservable on a pool holding 262,144 per sequence).
 pub fn sequence_share(served_pool: u32, sequences: u32, trained_window: u32) -> (u32, u32) {
     let sequences = sequences.max(1);
     ((served_pool / sequences).min(trained_window), sequences)
@@ -92,6 +95,7 @@ pub(super) fn snapshot_from_outcome(
                 // A lane with a verified window is serving, not loading.
                 loading_model: None,
                 held_for: None,
+                no_model: None,
                 // The claim carries the age of its evidence. Stamped HERE, at the
                 // moment the reconcile confirmed readiness — not at read time, which
                 // is what let `ready:true` survive a SIGKILLed process for as long as
@@ -129,6 +133,7 @@ pub(super) fn snapshot_from_outcome(
                 // gates on THIS, never on a row's declaration alone.
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
+                vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
                 vision_model: vision.map(|v| v.model_id),
             }
         }
@@ -179,7 +184,7 @@ impl ServingDaemonModule {
             crate::inference::llama_server::note_serving_ready();
         }
         if let Some(bus) = bus {
-            if let Ok(payload) = serde_json::to_value(snapshot) {
+            if let Ok(payload) = serde_json::to_value(snapshot) { // boundary: the bus spans the grid, so a peer's lease allocator reads this as wire JSON
                 bus.publish_async_only(SERVING_SNAPSHOT_EVENT, payload);
             }
         }
@@ -223,7 +228,7 @@ impl ServingDaemonModule {
     /// Keeping the incumbent/loading identities preserves resource attribution;
     /// cancellation can no longer leave an old ready snapshot blocking recovery.
     pub(super) fn publish_lifecycle_admission(
-        serving: &watch::Sender<ServingSnapshot>,
+        serving: &crate::inference::llama_server::ServingState,
         verified: &watch::Sender<Option<VerifiedServingCapture>>,
         bus: Option<&Arc<MessageBus>>,
         loading: Option<&str>,

@@ -26,6 +26,7 @@
 //! │  │   - available_bytes          │               │
 //! │  │   - pressure: 0.0-1.0       │               │
 //! │  │   - per_module breakdown    │               │
+//! │  │   - deficit_bytes (host)    │               │
 //! │  └──────────────────────────────┘               │
 //! │         │                                       │
 //! │         ▼                                       │
@@ -72,13 +73,15 @@ use tokio::sync::watch;
 use ts_rs::TS;
 
 use crate::runtime::{spawn_daemon, Daemon, DaemonChannel};
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 mod poll_interval;
 pub use poll_interval::*;
 mod shed_lru;
 pub use shed_lru::{ByteSized, ShedLru};
 mod memory_pressure_monitor;
+mod host_deficit;
+pub use host_deficit::{HostDeficit, HostDeficitReading};
 
 // =============================================================================
 // Tests

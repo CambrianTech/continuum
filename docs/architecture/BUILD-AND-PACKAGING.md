@@ -49,7 +49,6 @@ The Cargo workspace (root `Cargo.toml`) is the single source of build units. The
 | **Core** | `core/continuum-core` | `continuum-core-server` | `docker/continuum-core.Dockerfile` (+`-cuda`, `-vulkan`) | The headless substrate: commands, events, persona hosting. The foundation. |
 | **MCP sidecar** | `core/continuum-core` | `continuum-mcp` | (co-located w/ core) | Rust MCP server over stdio → core IPC socket. What MCP clients (Studio, Claude Code) spawn. |
 | **CLI / lifecycle** | `core/continuum-core` (bin) → **should migrate to `apps/cli`** | `continuum` | n/a (or thin) | `continuum start`/`stop` (lifecycle) + `continuum <command>` (uniform client). Replaces Node `./jtag`. |
-| **Inference** | `core/inference-grpc` | `inference-grpc` | (per topology) | GPU inference lane host. |
 | **LiveKit bridge** | `core/livekit-bridge` | `livekit-bridge` | `docker/livekit-bridge.Dockerfile` | Realtime media bridge. |
 | **llama-server** | *engine* | — | separate process | Our llama.cpp fork (`core/vendor/llama.cpp`): serving (`/v1` chat+embeddings), in-engine LoRA training, KV paging, multi-adapter serving. Addressed over `/v1`. |
 | **Clients (new)** | `client/*`, `apps/*` | web / mobile / desktop / task-trays | `docker/node-server.Dockerfile`, `docker/widget-server.Dockerfile` | Built ON TOP, on the uniform client SDK. Node only here. |
@@ -90,7 +89,7 @@ ONE function resolves it, together with the platform GPU set:
 core (`continuum.rs` `local_core_features`), the Windows developer install
 (`win-modules.ps1` `Mod-BuildCore`, through `resolve_node_features`) and CI's published
 binaries (`core-binaries.yml`, which builds each platform with `published_node_features`).
-A word outside `livekit-webrtc avatar-3d` refuses the build, naming it; no profile builds
+A word outside `livekit-webrtc avatar-3d logs-off tracing-off` refuses the build, naming it; no profile builds
 headless and the build says so. A published core carries its platform's published profile;
 a node hosting a subset of it (headless included) takes that core, and a node hosting more
 builds its own. After editing the line, `continuum reboot` builds with it.

@@ -21,7 +21,9 @@ use crate::inference::planning::window_allocator::Tokens;
 mod lease;
 pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
 pub use lease::is_grant_retiring;
-pub use lease::{publish_fair_grants, FairGrantState, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
+#[cfg(test)]
+pub(crate) use lease::dyno_seam;
+pub use lease::{hold_for_act, ActHold, publish_at_the_act, DispatchState, DispatchWait, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
 
 /// One publication of one mind's grant: monotonic and never reused in this process. A grant that
 /// moves, or a new engine incarnation, takes a new revision, so a lease priced at an old one fails
@@ -113,9 +115,19 @@ pub struct PoolGrants {
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// Each mind's grant revision ([`stamp_revisions`]).
     pub revisions: BTreeMap<uuid::Uuid, GrantRevision>,
+    /// Each mind owed a seat, at the publication she became owed (the dispatch owner's queue, oldest
+    /// first by value). A waiting mind reads her place in it ([`Self::owed_rank`]), never the churn.
+    pub owed: BTreeMap<uuid::Uuid, u64>,
 }
 
 impl PoolGrants {
+    /// How many owed minds wait ahead of her (owed at an earlier publication, ties by id), when she
+    /// is owed. `None` when she is not owed: granted, or not waiting on this pool.
+    pub fn owed_rank(&self, persona: uuid::Uuid) -> Option<usize> {
+        let since = *self.owed.get(&persona)?;
+        Some(self.owed.iter().filter(|(mind, at)| (**at, **mind) < (since, persona)).count())
+    }
+
     /// Her grant, when she is one of the minds on this pool.
     pub fn grant_for(&self, persona: uuid::Uuid) -> Option<u32> {
         self.by_mind.get(&persona).copied()
@@ -157,6 +169,73 @@ pub fn current_lease(persona: uuid::Uuid) -> Option<GrantLease> {
     GRANTS.get()?.borrow().as_ref()?.lease_for(persona)
 }
 
+/// Where a mind waiting for her window stands in the latest publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingPlace {
+    /// She holds a grant: her wait is answered.
+    Granted,
+    /// She is owed a seat behind this many owed minds.
+    Owed { ahead: usize },
+    /// Neither granted nor owed: the dispatch owner has not queued her.
+    Unqueued,
+}
+
+/// Her place in the latest publication, or `None` when no grants are published in this process.
+pub fn waiting_place(persona: uuid::Uuid) -> Option<WaitingPlace> {
+    let grants = GRANTS.get()?.borrow();
+    let grants = grants.as_ref()?;
+    Some(match (grants.grant_for(persona), grants.owed_rank(persona)) {
+        (Some(_), _) => WaitingPlace::Granted,
+        (None, Some(ahead)) => WaitingPlace::Owed { ahead },
+        (None, None) => WaitingPlace::Unqueued,
+    })
+}
+
+/// How wide one seat on this node's engine is: the most ONE mind may be granted, as the grant owner
+/// reads it off the engine (one slot on fixed slots, the pool capped at the trained window on a shared
+/// one). Never the snapshot's equal share of the pool (`sequence_share`, a KV charge): an unreported
+/// seat is [`SeatWindow::Unreported`], an absence, never a number standing in for one.
+///
+/// The M5, 2026-11-14: a 661,504-token pool holding 262,144 per sequence was published as 5 x 132,300,
+/// and the grid named Benchy (148,818) and Atlas (135,619) unservable while their grants were 170,903
+/// and 160,368 (958ea3056). Then the share stood in until the first grants evaluation, and at boot the
+/// grid named three minds unservable against 110,387 = 551,936 / 5 (7f875ccfd, 07:52:26-27Z; the grant
+/// owner reported 262,144 at 07:52:28Z).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeatWindow {
+    /// The grant owner has not read the engine's per-sequence limit: no grants are installed, or the
+    /// last evaluation granted from nothing ([`NoGrants`]).
+    Unreported,
+    /// The most one sequence on this engine holds.
+    Reported(Tokens),
+}
+
+impl SeatWindow {
+    /// The seat a published grants value reports, if any.
+    pub fn of(grants: Option<&PoolGrants>) -> Self {
+        match grants.and_then(|g| Tokens::new(g.per_sequence_cap)) {
+            Some(cap) => Self::Reported(cap),
+            None => Self::Unreported,
+        }
+    }
+
+    /// The width as a wire number where 0 already means unknown (a capacity beacon, the health line).
+    pub fn wire_tokens(self) -> u32 {
+        match self {
+            Self::Reported(cap) => cap.get(),
+            Self::Unreported => 0,
+        }
+    }
+}
+
+/// This node's seat, as the grant owner last reported it. A `watch` borrow, no I/O.
+pub fn current_seat() -> SeatWindow {
+    match GRANTS.get() {
+        Some(rx) => SeatWindow::of(rx.borrow().as_ref()),
+        None => SeatWindow::Unreported,
+    }
+}
+
 /// Why one grants evaluation granted nobody: every way `grant_inputs` has nothing to grant from,
 /// typed (card 5e79e1c1; Codex: "type those truthfully").
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -169,8 +248,6 @@ pub enum NoGrants {
     PoolZero,
     /// The served model is not in the registry, so its trained window is unknown.
     ModelUnresolved,
-    /// The engine's pool kind cannot be read: no lane pidfile, or no recorded launch.
-    PoolKindUnknown,
 }
 
 /// Why a measured mind's requirement entered no demand on one evaluation.
@@ -193,8 +270,7 @@ pub struct GrantEvaluation {
     pub seq: u64,
     /// When this evaluation began reading its inputs: a mind measured before it is in them.
     pub started: std::time::Instant,
-    /// The publisher's own interval between evaluations: a waiter that sees none begin within two
-    /// of them knows the publisher stalled (`mind_window::WindowRefused::PublisherSilent`).
+    /// The publisher's own interval between evaluations.
     pub cadence: std::time::Duration,
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// The grants current after this evaluation (`None` when none are published).
@@ -217,10 +293,13 @@ pub enum Waiting {
     NeedAbovePool { need: u32, pool: u32 },
     /// Her own grant is being reclaimed: she is regranted after its receipt.
     Reclaiming,
-    /// Queued for room behind others (1-based `position` of `of`): a holder must yield first.
-    Queued { position: usize, of: usize },
-    /// Seatable, not reclaiming, and in no queue: the fair publisher left her out, which it should
-    /// never do. Named, so a live read shows the defect instead of a reason it does not have.
+    /// Cells are being reclaimed for her from holders that are not acting: she is granted after the
+    /// engine's reclaim receipt (CONTINUUM-ENGINE 4.9 P3).
+    ForReclaim,
+    /// Every holder that could make room is mid-act (`acting` of them): her act begins when one ends.
+    BehindActs { acting: usize },
+    /// Seatable, owed nothing and not granted: the publisher left her out, which it should never
+    /// do. Named, so a live read shows the defect instead of a reason it does not have.
     Unplaced,
 }
 
@@ -253,11 +332,17 @@ pub enum Ungranted {
 }
 
 impl Ungranted {
-    /// Her turn comes once room opens: she is queued behind others, her grant is being reclaimed, or
-    /// the engine is relaunching. She waits for a later evaluation, never fails her turn (Joel,
-    /// 2026-11-09: "get what it needs and wait its turn"). Every other reason names a defect.
+    /// Her turn comes once room opens: cells are being reclaimed for her, every holder is mid-act,
+    /// or the engine is relaunching.
+    /// She waits for a later evaluation, never fails her turn (Joel, 2026-11-09: "get what it needs
+    /// and wait its turn"). Her own seat being RECLAIMED is waited out too: the window is decided
+    /// before her act's custody guard is taken (`MindTurn` at admission), and warm-ahead never begins
+    /// on a retiring grant (`MindTurn::try_begin`), so a turn waiting here holds nothing the reclaim
+    /// takes. Ending her turn instead cost Aris three turns in fifteen minutes on the M5 under P3
+    /// (26512dc03, 2026-11-16 06:22-06:37Z; card d50e8e66, Joel: "Have we taken away persona freedom
+    /// and agency?"). Every other reason names a defect.
     pub fn awaits_room(&self) -> bool {
-        matches!(self, Self::Waiting(Waiting::Queued { .. } | Waiting::Reclaiming) | Self::Nobody(NoGrants::NotReady))
+        matches!(self, Self::Waiting(Waiting::ForReclaim | Waiting::Reclaiming | Waiting::BehindActs { .. }) | Self::Nobody(NoGrants::NotReady))
     }
 }
 
@@ -285,6 +370,25 @@ pub fn evaluations_receiver() -> Option<tokio::sync::watch::Receiver<Option<Gran
     EVALUATIONS.get().cloned()
 }
 
+/// How many demand moves there have been: every listener holds its own receiver, so each sees every
+/// move. A `Notify` woke one waiter of all the process's listeners (`notify_one`), so a second listener
+/// (another daemon's in the test process, a relaunch's) took the wake meant for this one (the M5,
+/// 2026-11-25: a_demand_move_publishes_the_grants_without_a_tick timing out under parallel load).
+static DEMAND_MOVED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// A mind became ready without a grant, or an act ended and its cells came free: the grants
+/// publisher evaluates now, never at its next tick (RTOS rule 10; the M5 2026-11-15: every ready
+/// mind waited up to a 5 s tick for a grant the free cells already held).
+pub fn demand_moved() {
+    DEMAND_MOVED.send_modify(|moves| *moves = moves.wrapping_add(1));
+}
+
+/// A listener's own receiver of demand moves, made before it waits (a move after this call is never
+/// missed: its `changed()` resolves for it).
+pub fn demand_moves() -> tokio::sync::watch::Receiver<u64> {
+    DEMAND_MOVED.subscribe()
+}
+
 /// One measured mind's current demand on the pool: her floor and target, and whether a turn of hers
 /// is in flight now. A mind not measured yet has no `Demand`: there is no number to grant her
 /// (`Measure::Unmeasured`), and her first view measures her.
@@ -305,6 +409,54 @@ pub struct Demand<K> {
     pub settled: bool,
     /// The most she may be granted: what one sequence of the engine can hold.
     pub ceiling: u32,
+}
+
+impl Demand<uuid::Uuid> {
+    /// Her requirement as a demand on a pool whose one sequence holds `ceiling`, on a model trained
+    /// to `trained`, or why it is none. `in_flight`: a turn of hers runs now.
+    pub fn of(
+        r: &crate::inference::planning::window_allocator::LaneRequirement,
+        trained: Tokens,
+        ceiling: u32,
+        in_flight: bool,
+    ) -> Result<Self, Excluded> {
+        use crate::inference::planning::window_allocator::Measure;
+        // A bound is clamped to what one sequence holds (`Observed::within`); an exact need is not. A
+        // wish no held turn has measured is no floor, only the most she might need: clamped to what
+        // one sequence holds, so she is granted it and her first held turn measures her. Read as
+        // exact, a wish above the ceiling was never granted, never held, never measured: every act
+        // refused for good (BigMama, Sahar on 10523b95e: 'NeedAboveCeiling need127103 ceiling58112'
+        // while her fit was 28,928). A declared size stays a hard floor (an authored requirement),
+        // and the wish never enters `Observed`, so no ring reader can take it for a sample (Codex).
+        let observed = r.measure.observed_need().ok_or(Excluded::NeedUnobserved)?.map(|need| need.min(trained));
+        let need = match (r.measure, Tokens::new(ceiling)) {
+            (Measure::Wished { .. }, Some(ceiling)) => observed.value().min(ceiling),
+            _ => observed.within(ceiling),
+        };
+        let wish = r.wish.ok_or(Excluded::NoWish)?.min(trained);
+        // Her target is room to grow over what her turns hold (her held need with the sent
+        // headroom), and never less than what her view holds at full detail (her wish, measured
+        // from her items at their whole level, never from a render a grant collapsed). A grant is a
+        // ceiling, not an allocation: KV is paged on use, and the act's priced allocation decides how
+        // much of it an act holds (`continuum_context::allocation::priced`). Below her wish, her
+        // view collapses at every start, her next demand is measured from the collapse, and the
+        // grant sized from it falls again (Aris on the M5, 2026-11-13, 2b17c41df: 109,745 -> 43,807
+        // alone on a 247,040-token pool, six re-reads of one file, no edit). Growing past it stays
+        // a priced decision, never "fill because the pool has room" (the M5, 2026-11-07: targets of
+        // 150-557k from untrimmed demand grew grants to 197k, 71 acts vs 158; 7b7a696a).
+        let headroom = crate::inference::planning::serving_plan::SENT_HEADROOM;
+        let target = Tokens::new((f64::from(need.get()) * headroom) as u32).ok_or(Excluded::NoTarget)?.max(wish).min(trained);
+        Ok(Demand {
+            mind: r.persona,
+            need,
+            target,
+            wish,
+            in_flight,
+            // read off her receipts by the fair publisher, which owns them (`publish_at_the_act`)
+            settled: false,
+            ceiling,
+        })
+    }
 }
 
 /// Grants every mind a window from the pool, given every mind's current demand and the grants
@@ -501,6 +653,20 @@ mod tests {
         Demand { mind, need: t(need), target: t(need), wish: t(need), in_flight, settled: true, ceiling }
     }
 
+    // what this catches (Codex on card 06254dcc): a waiting mind's place read wrong, which her grant
+    // wait counts as progress. Minds owed at the same publication are one cohort, ordered by id as the
+    // dispatch owner iterates them; a mind not owed has no rank, which is not rank zero.
+    #[test]
+    fn her_rank_counts_older_cohorts_then_ids_and_absent_is_not_rank_zero() {
+        let mind = uuid::Uuid::from_u128;
+        let grants = PoolGrants { owed: BTreeMap::from([(mind(1), 7), (mind(2), 9), (mind(3), 9), (mind(4), 12)]), ..PoolGrants::default() };
+        assert_eq!(grants.owed_rank(mind(1)), Some(0), "the oldest waits behind no one");
+        assert_eq!(grants.owed_rank(mind(2)), Some(1), "same publication as mind 3: the lower id goes first");
+        assert_eq!(grants.owed_rank(mind(3)), Some(2), "behind the older one and her cohort's lower id");
+        assert_eq!(grants.owed_rank(mind(4)), Some(3));
+        assert_eq!(grants.owed_rank(mind(5)), None, "not owed: no rank, never rank zero");
+    }
+
     // what this catches: a window divided by a count (Joel, 2026-11-03: "What a mind needs not what
     // you dictate"). Minds that fit get exactly what they need, never an equal split, never past one
     // sequence's ceiling; what is left stays in the pool, granted to no one.
@@ -512,6 +678,20 @@ mod tests {
         assert_eq!(grants, BTreeMap::from([(1, 70_000), (2, 20_000), (3, 10_000)]));
         let too_big = DemandFollowing.grant(&[demand(1, 40_000, false, 32_768)], &BTreeMap::new(), pool);
         assert!(too_big.is_empty(), "a need above what one sequence holds now waits, never trimmed: {too_big:?}");
+    }
+
+    // what this catches (the M5, 2026-11-14: `grid.mind.unservable widest_window=132300` on 958ea3056,
+    // then `widest_window=110387` at boot on 7f875ccfd): a seat read as the pool's equal share, first
+    // always, then as a stand-in until the grant owner reported. The seat is the grant owner's
+    // per-sequence limit, and before it reports there is no seat, never the share.
+    #[test]
+    fn a_seat_is_what_one_sequence_holds_and_unreported_until_the_grant_owner_reads_it() {
+        let grants = |cap| PoolGrants { pool_tokens: 551_936, per_sequence_cap: cap, ..PoolGrants::default() };
+        assert_eq!(SeatWindow::of(Some(&grants(262_144))), SeatWindow::Reported(t(262_144)), "the engine's per-sequence limit");
+        assert_eq!(SeatWindow::of(Some(&grants(262_144))).wire_tokens(), 262_144);
+        assert_eq!(SeatWindow::of(None), SeatWindow::Unreported, "no grants evaluation yet: no seat, never 110,387");
+        assert_eq!(SeatWindow::of(Some(&grants(0))), SeatWindow::Unreported, "a zero limit is no report");
+        assert_eq!(SeatWindow::Unreported.wire_tokens(), 0, "the wire's own unknown");
     }
 
     // what this catches (the M5, 2026-11-03, 2bbfa56c9): a grant below need. The 2,048-token launch
@@ -767,4 +947,38 @@ mod tests {
         assert_eq!(Observed::AtLeast { at_least: t(4_096) }.within(ceiling), t(4_096), "a bound within the ceiling is untouched");
     }
 
+
+    // what this catches (Aris on the M5, 2026-11-13, 2b17c41df: alone on a 247,040-token pool,
+    // granted 43,807 = 1.25 x her collapsed-render wish of 35,046 while her priced need read at least
+    // 56-99k): a target below what her view holds at full detail, so her settled grant was released
+    // down to it and every start collapsed again. Her target is never below her wish, and on an idle
+    // pool her grant holds it; a need still waits in order when the pool is short.
+    #[test]
+    fn an_idle_pool_grants_her_whole_view_and_never_releases_below_it() {
+        use crate::inference::planning::window_allocator::LaneRequirement;
+        let (pool, trained) = (247_040, t(262_144));
+        let aris = uuid::Uuid::from_u128(0x8044b75b);
+        let full_detail = t(63_000);
+        let requirement = LaneRequirement::wished(aris, full_detail, crate::inference::planning::serving_plan::SENT_HEADROOM)
+            .held(Observed::Exact(t(38_075)));
+        let demand = Demand::of(&requirement, trained, pool, false).expect("test: a held requirement is a demand"); // expect: a wished and held requirement has a need, target and wish
+        assert_eq!(demand.wish, full_detail);
+        assert!(demand.target >= full_detail, "her target holds her whole view: {demand:?}");
+        let settled = Demand { settled: true, ..demand };
+        let grants = DemandFollowing.grant(&[settled], &BTreeMap::from([(aris, 109_745)]), pool);
+        assert!(grants[&aris] >= full_detail.get(), "a settled grant on an idle pool never falls below her whole view: {grants:?}");
+        let fresh = DemandFollowing.grant(&[settled], &BTreeMap::new(), pool);
+        assert!(fresh[&aris] >= full_detail.get(), "granted her whole view at once: {fresh:?}");
+    }
+
+    // what this catches: a floored need crossing a JSON boundary (requirements to the serving
+    // daemon) read back as a bare bound with its floor dropped, because untagged reads try variants
+    // in order and ignore unknown fields; and a bare bound or exact size no longer reading as before.
+    #[test]
+    fn every_need_shape_survives_a_json_round_trip() {
+        for need in [Observed::Exact(t(30_000)), Observed::AtLeast { at_least: t(116_240) }, Observed::Floored { at_least: t(116_240), floor: t(60_000) }] {
+            let json = serde_json::to_string(&need).expect("test: a need serializes"); // expect: plain numbers always serialize
+            assert_eq!(serde_json::from_str::<Observed<Tokens>>(&json).expect("test: it reads back"), need, "{json}"); // expect: written by the line above
+        }
+    }
 }

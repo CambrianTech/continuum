@@ -91,7 +91,7 @@ pub struct EngineMemory {
 impl EngineMemory {
     /// `None` when the engine predates the field (channel unavailable) or it does not parse.
     pub fn from_props(props: &serde_json::Value) -> Option<Self> {
-        serde_json::from_value(props.clone()).ok()
+        <Self as serde::Deserialize>::deserialize(props).ok()
     }
 
     /// The bytes BEYOND the weights on accelerators: KV cache + compute buffers on every buffer
@@ -177,9 +177,37 @@ pub struct ContextGeometry {
     pub allocated_tokens: u64,
     pub max_tokens_per_sequence: u64,
     pub sequence_capacity: u64,
+    pub holding: KvHolding,
+}
+
+/// How an engine holds its minds' KV: what a window grant divides.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum KvHolding {
+    /// One context the minds occupy together (llama-server's slots or unified pool): their grants
+    /// share `allocated_tokens`.
+    Shared,
+    /// Each mind holds her own block of `max_tokens_per_sequence` (the in-process Core: one mind on
+    /// it at a time, every other mind's KV in her own mapped file, a switch a pointer). No mind's
+    /// window is taken from another's: each may be granted up to the per-sequence limit, and what
+    /// holding it costs is her block's memory, which the block layer pages (the M5, 2026-11-25: five
+    /// files of 1.47 GiB each, every one sized for the full 262,144 tokens, while the grants divided
+    /// one stream's 262,144 among the minds and served them 18,898 to 35,238).
+    PerMind,
 }
 
 impl ContextGeometry {
+    /// The whole pool, in the grants' token width; `None` past it.
+    pub fn pool_tokens(&self) -> Option<u32> {
+        u32::try_from(self.allocated_tokens).ok()
+    }
+
+    /// The most ONE sequence may hold, as the engine reports it: one slot under fixed slots, the
+    /// pool under a shared one. The one limit a mind's grant reads (CONTINUUM-ENGINE.md, serving engine: admission (4.8)), never
+    /// a launch-time division read off argv. `None` past the grants' token width.
+    pub fn sequence_tokens(&self) -> Option<u32> {
+        u32::try_from(self.max_tokens_per_sequence).ok()
+    }
+
     /// `None` when the engine reports no geometry (not our fork) or one that does not hold
     /// together: zero tokens, no sequence, or one sequence allowed more than the pool.
     pub fn from_props(props: &serde_json::Value) -> Option<Self> {
@@ -189,6 +217,7 @@ impl ContextGeometry {
             allocated_tokens: read("allocated_tokens")?,
             max_tokens_per_sequence: read("max_tokens_per_sequence")?,
             sequence_capacity: read("sequence_capacity")?,
+            holding: KvHolding::Shared,
         };
         (reported.allocated_tokens > 0
             && reported.sequence_capacity > 0

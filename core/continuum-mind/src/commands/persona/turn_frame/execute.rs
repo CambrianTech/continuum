@@ -36,7 +36,7 @@
 //! error.
 //!
 //! [`settle_step`]: crate::cognition::act_observe::settle_step
-//! [`WorkspaceCycle`]: crate::cognition::workspace::WorkspaceCycle
+//! [`WorkspaceCycle`]: crate::cognition::workspace_cycle::WorkspaceCycle
 //!
 //! `access: Internal` — substrate cognition IPC the host persona loop drives, not a
 //! remote-callable persona toolbelt verb.
@@ -173,7 +173,7 @@ crate::action_command! {
         // not run invisibly.
         let room = crate::identity::ActivityRoom::from_uuid(inbox_frame.room_id)
             .map_err(|_| CommandError::Invalid(
-                "persona/turn-execute: the drained frame carries no real room — an \
+                "the drained frame carries no real room — an \
                  activity without a room is unrepresentable (#425)".into(),
             ))?;
 
@@ -216,7 +216,7 @@ crate::action_command! {
             .into_iter()
             .find(|(id, _)| *id == params.persona_id)
             .and_then(|(_, name)| name)
-            .unwrap_or_default();
+            .unwrap_or_default(); // JUSTIFIED: absent from the roster means no name, never a fabricated one (comment above)
         let burst = crate::cognition::workspace::Burst::from_turns(
             room,
             crate::cognition::conversation::workspace_turns::build_workspace_turns(
@@ -237,7 +237,7 @@ crate::action_command! {
         let cycle = crate::cognition::persona_workspace::global()
             .get(&params.persona_id)
             .ok_or_else(|| CommandError::Invalid(format!(
-                "persona/turn-execute: no live WorkspaceCycle for {} — the persona is not \
+                "no live WorkspaceCycle for {} — the persona is not \
                  hosted. Spawn it before driving a turn; refusing to answer from a shadow \
                  cognition with no adapter.",
                 params.persona_id
@@ -302,14 +302,23 @@ fn settle_step_to_json(
         SettleStep::CapacityRefused {
             error,
             replay_input,
-        } => serde_json::json!({
-            "outcome": "capacityRefused", "requiredTokens": error.required_tokens,
-            "budgetTokens": error.budget_tokens, "replayInput": replay_input,
-        }),
+        } => match &error.cause {
+            crate::cognition::workspace::CapacityCause::NoPlace { bytes } => serde_json::json!({
+                "outcome": "capacityRefused", "noPlaceBytes": bytes, "replayInput": replay_input,
+            }),
+            crate::cognition::workspace::CapacityCause::Window(tokens) => serde_json::json!({
+                "outcome": "capacityRefused", "requiredTokens": tokens.required_tokens,
+                "budgetTokens": tokens.budget_tokens, "replayInput": replay_input,
+            }),
+            crate::cognition::workspace::CapacityCause::OutputRoom(short) => serde_json::json!({
+                "outcome": "capacityRefused", "requiredTokens": short.needed,
+                "budgetTokens": short.window, "replayInput": replay_input,
+            }),
+        },
         SettleStep::DeferredBeforeDispatch => serde_json::json!({
             "outcome": "deferredBeforeDispatch",
         }),
-        SettleStep::Passed { reason } => serde_json::json!({
+        SettleStep::Passed { reason, .. } => serde_json::json!({
             "outcome": "passed", "reason": reason,
         }),
         // The model call FAILED — surface it LOUD and NAMED, never as a serene
@@ -496,7 +505,7 @@ mod tests {
         assert_eq!(spoke["metrics"]["tokensPerSecond"], 14.0);
 
         // No metrics ⇒ no metrics key (never a fabricated zero-cost row).
-        let passed = settle_step_to_json(&SettleStep::Passed { reason: None }, None);
+        let passed = settle_step_to_json(&SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her }, None);
         assert_eq!(passed["outcome"], "passed");
         assert!(
             passed.get("metrics").is_none(),

@@ -40,6 +40,7 @@ mod the_newest_result_over_her_window {
     use crate::ai::types::{ContentPart, MessageContent, ResultCustody};
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
     use crate::cognition::working_memory::WorkingMemory;
+    use continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture;
 
     /// Her slot on the M5 (2026-10-26).
     // context-budget-exempt: the MEASURED served window in Aris's incident (serving/status on the M5,
@@ -132,6 +133,96 @@ mod the_newest_result_over_her_window {
             .collect()
     }
 
+    /// Her working memory after recording `content` as her newest result in `scope` (her acting root).
+    fn memory_after(content: &str, scope: Option<&str>) -> Arc<WorkingMemory> {
+        memory_with(content, scope, ResultCustody::Whole { handle: HANDLE.into() })
+    }
+
+    /// Her memory after one act whose result is held under `custody`.
+    fn memory_with(content: &str, scope: Option<&str>, custody: ResultCustody) -> Arc<WorkingMemory> {
+        let wm = Arc::new(WorkingMemory::new(8));
+        wm.set_scope(scope.map(str::to_owned));
+        let room = Uuid::new_v4();
+        let call = ToolCall { id: "call-aris".into(), name: "work/submission".into(), input: json!({ "include_staged_evidence": true }) };
+        wm.record_native_action_statement("Reading the staged evidence for my submission.", room, std::slice::from_ref(&call));
+        let observation = Observation {
+            call,
+            output: ToolOutput {
+                image: None,
+                additional_images: None,
+                result: crate::ai::types::ToolResult { tool_use_id: "call-aris".into(), content: content.into(), is_error: None, custody: custody.clone() },
+                verb: ToolVerb::classify("work/submission"),
+                paths: Vec::new(),
+                verdict: Default::default(),
+            },
+            status: ActStatus::Executed,
+        };
+        let rendered = observation.render_recency();
+        wm.record_receipt_typed(&[observation], &rendered, Some(room), custody);
+        wm
+    }
+
+    fn faculty_with(wm: Arc<WorkingMemory>) -> LlmDeliberationFaculty {
+        LlmDeliberationFaculty::new(Uuid::new_v4(), "Aris", "You are Aris.", Arc::new(HeuristicInferenceAdapter::new()))
+            .with_context_window(ARIS_WINDOW)
+            .with_working_memory(wm)
+    }
+
+    /// Her prompt fits her window, and any copy of her newest result it carries is its first page.
+    fn assert_fits_paged(faculty: &LlmDeliberationFaculty, whole: &str) {
+        let ws = Workspace::new("what does the evidence say?");
+        let view = faculty.prompt_view_with_visual_feedback(&ws, ARIS_WINDOW, aris_calibration(), None);
+        assert!(view.capacity_error.is_none() && view.budget_fault.is_none(), "{:?} {:?}", view.capacity_error, view.budget_fault);
+        let sent = aris_calibration().charge(view.estimated_prompt_tokens) + view.completion_reserve as usize;
+        assert!(sent <= ARIS_WINDOW as usize, "{sent} tokens charged against her {ARIS_WINDOW} window");
+        for (_, shown) in tool_results(&view) {
+            assert_first_page(&shown, whole);
+        }
+    }
+
+    // what this catches (Aiko on the M5, 2026-11-10 16:07Z): after a restart her 197,627-token newest
+    // result was charged whole as her least (delib.payload.over_window binding newest_result), her
+    // need rose to 208k and she was granted 215,720 of the pool, when before the restart it paged to
+    // 4,187 tokens with its handle. Restored from her checkpoint, it still pages.
+    #[test]
+    fn a_restored_newest_result_still_pages_under_her_window() {
+        let whole = evidence_answer(578);
+        let before = memory_after(&whole, None);
+        let restored = Arc::new(WorkingMemory::new(8));
+        restored.restore(before.snapshot());
+        assert_fits_paged(&faculty_with(restored), &whole);
+    }
+
+    // what this catches (the IntelMac, 2026-11-11: Iris and Eitan, 38 and 37 refusals in a row,
+    // 'prompt capacity 43448 > 32768 ... parked'): a newest result with no saved whole had no page,
+    // was charged whole as her least, and refused every act while it stayed newest. Saved when it
+    // must page, it comes in as its first page naming the output it was saved as, and the act goes.
+    #[tokio::test]
+    async fn an_unsaved_newest_result_is_saved_and_pages_instead_of_refusing() {
+        prepare_writer_fixture().await;
+        let whole = evidence_answer(578);
+        let faculty = faculty_with(memory_with(&whole, None, ResultCustody::Unsaved));
+        let ws = Workspace::new("what does the evidence say?");
+        let view = faculty.prompt_view_with_visual_feedback(&ws, ARIS_WINDOW, aris_calibration(), None);
+        assert!(view.capacity_error.is_none() && view.budget_fault.is_none(), "{:?} {:?}", view.capacity_error, view.budget_fault);
+        let results = tool_results(&view);
+        assert_eq!(results.len(), 1, "the native call/result pair is intact");
+        let (note, page) = results[0].1.split_once('\n').expect("test: a note, then the page"); // JUSTIFIED: test fixture
+        assert!(note.contains("this is its first page") && note.contains("\"outputId\":\""), "a page naming the output it was saved as: {note}");
+        assert!(!page.is_empty() && whole.starts_with(page) && page.len() < whole.len(), "content from her result's start, short of whole");
+    }
+
+    // what this catches: two owners deciding differently whether a result is her current one. Her
+    // newest result recorded while rooted at one checkout, read while she stands at another, must
+    // never be charged whole: either it is not in her prompt, or it is its first page.
+    #[test]
+    fn a_newest_result_from_another_root_is_never_charged_whole() {
+        let whole = evidence_answer(578);
+        let memory = memory_after(&whole, Some("/worktrees/card-a"));
+        memory.set_scope(Some("/worktrees/card-b".to_owned()));
+        assert_fits_paged(&faculty_with(memory), &whole);
+    }
+
     // what this catches: Aris's stall. A newest result larger than her window was required whole,
     // so every request overflowed and she never acted again. It must render under her window as
     // its first page, with the call that reads on, never dropped.
@@ -168,7 +259,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the file say?");
         let view = alone.prompt_view_with_visual_feedback(&ws, WINDOW, PromptCalibration::default(), None);
         assert!(view.capacity_error.is_none(), "alone, the result fits whole: {:?}", view.capacity_error);
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), whole.clone())], "and is untouched");
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", whole.as_str())]), "and is untouched");
         let beside = faculty_at(&whole, Arc::new(HeuristicInferenceAdapter::new()), WINDOW);
         let memory = beside.working_memory.as_ref().expect("test: her memory"); // JUSTIFIED: test fixture
         for n in 0..60 {
@@ -246,7 +337,7 @@ mod the_newest_result_over_her_window {
         let ws = Workspace::new("what does the evidence say?");
         let view = faculty.prompt_view_with_visual_feedback(&ws, ARIS_WINDOW, aris_calibration(), None);
         assert!(view.capacity_error.is_none());
-        assert_eq!(tool_results(&view), vec![("call-aris".to_owned(), small)]);
+        assert!(tool_results(&view).iter().map(|(id, text)| (id.as_str(), text.as_str())).eq([("call-aris", small.as_str())]));
     }
 
     /// Her refusal on the M5 (2026-10-27 04:29Z), exactly as the engine counted it.
@@ -371,4 +462,18 @@ mod the_newest_result_over_her_window {
         request.messages = view.messages.clone();
         request
     }
+}
+
+// what this catches: a stored native exchange without paired ids stopping her mind. On the M5
+// (2026-11-19 06:21-06:41Z) calls parsed with empty ids were stored with her act, and every act
+// after refused the same receipt on every build (Aiko 32 times, Benchy 12). The one rule says such
+// an exchange cannot continue natively, so it is carried as her receipt instead.
+#[test]
+fn an_exchange_without_paired_ids_is_not_continued_natively() {
+    use crate::cognition::llm_deliberation_faculty::prompt::native_ids_correlate;
+    assert!(native_ids_correlate(&["call_a", "call_b"], &["call_a", "call_b"]), "paired, in order");
+    assert!(!native_ids_correlate(&[""], &[""]), "an empty id answers nothing");
+    assert!(!native_ids_correlate(&["call_a", "call_a"], &["call_a", "call_a"]), "a repeated id is ambiguous");
+    assert!(!native_ids_correlate(&["call_a", "call_b"], &["call_b", "call_a"]), "results out of order");
+    assert!(!native_ids_correlate(&["call_a"], &[]), "a call with no result");
 }

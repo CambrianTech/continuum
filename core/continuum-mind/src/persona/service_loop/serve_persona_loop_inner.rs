@@ -18,7 +18,7 @@ pub(super) async fn serve_persona_loop_inner(
     // first `next_message` returns a typed `Err("called before prime()")`
     // — fail-loud, not silently-warm.
     let mut high_water = conversation
-        .initial_water_mark(opts.page_recent_limit)
+        .initial_water_mark()
         .await
         .map_err(|e| format!("high_water_mark failed: {e}"))?;
     // Event-id ring for staleness at the loop head (see `wake_backlog::is_stale`).
@@ -41,33 +41,12 @@ pub(super) async fn serve_persona_loop_inner(
     // agent contract per the cognition pipeline doc.
     let mut outcome = ServeOutcome::default();
 
-    // Never-stop heartbeat: a persona is not a request→response handler that goes
-    // idle between messages — it is a mind that always gets time. The loop now
-    // selects between the airc wire and a periodic tick; on a tick the deliberation
-    // concern runs over the CURRENT world-state (no inbound message), so the persona
-    // pursues its own open intentions and goes idle only when its own judgment says
-    // there is nothing to do. [[organic-substrate-continuous-concern-scheduler]].
-    // Each persona beats at ITS OWN rhythm — there is no shared metronome. The tempo comes
-    // from the being's own life: quick while there's something to engage, drifting toward
-    // restful when it's alone (exponential backoff to a cap). Different beings living
-    // different moments beat at different rates, so they never tick in lockstep — the
-    // thundering herd that made six minds stampede one model isn't scheduled-around, it
-    // simply never forms. A stable identity-derived phase desyncs even the first beat.
-    // [[design-the-persona-as-a-being]] [[idle-is-self-directed-free-time]].
-    let engaged_beat = std::time::Duration::from_millis(SELF_TICK_MS);
-    let rest_cap = std::time::Duration::from_millis(SELF_TICK_REST_CAP_MS);
-    let phase = std::time::Duration::from_millis(
-        (ctx.identity.peer_id.as_uuid().as_u128() as u64) % SELF_TICK_MS,
-    );
-    let mut beat = BeatClock {
-        engaged: engaged_beat,
-        rest_cap,
-        next: engaged_beat + phase,
-    };
-    // Burst fingerprint of the last cycle (message OR self-tick), so a heartbeat
+    // Her mind wakes her, never a clock (object model 5.7): a message on the wire, or what
+    // her senses publish as calling her (a loud room past her dial, her continuation falling
+    // due, resuming after a restart). With nothing calling, she rests until something does.
+    // Burst fingerprint of the last cycle (message OR self-cycle), so a mind wake
     // over an unchanged world is free. Shared by both paths: a message turn updates
-    // it, so the very next tick doesn't re-deliberate the same burst.
-    let mut last_burst_fp: u64 = 0;
+    // it, so the very next self-cycle doesn't re-deliberate the same burst.
     // Roster-name memory for engram attribution: harvested from each turn's
     // composed roster delivery (zero extra I/O — the shared projection already
     // runs per turn), consulted at admit time so her MEMORY records
@@ -90,7 +69,15 @@ pub(super) async fn serve_persona_loop_inner(
     // at her continuation's deadline or the floor of her dial; Perceive wakes wait for
     // their recheck so a line her inbox takes never also starts a self-turn.
     let mut mind = MindWakeState::default();
+    // Whether a turn of hers began this iteration: her senses hear when it ends.
+    let mut in_turn = false;
+    // How her last turn ended: only her own pass is rest.
+    let mut turn_end = crate::persona::perception_region::TurnEnd::Went;
     loop {
+        if std::mem::take(&mut in_turn) {
+            let end = std::mem::replace(&mut turn_end, crate::persona::perception_region::TurnEnd::Went);
+            her_turn_ended(ctx.identity.peer_id.as_uuid(), end).await;
+        }
         // An interrupted turn that began an effect closes after a completed turn read its notice.
         for answered in deferred_input.take_answered() {
             obligations.close(Some(answered)).await;
@@ -102,7 +89,6 @@ pub(super) async fn serve_persona_loop_inner(
             &opts,
             &deferred_input,
             &mut mind,
-            beat.next,
         )
         .await;
         if matches!(wake, Wake::Idle) {
@@ -123,13 +109,13 @@ pub(super) async fn serve_persona_loop_inner(
         // ADMIT THE TURN, or leave because the node is stopping.
         //
         // Taken the moment a wake is produced, BEFORE the match, because the
-        // `Wake::Tick` arm does its self-tick deliberation INLINE and then `continue`s —
+        // `Wake::Mind` arm does its self-cycle deliberation INLINE and then `continue`s —
         // it never reaches the code below it. A permit taken after the match would have
         // counted inbound turns and silently missed every self-directed one: turns that have
         // consumed input and written nothing.
         //
         // Held to the end of the loop body, so it is released on EVERY exit path — the
-        // `continue` at the end of the tick arm included. A manual decrement would have to
+        // `continue` at the end of the mind arm included. A manual decrement would have to
         // be repeated at each of them, and would be missed at the next one added.
         let Some(_turn) = crate::cognition::turn_ingress::admit() else {
             continuum_base::probe!(
@@ -139,6 +125,11 @@ pub(super) async fn serve_persona_loop_inner(
             );
             break;
         };
+        // A message's turn begins only once it is known to start one (below, after resync).
+        if matches!(wake, Wake::Mind { .. } | Wake::Retry(_)) {
+            her_turn_began(ctx.identity.peer_id.as_uuid()).await;
+            in_turn = true;
+        }
         let wake_room = match &wake {
             Wake::Mind { room, .. } => *room,
             _ => None,
@@ -147,30 +138,34 @@ pub(super) async fn serve_persona_loop_inner(
         let msg = match wake {
             Wake::Stop => break,
             Wake::Idle => continue,
-            Wake::Tick | Wake::Mind { .. } => {
-                if deferred_input.take_ready_self(wake_room) {
-                    last_burst_fp = 0;
-                }
+            Wake::Mind { .. } => {
+                deferred_input.take_ready_self(wake_room);
                 // Never waited for by a stop: a self-tick consumes no external input (S4b).
                 let _self_tick = crate::cognition::turn_ledger::begin_self_tick();
-                serve_self_tick(
+                let momentum = serve_self_tick(
                     ctx,
                     conversation,
                     &opts,
-                    &mut last_burst_fp,
                     wake_room,
                     pending_before_wake,
-                    &mut beat,
                     &mut deferred_input,
                 )
                 .await;
+                match momentum {
+                    // Her own momentum: a turn that moved her work continues at once.
+                    Momentum::Continue => mind.continuing = Some(wake_room),
+                    // Her own pass is her rest, on her own time as on a message's turn.
+                    Momentum::Slept => turn_end = crate::persona::perception_region::TurnEnd::Slept,
+                    Momentum::Rest => {}
+                }
                 continue;
             }
-            // A message means life in the room — snap back to a quick beat so she's present
-            // and responsive, not drifting in rest.
             Wake::Msg(m) | Wake::Retry(m) => {
                 if admitted_retry { deferred_input.resume_input(&m); }
-                beat.next = beat.engaged;
+                // A line never creates momentum: any momentum she had stays pending through it (the
+                // inbox wins the biased select, her `continuing` is untouched). Setting it here gave
+                // every inbound event a full turn, a post later filtered as not perceptual included
+                // (the M5, 2026-12-01 07:10-07:18Z: Atlas, a 1-2 min turn after each of Aiko's notes).
                 m
             }
         };
@@ -190,6 +185,24 @@ pub(super) async fn serve_persona_loop_inner(
             Resync::Continue => continue,
             Resync::Break => break,
         };
+        // EVENTS BECOME STATE (THE-WHOLE-MIND law 10, Joel 2026-12-01: "we don't give seizures"). A line
+        // that names her or comes from a human starts her turn now. Any other line is already in her
+        // senses (unread, salience on her strip) and she takes it in at her next turn, which always comes
+        // (her own time): a turn per ambient line made four minds a cascade of filler ("Yielding — room
+        // quiet", Atlas at 13:51, 13:53 and 13:54Z on the M5).
+        if !admitted_retry && !new_message_attention(ctx, &msg).requires_priority() {
+            continuum_base::probe!(
+                class = "persona.inbound.as_state",
+                persona = %ctx.identity.agent_name,
+                room = %msg.room_id,
+                "an ambient line became state: she takes it in at her next turn"
+            );
+            continue;
+        }
+        if !admitted_retry {
+            her_turn_began(ctx.identity.peer_id.as_uuid()).await;
+            in_turn = true;
+        }
 
         // A.6 — the turn's room is the room the trigger message ARRIVED in
         // (transport-stamped, authoritative), not the identity's ambient
@@ -329,20 +342,13 @@ pub(super) async fn serve_persona_loop_inner(
         let effects = obligations.gate_for(obligation);
         // 2. Compose the turn's RAG context (budget + multi-source composition); inference
         //    runs WITHOUT holding the cognition mutex.
-        let composed = compose_turn(
-            ctx,
-            turn_room,
-            now_ms,
-            &mut phase_timings,
-            &mut roster_names,
-        )
-        .await;
-        let workspace_burst = build_turn_burst(ctx, &composed, trigger, now_ms, wake_engram).with_effects(Some(effects.clone()));
-        // Mark this world-state as just-deliberated so the next heartbeat tick doesn't
-        // re-run the same burst (the message path and the self-tick share the gate;
-        // own chat is excluded so this reply can't re-trigger a self-tick, while her
-        // own active work is folded in so the tick advances it — see burst_fingerprint).
-        last_burst_fp = burst_fingerprint(&composed.deliveries, &ctx.identity.peer_id.to_string());
+        //    First what was said in her room: her thread of it, pinned for this turn, so the
+        //    context renders the same revision her facts, anchor and capture read.
+        let thread = pinned(ctx.identity.peer_id, turn_room);
+        let said = said_in(ctx.identity.peer_id, thread.as_ref());
+        let composed = compose_turn(ctx, turn_room, thread, now_ms, &mut phase_timings, &mut roster_names).await;
+        let reads = TurnReads { composed, said };
+        let workspace_burst = build_turn_burst(ctx, &reads, trigger, now_ms, wake_engram).with_effects(Some(effects.clone()));
         // Room-doctrine grounding (the [Room operating doctrine] block) now reaches
         // the prompt via the WorkspaceCycle's RagSourceFaculty bridge (task #12), as
         // does the room roster — not threaded through a per-turn RespondInput. The
@@ -393,7 +399,10 @@ pub(super) async fn serve_persona_loop_inner(
         .await
         {
             CycleVerdict::Spoke(spoken) => spoken,
-            CycleVerdict::Skip => {
+            verdict @ (CycleVerdict::Skip | CycleVerdict::Slept) => {
+                if matches!(verdict, CycleVerdict::Slept) {
+                    turn_end = crate::persona::perception_region::TurnEnd::Slept;
+                }
                 // A refused or deferred input is still owed: PendingInput retains it for a
                 // retry, so its row stays open with it (Codex on #5480). Only a finished
                 // skip closes.
@@ -411,7 +420,6 @@ pub(super) async fn serve_persona_loop_inner(
             spoken,
             phase_timings,
             turn_started,
-            &mut deferred_input,
             &effects,
         )
         .await;

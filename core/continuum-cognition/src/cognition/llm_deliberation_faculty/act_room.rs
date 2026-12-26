@@ -9,17 +9,15 @@
 //! ([`PromptCalibration::charge`], now below the estimate only behind the engine's count); the
 //! reply's floor was her answer alone, clipped to what the other floors left ([`reply_claim`], now
 //! her think plus answer, refused as the typed `IrreducibleShortfall` when it does not fit); and the
-//! think shared `max_tokens` under a fixed 1,024 budget that never applied below a 1,024 cap
-//! ([`act_reasoning_budget`], now her room past her measured answer).
+//! think shared `max_tokens` under a fixed 1,024 budget that never applied below a 1,024 cap (now
+//! no think budget at all: she thinks until she is done, inside her room).
 
 use super::*;
-use crate::cognition::working_set::ActRoom;
 
 /// The `max_tokens` a turn's request carries, for the view it is sent with. Pure.
 ///
-/// The two output channels have opposite natures, so each has one owner. The THINK runs away (a
-/// thinking model fills whatever room it gets), so it is bounded by its reasoning budget on the
-/// wire ([`act_reasoning_budget`]), never by `max_tokens`. The ANSWER of an act is payload: a tool
+/// The two output channels share the room. Her THINK is hers: no budget is sent for it, so it is
+/// never cut or closed for her; it ends when she ends it, inside the room. The ANSWER of an act is payload: a tool
 /// call carrying a file ends by itself, and its size is the file's, not her past answers'. So an
 /// act's cap is the room this view's window physically leaves after its charged prompt, less the
 /// one token the strict `prompt + reply < window` admission needs (`serving_guard`, and the
@@ -42,14 +40,23 @@ use crate::cognition::working_set::ActRoom;
 /// the room is below it the act is refused typed ([`ShortRoom`]) and re-rendered, never sent with
 /// a cap past either bound (the old `.max(reserve)` sent 80 tokens past a prompt that already
 /// overflowed, the M5 2026-11-04).
-pub(super) fn request_allowance(kind: TurnKind, reserve: u32, window: u32, charged_prompt: usize) -> Result<u32, ShortRoom> {
+/// A pass with a measured need carries its grant; one on a node where nothing is measured yet
+/// carries the room its prompt leaves, as an act does, once: its landing is the first measurement.
+/// The cells the engine keeps free past any prompt (its admission refuses `n_tokens() >= n_ctx`,
+/// above): one owner, so the view she is sized to and the request's room count it alike. The view
+/// once sized to `window - reserve` and this check to `window - reserve - 1`, so a view that filled
+/// her window was always one token short here and parked on an unchanged window for good (Soren on
+/// the MacBookPro, 2026-12-12: prompt capacity 34049 > 34048 at context 34048, 0 of 1 completed).
+pub(in super::super) const ENGINE_FREE_CELLS: u32 = 1;
+
+pub(super) fn request_allowance(kind: TurnKind, measured: bool, reserve: u32, window: u32, charged_prompt: usize) -> Result<u32, ShortRoom> {
     let reserve = reserve.max(1);
-    match kind {
-        TurnKind::Pass => Ok(reserve),
-        TurnKind::Act => {
+    match (kind, measured) {
+        (TurnKind::Pass, true) => Ok(reserve),
+        (TurnKind::Act, _) | (TurnKind::Pass, false) => {
             // The prompt is clamped to the window before the cast, so the cast cannot truncate.
             let prompt = charged_prompt.min(window as usize) as u32;
-            let room = window.saturating_sub(prompt).saturating_sub(1); // the fork's one free cell (above)
+            let room = window.saturating_sub(prompt).saturating_sub(ENGINE_FREE_CELLS);
             match room >= reserve {
                 true => Ok(room),
                 false => Err(ShortRoom { room, reserve, window, prompt }),
@@ -67,20 +74,6 @@ pub(super) struct ShortRoom {
     pub(super) prompt: u32,
 }
 
-/// The think's bound inside a turn's cap: the room her reply claim was granted past her MEASURED
-/// answer (an act's call and its serialization, a pass's sentence), so the answer always keeps its
-/// measured room; unmeasured, past the smallest usable reply
-/// ([`LlmDeliberationFaculty::COMPLETION_FLOOR_TOKENS`], the reply claim's own floor). Never a
-/// fixed count or a share of the cap, and never unbounded: a grant that leaves the think nothing
-/// is a budget of ZERO (no thinking: the template's `enable_thinking = false` on every pin, and the
-/// sampler's zero budget from the fork fix on, `request_body::apply_think`).
-pub(super) fn act_reasoning_budget(room: ActRoom, reserve: u32) -> crate::ai::types::ThinkBudget {
-    crate::ai::types::ThinkBudget(
-        room.think_within(reserve)
-            .unwrap_or_else(|| reserve.saturating_sub(LlmDeliberationFaculty::COMPLETION_FLOOR_TOKENS)), // unwrap_or_else: unmeasured, past the smallest usable reply
-    )
-}
-
 impl LlmDeliberationFaculty {
     /// The terms a turn is dispatched under (`DispatchTerms`): the admission it was rendered under
     /// (its window, the grant it was priced against, how its prompt was priced: the engine enforces
@@ -96,7 +89,12 @@ impl LlmDeliberationFaculty {
     ) -> (crate::ai::types::DispatchTerms, Option<crate::ai::provenance::OutputRoom>) {
         let terms = crate::ai::types::DispatchTerms {
             admission: Some(crate::ai::types::RequestAdmission { window, lease, priced: calibration.admission }),
-            think: crate::ai::types::Think::Budget(act_reasoning_budget(view.act_room, view.completion_reserve)),
+            // Her thinking is never cut and never closed for her: no think budget is sent, so she
+            // thinks until she decides she is done, inside the room her window has. A budget sized
+            // from her past thinks held her at a median 536 tokens and forced her to act mid-thought
+            // (the M5, 2026-11-09; Joel: "If you cut off thoughts it totally ruins their mind").
+            think: crate::ai::types::Think::ModelDefault,
+            after: None,
         };
         let Some(cap) = request.max_tokens.filter(|_| kind == TurnKind::Act) else {
             return (terms, None);
@@ -148,7 +146,45 @@ impl LlmDeliberationFaculty {
             required_tokens: (short.prompt as usize).saturating_add(short.reserve as usize).saturating_add(1),
             budget_tokens: short.window as usize,
         };
-        Contribution::prompt_capacity_refused(error).with_capacity_readiness(Arc::new(readiness))
+        self.capacity_short(error, Arc::new(readiness))
+    }
+
+    /// A prompt that does not fit her window, never sent: her need goes UP to the orchestrator first. Recorded in the
+    /// demand ledger as at least what this prompt required, which wakes the grants publisher at once
+    /// (`working_set::record_need`), and her turn parks on her window's readiness, so it resumes on the publisher's
+    /// answer: a larger grant, or a fit the start case collapses her view to. Never a give-up the orchestrator does not
+    /// hear (Joel, 2026-12-13: "the orchestrator helps adjust/fit to accommodate").
+    pub(super) fn capacity_short(
+        &self,
+        error: crate::cognition::workspace::PromptCapacityError,
+        readiness: Arc<crate::cognition::workspace::CapacityReadiness>,
+    ) -> Contribution {
+        if let Some(reg) = &self.working_set {
+            let required = u32::try_from(error.required_tokens).unwrap_or(u32::MAX); // unwrap_or: a requirement past u32 is past every trained context, refused below
+            match continuum_context::allocation::NeedWindow::within(required, self.binding.load().trained_context()) {
+                Ok(need) => reg.record_need(
+                    self.persona_id,
+                    crate::cognition::working_set::NeedSample::AtLeast { at_least: need.tokens() },
+                    continuum_base::time::EpochMs::now_or_latest().millis(),
+                ),
+                Err(beyond) => continuum_base::probe!(
+                    class = "persona.need.beyond_trained",
+                    persona = %self.persona_name,
+                    what = "capacity_short",
+                    needed = beyond.needed,
+                    trained = beyond.trained.get(),
+                    "her prompt requires more than the model's trained context: no need recorded"
+                ),
+            }
+        }
+        continuum_base::probe!(
+            class = "delib.prompt.capacity_short",
+            persona = %self.persona_name,
+            required_tokens = error.required_tokens,
+            budget_tokens = error.budget_tokens,
+            "her prompt does not fit her window: her need is reported to the orchestrator and her turn waits on its answer"
+        );
+        Contribution::prompt_capacity_refused(error).with_capacity_readiness(readiness)
     }
 
     /// Her grant moved again (or was withdrawn) after one re-render: she parks until it settles.

@@ -101,6 +101,11 @@ impl ResourceGovernor {
     /// SystemResourceMonitor / DiskPressureMonitor). Capacity can *shrink* under
     /// live grants when something outside a lease grabs memory — that overage is
     /// exactly what `reconcile` then has to claw back.
+    /// Every axis the ledger accounts ([`ResourceLeaseLedger::kinds`]).
+    pub fn kinds(&self) -> Vec<ResourceKind> {
+        self.ledger.kinds()
+    }
+
     pub fn set_capacity(&mut self, kind: ResourceKind, bytes: u64) {
         self.ledger.set_capacity(kind, bytes);
     }
@@ -109,8 +114,8 @@ impl ResourceGovernor {
     /// self-declared ATTRIBUTION ingest, sibling of `set_capacity`. Surfaces on
     /// the board (per-consumer attribution + `measured_bytes`) and the drift
     /// probe. See [`ResourceLeaseLedger::set_measured`].
-    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>) {
-        self.ledger.set_measured(consumer_id, footprints);
+    pub fn set_measured(&mut self, consumer_id: &str, footprints: Vec<ConsumerFootprint>, read_at: super::observed::Observed) {
+        self.ledger.set_measured(consumer_id, footprints, read_at);
     }
 
     /// Daemon feeds physical usage for a kind each tick — `total − free` from the
@@ -119,6 +124,31 @@ impl ResourceGovernor {
     /// against the fixed ceiling to yield `available`.
     pub fn set_physical_used(&mut self, kind: ResourceKind, bytes: u64) {
         self.ledger.set_physical_used(kind, bytes);
+    }
+
+    /// Ingest a physical reading; one observed earlier than the held reading never overwrites it.
+    pub fn set_physical_sample(&mut self, kind: ResourceKind, sample: super::observed::PhysicalSample) -> bool {
+        self.ledger.set_physical_sample(kind, sample)
+    }
+
+    /// Take the latest walk of this process's mapped files (`resources/mapped`).
+    pub fn set_mapped(&mut self, reading: super::mapped::MappedReading) {
+        self.ledger.set_mapped(reading);
+    }
+
+    /// The holder of `lease_id` declares its bytes resident.
+    pub fn landed(&mut self, lease_id: &str, from: super::observed::Observed) -> Result<(), LeaseError> {
+        self.ledger.landed(lease_id, from)
+    }
+
+    /// The kind whose physical bytes `kind` draws on (see [`ResourceLeaseLedger::pool_of`]).
+    pub fn pool_of(&self, kind: ResourceKind) -> ResourceKind {
+        self.ledger.pool_of(kind)
+    }
+
+    /// Daemon feeds which kind a kind draws on (unified memory: VRAM on RAM), each tick.
+    pub fn set_backing(&mut self, kind: ResourceKind, backing: Option<ResourceKind>) {
+        self.ledger.set_backing(kind, backing);
     }
 
     /// Total self-declared residency of a kind across all measured consumers.
@@ -166,6 +196,46 @@ impl ResourceGovernor {
         self.ledger.release(lease_id)
     }
 
+    /// Ask for `req`: granted now, or waiting until room is released (the ledger's `ask`).
+    pub fn ask(&mut self, req: &LeaseRequest, now_ms: u64) -> Result<super::ledger::Asked, LeaseError> {
+        let lease_id = self.mint_id(&req.consumer_id);
+        self.ledger.ask(req, &lease_id, now_ms)
+    }
+
+    /// Spend part of the lease `reserve` as a lease of its own (the ledger's `carve`).
+    pub fn carve(&mut self, reserve: &str, req: &LeaseRequest, now_ms: u64) -> Result<ResourceLease, super::ledger::CarveError> {
+        let lease_id = self.mint_id(&req.consumer_id);
+        self.ledger.carve(reserve, req, &lease_id, now_ms)
+    }
+
+    pub fn withdraw(&mut self, ask: continuum_sage::place::AskId) -> bool {
+        self.ledger.withdraw(ask)
+    }
+
+    pub fn take_granted(&mut self, ask: continuum_sage::place::AskId) -> Option<ResourceLease> {
+        self.ledger.take_granted(ask)
+    }
+
+    pub(super) fn adjust_residency(&mut self, consumer: &str, pools: &[super::daemon::ResidentFloor], change: fn(u64, u64) -> u64, at: super::observed::Observed) {
+        let mut footprints = Vec::new();
+        for kind in self.ledger.kinds() {
+            let mut resident = self.ledger.measured_by(consumer, kind);
+            let mut floor = self.ledger.reservation(consumer, kind);
+            let mut fixed = self.ledger.fixed_by(consumer, kind);
+            for pool in pools.iter().filter(|pool| pool.kind == kind) {
+                resident = change(resident, pool.resident);
+                floor = change(floor, pool.resident.saturating_add(pool.headroom));
+                fixed = change(fixed, pool.fixed.min(pool.resident));
+            }
+            self.ledger.reserve(consumer, kind, floor);
+            self.ledger.fix(consumer, kind, fixed);
+            if resident > 0 {
+                footprints.push(ConsumerFootprint { kind, bytes: resident, detail: "native resident allocation".into() });
+            }
+        }
+        self.ledger.set_measured(consumer, footprints, at);
+    }
+
     pub fn reserve(&mut self, consumer_id: impl Into<String>, kind: ResourceKind, min_bytes: u64) {
         self.ledger.reserve(consumer_id, kind, min_bytes);
     }
@@ -187,6 +257,12 @@ impl ResourceGovernor {
     /// against it, or it can never choose anything as large as what it is running.
     pub fn budget_for_replacing(&self, consumer_id: &str, kind: ResourceKind) -> u64 {
         self.ledger.budget_for_replacing(consumer_id, kind)
+    }
+
+    /// The room beside every other consumer's claim — see
+    /// [`ResourceLeaseLedger::room_beside_others`](super::ledger::ResourceLeaseLedger::room_beside_others).
+    pub fn room_beside_others(&self, consumer_id: &str, kind: ResourceKind) -> u64 {
+        self.ledger.room_beside_others(consumer_id, kind)
     }
 
     // ---- the tick ----------------------------------------------------------
@@ -230,7 +306,7 @@ impl ResourceGovernor {
         demand: impl Fn(ResourceKind) -> u64,
     ) -> Vec<PlannedReclaim> {
         let mut plans = Vec::new();
-        for kind in ResourceKind::ALL {
+        for kind in self.ledger.kinds() {
             let capacity = self.ledger.capacity(kind);
             // Oversubscription against the FIXED ceiling: the larger of what we
             // granted and what is physically resident (external grabs + our
@@ -301,14 +377,57 @@ impl ResourceGovernor {
 
     // ---- reporting ---------------------------------------------------------
 
+    /// Mark a lease elastic (the ledger's `make_elastic`).
+    pub fn make_elastic(&mut self, lease_id: &str, elastic: super::ledger::Elastic) -> Result<(), LeaseError> {
+        self.ledger.make_elastic(lease_id, elastic)
+    }
+
+    /// A holder completed a deferred shrink (the ledger's `complete_shrink`).
+    pub fn complete_shrink(&mut self, due: &super::ledger::ShrinkDue, resident: u64) -> Result<super::ledger::Completed, LeaseError> {
+        self.ledger.complete_shrink(due, resident)
+    }
+
+    /// A holder refused to give back (the ledger's `refused`).
+    pub fn refused(&mut self, lease_id: &str) -> Result<(), LeaseError> {
+        self.ledger.refused(lease_id)
+    }
+
+    /// The core entry of a held lease, and whether an entry is still a held lease (the ledger's).
+    pub fn ask_of(&self, lease_id: &str) -> Option<continuum_sage::place::AskId> {
+        self.ledger.ask_of(lease_id)
+    }
+
+    pub fn holds_ask(&self, ask: continuum_sage::place::AskId) -> bool {
+        self.ledger.holds_ask(ask)
+    }
+
+    /// Give a waiting ask a priority (the ledger's `prioritize`).
+    pub fn prioritize(&mut self, ask: continuum_sage::place::AskId, priority: u8) {
+        self.ledger.prioritize(ask, priority);
+    }
+
+    /// The law's resizes due for this authority's leases, shrinks and offers of room (the ledger's `resizes_due`).
+    pub fn resizes_due(&mut self, shrinks: &mut Vec<super::ledger::ShrinkDue>, grows: &mut Vec<super::ledger::GrowDue>) {
+        self.ledger.resizes_due(shrinks, grows);
+    }
+
     /// The live lease by id, from the ledger the board is built from (card 26df).
-    pub fn lease(&self, lease_id: &str) -> Option<&ResourceLease> {
+    pub fn lease(&self, lease_id: &str) -> Option<ResourceLease> {
         self.ledger.lease(lease_id)
+    }
+
+    pub(super) fn lease_view(&mut self, id: &str) -> Option<super::ledger::LeaseView> {
+        self.ledger.lease_view(id)
     }
 
     /// The board the daemon publishes and the `resources/*` commands return.
     pub fn board(&self) -> LeaseBoard {
         self.ledger.board()
+    }
+
+    /// Each physical place's account, read under the same lock as the board.
+    pub fn accounts(&self) -> Vec<super::ledger::PlaceAccount> {
+        self.ledger.accounts()
     }
 
     pub fn granted(&self, kind: ResourceKind) -> u64 {

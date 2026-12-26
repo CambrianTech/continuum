@@ -94,6 +94,11 @@ pub struct Group {
     pub label: &'static str,
     pub expand: Expand,
     pub fold: Fold,
+    /// The argument of `expand` that selects members changed before a recency, when its verb has
+    /// one. A `Recent` node then names it at its oldest standing member, so opening the node
+    /// returns exactly what it folded; without one it opens the whole group, standing members again
+    /// (Aris, the M5, 2026-12-13: an opened fold re-listed the 25 cards she had just read).
+    pub cursor: Option<&'static str>,
 }
 
 /// What an entry is to her.
@@ -152,8 +157,9 @@ impl<M> Entry<M> {
 pub enum Origin<M> {
     /// One entry of the view, with its provenance.
     Entry(M),
-    /// A group's node, standing for `count` entries.
-    Node { group: &'static str, count: usize },
+    /// A group's node, standing for `count` entries, and the command that opens it: typed, so a
+    /// consumer that renders it structurally (a tool result, `work/list`) never re-derives it.
+    Node { group: &'static str, count: usize, expand: Expand },
 }
 
 /// One unit of a collapsed view: what the context view keys and levels.
@@ -176,7 +182,7 @@ impl<M> Unit<M> {
 
     fn node(group: &Group, count: usize) -> Self {
         let text = Node::new(group.label, count, group.expand.clone()).to_string();
-        Self { key: format!("nav:{}", group.label), full: text.clone(), summary: None, pointer: Some(text), tally: true, origin: Origin::Node { group: group.label, count } }
+        Self { key: format!("nav:{}", group.label), full: text.clone(), summary: None, pointer: Some(text), tally: true, origin: Origin::Node { group: group.label, count, expand: group.expand.clone() } }
     }
 }
 
@@ -195,10 +201,19 @@ pub fn collapse<M>(entries: Vec<Entry<M>>) -> Vec<Unit<M>> {
         }
     }
     let mut units = Vec::new();
-    for (group, mut members) in groups {
+    for (mut group, mut members) in groups {
         members.sort_by_key(|(recency, _)| *recency);
         let folded = match group.fold {
-            Fold::Recent => members.len() - standing(members.len()),
+            Fold::Recent => {
+                // members that changed at the oldest standing one's moment stand with it, so a cursor at
+                // that moment never skips one
+                let oldest_standing = members.len() - standing(members.len());
+                let boundary = members.get(oldest_standing).map(|(recency, _)| *recency);
+                if let (Some(cursor), Some(boundary)) = (group.cursor, boundary) {
+                    group.expand.args.push((cursor, boundary.to_string()));
+                }
+                members.iter().take_while(|(recency, _)| boundary.is_some_and(|b| *recency < b)).count()
+            }
             Fold::All => members.len(),
         };
         if folded > 0 {
@@ -235,18 +250,31 @@ mod tests {
     // after one node counting the rest, a history group only its node, every node a tally.
     #[test]
     fn collapse_turns_a_declared_shape_into_focus_standing_entries_and_nodes() {
-        let live = Group { label: "open", expand: Expand::verb("work/list").with("state", "open"), fold: Fold::Recent };
-        let history = Group { label: "merged", expand: Expand::verb("work/list").with("state", "merged"), fold: Fold::All };
+        let live = Group { label: "open", expand: Expand::verb("work/list").with("state", "open"), fold: Fold::Recent, cursor: None };
+        let history = Group { label: "merged", expand: Expand::verb("work/list").with("state", "merged"), fold: Fold::All, cursor: None };
         let mut entries: Vec<Entry<()>> = (0..9u64).map(|n| Entry::new(format!("open:{n}"), format!("open card {n}"), ()).in_group(live.clone(), 100 - n)).collect();
         entries.push(Entry::new("mine:a", "my card a", ()));
         entries.extend((0..5u64).map(|n| Entry::new(format!("merged:{n}"), "a merged card", ()).in_group(history.clone(), n)));
         entries.push(Entry::new("mine:b", "my card b", ()));
         let units = collapse(entries);
-        let keys: Vec<&str> = units.iter().map(|u| u.key.as_str()).collect();
-        assert_eq!(keys, ["nav:open", "open:2", "open:1", "open:0", "nav:merged", "mine:a", "mine:b"]);
+        assert!(units.iter().map(|u| u.key.as_str()).eq(["nav:open", "open:2", "open:1", "open:0", "nav:merged", "mine:a", "mine:b"]));
         assert_eq!(units[0].full, "▸ open (6) → `work/list state=open`");
-        assert_eq!(units[0].origin, Origin::Node { group: "open", count: 6 });
+        assert_eq!(units[0].origin, Origin::Node { group: "open", count: 6, expand: live.expand.clone() });
         assert!(units.iter().filter(|u| u.tally).all(|u| u.key.starts_with("nav:")));
         assert_eq!(units[4].full, "▸ merged (5) → `work/list state=merged`");
+    }
+
+    // what this catches: a node that opens its whole group, so she reads its standing entries a
+    // second time (Aris, the M5, 2026-12-13). A group whose verb takes a cursor names it at the
+    // oldest standing entry; an entry changed at that same moment stands rather than being skipped.
+    #[test]
+    fn a_node_with_a_cursor_opens_exactly_what_it_folded() {
+        let live = || Group { label: "open", expand: Expand::verb("work/list"), fold: Fold::Recent, cursor: Some("before") };
+        let recencies = [1, 2, 3, 4, 5, 6, 6, 7, 8];
+        let entries: Vec<Entry<u64>> = recencies.iter().enumerate().map(|(n, r)| Entry::new(n, "card", *r).in_group(live(), *r)).collect();
+        let units = collapse(entries);
+        assert_eq!(units[0].origin, Origin::Node { group: "open", count: 5, expand: Expand::verb("work/list").with("before", "6") });
+        let standing = units.iter().filter_map(|u| match u.origin { Origin::Entry(r) => Some(r), Origin::Node { .. } => None });
+        assert!(standing.eq([6, 6, 7, 8]), "both entries at the boundary stand");
     }
 }

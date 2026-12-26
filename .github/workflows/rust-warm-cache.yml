@@ -45,17 +45,33 @@ jobs:
           mapfile -t targets < <(node -e '
             const { TEST_FEATURES } = require("./tools/scripts/ci-change-scope.cjs");
             for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);')
+          # ci-cargo-build.sh renders every error-level compiler-message record from the
+          # stream into the log when a build is red (card 760d8496): without it this job's
+          # whole receipt on failure was cargo's summary line and nothing else, because
+          # --message-format=json sends the diagnostics to warm.jsonl instead of the console.
           for target in "${targets[@]}"; do
             IFS=$'\t' read -r crate features <<< "$target"
             echo "::group::$crate ($features)"
-            cargo test --locked -p "$crate" --lib --profile dev-fast --features "$features" --no-run --message-format=json >> warm.jsonl
+            bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+              cargo test --locked -p "$crate" --lib --profile dev-fast --features "$features" --no-run --message-format=json
             echo "::endgroup::"
           done
           core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
-          cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json >> warm.jsonl
+          bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+            cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
           node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
           du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git
           df -h / "$CARGO_TARGET_DIR"
+      - name: Retain warm-cache build evidence
+        # The raw compiler stream of a RED warm-up is the only place its diagnostics live;
+        # upload it unconditionally so a reader can always get the full picture.
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: warm-cache-build-evidence
+          path: warm.jsonl
+          if-no-files-found: ignore
+          retention-days: 1
       - name: Save the shared target cache
         uses: actions/cache/save@v4
         with:

@@ -14,11 +14,16 @@ impl EngineGeneration {
         }
     }
     pub(crate) fn has_exited(&self) -> bool {
-        self.exited.load(Ordering::Acquire)
+        *self.exited.borrow()
+    }
+
+    /// The owned child's exit as an event: resolves once [`Self::observed_exit`] runs.
+    pub fn exit(&self) -> EngineExit {
+        EngineExit::of(self.exited.subscribe())
     }
 
     pub fn observed_exit(&self) {
-        self.exited.store(true, Ordering::Release);
+        self.exited.send_replace(true);
         if let Some(endpoint) = self.endpoint.upgrade() {
             let state = endpoint.state.lock();
             if state.generation().is_some_and(|g| g.id == self.id) {
@@ -151,10 +156,17 @@ impl EndpointSlots {
         if !*state.ready.borrow() {
             return Err("serving endpoint is suspended pending engine readiness".into());
         }
+        // An admission carries the pool to pin when one is known. Not asked and absent both admit
+        // without one: the adapter's discovery runs before admission and supplies the pool of a
+        // never-probed engine, and a latched one has none to pin.
+        let pool = match state.pool() {
+            Probed::Known(pool) => Some(Arc::clone(pool)),
+            Probed::NotAsked | Probed::Absent(_) => None,
+        };
         Ok(EndpointAdmission {
             endpoint: self.clone(),
             _guard: guard,
-            pool: state.current_pool().cloned(),
+            pool,
         })
     }
 
@@ -236,30 +248,30 @@ impl EndpointSlots {
     }
 
     /// What an adopted engine's checkpoint needs of this endpoint, read from its state alone: an
-    /// unowned, certain pool that is known, with a verified ledger naming `incarnation`. A never
-    /// probed endpoint answers `Unprobed`, which `SlotDirectory::adopted_checkpoint_pool` turns
-    /// into discovery; that is the one caller for the replacement's pre-flight (before anything is
-    /// condemned or drained) and for the checkpoint itself, under the guard.
+    /// unowned, certain pool, as far as it was probed; a known pool also needs a verified ledger
+    /// naming `incarnation`. `SlotDirectory::adopted_checkpoint_pool` is the one caller (for the
+    /// replacement's pre-flight, before anything is condemned or drained, and for the checkpoint
+    /// itself, under the guard): it discovers on `NotAsked` and refuses on `Absent`.
     pub(super) fn adopted_checkpoint_pool(
         &self,
         incarnation: crate::inference::engine_residency::EngineIncarnation,
-    ) -> Result<Arc<KvSlotPool>, AdoptedCheckpointRefusal> {
+    ) -> Result<PoolProbe, AdoptedCheckpointRefusal> {
         let pool = {
             let state = self.state.lock();
             if state.generation().is_some() || state.paging_uncertain {
                 return Err(AdoptedCheckpointRefusal::OwnedOrUncertain);
             }
-            match state.pool_entry() {
-                None => return Err(AdoptedCheckpointRefusal::Unprobed),
-                Some(None) => return Err(AdoptedCheckpointRefusal::UnknownPool(PoolDiscoveryMiss::LatchedUnsupported)),
-                Some(Some(pool)) => Arc::clone(pool),
+            match state.pool() {
+                Probed::NotAsked => return Ok(Probed::NotAsked),
+                Probed::Absent(why) => return Ok(Probed::Absent(*why)),
+                Probed::Known(pool) => Arc::clone(pool),
             }
         };
         let ledger = pool.ledger.get().ok_or(AdoptedCheckpointRefusal::UnverifiedLedger)?;
         if ledger.incarnation.get().copied() != Some((incarnation.pid, incarnation.started_s)) {
             return Err(AdoptedCheckpointRefusal::OtherProcess);
         }
-        Ok(pool)
+        Ok(Probed::Known(pool))
     }
 
     /// Drain first, then admit a conditional lifecycle operation. A superseded
@@ -315,13 +327,16 @@ impl EndpointTransition {
     /// Save an adopted engine without inventing ownership of its process. The
     /// persisted ledger and the caller's lane record must identify the same live
     /// incarnation. Retirement still requires a fresh identity check by its owner.
+    /// `intent` decides what a terminal refusal leaves: a replacement hands the untouched
+    /// endpoint back to serving, a stop keeps it suspended (CONTINUUM-ENGINE 4.9, I1).
     pub(crate) async fn checkpoint_adopted_before_replacement(
         &mut self,
         client: &reqwest::Client,
         root: &str,
-        incarnation: crate::inference::engine_residency::EngineIncarnation,
+        target: AdoptedCheckpoint,
         current: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<(), AdoptedCheckpointRefusal> {
+        let AdoptedCheckpoint { incarnation, intent } = target;
         use crate::inference::engine_residency::Liveness;
 
         if !Arc::ptr_eq(&directory().endpoint(root), &self.endpoint) {
@@ -343,15 +358,14 @@ impl EndpointTransition {
             .await
             .map_err(|failure| match failure {
                 CheckpointFailure::Engine(refusal) => refusal,
-                CheckpointFailure::Save(detail) => AdoptedCheckpointRefusal::Save(detail),
+                CheckpointFailure::Admission(detail) => AdoptedCheckpointRefusal::Admission(detail),
+                CheckpointFailure::Save { slot, kind } => AdoptedCheckpointRefusal::Save { slot, kind },
             });
-        if result.is_err() && current() && verify().is_ok() {
+        if intent == AdoptedCheckpointIntent::Replace && result.is_err() && current() && verify().is_ok() {
             // A terminal refusal did not mutate the engine. Only reopen this
             // exact pool; CheckpointSave quarantines cancellation/uncertainty.
             let state = self.endpoint.state.lock();
-            if state.generation().is_none() && !state.paging_uncertain
-                && state.current_pool()
-                    .is_some_and(|installed| Arc::ptr_eq(installed, &pool)) {
+            if state.generation().is_none() && !state.paging_uncertain && state.serves(&pool) {
                 state.ready.send_replace(true);
             }
         }
@@ -449,25 +463,23 @@ impl EndpointTransition {
         &mut self,
         client: &reqwest::Client,
         root: &str,
-    ) -> Result<ResidentCheckpoint<'_>, String> {
+    ) -> Result<ResidentCheckpoint<'_>, CheckpointFailure<OwnedCheckpointRefusal>> {
+        use OwnedCheckpointRefusal as Refused;
         if !Arc::ptr_eq(&directory().endpoint(root), &self.endpoint) {
-            return Err("checkpoint URL does not identify the held endpoint".into());
+            return Err(CheckpointFailure::Engine(Refused::EndpointMismatch));
         }
         let (generation, pool) = {
             let state = self.endpoint.state.lock();
             if state.paging_uncertain {
-                return Err("checkpoint refused: paging completion remains uncertain".into());
+                return Err(CheckpointFailure::Engine(Refused::PagingUncertain));
             }
-            let generation = state
-                .generation()
-                .cloned()
-                .ok_or("checkpoint requires an owned generation")?;
+            let generation = state.generation().cloned().ok_or(CheckpointFailure::Engine(Refused::NotOwned))?;
             let owned = match state.owned_by(generation.id) {
                 Some(owned) if !generation.has_exited() => owned,
-                _ => return Err("checkpoint requires this live generation's verified pool".into()),
+                _ => return Err(CheckpointFailure::Engine(Refused::PoolUnverified)),
             };
             if owned.contract.page_dir.is_none() {
-                return Err("checkpoint requires a verified page directory".into());
+                return Err(CheckpointFailure::Engine(Refused::NoPageDir));
             }
             let pool = Arc::clone(&owned.pool);
             state.ready.send_replace(false);
@@ -475,11 +487,11 @@ impl EndpointTransition {
         };
         self.checkpoint_pool(client, root, &pool, &|| {
             if generation.has_exited() {
-                Err("checkpoint engine exited")
+                Err(Refused::EngineExited)
             } else {
                 Ok(())
             }
-        }).await.map_err(|failure| failure.to_string())?;
+        }).await?;
         Ok(ResidentCheckpoint {
             transition: self,
             generation,
@@ -490,63 +502,62 @@ impl EndpointTransition {
     /// One save path for a drained pool. The caller supplies its existing engine
     /// authority: an owned generation or a verified adopted process incarnation.
     /// Losing that authority cannot publish a successful save for its successor.
-    async fn checkpoint_pool<E>(
+    async fn checkpoint_pool<E: std::error::Error>(
         &mut self,
         client: &reqwest::Client,
         root: &str,
         pool: &Arc<KvSlotPool>,
         verify_engine: &(dyn Fn() -> Result<(), E> + Send + Sync),
     ) -> Result<(), CheckpointFailure<E>> {
-        use super::super::turn_admission::{kv_page_action, PageOutcome};
+        use super::super::turn_admission::{kv_page_action, PageAction, PageOutcome};
 
         let verify_engine = || verify_engine().map_err(CheckpointFailure::Engine);
         verify_engine()?;
         directory()
             .discover_page_admission(client, root)
             .await
-            .map_err(CheckpointFailure::Save)?;
-        let mut residents: Vec<_> = pool
-            .holders
-            .lock()
-            .iter()
-            .map(|(&slot, &key)| (slot, key))
-            .collect();
-        residents.sort_unstable_by_key(|(slot, _)| *slot);
-        for (slot, key) in residents {
-            verify_engine()?;
-            pool.note_page_lost(&key);
-            let mut save = CheckpointSave {
-                endpoint: self.endpoint.clone(),
-                pending: true,
-            };
-            match kv_page_action(client, root, slot, &key, "save").await {
-                PageOutcome::Completed => {
-                    verify_engine()?;
-                    save.pending = false;
-                    pool.note_saved(key);
-                }
-                PageOutcome::Rejected => {
-                    save.pending = false;
-                    return Err(CheckpointFailure::Save(format!("checkpoint save rejected for slot {slot}")));
-                }
-                PageOutcome::Unresolved(unresolved) => {
-                    // The engine kept working without a receipt. This checkpoint's error does not
-                    // prove the engine is retired (Codex's follow-up on #5772), and the writer
-                    // cannot be handed to the request, so the save stays PENDING: its drop below
-                    // quarantines the endpoint, and no turn is admitted until a verified
-                    // replacement. The request itself stays owned by the endpoint until its
-                    // receipt. The page stays lost (noted above): no half-written restore.
-                    unresolved.hold(());
-                    return Err(CheckpointFailure::Save(format!(
-                        "checkpoint save unresolved for slot {slot}: the engine kept working without a receipt; endpoint quarantined"
-                    )));
-                }
-                PageOutcome::Uncertain => {
-                    return Err(CheckpointFailure::Save(format!(
-                        "checkpoint save completion uncertain for slot {slot}; endpoint quarantined"
-                    )));
+            .map_err(CheckpointFailure::Admission)?;
+        let residents = pool.stop_residents();
+        // Every resident's save is issued at once and joined on its own receipt: the saves are
+        // independent, so the core adds no serial wait of its own and the stop costs what the
+        // engine's schedule of them costs. The fork pinned today (cd2e16d87) runs page tasks one at
+        // a time on its task loop (tools/server/server-queue.cpp:138-153, the save itself at
+        // server-context.cpp:2809/2960), so there they queue in the engine, and an engine that
+        // overlaps them makes the stop its largest save with no change here.
+        let verify_engine = &verify_engine;
+        let saves = residents.into_iter().map(|(slot, key)| {
+            let endpoint = self.endpoint.clone();
+            async move {
+                verify_engine()?;
+                pool.note_page_lost(&key);
+                let save = CheckpointSave::begin(endpoint);
+                let failed = |kind: SaveFailure| -> Result<(), CheckpointFailure<E>> { Err(CheckpointFailure::Save { slot, kind }) };
+                match kv_page_action(client, root, slot, &key, PageAction::Save).await {
+                    PageOutcome::Completed => {
+                        // An engine gone after its receipt leaves the save unanswered: quarantined.
+                        verify_engine()?;
+                        save.confirmed(pool, key);
+                        Ok(())
+                    }
+                    PageOutcome::Rejected => {
+                        save.rejected();
+                        failed(SaveFailure::Rejected)
+                    }
+                    PageOutcome::Unresolved(unresolved) => {
+                        // The engine kept working without a receipt. This checkpoint's error does
+                        // not prove the engine is retired (Codex's follow-up on #5772), so the save
+                        // stays unanswered: its drop quarantines the endpoint, and no turn is
+                        // admitted until a verified replacement. The request stays owned by the
+                        // endpoint until its receipt; the page stays lost (no half-written restore).
+                        unresolved.hold(());
+                        failed(SaveFailure::Unresolved)
+                    }
+                    PageOutcome::Uncertain => failed(SaveFailure::Uncertain),
                 }
             }
+        });
+        for saved in futures::future::join_all(saves).await {
+            saved?;
         }
         verify_engine()
     }
@@ -562,7 +573,7 @@ impl EndpointTransition {
         }
         let generation = EngineGeneration {
             id: Uuid::new_v4(),
-            exited: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            exited: Arc::new(tokio::sync::watch::channel(false).0),
             endpoint: Arc::downgrade(&self.endpoint),
         };
         state.start(generation.clone());
@@ -599,7 +610,7 @@ impl EndpointTransition {
         // A fresh assignment ledger prevents old Arc holders/pins from affecting
         // the new engine. Copy ONLY saved-page eligibility under an exact contract.
         let pool = Arc::new(KvSlotPool::new(root, contract.slots));
-        self.endpoint.concurrency.retarget(contract.slots as usize);
+        self.endpoint.concurrency.retarget(super::endpoint_concurrency::active_decodes(contract.slots));
         let mut carried = false;
         // Same page format, not the same launch: a relaunch at another window or slot count
         // keeps every page it can restore (the engine refuses, loudly, one that no longer fits).
@@ -609,9 +620,13 @@ impl EndpointTransition {
             && previous.and_then(KvPageContract::fingerprint) == fingerprint
             && previous.and_then(|c| c.page_dir.as_ref()) == contract.page_dir.as_ref()
         {
-            if let Some(old) = state.current_pool() {
-                *pool.saved.lock() = old.saved.lock().clone();
-                carried = true;
+            // Not asked and absent carry nothing: no pool held saves under this contract.
+            match state.pool() {
+                Probed::Known(old) => {
+                    *pool.saved.lock() = old.saved.lock().clone();
+                    carried = true;
+                }
+                Probed::NotAsked | Probed::Absent(_) => {}
             }
         }
         // The same eligibility across a PROCESS restart: the ledger beside the pages,
@@ -671,7 +686,8 @@ impl SlotDirectory {
             })
             .clone()
     }
-    /// `None` entry == latched Unsupported for this server root.
+    /// Latch `root` unsupported (unless this core owns a generation there): its pool answers
+    /// `Probed::Absent(PropsAbsent)` from now on.
     pub fn latch_unsupported(&self, root: &str) {
         let endpoint = self.endpoint(root);
         let mut state = endpoint.state.lock();
@@ -680,24 +696,41 @@ impl SlotDirectory {
         }
     }
 
-    /// `Some(Some(pool))` = pool ready; `Some(None)` = latched unsupported;
-    /// `None` = never probed (caller should probe /props).
-    pub fn get(&self, root: &str) -> Option<Option<Arc<KvSlotPool>>> {
-        self.endpoint(root).state.lock().pool_entry().map(|entry| entry.cloned())
+    /// `root`'s entry if something registered it. Every read below goes through this and never
+    /// inserts: a lookup alone made an `Unprobed` entry the stop then claimed custody of (Codex,
+    /// the M5's phantom :58057). Only discovery, launch and latching register an endpoint.
+    fn existing(&self, root: &str) -> Option<Arc<EndpointSlots>> {
+        self.endpoints.get(root.trim_end_matches('/')).map(|entry| Arc::clone(entry.value()))
+    }
+
+    /// The pool at `root` as far as it was probed: `NotAsked` (the caller discovers it, probing
+    /// /props, or nothing registered `root`), `Absent` (latched unsupported), or `Known`.
+    pub fn get(&self, root: &str) -> PoolProbe {
+        let Some(endpoint) = self.existing(root) else { return Probed::NotAsked };
+        let state = endpoint.state.lock();
+        state.pool().cloned()
     }
 
     pub(crate) fn page_admission_known(&self, root: &str) -> bool {
         // A refused discovery never authorizes a write. It remains retryable:
         // the existing retained path worker may finish after a bounded wait.
-        matches!(self.endpoint(root).state.lock().page_admission, Some(Ok(_)))
+        let Some(endpoint) = self.existing(root) else { return false };
+        let state = endpoint.state.lock();
+        matches!(state.page_admission, Some(Ok(_)))
     }
 
     pub fn page_discovery_generation(&self, root: &str) -> Option<Uuid> {
-        self.endpoint(root).state.lock().generation().map(|generation| generation.id)
+        let endpoint = self.existing(root)?;
+        let state = endpoint.state.lock();
+        state.generation().map(|generation| generation.id)
     }
 
     pub(crate) fn page_admission_path(&self, root: &str) -> Result<Option<std::path::PathBuf>, String> {
-        match self.endpoint(root).state.lock().page_admission.clone() {
+        let Some(endpoint) = self.existing(root) else {
+            return Err("page-write capability has not been negotiated".into());
+        };
+        let admission = endpoint.state.lock().page_admission.clone();
+        match admission {
             Some(negotiated) => negotiated,
             None => Err("page-write capability has not been negotiated".into()),
         }
@@ -720,8 +753,7 @@ impl SlotDirectory {
         };
         let endpoint = self.endpoint(root);
         let mut state = endpoint.state.lock();
-        if state.generation().map(|current| current.id) != generation
-            || !state.current_pool().is_some_and(|current| Arc::ptr_eq(current, pool)) {
+        if state.generation().map(|current| current.id) != generation || !state.serves(pool) {
             return false; // a response from an old incarnation cannot authorize its successor
         }
         if !matches!(state.page_admission, Some(Ok(_))) {
@@ -739,7 +771,11 @@ impl SlotDirectory {
     pub(crate) async fn discover_page_admission(&self, client: &reqwest::Client, root: &str) -> Result<(), String> {
         if self.page_admission_known(root) { return self.page_admission_path(root).map(|_| ()); }
         let generation = self.page_discovery_generation(root);
-        let pool = self.get(root).flatten().ok_or("page-write discovery requires a pool")?;
+        let pool = match self.get(root) {
+            Probed::Known(pool) => pool,
+            Probed::NotAsked => return Err("page-write discovery requires a discovered pool".into()),
+            Probed::Absent(PropsAbsent) => return Err("page-write discovery: the engine has no paging surface".into()),
+        };
         let body = super::super::llama_server::engine_props(root, client).await
             .map_err(|error| format!("page-write capability request failed: {error}"))?;
         if body.get("total_slots").and_then(serde_json::Value::as_u64) != Some(pool.n_slots() as u64) {
@@ -759,33 +795,54 @@ impl SlotDirectory {
             return Some(path);
         }
         // Adoption installs a ledger only after checking the live process incarnation.
-        state.current_pool()?.ledger.get()?.path.parent().map(std::path::Path::to_path_buf)
+        match state.pool() {
+            Probed::Known(pool) => pool.ledger.get()?.path.parent().map(std::path::Path::to_path_buf),
+            Probed::NotAsked | Probed::Absent(_) => None,
+        }
     }
 
-    /// Install (or return the already-installed) pool for a probed server.
+    /// A fixture's pool for `root`, published with no page-store decision. Serving publishes a
+    /// pool only settled: discovery through [`Self::install_settled_pool`], a spawn through
+    /// [`EndpointTransition::ready`] (an admission once raced the ledger adoption: M5 2026-11-14).
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn ensure_pool(&self, root: &str, n_slots: u32) -> Arc<KvSlotPool> {
+        self.install_pool(root, || Arc::new(KvSlotPool::new(root, n_slots)))
+    }
+
+    /// Install `born` (or return the already-installed) pool for a probed server.
     /// First writer wins — the probe race resolves to ONE pool per root.
     /// The endpoint's permits are sized to the pool this returns while the state lock still
     /// holds it, so a stale discovery can never resize them after a newer generation installs.
-    pub fn ensure_pool(&self, root: &str, n_slots: u32) -> Arc<KvSlotPool> {
+    pub(super) fn install_pool(&self, root: &str, born: impl FnOnce() -> Arc<KvSlotPool>) -> Arc<KvSlotPool> {
         let endpoint = self.endpoint(root);
         let mut state = endpoint.state.lock();
-        let pool = installed_pool(&mut state, root, n_slots);
-        endpoint.concurrency.retarget(pool.n_slots() as usize);
+        let pool = installed_pool(&mut state, root, born);
+        endpoint.concurrency.retarget(super::endpoint_concurrency::active_decodes(pool.n_slots()));
         pool
     }
 }
 
-/// The pool serving `root`: the installed one, or a first writer's.
-fn installed_pool(state: &mut super::kv_slot_pool::EndpointState, root: &str, n_slots: u32) -> Arc<KvSlotPool> {
+/// The pool serving `root`: the installed one, or a first writer's (`born`).
+fn installed_pool(
+    state: &mut super::kv_slot_pool::EndpointState,
+    root: &str,
+    born: impl FnOnce() -> Arc<KvSlotPool>,
+) -> Arc<KvSlotPool> {
     let pool = match &mut state.engine {
         Engine::Owned { serving: Serving::Install(install), .. } => return Arc::clone(&install.pool),
-        Engine::Owned { serving: Serving::Before(entry), .. } => {
-            entry.get_or_insert_with(|| Some(Arc::new(KvSlotPool::new(root, n_slots)))).clone()
-        }
+        Engine::Owned { serving: Serving::Before(before), .. } => match before {
+            Probed::Known(pool) => Some(Arc::clone(pool)),
+            Probed::Absent(PropsAbsent) => None,
+            not_asked @ Probed::NotAsked => {
+                let pool = born();
+                *not_asked = Probed::Known(Arc::clone(&pool));
+                Some(pool)
+            }
+        },
         Engine::Adopted(pool) => return Arc::clone(pool),
         Engine::Unsupported => None,
         unprobed @ Engine::Unprobed => {
-            let pool = Arc::new(KvSlotPool::new(root, n_slots));
+            let pool = born();
             *unprobed = Engine::Adopted(Arc::clone(&pool));
             Some(pool)
         }
@@ -808,8 +865,10 @@ pub(crate) fn stamp_engine_incarnation(root: &str, pid: u32, started_s: u64) {
     if started_s == 0 {
         return; // an unreadable start time names no process, so it can prove nothing
     }
-    if let Some(Some(pool)) = directory().get(root) {
-        pool.stamp_incarnation((pid, started_s));
+    match directory().get(root) {
+        Probed::Known(pool) => pool.stamp_incarnation((pid, started_s)),
+        // No pool installed for this root: no ledger to name the process in.
+        Probed::NotAsked | Probed::Absent(_) => {}
     }
 }
 
@@ -825,13 +884,30 @@ pub fn register_engine_for_fixture(root: &str, slots: u32, pid: u32, started_s: 
 /// this core did not spawn. If that engine is the live lane `(pid, started_s)` and left a
 /// ledger in `page_dir` stamped with that same process, its confirmed saves become
 /// restorable here (same process, same contract). Returns the keys loaded; `None` when
-/// the ledger is not this engine's.
+/// the ledger is not this engine's. Written at once: a pool the test already holds.
+#[cfg(test)]
 pub(crate) fn adopt_engine_ledger(pool: &KvSlotPool, page_dir: &std::path::Path, pid: u32, started_s: u64) -> Result<usize, AdoptRefusal> {
+    let (adopted, snapshot) = settle_engine_ledger(pool, page_dir, pid, started_s);
+    pool.persist_ledger(snapshot);
+    adopted
+}
+
+/// The adoption decided on a pool not yet published: its first ledger snapshot is returned
+/// for the publisher to write ([`KvSlotPool::settle_ledger`]).
+pub(super) fn settle_engine_ledger(
+    pool: &KvSlotPool,
+    page_dir: &std::path::Path,
+    pid: u32,
+    started_s: u64,
+) -> (Result<usize, AdoptRefusal>, Option<LedgerSnapshot>) {
     if started_s == 0 {
-        return Err(AdoptRefusal::NoStartTime);
+        return (Err(AdoptRefusal::NoStartTime), None);
     }
     match SavedLedger::of_running_engine(page_dir, (pid, started_s)) {
-        Ok(ledger) => Ok(pool.attach_ledger(ledger, true)),
+        Ok(ledger) => {
+            let (loaded, snapshot) = pool.settle_ledger(ledger, true);
+            (Ok(loaded), snapshot)
+        }
         Err(refusal) => {
             // Nothing of this process's to restore, but it IS this process (the caller verified
             // the live lane): start its ledger now, empty, so what it saves from here on is
@@ -842,8 +918,8 @@ pub(crate) fn adopt_engine_ledger(pool: &KvSlotPool, page_dir: &std::path::Path,
             // loads it, and a spawned engine's contract fingerprint never equals it.
             let ledger = SavedLedger::in_dir(page_dir, format!("incarnation:{pid}:{started_s}"));
             let _ = ledger.incarnation.set((pid, started_s));
-            pool.attach_ledger(ledger, false);
-            Err(refusal)
+            let (_, snapshot) = pool.settle_ledger(ledger, false);
+            (Err(refusal), snapshot)
         }
     }
 }
@@ -885,18 +961,20 @@ pub fn directory() -> &'static SlotDirectory {
     })
 }
 
-/// Why one drained pool's save stopped: its caller's own engine check refused (kept as the
-/// caller's type, so an adopted engine's `EngineGone` stays that variant), or the save failed.
-enum CheckpointFailure<E> {
-    Engine(E),
-    Save(String),
+/// The adopted engine a checkpoint saves and why: its live incarnation, verified against the
+/// ledger, and the lifecycle intent that decides what a refusal leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AdoptedCheckpoint {
+    pub(crate) incarnation: crate::inference::engine_residency::EngineIncarnation,
+    pub(crate) intent: AdoptedCheckpointIntent,
 }
 
-impl<E: std::fmt::Display> std::fmt::Display for CheckpointFailure<E> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Engine(refusal) => refusal.fmt(f),
-            Self::Save(detail) => f.write_str(detail),
-        }
-    }
+/// Why an adopted engine is checkpointed: its lifecycle decides what a refusal leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdoptedCheckpointIntent {
+    /// A replacement: a terminal refusal that did not touch the engine hands the endpoint back
+    /// to serving.
+    Replace,
+    /// A stop: the endpoint stays suspended after every outcome; the node is stopping.
+    Stop,
 }

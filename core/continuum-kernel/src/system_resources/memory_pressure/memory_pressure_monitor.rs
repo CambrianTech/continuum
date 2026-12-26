@@ -1,5 +1,9 @@
 use super::*;
 
+/// The process's monitor's published snapshots, for a waiter that cannot hold the monitor's handle
+/// (an engine lane waiting out a pressure spike). Set by the first [`MemoryPressureMonitor::start`].
+static PUBLISHED: std::sync::OnceLock<watch::Receiver<PressureSnapshot>> = std::sync::OnceLock::new();
+
 impl MemoryPressureMonitor {
     /// Start the monitor on its own tokio task.
     ///
@@ -36,18 +40,15 @@ impl MemoryPressureMonitor {
                 anomaly_scanned_at: None,
                 started: std::time::Instant::now(),
                 swap_activity: Default::default(),
+                host_deficit: Default::default(),
             }),
         });
-
-        clog_info!(
-            "🧠 MemoryPressureMonitor started (interval={:?}, reporters={})",
-            POLL_INTERVAL,
-            monitor.reporters.read().len()
-        );
 
         // The shared runner owns the interval + per-tick catch_unwind. We don't
         // hold the returned handle — subscribers reach the channel through us.
         let _ = spawn_daemon(monitor.clone());
+        // First start wins: one monitor per process (main.rs), and a second start is a test's own.
+        let _ = PUBLISHED.set(monitor.subscribe());
         monitor
     }
 
@@ -69,6 +70,16 @@ impl MemoryPressureMonitor {
     /// The receiver gets notified whenever a new snapshot is published.
     pub fn subscribe(&self) -> watch::Receiver<PressureSnapshot> {
         self.channel.handle().subscribe()
+    }
+
+    /// [`Self::subscribe`] on the process's started monitor, or `None` before one starts. Every
+    /// publish comes after the tick has stored the level, the gate and the free bytes, so a waiter
+    /// woken by it reads the readings it announces.
+    pub fn subscribe_published() -> Option<watch::Receiver<PressureSnapshot>> {
+        let mut snapshots = PUBLISHED.get()?.clone();
+        // Seen as of now: the next change is the next publish, not every one since start.
+        drop(snapshots.borrow_and_update());
+        Some(snapshots)
     }
 
     /// Get current RSS (lock-free atomic read, any thread).
@@ -145,9 +156,7 @@ impl MemoryPressureMonitor {
         // Sort by priority (highest first), then by utilization (most stressed first)
         consumers.sort_by(|a, b| {
             b.priority.cmp(&a.priority).then(
-                b.utilization
-                    .partial_cmp(&a.utilization)
-                    .unwrap_or(std::cmp::Ordering::Equal),
+                b.utilization.total_cmp(&a.utilization)
             )
         });
 
@@ -180,25 +189,20 @@ impl MemoryPressureMonitor {
         use sysinfo::ProcessesToUpdate;
 
         // --- Phase 1: brief lock — ingest + plan. ---
-        let (total, available, swap_used, rss, pressure, level, consecutive_at_level, live) = {
+        let Ingested { total, available, swap_used, rss, pressure, level, consecutive_at_level, live, compressed, deficit, headroom } = {
             let mut st = self.state.lock();
 
             // Drain new reporters (added via add_reporter()).
             while let Ok(new_reporter) = st.reporter_rx.try_recv() {
-                let name = new_reporter.name();
                 st.reporters.push(ReporterEntry {
                     reporter: new_reporter,
                     consecutive_panics: 0,
                     disabled: false,
                 });
-                clog_info!(
-                    "🧠 Memory reporter '{}' registered dynamically (total: {})",
-                    name,
-                    st.reporters.len()
-                );
             }
 
             // System memory.
+            let observed = crate::resources::Observed::now(); // before the read: the reading is at least this new
             st.sys.refresh_memory();
             let total = st.sys.total_memory();
             // NOT `available_memory()` — it returns 0 on this platform while
@@ -218,7 +222,7 @@ impl MemoryPressureMonitor {
             let rss = if let Some(p) = st.pid {
                 st.sys
                     .refresh_processes(ProcessesToUpdate::Some(&[p]), true);
-                st.sys.process(p).map(|proc| proc.memory()).unwrap_or(0)
+                st.sys.process(p).map(|proc| proc.memory()).unwrap_or(0) // unwrap_or: our own pid unreadable this poll reads 0 RSS; the probe prints it and nothing sizes from it
             } else {
                 0
             };
@@ -230,13 +234,22 @@ impl MemoryPressureMonitor {
             } else {
                 0.0
             };
+            // ONE host reading per poll (continuum-host's adapter): the swap counters for the
+            // swap axis, and the compressor, free target and reclaimable pages for the deficit.
+            let host = continuum_host::host_memory::read();
             let swap_rate = st.swap_activity.observe(
                 std::time::Instant::now(),
-                crate::system_resources::swap_activity::read_swap_traffic(),
+                host.as_ref().map(crate::system_resources::swap_activity::SwapTraffic::of),
             );
+            let verdict = st.host_deficit.observe(host.as_ref(), swap_used);
+            let (deficit, headroom) = (verdict.owed_bytes(), verdict.headroom());
+            let compressed = host.as_ref().map(|reading| reading.compressed_bytes);
             let level = PressureLevel::worse(
-                PressureLevel::from_pressure(pressure),
-                PressureLevel::from_swap_activity(swap_pct, swap_rate),
+                PressureLevel::worse(
+                    PressureLevel::from_pressure(pressure),
+                    PressureLevel::from_swap_activity(swap_used, swap_total, swap_rate),
+                ),
+                PressureLevel::from_deficit(deficit),
             );
 
             // Atomics + cross-module level — lock-free reads from anywhere.
@@ -245,8 +258,11 @@ impl MemoryPressureMonitor {
                 .store(pressure.to_bits(), Ordering::Relaxed);
             CURRENT_PRESSURE_LEVEL.store(level.to_u8(), Ordering::Relaxed);
             // Publish the honest free-physical-bytes number too, so a subsystem sizing
-            // a large elective allocation can veto against real headroom, not the ratio.
-            CURRENT_AVAILABLE_BYTES.store(available, Ordering::Relaxed);
+            // a large elective allocation can veto against real headroom, not the ratio;
+            // with it, what THIS process holds of host memory, read in this same poll (its
+            // own bytes, mapped files excluded: one sample epoch per place, card c964c4c3).
+            let ours = crate::resources::Reading::from(continuum_host::process_usage::footprint(std::process::id()));
+            publish_host(HostFrame { free: available, ours, observed });
 
             // Hysteresis.
             if level == st.prev_level {
@@ -286,6 +302,12 @@ impl MemoryPressureMonitor {
                     // -1 = no rate (no counters, or the first poll): occupancy decided.
                     swap_rate_kib_s = swap_rate.map_or(-1, |r| (r / 1024.0) as i64),
                     rss_mb = rss / (1024 * 1024),
+                    // -1 = no host reading this poll.
+                    compressed_mb = compressed.map_or(-1, |bytes| (bytes / (1024 * 1024)) as i64),
+                    host_available_mb = host.as_ref().map_or(-1, |reading| (reading.available_bytes() / (1024 * 1024)) as i64),
+                    free_target_mb = host.as_ref().map_or(-1, |reading| (reading.free_target_bytes / (1024 * 1024)) as i64),
+                    os_pressure = ?host.as_ref().and_then(|reading| reading.pressure),
+                    deficit_mb = deficit / (1024 * 1024),
                     consecutive = consecutive_at_level,
                     "memory pressure as the node reads it — swap is its own axis: a full swap file, or live paging, is pressure even when the page counters read free"
                 );
@@ -366,16 +388,7 @@ impl MemoryPressureMonitor {
                 }
             }
 
-            (
-                total,
-                available,
-                swap_used,
-                rss,
-                pressure,
-                level,
-                consecutive_at_level,
-                live,
-            )
+            Ingested { total, available, swap_used, rss, pressure, level, consecutive_at_level, live, compressed, deficit, headroom }
         };
 
         // --- Phase 2: off-lock report fan-out — each reporter on the blocking
@@ -400,7 +413,7 @@ impl MemoryPressureMonitor {
 
         // --- Phase 3: brief lock — fold outcomes into counters, decide the gate,
         // build the snapshot, log, and collect shed targets. ---
-        let (snapshot, shed_targets) = {
+        let (snapshot, shed_targets, take_again_targets) = {
             let mut st = self.state.lock();
 
             let mut module_reports = Vec::with_capacity(results.len());
@@ -476,25 +489,28 @@ impl MemoryPressureMonitor {
                 }
             } else if level < PressureLevel::Critical && is_memory_gate_closed() {
                 open_memory_gate();
-                clog_info!("🧠 Memory gate re-opened — pressure eased to {}", level);
             }
 
             // Decide whether to notify shedders this tick, and collect the live
-            // can-shed reporters (post-quarantine) to fire OFF the lock. First
-            // notification after 2 polls at a level (hysteresis); at Critical,
-            // shed on every poll once sustained.
-            let should_shed = match level {
-                PressureLevel::Critical => consecutive_at_level >= 2,
-                PressureLevel::High => consecutive_at_level == 2,
-                PressureLevel::Warning => consecutive_at_level == 2,
-                PressureLevel::Normal => false,
-            };
+            // can-shed reporters (post-quarantine) to fire OFF the lock (`shed_due`: after
+            // two polls at a level, every poll at sustained Critical or while the host has
+            // a deficit).
+            let should_shed = super::host_deficit::shed_due(level, consecutive_at_level, deficit);
             let shed_targets: Vec<Arc<dyn MemoryReporter>> = if should_shed {
                 st.reporters
                     .iter()
                     .filter(|e| !e.disabled && e.reporter.can_shed())
                     .map(|e| e.reporter.clone())
                     .collect()
+            } else {
+                Vec::new()
+            };
+            // The take-again half: while the OS reads normal with room to spare (`HostDeficitReading::
+            // headroom`), every healthy reporter is offered what it may take back.
+            // Current shed availability cannot gate recovery: an emptied cache has
+            // nothing to shed precisely when it needs this offer to grow again.
+            let take_again_targets: Vec<Arc<dyn MemoryReporter>> = if headroom.is_some() {
+                recovery_targets(&st.reporters)
             } else {
                 Vec::new()
             };
@@ -513,41 +529,13 @@ impl MemoryPressureMonitor {
                 held_by_priority,
                 timestamp_ms: now_ms,
                 consecutive_at_level,
+                compressed_bytes: compressed,
+                deficit_bytes: deficit,
             };
 
-            // Periodic logging — every 15 polls (30 s) at Normal, louder higher.
             st.log_counter += 1;
-            let should_log = match level {
-                PressureLevel::Normal => st.log_counter.is_multiple_of(15),
-                PressureLevel::Warning => st.log_counter.is_multiple_of(5),
-                PressureLevel::High | PressureLevel::Critical => true,
-            };
-            if should_log {
-                let rss_mb = rss / (1024 * 1024);
-                let avail_mb = available / (1024 * 1024);
-                let swap_mb = swap_used / (1024 * 1024);
-                let module_summary: String = snapshot
-                    .modules
-                    .iter()
-                    .map(|m| format!("{}={}MB", m.name, m.bytes / (1024 * 1024)))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                clog_info!(
-                    "🧠 Memory: RSS={}MB avail={}MB swap={}MB pressure={:.1}% level={} [{}]",
-                    rss_mb,
-                    avail_mb,
-                    swap_mb,
-                    pressure * 100.0,
-                    level,
-                    if module_summary.is_empty() {
-                        "no reporters".to_string()
-                    } else {
-                        module_summary
-                    }
-                );
-            }
 
-            (snapshot, shed_targets)
+            (snapshot, shed_targets, take_again_targets)
         };
 
         // Publish lock-free. The channel overwrites; readers never block us.
@@ -561,7 +549,37 @@ impl MemoryPressureMonitor {
                 reporter.shed_load(level);
             }));
         }
+        // The headroom is offered in turn: what one reporter claims is no longer there for the next,
+        // so two reporters never take the same bytes back.
+        let mut offered = headroom;
+        for reporter in take_again_targets {
+            let Some(room) = offered else { break };
+            offered = std::num::NonZeroU64::new(room.get().saturating_sub(reporter.take_again(room)));
+        }
     }
+}
+
+fn recovery_targets(entries: &[ReporterEntry]) -> Vec<Arc<dyn MemoryReporter>> {
+    entries.iter().filter(|entry| !entry.disabled).map(|entry| entry.reporter.clone()).collect()
+}
+
+#[cfg(test)]
+#[path = "recovery_tests.rs"]
+mod recovery_tests;
+
+/// What one poll's first phase read, carried out of the state lock by name.
+struct Ingested {
+    total: u64,
+    available: u64,
+    swap_used: u64,
+    rss: u64,
+    pressure: f64,
+    level: PressureLevel,
+    consecutive_at_level: u32,
+    live: Vec<(usize, Arc<dyn MemoryReporter>)>,
+    compressed: Option<u64>,
+    deficit: u64,
+    headroom: Option<std::num::NonZeroU64>,
 }
 
 #[async_trait]
@@ -589,13 +607,6 @@ impl Daemon for MemoryPressureMonitor {
                     soft_limit = fds.soft_limit.unwrap_or(0), // unwrap_or: is_high needs a limit; 0 never reaches here
                     pct = fds.pct().unwrap_or(0), // unwrap_or: same — the gauge has a limit when it is high
                     "the core's descriptor table is past half its limit — the next pipe or socket fails with EBADF; find the leak before the node goes dark"
-                );
-            } else {
-                continuum_base::probe!(
-                    class = "process.open_fds",
-                    open = fds.open,
-                    soft_limit = fds.soft_limit.unwrap_or(0), // unwrap_or: 0 = unlimited or unreadable
-                    "open descriptors this tick"
                 );
             }
         }

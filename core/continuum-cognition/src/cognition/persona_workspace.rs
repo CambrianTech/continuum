@@ -34,7 +34,8 @@ use super::llm_deliberation_faculty::LlmDeliberationFaculty;
 use super::rag_source_faculty::{RagSourceFaculty, SaliencePolicy};
 use super::recall_faculty::RecallFaculty;
 use super::working_memory::WorkingMemory;
-use super::workspace::{ActingBody, Faculty, SituationFocusArbiter, WorkspaceCycle};
+use super::workspace::{Faculty, SituationFocusArbiter};
+use super::workspace_cycle::{ActingBody, WorkspaceCycle};
 use crate::ai::adapter::AIProviderAdapter;
 use crate::cognition::admission_state::AdmissionState;
 use crate::cognition::rag_budget::RagSource;
@@ -58,7 +59,12 @@ mod acting_hands;
 pub use acting_hands::*;
 mod root_acting_workspace;
 pub use root_acting_workspace::*;
-mod own_speech_persisted;
+mod volatile_checkpoint;
 mod mind_results_reporter;
 pub use mind_results_reporter::MindResultsReporter;
-pub(crate) use own_speech_persisted::*;
+use volatile_checkpoint::*;
+
+/// Give the result store the one owner that can list an old checkpoint's handles (`list_unlisted_checkpoint`).
+pub fn install_checkpoint_lister() {
+    crate::cognition::result_store::checkpoint_handles::list_with(volatile_checkpoint::list_unlisted_checkpoint);
+}

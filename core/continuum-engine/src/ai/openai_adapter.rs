@@ -22,7 +22,7 @@ use std::time::Instant;
 
 use crate::model_registry::{AuthKind, Capability};
 use continuum_base::secrets::get_secret;
-use crate::{clog_info, clog_warn};
+use crate::clog_warn;
 
 use super::adapter::{
     AIProviderAdapter, AdapterCapabilities, ApiStyle, GenerationChunk, LoRACapabilities,
@@ -30,9 +30,9 @@ use super::adapter::{
 use super::openai_endpoints::OpenAiBase;
 use super::registry_bridge::models_for_provider_via_registry;
 use super::types::{
-    ActiveAdapterRequest, ContentPart, EmbeddingInput, EmbeddingRequest, EmbeddingResponse,
+    ActiveAdapterRequest, EmbeddingInput, EmbeddingRequest, EmbeddingResponse,
     FinishReason, GenerationTiming, HealthState, HealthStatus, ModelInfo, TextGenerationRequest,
-    TextGenerationResponse, ToolCall, UsageMetrics,
+    TextGenerationResponse, UsageMetrics,
 };
 
 /// Runtime-resolved config carried by each `OpenAICompatibleAdapter`
@@ -159,7 +159,7 @@ pub struct OpenAICompatibleAdapter {
     /// Cloud providers (OpenAI / Groq / etc.) → high slot count (no throttle).
     /// Only for an endpoint with no slot pool (cloud): a pooled endpoint's admissions take ITS
     /// permits, shared by every adapter and the learner (`slots::EndpointConcurrency`, card 23069702).
-    concurrency: std::sync::Arc<tokio::sync::Semaphore>,
+    concurrency: crate::inference::slots::DecodeBound,
 }
 
 // Serving-guard predicates live in `crate::inference::serving_guard` (S3b decompose).

@@ -42,6 +42,7 @@ pub mod handoff;
 pub mod load;
 pub mod pin;
 pub mod plan;
+pub mod replay;
 pub mod status;
 pub mod unload;
 pub mod unpin;
@@ -122,11 +123,7 @@ mod tests {
         let reg = crate::model_registry::catalog::registry().expect("Rust catalog must validate");
         let catalog = Arc::new(ModelCatalog::from_registry(&reg));
         let intent = ServingIntent::new(None);
-        let fit: PinFitChecker = Arc::new(|_m| crate::modules::serving_daemon::PinFit {
-            plan: None,
-            weights_bytes: 0,
-            budget_bytes: 0,
-        });
+        let fit: PinFitChecker = Arc::new(|_m| crate::modules::serving_daemon::PinFit::NoFootprint { budget_bytes: 0 });
         let (_tx, serving) = watch::channel(ServingSnapshot::empty());
         let (_ptx, plan) = watch::channel(None);
         let dir = tempfile::tempdir().expect("tempdir");

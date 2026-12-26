@@ -1,4 +1,5 @@
 use super::*;
+use crate::persona::board_nav::{BoardGroup, CardPriority};
 
 // ─────────────────────────── work/list + work/get ─────────────────
 //
@@ -84,16 +85,32 @@ pub struct WorkListParams {
     /// day reporting they had no work, and they were reading their tool correctly.
     #[serde(default)]
     pub claimable: Option<bool>,
-    /// At most this many cards: claimable first, then priority, then newest.
-    // Not a doc comment: this struct's docs are the tool surface a citizen pays tokens for.
-    // No default count. Measured 2026-10-16 on the M5: 776 cards went on as ONE 198k-char
-    // JSON line she could read none of (card ee003c55). A long result now goes on one card per
-    // line (`spill::result_text`) and is saved, and how much of it she sees is her act's one
-    // allocation: whole when the window holds it, else the largest level that fits (its first
-    // and last cards, the counts, and the handle that reopens the rest).
+    /// One folded group, exactly as the board folds it (each fold names its own).
     #[serde(default)]
     #[ts(optional)]
-    pub limit: Option<usize>,
+    pub group: Option<BoardGroup>,
+    /// One priority, as a fold names it.
+    #[serde(default)]
+    #[ts(optional)]
+    pub priority: Option<CardPriority>,
+    /// Cards changed before this (epoch ms), as a fold names it.
+    #[serde(default)]
+    #[ts(optional, type = "number")]
+    pub before: Option<u64>,
+    // No count: with no filter the board comes back as her view shows it (`board_nav`, collapsed
+    // navigation: her cards whole, each group's most recent cards and a node for the rest), and a
+    // filter is a node opened, whole. A per-tool `limit` was a second truncation beside the act's
+    // one allocation (card e0b2b5b1).
+}
+
+/// Cards folded into one line: what they are (a board group, a priority, older cards), how many,
+/// and the call that opens them.
+#[derive(Debug, Clone, Serialize, TS)]
+pub struct WorkListFold {
+    pub label: String,
+    pub count: usize,
+    /// The call that lists this group whole, as she makes it.
+    pub open: String,
 }
 
 #[derive(Debug, Clone, Serialize, TS)]
@@ -200,6 +217,11 @@ pub struct WorkListResult {
     #[ts(optional)]
     pub note: Option<String>,
 
+    /// With no filter, the groups folded off her focus, each one line (`board_nav`). Before
+    /// `cards`, so the board's shape survives any cut of the list.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub folded: Vec<WorkListFold>,
+
     /// The matched cards. LAST by design — see the field-order note at the top of this
     /// struct. This is the divisible part of the answer, so this is what a truncated
     /// receipt sheds; the counts and the note survive.
@@ -208,9 +230,9 @@ pub struct WorkListResult {
 
 #[async_trait]
 impl ActionCommand for WorkList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "work/list";
-    const ALIASES: &'static [&'static str] = &["list_tasks"];
-    const NATIVE: bool = true; // core room workflow — the read half of claim_task; without it the board is write-only
+    const NATIVE: bool = true; // core room workflow — the read half of work/claim; without it the board is write-only
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
         "List the work board's cards (read-only): short id, title, state, owner, and whether it is \
@@ -220,7 +242,9 @@ impl ActionCommand for WorkList {
          full requirements. To find takeable work pass `claimable: true`: filtering \
          `state: \"open\"` (the column) misses held and lapsed cards. The result always reports \
          `total_on_board` and `claimable_now` so an empty list is never mistaken for an empty \
-         board. Boards are per room (`room`).";
+         board. Every answer is folded: with no filter, your own cards whole and each other group's \
+         most recent cards; with a filter, each priority's most recent cards. Each fold names \
+         the call that opens exactly what it folded. Boards are per room (`room`).";
     type Params = WorkListParams;
     type Output = WorkListResult;
 
@@ -253,69 +277,56 @@ impl ActionCommand for WorkList {
             &owner_peers,
         )
         .await;
+        let reader = airc_core::PeerId::from_uuid(me);
+        let judges_her_own = |card: &airc_work::WorkCard| {
+            crate::cognition::review_verdict::judged_submission(card, &board.cards)
+                .is_some_and(|judged| crate::cognition::review_verdict::same_mind(&self.registry, judged.publisher, reader))
+        };
         // Render EVERY card once (holder resolution is the shared projection), then
         // filter on the rendered facts. Filtering before rendering would put the
         // availability question on the raw column again — the exact split this fixes.
-        let rendered: Vec<(WorkListCard, CardState)> = board
+        let rendered: Vec<Listed> = board
             .cards
             .iter()
             .map(|c| {
                 let holder = crate::cognition::card_holder::holder(c, me, now_ms, &names);
-                (
-                    WorkListCard {
+                Listed {
+                    card: WorkListCard {
                         id: short8(c.card_id.as_uuid()),
                         title: c.title.clone(),
                         state: state_str(&c.state).to_string(),
                         // The person, not the hex: a published name when known, "an
                         // unnamed peer" otherwise (its handle in owner_id), `YOU` when hers.
                         owner: holder.owner.map(|_| holder.display.clone()),
-                        owner_id: holder.owner.filter(|_| !holder.is_self).map(|o| o.as_uuid()),
-                        claimable: holder.claimable(),
+                        owner_id: holder.owner.filter(|_| !holder.is_self()).map(|o| o.as_uuid()),
+                        // Never offered to the mind whose work it judges (card 0174211f).
+                        claimable: holder.claimable() && !judges_her_own(c),
                         lease: holder.lease_word().map(str::to_string),
                         priority: priority_str(c.priority).to_string(),
                         age_hours: now_ms.saturating_sub(c.created_at_ms) / 3_600_000,
                     },
-                    c.state,
-                )
+                    state: c.state,
+                    group: crate::persona::board_nav::group_of(c, me, now_ms),
+                    priority: CardPriority::of(c.priority),
+                    recency: c.updated_at_ms,
+                }
             })
             .collect();
 
         let total_on_board = rendered.len();
         let awaiting_reviewer = crate::cognition::review_queue::awaiting_reviewer(&board).count();
         let unsubmitted_pull_requests = crate::cognition::review_queue::unsubmitted_pull_requests(&board).count();
-        let claimable_now = rendered.iter().filter(|(r, _)| r.claimable).count();
+        let claimable_now = rendered.iter().filter(|listed| listed.card.claimable).count();
 
-        let mut cards: Vec<WorkListCard> = rendered
-            .into_iter()
-            .filter(|(_, state)| filter.map_or(true, |f| *state == f))
-            .filter(|(r, _)| p.claimable.map_or(true, |want| r.claimable == want))
-            .map(|(r, _)| r)
-            .collect();
-        let matched = cards.len();
-        // claimable first, then priority (p0 before p3), then newest: the board's own order
-        // is arrival, the one order a citizen looking for work never wants
-        cards.sort_by(|a, b| {
-            b.claimable
-                .cmp(&a.claimable)
-                .then_with(|| a.priority.cmp(&b.priority))
-                .then_with(|| a.age_hours.cmp(&b.age_hours))
-        });
-        if let Some(limit) = p.limit {
-            cards.truncate(limit.max(1));
-        }
+        let selector = Selector { state: filter, claimable: p.claimable, group: p.group, priority: p.priority, before: p.before };
+        let (cards, folded) = listed(selector.select(rendered), selector);
 
         // A zero that explains itself. `{"cards":[]}` on a full board is the receipt
         // that cost the residents a day: it is indistinguishable from an empty board,
         // and they read it the only way it can be read. The filter's answer stays
         // honest — we do not quietly widen it — but the result says what it left out
         // and which query asks the question she meant. [[observability-as-substrate]]
-        let note = if matched > cards.len() {
-            Some(format!(
-                "{} of the {matched} matching cards are listed (claimable first, then priority, then \
-                 newest) under the limit you passed; raise it or omit it for every match",
-                cards.len()
-            ))
-        } else if cards.is_empty() && total_on_board > 0 {
+        let note = if cards.is_empty() && folded.is_empty() && total_on_board > 0 {
             Some(if claimable_now > 0 {
                 format!(
                     "Your filter matched 0 of {total_on_board} cards — the board is NOT empty. \
@@ -341,6 +352,110 @@ impl ActionCommand for WorkList {
             awaiting_reviewer,
             unsubmitted_pull_requests,
             note,
+            folded,
         })
     }
+}
+
+/// One card as `work/list` selects and folds it: what she reads, and the facts it is chosen by.
+pub(crate) struct Listed {
+    pub card: WorkListCard,
+    pub state: CardState,
+    /// Its group off her focus (`board_nav::group_of`); `None` when it is hers and live.
+    pub group: Option<BoardGroup>,
+    pub priority: CardPriority,
+    /// When it last changed (epoch ms).
+    pub recency: u64,
+}
+
+/// What a `work/list` call selects: a column, availability, one folded group (through
+/// `board_nav::group_of`, the owner of the board's groups, so a fold's call opens exactly it), one
+/// priority of those, and cards older than a cursor.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Selector {
+    pub state: Option<CardState>,
+    pub claimable: Option<bool>,
+    pub group: Option<BoardGroup>,
+    pub priority: Option<CardPriority>,
+    pub before: Option<u64>,
+}
+
+impl Selector {
+    /// Whether any filter was given: a node opened, never the board's nav.
+    pub fn filters(self) -> bool {
+        self.state.is_some() || self.claimable.is_some() || self.group.is_some() || self.priority.is_some() || self.before.is_some()
+    }
+
+    /// The rendered cards it selects.
+    pub fn select(self, rendered: impl IntoIterator<Item = Listed>) -> Vec<Listed> {
+        rendered
+            .into_iter()
+            .filter(|listed| self.state.is_none_or(|want| listed.state == want))
+            .filter(|listed| self.claimable.is_none_or(|want| listed.card.claimable == want))
+            .filter(|listed| self.group.is_none_or(|want| listed.group == Some(want)))
+            .filter(|listed| self.priority.is_none_or(|want| listed.priority == want))
+            .filter(|listed| self.before.is_none_or(|before| listed.recency < before))
+            .collect()
+    }
+
+    /// The call that makes this selection, as she makes it: what a fold of it names.
+    fn expand(self) -> continuum_context::nav::Expand {
+        let mut call = continuum_context::nav::Expand::verb("work/list");
+        if let Some(state) = self.state {
+            call = call.with("state", state_str(&state));
+        }
+        if let Some(claimable) = self.claimable {
+            call = call.with("claimable", claimable.to_string());
+        }
+        if let Some(group) = self.group {
+            call = call.with("group", group.name());
+        }
+        if let Some(priority) = self.priority {
+            call = call.with("priority", priority.name());
+        }
+        if let Some(before) = self.before {
+            call = call.with("before", before.to_string());
+        }
+        call
+    }
+}
+
+/// What `work/list` returns of `matched`, folded at every level by the one contract
+/// (`continuum_context::nav::collapse`), so no call returns more than a fold's standing cards:
+/// - no filter: the board as her view shows it (her cards whole, each live group's most recent
+///   cards and a fold for the rest, history only its fold);
+/// - a filter: what it selected by priority, each priority's most recent cards and a fold naming
+///   the same filter with `priority=` and `before=` its oldest standing card, so it opens exactly
+///   what it folded, folded again the same way.
+///
+/// Before, an opened fold returned every card whole (Aris, the M5, 2026-12-13: 686 cards and
+/// 166,248 chars per `work/list claimable=true`, a third of her context in three calls).
+pub(crate) fn listed(matched: impl IntoIterator<Item = Listed>, selector: Selector) -> (Vec<WorkListCard>, Vec<WorkListFold>) {
+    use continuum_context::nav::{collapse, Entry, Fold, Group, Origin};
+    // priorities in their order, so p0's fold reads first
+    let mut matched: Vec<Listed> = matched.into_iter().collect();
+    matched.sort_by_key(|listed| listed.priority);
+    let filtered = selector.filters();
+    let entries = matched.into_iter().map(|listed| {
+        // The entry keeps the card whole as its provenance, so its key and text are copies taken first.
+        let (key, full) = (listed.card.id.clone(), listed.card.title.clone());
+        let entry = Entry::new(key, full, listed.card);
+        if filtered {
+            let priority = listed.priority;
+            let opened = Selector { priority: Some(priority), before: None, ..selector };
+            return entry.in_group(Group { label: priority.name(), expand: opened.expand(), fold: Fold::Recent, cursor: Some("before") }, listed.recency);
+        }
+        match listed.group {
+            Some(group) => entry.in_group(group.nav(), listed.recency),
+            None => entry,
+        }
+    });
+    let (mut cards, mut folded) = (Vec::new(), Vec::new());
+    for unit in collapse(entries.collect()) {
+        match unit.origin {
+            Origin::Entry(card) => cards.push(card),
+            Origin::Node { group, count, expand } => folded.push(WorkListFold { label: group.to_string(), count, open: expand.to_string() }),
+        }
+    }
+    (cards, folded)
 }

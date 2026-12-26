@@ -29,7 +29,7 @@
 //! throw away. When the future is torn down the adapter's own future (holding the sender)
 //! drops first; this witness drops next, drains what the model had already produced, and
 //! says it: answer chars, reasoning chars, prefill progress, and the tool calls ALREADY
-//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::parse_tool_calls`]).
+//! PARSEABLE in the partial text ([`crate::ai::json_in_prompt_tools::spelled_names`]).
 //!
 //! THE COST, STATED: the chunks now sit in the unbounded channel for the life of the
 //! generation instead of being discarded on send (the receiver used to be dropped
@@ -85,10 +85,7 @@ pub(crate) fn partial_from_chunks(
     out.answer_chars = answer.chars().count();
     // Only COMPLETE calls parse — a half-emitted envelope yields nothing, which is the
     // honest answer ("she was still writing it"), not a fabricated partial call.
-    out.tool_calls = crate::ai::json_in_prompt_tools::parse_tool_calls(&answer)
-        .into_iter()
-        .map(|call| call.name)
-        .collect();
+    out.tool_calls = crate::ai::json_in_prompt_tools::spelled_names(&answer);
     out
 }
 
@@ -100,11 +97,15 @@ pub(crate) fn partial_from_chunks(
 /// receipt is written.
 pub(crate) struct InFlight {
     persona: String,
-    /// The bound this turn STATED for itself on the wire — her measured expectation with
-    /// headroom ([`crate::inference::turn_bound::from_expectation`]). A generation dropped
-    /// while still inside it was healthy work, and the bound that reaped it (an outer act
-    /// deadline, a caller that walked away) was the undersized one.
-    turn_bound: Option<Duration>,
+    /// The adapter request this generation was submitted as: the id the engine's transitions carry.
+    request: crate::ai::RequestId,
+    /// What this turn was EXPECTED to occupy (`expected_occupancy`). Its bound is derived
+    /// from it ([`crate::inference::turn_bound::from_expectation`]); a generation dropped
+    /// while still inside that bound was healthy work, and the bound that reaped it (an
+    /// outer act deadline, a caller that walked away) was the undersized one. A landed
+    /// generation records what it actually took against it: the turn overrun the next
+    /// bound is stretched by.
+    expected: Option<Duration>,
     started: Instant,
     /// The stream, when this path owned one. `None` = the caller took the chunks (a live
     /// Speak), so this witness cannot see the output and says so rather than reporting 0.
@@ -117,15 +118,17 @@ impl InFlight {
     /// adapter, when this caller owns it.
     pub fn arm(
         persona: &str,
-        turn_bound: Option<Duration>,
+        request: crate::ai::RequestId,
+        expected: Option<Duration>,
         chunks: Option<UnboundedReceiver<GenerationChunk>>,
     ) -> Self {
         // The step's deadline must know a generation is in flight: one it ends from here is
         // a drop, not a lane wait, though it leaves no receipt behind.
-        crate::cognition::llm_deliberation_faculty::admission_clock::note_dispatched();
+        crate::cognition::admission_clock::note_dispatched(request);
         Self {
             persona: persona.to_string(),
-            turn_bound,
+            request,
+            expected,
             started: Instant::now(),
             chunks,
             armed: true,
@@ -137,6 +140,13 @@ impl InFlight {
     pub fn disarm(&mut self) {
         if std::mem::take(&mut self.armed) {
             crate::cognition::health_ledger::note_generation_outcome(false);
+            if let Some(expected) = self.expected {
+                crate::inference::turn_bound::record_overrun(
+                    crate::inference::turn_bound::Predictor::Turn,
+                    expected,
+                    self.started.elapsed(),
+                );
+            }
         }
     }
 }
@@ -162,14 +172,15 @@ impl Drop for InFlight {
         };
         let (bound, source) = crate::inference::turn_bound::effective_bound_with_source(
             Duration::ZERO,
-            self.turn_bound,
+            crate::inference::turn_bound::from_expectation(self.expected),
         );
         let lost_names = partial.tool_calls.join(",");
         // The act this generation belonged to, from the step's own scope; `None` when it ran
         // outside a settle step (never guessed).
-        let act = crate::cognition::llm_deliberation_faculty::admission_clock::current_act();
+        let act = crate::cognition::admission_clock::current_act();
         continuum_base::probe!(
             class = "persona.generation.dropped",
+            request = %self.request,
             persona = %self.persona,
             turn = ?act.map(|a| a.turn),
             step = ?act.map(|a| a.step),
@@ -180,10 +191,7 @@ impl Drop for InFlight {
             // above her sized its wait from her work, which is its own defect.
             bound_secs = bound.as_secs(),
             bound_source = source.as_str(),
-            expected_secs = self
-                .turn_bound
-                .map(|b| crate::inference::turn_bound::expectation_behind(b).as_secs())
-                .unwrap_or(0), // unwrap_or: 0 = no measured expectation existed to derive from
+            expected_secs = self.expected.map(|e| e.as_secs()).unwrap_or(0), // unwrap_or: 0 = no measured expectation existed
             // What was thrown away. `observed = false` = this path handed the stream to
             // the caller, so the counts are unknown, NOT zero.
             observed = observed,

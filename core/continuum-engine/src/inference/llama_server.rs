@@ -57,15 +57,17 @@ mod convergence_attempt;
 mod reconcile;
 mod shared_pool;
 pub use shared_pool::PoolLaunch;
-mod pool_growth;
-pub use pool_growth::{end_hold_if_decided, end_stale_hold, growth_requested, request_pool_growth};
-pub use reconcile::{ensure_model_serving, ensure_model_serving_if_current};
+pub use reconcile::ensure_model_serving_if_current;
+#[cfg(test)]
+pub use reconcile::ensure_model_serving;
 
 mod smoke;
 use smoke::{
     scratch_slot_for, smoke_answer_tokens, smoke_attempt, smoke_attempt_verdict, smoke_seat,
     smoke_verdict, SmokeCap, SmokeSeat, SmokeVerdict,
 };
+mod stream_layout;
+pub use stream_layout::StreamLayout;
 mod target;
 pub use target::{
     cold_expert_offload_ot, main_lane_placement, placement_from_config, serving_pool_kind, AdapterEntry,
@@ -81,14 +83,11 @@ use pages::{
     PAGE_DIR_GUARD,
 };
 mod genome;
+pub mod genome_catalog;
 mod learn_ledger;
-pub use learn_ledger::{GrantId, GrantShare, LearningEngine, GrantRefusal, GrantTerms, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
+pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
 mod learn_residency;
-mod learn_step;
-pub use learn_step::{LearnExample, LearnOutcome, RestoreCheckpoint, RestoreOutcome};
-pub use learn_residency::{Checkpoint, CheckpointAnswer, CoveringLease, FreshShadow, LeaseKind, LearningPlan, LoadedAdapter, MeasuredRow, PlannedRow, Preflight, PreflightRefusal, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
-mod gene_pages;
-pub use gene_pages::{gene_seats, page_gene, GeneMove, GenePageError, GeneSeat};
+pub use learn_residency::{CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;
@@ -102,20 +101,21 @@ mod template_overhead;
 pub use template_overhead::{probe_messages, serving_template_overhead, MessageKind, MessageShape, TemplateMeasurement, TemplateSample};
 pub use engine_features::serving_engine_takes_tail_tools;
 use engine_features::{observe_served_engine, serving_lane_evidence, LaunchedEvidence, ServedEvidence};
-#[cfg(windows)]
-pub(crate) use engine_install::engine_override;
 pub(crate) use engine_install::{installed_engine_commit, lane_runs_installed_engine};
+pub use engine_install::engine_override;
 pub use engine_install::engine_stale;
 use engine_install::{
     mark_engine_proven, roll_back_engine_after_failed_launch, server_bin, ENGINE_CONVERGE_TRIED,
     ENGINE_STALE,
 };
 mod snapshot;
+mod serving_state;
+pub use serving_state::ServingState;
 pub mod serving_hold;
-pub use snapshot::{
+pub use snapshot::{NoModel, Unserved, 
     await_ready_serving, await_snapshot_resettle, current_serving, has_reconciled,
     install_serving_state, mark_first_reconcile, serving_state_receiver, MultimodalSupport,
-    ServingSnapshot, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
+    ServingSnapshot, SERVING_TOPIC, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
 };
 mod vision;
 pub use vision::vision_lane_ready;
@@ -136,7 +136,8 @@ pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready,
 #[cfg(test)]
 pub(crate) use progress::Condemnations;
 pub(crate) use progress::until_condemned_on;
-pub use slot_work::{in_flight_slot, slot_advanced, slot_work, InFlightSlot, SlotWork};
+pub use slot_work::{engine_work, in_flight_slot, slot_advanced, slot_work, InFlightSlot, SlotWork};
+pub(crate) use slot_work::{engine_begin, engine_ended, engine_step};
 pub(crate) use slot_work::InFlightSlotGuard;
 #[cfg(test)]
 pub(crate) use slot_work::slot_work_of;
@@ -144,10 +145,13 @@ pub(crate) use slot_work::slot_work_of;
 mod control;
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;
+mod prompt_cache_limit;
+pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
 pub use control::{
+    Heartbeat,
     EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,
-    LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
-    ObservedGeometry, OwnedServingTarget, ServingLifecycleCheck,
+    AdapterChangeRefusal, LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
+    ObservedGeometry, OwnedServingTarget, Reconciling, ServingLifecycleCheck,
 };
 mod prepared_launch;
 use prepared_launch::{unsupported_launch_environment, PreparedLocalLaunch};

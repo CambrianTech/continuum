@@ -10,7 +10,9 @@ pub(super) enum GenerationAdmission {
 }
 
 impl GenerationAdmission {
-    pub(super) async fn run<F: std::future::Future>(self, call: F) -> F::Output {
+    /// Run the admitted call carrying her need into the engine for the call's lifetime.
+    pub(super) async fn run<F: std::future::Future>(self, urgency: continuum_sage::component::Urgency, call: F) -> F::Output {
+        let call = crate::inference::need::with_urgency(urgency, call);
         match self {
             Self::AdapterOwned => call.await,
             Self::SharedLocal { _lane } => {
@@ -54,7 +56,7 @@ impl LlmDeliberationFaculty {
         );
         {
             let class = deliberation_slot_class(request.purpose.as_deref(), ws.attention);
-            super::admission_clock::stage(
+            crate::cognition::admission_clock::stage(
                 "deliberation.measured_hold",
                 crate::inference::measured_hold::defer_while_held(class, Some(self.persona_id), request.purpose.as_deref()),
             )
@@ -109,17 +111,14 @@ impl LlmDeliberationFaculty {
         // the park held no lane, so abandoning it costs nothing, and the loop
         // head drains the line next (`cognition::directed_pending`). A `None`
         // here is her CHOICE to answer first, named by the probe — not a fault.
-        // A held card, or her initiative turn with her hands, outranks a musing turn for
-        // the non-directed budget (`LanePriority::Work`): the lane goes to the mind that
-        // may write, whether or not a card named the work.
+        // A turn she has hands for takes the non-directed Work priority: a mind is for
+        // thinking and doing, so no card or deliverable decides it (`is_work_turn`).
         let lane_wait_started = std::time::Instant::now();
-        let priority = if ws.attention.requires_priority() {
-            crate::inference::resource_admission::LanePriority::Directed
-        } else if self.is_work_turn(ws) || Self::holds_work_card(ws) {
-            // The turn shape and held-card window share the existing Work priority.
-            crate::inference::resource_admission::LanePriority::Work
-        } else {
-            crate::inference::resource_admission::LanePriority::Ambient
+        // Her need (object model 5.7) decides her lane class until lanes go (book 11.4 row 4).
+        let priority = match self.urgency_of(ws) {
+            continuum_sage::component::Urgency::Urgent => crate::inference::resource_admission::LanePriority::Directed,
+            continuum_sage::component::Urgency::Want => crate::inference::resource_admission::LanePriority::Work,
+            continuum_sage::component::Urgency::Content => crate::inference::resource_admission::LanePriority::Ambient,
         };
         let expected = match priority {
             crate::inference::resource_admission::LanePriority::Work => expected_turn,
@@ -127,13 +126,12 @@ impl LlmDeliberationFaculty {
         };
         // One acquisition future owns the queue entry for this turn. An estimate
         // expiring reports contention but never drops or recreates that future.
-        let (wait, acquire) = crate::inference::resource_admission::serving_lane_request(
+        let acquire = crate::inference::resource_admission::serving_lane_request(
             Some(self.persona_id),
             priority,
             expected,
         );
-        let admission = super::admission_clock::stage("deliberation.lane", super::admission_clock::waiting(
-            wait,
+        let admission = crate::cognition::admission_clock::stage("deliberation.lane",
             observe_wait(acquire, tokio::time::sleep(lane_bound), || {
                 continuum_base::probe!(
                     class = "delib.gate.wait_estimate_exceeded",
@@ -145,7 +143,7 @@ impl LlmDeliberationFaculty {
                     "lane wait exceeded its estimate; retaining the same admission request and queue position"
                 );
             }),
-        ));
+        );
         let _lane = if ws.attention.requires_priority() {
             admission.await
         } else {

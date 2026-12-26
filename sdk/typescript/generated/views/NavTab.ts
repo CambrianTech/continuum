@@ -22,10 +22,10 @@ title: string,
  */
 kind: NavTargetKind, 
 /**
- * Unread count since `last_read` for this tab's room (0 for non-room
- * tabs, or a fully-read room). Derived at projection, not stored twice.
+ * Unread count since `last_read` for this tab's room: `None` where none is counted (not a room, or no
+ * digest staged for it yet), never a 0 standing for unknown. Derived at projection, not stored twice.
  */
-unread: number, 
+unread: number | null, 
 /**
  * The activity **purpose** of what this tab opens (`"chat"`, `"foundry"`,
  * …) — the recipe-defined nature resolved through the room-purpose seam
@@ -38,18 +38,18 @@ purpose: string,
 /**
  * The PARENT activity's ref, when this activity nests under another —
  * a solve room under its benchmark run room, a design review under its
- * project (#2632: the rail is a tree, not a list). Empty = top-level.
+ * project (#2632: the rail is a tree, not a list). `None` = top-level.
  * Renderers group children under their parent; the raw ref stays a
  * tooltip/copy affordance, never the reading line.
  */
-parent_ref: string, 
+parent_ref: string | null, 
 /**
  * Humanized label for the reading line (`django-10914 · Atlas`) when the
- * raw title is a substrate identifier. Empty = use `title` as-is.
+ * raw title is a substrate identifier. `None` = use `title` as-is.
  * Display labels humanize; URIs address; UUIDs identify — three jobs,
  * never conflated (Joel, 2026-08-30).
  */
-display_label: string, 
+display_label: string | null, 
 /**
  * Whether the citizen has this activity OPEN — selected it at least once
  * (`nav/select`) and not closed it (`nav/close`) — as opposed to merely

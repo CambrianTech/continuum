@@ -2,6 +2,78 @@
 
 use super::*;
 
+#[tokio::test]
+async fn published_idle_and_busy_work_never_displace_a_resident_to_prove_health() {
+    use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Work};
+    use crate::inference::llama_server::Heartbeat;
+    use crate::inference::engine_time::Work as Step;
+    use crate::inference::backends::persona_scheduler::Progress;
+    for (doing, last) in [
+        (Doing::Waiting, None),
+        (Doing::Backpressure, Some(Step::Decode)),
+        (Doing::AwaitingRoom, None),
+        (Doing::Prefill, Some(Step::Prefill)),
+        (Doing::Decode, Some(Step::Decode)),
+        (Doing::Learning, Some(Step::Learn)),
+    ] {
+        let mut daemon = daemon_with(Arc::new(FakeServer {
+            heartbeat: Heartbeat::Published {
+                incarnation: Incarnation::fixture(1),
+                work: Work {
+                    doing,
+                    since: std::time::Instant::now(),
+                    longest: None,
+                },
+                progress: last.map(|work| Progress {
+                    at: std::time::Instant::now(),
+                    work,
+                    rows: std::num::NonZeroU64::MIN,
+                }),
+            },
+            smoke_ok: Arc::new(AtomicBool::new(false)),
+            ..FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)
+        }));
+        daemon.set_decode_age_source(Arc::new(|| None));
+        daemon.set_real_fails_source(Arc::new(|| 0));
+        daemon.serving_tx.send_replace(ready_snapshot());
+        assert!(
+            daemon.spawn_health_heartbeat_if_due().is_none(),
+            "{doing:?} spawned a decode"
+        );
+        assert!(daemon.serving_tx.borrow().ready);
+    }
+}
+
+#[tokio::test]
+async fn recent_learning_progress_cannot_exonerate_a_lane_rejecting_real_turns() {
+    use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Progress, Work};
+    use crate::inference::llama_server::Heartbeat;
+    let now = std::time::Instant::now();
+    let mut d = daemon_with(Arc::new(FakeServer {
+        heartbeat: Heartbeat::Published {
+            incarnation: Incarnation::fixture(2),
+            work: Work {
+                doing: Doing::Learning,
+                since: now,
+                longest: None,
+            },
+            progress: Some(Progress {
+                at: now,
+                work: crate::inference::engine_time::Work::Learn,
+                rows: std::num::NonZeroU64::MIN,
+            }),
+        },
+        ..FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)
+    }));
+    d.set_decode_age_source(Arc::new(|| Some(0)));
+    d.set_real_fails_source(Arc::new(|| HEALTH_FAILS_TO_RELAUNCH as u64));
+    d.serving_tx.send_replace(ready_snapshot());
+    assert!(d.spawn_health_heartbeat_if_due().is_none());
+    assert!(!d.serving_tx.borrow().ready);
+    assert!(d.force_relaunch.load(Ordering::Acquire));
+}
+
+
 // what this catches: a self-heal that renders as a dead node. `declare_lane_wedged`
 // TAKES the reason as a parameter, logged it, then published `ServingSnapshot::empty()`
 // — which hardcodes `degraded_reason: None`. For the whole kill+respawn window
@@ -16,7 +88,7 @@ use super::*;
 fn declaring_a_wedge_publishes_the_reason_not_a_bare_empty_snapshot() {
     use super::*;
 
-    let (tx, _rx) = watch::channel(ServingSnapshot::empty());
+    let tx = super::test_serving();
     let force = Arc::new(AtomicBool::new(false));
 
     ServingDaemonModule::declare_lane_wedged(

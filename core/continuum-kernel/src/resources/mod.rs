@@ -176,11 +176,15 @@ pub mod consumer;
 pub mod daemon;
 pub mod governor;
 pub mod lease;
+pub mod mapped;
 pub mod ledger;
+pub mod observed;
 pub mod mode_policy;
 pub mod placement;
 pub mod throughput_class;
 pub mod throughput_lease;
+pub mod topology;
+pub mod disk_capacity;
 
 pub use broker::{
     ResourceAdmissionReport, ResourceBroker, ResourceBrokerConfig, ResourceDemand,
@@ -188,8 +192,9 @@ pub use broker::{
 };
 
 pub use arbiter::{ArbiterContext, LeaseArbiter, TieredArbiter};
+pub use observed::{Observed, PhysicalSample, Reading};
 pub use capacity::{
-    default_ram_reserve_for, CapacitySource, GpuCapacitySource, HostMemoryReader,
+    CapacitySource, GpuCapacitySource, HostMemoryReader,
     HostRamCapacitySource, LiveHostMemory, MockCapacitySource, UnifiedMemoryPool,
 };
 pub use ceiling_prior::CeilingEvidence;
@@ -199,8 +204,11 @@ pub use consumer::{
     ConsumerFootprint, ReclaimOutcome, ReclaimReason, ReclaimRequest, ReclaimStatus,
     ResourceConsumer,
 };
-pub use daemon::{DaemonConfig, LeaseGuard, LeasePoolView, ReplacementBudget, ResourceDaemon};
+pub use ledger::{CarveError, Completed, Elastic, GrowDue, LeaseView, ShrinkDue};
+pub use daemon::ask::{Ask, AskTicket};
+pub use daemon::shrink::{Grown, Holder};
+pub use daemon::{DaemonConfig, Free, KindFree, LeaseGuard, LeasePoolView, ReplacementBudget, ResidencyGuard, ResidentFloor, ResourceDaemon, FREE};
 pub use governor::{GovernorConfig, PlannedReclaim, ResourceGovernor};
 pub use lease::{LeaseError, LeaseRequest, ReclaimPolicy, ResourceKind, ResourceLease};
-pub use ledger::{KindLedger, LeaseBoard, ResourceLeaseLedger};
+pub use ledger::{HolderAccount, KindLedger, LeaseBoard, PlaceAccount, ResourceLeaseLedger};
 pub use mode_policy::{ConsumerDemand, ConsumerRole, GovernorMode, PolicyFloor, Price};

@@ -19,8 +19,12 @@ mod os;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fault_injection;
 
+mod held_open;
+pub use held_open::keep_newest_beside;
 mod staging;
-pub use staging::{fence_existing, is_staging_name, lock, lock_path, Lock, Staging};
+pub use staging::{fence_existing, is_staging_name, lock, lock_existing, lock_path, Lock, Staging};
+mod partial;
+pub use partial::{is_partial_name, sweep as sweep_partials, Extents, Identity as PartialIdentity, Partial, PartialError};
 
 #[cfg(test)]
 mod tests;
@@ -80,6 +84,77 @@ pub fn write_replace(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut staged = Staging::new_in(dir)?;
     staged.write_all(bytes)?;
     staged.replace(Path::new(name))
+}
+
+/// Write `bytes` as a new file at `path`, never replacing one already there (`AlreadyExists`):
+/// staged beside it, synced and published, so an interrupted write never occupies the name. A
+/// caller that finds the name taken by an identical publisher calls [`fence_path`] on it.
+pub fn write_new(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let (dir, name) = staging::split(path)?;
+    let mut staged = Staging::new_in(dir)?;
+    staged.write_all(bytes)?;
+    staged.publish_new(Path::new(name))
+}
+
+/// The file at `from` as a new file at `to`, by READING its bytes in bounded pieces: staged beside `to`, synced and
+/// published, never replacing one there (`AlreadyExists`). Never a clone: a file a device writes through a mapping
+/// (a no-copy Metal buffer over an `mmap`) is whole to `read`, while an APFS clone of it taken after `MS_SYNC` carries
+/// none of those bytes (the M5, 2026-12-18: 0 of 12,288,032 in every Metal arm, all of them by `pread`), and
+/// `std::fs::copy` is a clone there. Returns the bytes copied.
+pub fn copy_read_new(from: &Path, to: &Path) -> io::Result<u64> {
+    use std::io::Read;
+    let (dir, name) = staging::split(to)?;
+    let mut staged = Staging::new_in(dir)?;
+    let mut source = File::open(from)?;
+    let mut piece = vec![0u8; COPY_PIECE]; // cold: one buffer per kept file, beside two fsyncs
+    let mut copied = 0u64;
+    loop {
+        let read = match source.read(&mut piece) {
+            Ok(0) => break,
+            Ok(read) => read,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        let part = piece.get(..read).ok_or_else(|| io::Error::other("a read returned more than its buffer"))?;
+        staged.write_all(part)?;
+        copied += read as u64;
+    }
+    staged.publish_new(Path::new(name))?;
+    Ok(copied)
+}
+
+/// One read of [`copy_read_new`]: 1 MiB, a few hundred pages a call, so a 12 MB block is a dozen reads.
+const COPY_PIECE: usize = 1 << 20;
+
+/// [`write_replace`] for a file whose shape belongs to someone else (a workspace file a tool
+/// edits): the bytes land on a symlink's target, never over the link, and the replacement keeps
+/// the old file's permissions, so editing an executable script or a linked file changes only its
+/// bytes. Still staged, synced and renamed: a crash leaves the old file or the new, never torn.
+pub fn write_replace_keeping(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let target = match std::fs::canonicalize(path) {
+        Ok(real) => real,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => path.to_path_buf(),
+        Err(e) => return Err(e),
+    };
+    let (dir, name) = staging::split(&target)?;
+    let mut staged = Staging::new_in(dir)?;
+    staged.write_all(bytes)?;
+    match std::fs::metadata(&target) {
+        Ok(old) => staged.file().set_permissions(cap_std::fs::Permissions::from_std(old.permissions()))?,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    staged.replace(Path::new(name))
+}
+
+/// Makes a directory's name durable, with every ancestor's: a child's sync does not persist its own
+/// entry in its parent, so each directory from `path` up has its entries synced. Covers the first
+/// use of a tree and a `create_dir_all` a crash interrupted, without guessing which levels it made.
+pub fn fence_directory_chain(path: &Path) -> io::Result<()> {
+    for directory in path.ancestors().filter(|d| !d.as_os_str().is_empty()) {
+        os::sync_entries(directory)?;
+    }
+    Ok(())
 }
 
 /// Completes the durability fence of the existing file at `path`: reopened writable (Windows

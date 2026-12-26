@@ -102,13 +102,13 @@ use super::*;
             context_id: None,
             id,
             kind: EngramKind::Episodic,
-            content: "the deploy pipeline went green after the 4pm fix".to_string(),
+            content: "the deploy pipeline went green after the 4pm fix".into(),
             origin: EngramOrigin::Chat(ChatMessageRef {
                 message_id: Uuid::new_v4(),
                 room_id: Uuid::new_v4(),
                 sender_id: Uuid::new_v4(),
                 posted_at_ms: now_ms,
-                content_hash: "h".to_string(),
+                content_hash: "h".into(),
             }),
             recall_keys: Vec::new(),
             admitted_at_ms: now_ms,
@@ -132,15 +132,15 @@ use super::*;
     pub(super) fn cfg_for(persona_id: Uuid) -> PersonaBrainConfig {
         PersonaBrainConfig {
             persona_id,
-            persona_name: "Ivar".to_string(),
-            system_prompt: "You are Ivar, an engineer on the grid.".to_string(),
+            persona_name: "Ivar".into(),
+            system_prompt: "You are Ivar, an engineer on the grid.".into(),
             admission: seed_admission(1_000_000_000),
             adapter: Arc::new(HeuristicInferenceAdapter::new()),
             grounding_sources: Vec::new(),
             embedder: None,
             tool_executor: None,
             experience: None,
-            context_window: crate::inference::planning::MIN_SERVE_CTX,
+            context_window: 2_048, // a small served window; this test asserts the checkpoint drain, never the window
             // Synchronous recall in the harness: these tests assert recall bids in
             // phase 1 on the same tick, which a deferred (cold-start) worker can't
             // satisfy. Deferral is a live-path concern, tested in deferred_faculty.rs.
@@ -180,9 +180,9 @@ use super::*;
         let asha = Uuid::new_v4();
         let atlas = Uuid::new_v4();
         let mut asha_cfg = cfg_for(asha);
-        asha_cfg.persona_name = "Asha".to_string();
+        asha_cfg.persona_name = "Asha".into();
         let mut atlas_cfg = cfg_for(atlas);
-        atlas_cfg.persona_name = "Atlas".to_string();
+        atlas_cfg.persona_name = "Atlas".into();
         registry
             .register_from_cfg(asha_cfg)
             .expect("test: resident checkpoint is readable");
@@ -272,11 +272,11 @@ use super::*;
             .expect("test: resident checkpoint is readable");
         let got = registry.get(&persona).expect("registered");
         assert!(
-            Arc::ptr_eq(&got, &second),
+            Arc::ptr_eq(&got, second.live()),
             "respawn must resolve to the FRESH mind"
         );
         assert!(
-            !Arc::ptr_eq(&got, &first),
+            !Arc::ptr_eq(&got, first.live()),
             "the prior lifetime's mind is replaced"
         );
         assert_eq!(registry.len(), 1);
@@ -293,7 +293,8 @@ use super::*;
         assert!(load_volatile(persona).unwrap().is_none());
         let current = registry.register_from_cfg(cfg_for(persona)).unwrap();
         let path = volatile_path(persona).unwrap();
-        std::fs::write(&path, br#"{"wm":{},"own_speech":[]}"#).unwrap();
+        let unreadable = format!(r#"{{"format":{FORMAT},"wm":{{}}}}"#); // this format, unreadable
+        std::fs::write(&path, &unreadable).unwrap();
         let mut replacement = cfg_for(persona);
         replacement.persona_name = "must not replace the resident".into();
         let error = match registry.register_from_cfg(replacement) {
@@ -301,16 +302,13 @@ use super::*;
             Ok(_) => panic!("test: malformed checkpoint must refuse registration"),
         };
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
-        assert!(Arc::ptr_eq(&current, &registry.get(&persona).unwrap()));
+        assert!(Arc::ptr_eq(current.live(), &registry.get(&persona).unwrap()));
         assert_eq!(registry.templates.lock()[&persona].persona_name, "Ivar");
         assert!(Arc::ptr_eq(
-            &current,
+            current.live(),
             &registry.get_or_build(cfg_for(persona)).unwrap()
         ));
-        assert_eq!(
-            std::fs::read(&path).unwrap(),
-            br#"{"wm":{},"own_speech":[]}"#
-        );
+        assert_eq!(std::fs::read(&path).unwrap(), unreadable.as_bytes());
     }
 
     // 9f160b78: cold lazy registration must preserve lock/read/schema errors;
@@ -374,7 +372,8 @@ use super::*;
 
         use crate::cognition::llm_deliberation_faculty::LlmDeliberationFaculty;
         use crate::cognition::recall_faculty::RecallFaculty;
-        use crate::cognition::workspace::{Faculty, SalienceArbiter, Workspace, WorkspaceCaptureSink, WorkspaceCycle, WorkspaceTrace};
+        use crate::cognition::workspace::{Faculty, SalienceArbiter, Workspace, WorkspaceCaptureSink, WorkspaceTrace};
+        use crate::cognition::workspace_cycle::WorkspaceCycle;
 
         let persona = Uuid::new_v4();
         let admission = seed_admission(1_718_600_000_000);
@@ -450,7 +449,7 @@ use super::*;
         // turn's directedness or self-initiation; reconstruct as ambient /
         // message-driven (the live defaults). TODO(#9): carry directedness on the
         // trace so a replayed directed turn shows the silence escape withheld as it was.
-        let mut context_ws = Workspace::in_room(burst.to_string(), trace.room_id);
+        let mut context_ws = Workspace::in_room(burst, trace.room_id);
         context_ws.broadcast = trace.context_broadcast.clone();
         let view = delib.prompt_view(&context_ws);
         eprintln!("\n--------------- WHAT THE LLM WAS FED ---------------");
@@ -492,7 +491,7 @@ use super::*;
         /// Test/stub source — floorless, so it never encodes a production floor.
         async fn deliver(&self, _ctx: &crate::cognition::rag_budget::RagContext) -> crate::cognition::rag_budget::RagDelivery {
             crate::cognition::rag_budget::RagDelivery {
-                source_id: "classify-stub".to_string(),
+                source_id: "classify-stub".into(),
                 items: Vec::new(),
                 tokens_used: 0,
                 truncated: false,
@@ -599,7 +598,7 @@ use super::*;
             /// Test/stub source — floorless, so it never encodes a production floor.
             async fn deliver(&self, _ctx: &crate::cognition::rag_budget::RagContext) -> crate::cognition::rag_budget::RagDelivery {
                 crate::cognition::rag_budget::RagDelivery {
-                    source_id: "workspace-map".to_string(),
+                    source_id: "workspace-map".into(),
                     items: vec![crate::cognition::rag_budget::RagItem {
                         key: String::new(),
                         summary: None,

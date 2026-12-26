@@ -17,7 +17,7 @@ pub(super) fn announce_turn_start(ctx: &HostedPersona, trigger: TurnTrigger<'_>,
     // She takes in this room up to this line: her region's view of it drains, so the
     // same line cannot also wake a Perceive turn (EVENT-MIND §1b).
     if !admitted_retry {
-        crate::persona::perception_feed::mark_perceived(
+        crate::persona::senses::mark_perceived(
             ctx.identity.peer_id.as_uuid(),
             turn_room,
             msg.lamport,
@@ -124,6 +124,7 @@ pub(super) async fn admit_trigger(
 pub(super) async fn compose_turn(
     ctx: &HostedPersona,
     turn_room: Uuid,
+    thread: Option<std::sync::Arc<continuum_grounding::room_thread::RoomThread>>,
     now_ms: u64,
     phase_timings: &mut PhaseTimings,
     roster_names: &mut std::collections::HashMap<Uuid, String>,
@@ -139,7 +140,7 @@ pub(super) async fn compose_turn(
         // Without it every room-scoped source abstains and she perceives no
         // board, no roster, no doctrine, no wall (#331 / #127).
         cognition
-            .compose_for_turn(now_ms, Some(turn_room))
+            .compose_for_turn(now_ms, Some(turn_room), thread)
             .await
     };
     phase_timings.compose_ms = compose_started.elapsed().as_millis() as u64;
@@ -153,17 +154,24 @@ pub(super) async fn compose_turn(
     composed
 }
 
+/// What a turn read of her world before it was built, read together: its composed context and
+/// what was said in her airc room.
+pub(super) struct TurnReads {
+    pub(super) composed: crate::persona::unified::ComposedTurn,
+    pub(super) said: std::sync::Arc<crate::cognition::room::said::Said>,
+}
+
 /// The consolidated burst the WorkspaceCycle reasons over, built where the item metadata
 /// is still intact and carrying the wake message's engram as its cause.
 pub(super) fn build_turn_burst(
     ctx: &HostedPersona,
-    composed: &crate::persona::unified::ComposedTurn,
+    reads: &TurnReads,
     trigger: TurnTrigger<'_>,
     now_ms: u64,
     wake_engram: Option<Uuid>,
 ) -> crate::cognition::workspace::Burst {
+    let TurnReads { composed, said } = reads;
     let TurnTrigger { msg, room, .. } = trigger;
-    let turn_room = room.as_uuid();
     // The consolidated burst the WorkspaceCycle reasons over — a stream of
     // inbox items WITH their metadata (WHO + WHEN + WHAT), not bare text. A
     // mind needs who-said-what-and-when to follow the thread and avoid
@@ -201,15 +209,23 @@ pub(super) fn build_turn_burst(
     );
     // #301 anchor-starvation fix: the in-window escalation counter loses its
     // older evidence to the context squeeze, so ALSO count the echo run over
-    // the durable rings (live path only — eval/replay stay window-derived).
-    // Ring run at threshold + no anchor already present → the same
-    // work-board anchor the in-window escalation would have pushed.
-    append_ring_anchor_if_starved(
-        &mut ws_turns,
-        &composed.deliveries,
-        ctx.identity.peer_id,
-        turn_room,
-    );
+    // what was said in her airc room (live path only — eval/replay read no
+    // room and stay window-derived). The same snapshot rides the burst, so her
+    // facts and her world_state read what the anchor read.
+    append_ring_anchor_if_starved(&mut ws_turns, &composed.deliveries, said);
+    // The line that woke her can be outside the revision she pinned: a backlog of newer lines
+    // pushed it out, or her thread never heard it (a rejoin replay). The anchor above still
+    // carries it; the thread does not, and says so (Codex on the thread design).
+    if !said.thread().holds(msg.event_id) {
+        continuum_base::probe!(
+            class = "persona.thread.trigger_outside",
+            persona = %ctx.identity.agent_name,
+            room = %msg.room_id,
+            event = %msg.event_id,
+            revision = said.thread().revision,
+            "the line that woke her is outside the thread revision this turn pinned"
+        );
+    }
     // Carry the wake message's engram as this burst's cause, so the turn's acts
     // chain back to what triggered them (CAUSAL-MEMORY-GRAPH.md §3a). `None` when
     // the message was deduped/quarantined — an honest gap, never a made-up link.
@@ -226,5 +242,27 @@ pub(super) fn build_turn_burst(
             None => crate::cognition::workspace::Cause::Ambient,
         },
     )
+    .hearing(std::sync::Arc::clone(said))
     .for_turn(composed.turn_id)
+}
+
+/// Her thread of `room` as this turn reads it: the revision as it is now, pinned for the whole turn
+/// (read without waiting: her thread took in every event before her senses heard it). It is read
+/// once, before the turn composes, and handed down as data: her sources render it, her facts and
+/// anchor read it, her capture names it. `None`, and named, where she has no thread of the room
+/// here: a window she cannot see is an empty one, never an invented one.
+pub(super) fn pinned(peer: crate::identity::PeerId, room: Uuid) -> Option<std::sync::Arc<continuum_grounding::room_thread::RoomThread>> {
+    let thread = crate::persona::senses::of(peer.as_uuid()).and_then(|senses| senses.thread(room));
+    if thread.is_none() {
+        continuum_base::probe!(class = "persona.said.unthreaded", peer = %peer, room = %room, "she has no thread of this room here: what was said is empty this turn");
+    }
+    thread
+}
+
+/// What was said in the pinned revision, and which lines are hers.
+pub(super) fn said_in(peer: crate::identity::PeerId, thread: Option<&std::sync::Arc<continuum_grounding::room_thread::RoomThread>>) -> std::sync::Arc<crate::cognition::room::said::Said> {
+    std::sync::Arc::new(match thread {
+        Some(thread) => crate::cognition::room::said::Said::of(std::sync::Arc::clone(thread), peer.as_uuid()),
+        None => crate::cognition::room::said::Said::default(),
+    })
 }

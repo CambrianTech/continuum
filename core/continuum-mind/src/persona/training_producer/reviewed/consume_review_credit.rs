@@ -53,6 +53,16 @@ async fn decide_review_credit<T: Transport>(
         // submission as the board holds it (card fe8554d2).
         None => match resolve_pending(conn, persona_name, persona_id, room_id, submitted).await? {
             Some(Ok(binding)) => binding,
+            Some(Err(Held::StagedElsewhere(card))) => {
+                continuum_base::probe!(
+                    class = "training.credit.staged_elsewhere",
+                    persona = %persona_name,
+                    submission = %id,
+                    staged_card = %card,
+                    "a review's issuing generation was staged as evidence for another card: settled as ineligible evidence"
+                );
+                return Ok(ReviewedCredit::pending(ReviewedCreditState::IneligibleEvidence));
+            }
             Some(Err(held)) => {
                 continuum_base::probe!(
                     class = "training.credit.provenance_held",
@@ -356,7 +366,7 @@ pub async fn read_one<T: Transport, E: OrmEntity + DeserializeOwned>(
         .pop()
         .map(|value| {
             let record: crate::orm::types::DataRecord = serde_json::from_value(value)?; // Decode the ORM envelope before its typed entity payload.
-            Ok(serde_json::from_value(record.data)?) // The entity payload crosses the Value-native storage boundary here.
+            Ok(record.decode()?) // The entity payload crosses the Value-native storage boundary here.
         })
         .transpose()
 }
@@ -480,12 +490,12 @@ pub(super) fn reservations(
     let mut seen = std::collections::HashSet::new();
     let mut result = Vec::with_capacity(row.receipts.len());
     for receipt in &row.receipts {
-        let id = &receipt.submitted_request_id;
-        if id.is_empty() || !seen.insert(id.as_str()) {
+        let id = receipt.submitted_request_id;
+        if !seen.insert(id) {
             return Err(CreditBindingError::Overlap);
         }
         result.push(CreditGenerationReservation {
-            id: id.clone(),
+            id,
             revision_id: row.id,
             work_submission_id,
         });
@@ -542,7 +552,7 @@ pub async fn bind_submission_generation<T: Transport>(
     persona_id: Uuid,
     room_id: Uuid,
     submitted: &airc_work::WorkSubmission,
-    generation: &str,
+    generation: crate::ai::RequestId,
 ) -> Result<WorkCreditBinding, CreditBindingError> {
     ensure_storage(conn, persona_name).await?;
     let selection = |revision| SubmissionSelection {
@@ -555,7 +565,7 @@ pub async fn bind_submission_generation<T: Transport>(
         base_sha: submitted.base_sha.clone(),
         artifact: submitted.artifact.clone(),
     };
-    if submitted.publisher.as_uuid() != persona_id || generation.is_empty() {
+    if submitted.publisher.as_uuid() != persona_id {
         return Err(CreditBindingError::WrongSelection);
     }
     if let Some(prior) =
@@ -604,7 +614,7 @@ pub(super) async fn generation_row<T: Transport>(
     persona_name: &str,
     persona_id: Uuid,
     submitted: &airc_work::WorkSubmission,
-    generation: &str,
+    generation: crate::ai::RequestId,
 ) -> Result<StagedCredit, CreditBindingError> {
     let value = conn
         .commands()
@@ -626,11 +636,14 @@ pub(super) async fn generation_row<T: Transport>(
         return Err(ClientError::Transport("incomplete generation credit lookup".into()).into());
     }
     let mut selected = None;
+    // A row that carries this generation but belongs to another card or claim: the turn was
+    // staged as evidence for other work, so no wait makes it this submission's evidence.
+    let mut elsewhere = None;
     for value in result.items {
         let record: crate::orm::types::DataRecord =
             serde_json::from_value(value).map_err(ClientError::from)?; // Decode the storage protocol's DataRecord envelope.
         let link: StagedCreditGeneration =
-            serde_json::from_value(record.data).map_err(ClientError::from)?; // Decode the persisted generation-index entity from its storage record.
+            record.decode().map_err(ClientError::from)?; // Decode the persisted generation-index entity from its storage record.
         if link.submitted_request_id != generation {
             return Err(CreditBindingError::WrongSelection);
         }
@@ -640,7 +653,7 @@ pub(super) async fn generation_row<T: Transport>(
         else {
             // Staging can replace the parent between these reads. Retry against
             // its new index; an absent parent is not evidence for another row.
-            return Err(CreditBindingError::AmbiguousGeneration(generation.into()));
+            return Err(CreditBindingError::AmbiguousGeneration(generation));
         };
         if row.card_id == submitted.card_id.as_uuid()
             && row.claim_id == Some(submitted.claim_id.as_uuid())
@@ -652,12 +665,18 @@ pub(super) async fn generation_row<T: Transport>(
                 .any(|r| r.submitted_request_id == generation)
         {
             if selected.is_some() {
-                return Err(CreditBindingError::AmbiguousGeneration(generation.into()));
+                return Err(CreditBindingError::AmbiguousGeneration(generation));
             }
             selected = Some(row);
+        } else if row.owner == Some(persona_id) {
+            elsewhere = Some(row.card_id);
         }
     }
-    selected.ok_or_else(|| CreditBindingError::AmbiguousGeneration(generation.into()))
+    match (selected, elsewhere) {
+        (Some(row), _) => Ok(row),
+        (None, Some(card)) => Err(CreditBindingError::StagedElsewhere { generation, card }),
+        (None, None) => Err(CreditBindingError::AmbiguousGeneration(generation)),
+    }
 }
 
 pub(super) async fn bind_snapshot<T: Transport>(
@@ -689,7 +708,7 @@ pub(super) async fn bind_snapshot<T: Transport>(
         create(id.clone(), &binding)?,
     ];
     for reservation in reserved {
-        operations.push(create(reservation.id.clone(), &reservation)?);
+        operations.push(create(reservation.id.to_string(), &reservation)?);
     }
     if let Err(error) = write_batch(conn, persona_name, operations).await {
         // Another identical caller, or a committed write with a lost receipt: not a new submission.
@@ -728,7 +747,7 @@ pub async fn reserve_transfer<T: Transport>(
             Some(prior) if prior == reservation => {}
             Some(_) => return Err(CreditBindingError::Overlap),
             None if work_submission_id.is_some() => return Err(CreditBindingError::Overlap),
-            None => operations.push(create(reservation.id.clone(), reservation)?),
+            None => operations.push(create(reservation.id.to_string(), reservation)?),
         }
     }
     if operations.is_empty() {
@@ -761,8 +780,8 @@ pub(super) async fn read_reservations<T: Transport>(
     conn: &Connection<T>,
     persona_name: &str,
     expected: &[CreditGenerationReservation],
-) -> Result<std::collections::HashMap<String, CreditGenerationReservation>, ClientError> {
-    let ids: Vec<&str> = expected.iter().map(|r| r.id.as_str()).collect();
+) -> Result<std::collections::HashMap<crate::ai::RequestId, CreditGenerationReservation>, ClientError> {
+    let ids: Vec<crate::ai::RequestId> = expected.iter().map(|r| r.id).collect();
     let limit = u32::try_from(ids.len())
         .map_err(|_| ClientError::Transport("too many generation reservations".into()))?;
     let value = conn
@@ -785,8 +804,8 @@ pub(super) async fn read_reservations<T: Transport>(
     let mut rows = std::collections::HashMap::with_capacity(result.items.len());
     for value in result.items {
         let record: crate::orm::types::DataRecord = serde_json::from_value(value)?; // Decode the data/list ORM envelope before moving its payload.
-        let row: CreditGenerationReservation = serde_json::from_value(record.data)?; // Decode the entity once at its storage boundary.
-        if rows.insert(row.id.clone(), row).is_some() {
+        let row: CreditGenerationReservation = record.decode()?; // Decode the entity once at its storage boundary.
+        if rows.insert(row.id, row).is_some() {
             return Err(ClientError::Transport(
                 "duplicate generation reservation".into(),
             ));

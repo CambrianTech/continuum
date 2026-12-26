@@ -64,7 +64,7 @@ pub struct StagedCreditGeneration {
     /// The SUBMITTED request id — the join key playback holds. Indexed on its own so
     /// the generation-to-credit lookup is a real index hit, not a scan.
     #[entity(indexed)]
-    pub submitted_request_id: String,
+    pub submitted_request_id: crate::ai::RequestId,
 }
 
 /// ONE card-linked turn, held until its card settles (card 0d51573a).
@@ -522,17 +522,12 @@ pub(super) fn snapshot_digest(
     let mut hash = Sha256::new();
     field(&mut hash, Some(completion));
     for receipt in receipts {
-        field(&mut hash, Some(&receipt.submitted_request_id));
+        hash.update(receipt.submitted_request_id.as_uuid().as_bytes());
         match &receipt.outcome {
-            GenerationOutcome::Served {
-                model,
-                provider,
-                provider_request_id,
-            } => {
+            GenerationOutcome::Served { model, provider } => {
                 hash.update([0]);
                 field(&mut hash, Some(model));
                 field(&mut hash, Some(provider));
-                field(&mut hash, provider_request_id.as_deref());
             }
             GenerationOutcome::Faulted {
                 detail,
@@ -618,10 +613,6 @@ pub fn produce_with_id(
         // Expected during tests / before boot installs the executor. Named, not
         // silent — but debug, because a turn before install is normal at startup
         // and this is a side channel, not the answer path.
-        tracing::debug!(
-            persona = %persona_id,
-            "training_producer: executor not installed yet — skipping training capture for this turn"
-        );
         return;
     };
 

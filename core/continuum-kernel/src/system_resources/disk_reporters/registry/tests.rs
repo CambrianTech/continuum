@@ -104,6 +104,34 @@
         );
     }
 
+    // what this catches (IntelMac, 2026-12-20 to 12-26: no resident had a shell): one stored root nothing here can own keeping
+    // every other from being restored, and so every writer on the node refused, on every tick.
+    #[tokio::test]
+    async fn a_stored_root_nothing_can_own_is_dropped_and_blocks_no_writer() {
+        let (adapter, _database) = crate::orm::store::fresh_adapter().await;
+        let (known, stranger, wanted) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = Registry::new(Vec::new()).await;
+        let (before, beside, beside_kept) = (adapter.clone(), adapter.clone(), adapter.clone());
+        first.open_records(before).await.unwrap();
+        drop(first.admit(known.path()).await.unwrap());
+        let store = OrmStore::<RootRecord>::new(beside).await.unwrap();
+        for (class, path) in [("native-build", stranger.path()), ("cargo-target", Path::new("not/absolute"))] {
+            let record = RootRecord::new(class, path);
+            store.save(uuid::Uuid::parse_str(&record.base.id).unwrap(), &record).await.unwrap();
+        }
+        let known = known.path().canonicalize().unwrap();
+        // rows that will not go either are left out all the same (Codex on #6605); then the same rows, dropped
+        let (kept, dropped): (Arc<dyn StorageAdapter>, _) = (Arc::new(crate::orm::gated_adapter::GatedAdapter::keeping_rows(beside_kept)), adapter);
+        for (adapter, left) in [(kept, 4), (dropped, 2)] {
+            let restarted = Registry::new(Vec::new()).await;
+            restarted.open_records(adapter).await.expect("the readable roots are restored");
+            assert!(restarted.snapshot().iter().any(|dir| dir.path() == known));
+            assert!(restarted.snapshot().iter().all(|dir| dir.path() != stranger.path()), "what nothing can own is not tracked");
+            drop(restarted.admit(wanted.path()).await.expect("a writer is admitted"));
+            assert_eq!(store.find_all().await.unwrap().len(), left, "the known root, the writer's, and the two unusable rows while they will not go");
+        }
+    }
+
     // 5058: retirement must coordinate persistent ownership and the live pool,
     // retain a writer and unknown/replaced volumes, and stay retired on restart.
     #[tokio::test]
@@ -321,4 +349,30 @@
             2,
             "same-class roots both retain eviction owners"
         );
+    }
+
+    // what this catches: the M5, 2026-12-16: ~60 roots whose directories were long deleted stayed
+    // owned, because retirement asked an absent directory for its empty custody, failed, and skipped
+    // it forever; every relief pass asked each for room and got 0. A recorded root whose directory is
+    // gone retires from the registry, the broker and the durable records.
+    #[tokio::test]
+    async fn a_root_whose_directory_is_gone_retires() {
+        let (adapter, _database) = crate::orm::store::fresh_adapter().await;
+        let gone = tempfile::tempdir().unwrap();
+        let root = gone.path().join("cargo-target-finished");
+        std::fs::create_dir_all(&root).unwrap();
+        let registry = Registry::new(Vec::new()).await;
+        registry.open_records(adapter.clone()).await.unwrap();
+        let broker = Arc::new(PressureBroker::new(Default::default()));
+        registry.0.lock().consumers = Some(Consumers { monitor: Weak::new(), broker: Arc::downgrade(&broker) });
+        drop(registry.admit(&root).await.unwrap());
+        assert_eq!(registry.snapshot().len(), 1);
+        std::fs::remove_dir_all(&root).unwrap();
+
+        registry.retire_empty().await.unwrap();
+        assert!(registry.snapshot().is_empty(), "a vanished root owns nothing");
+        assert!(broker.snapshot().pools.is_empty(), "and relief no longer asks it");
+        let restarted = Registry::new(Vec::new()).await;
+        restarted.open_records(adapter).await.unwrap();
+        assert!(restarted.snapshot().is_empty(), "retired across a restart");
     }

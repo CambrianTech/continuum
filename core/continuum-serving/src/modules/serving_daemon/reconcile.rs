@@ -83,40 +83,6 @@ impl ServingDaemonModule {
         }
     }
 
-    /// A re-home streak starts over: the count and the plan high it was measured
-
-    /// against together, so a stale high can never make a later climb read as flat.
-
-    /// An ADOPTED engine on fixed slots moves to the shared pool once its pool can be
-    /// checkpointed: a core that adopts the engine its predecessor left learns the slot pool
-    /// only after serving it, so the move asked for at boot is refused and handed back ("adopted
-    /// checkpoint requires a known pool", the M5 2026-11-03 04:22Z), and a ready lane never
-    /// re-enters the launch path on its own. One try per engine process; the check is one lock
-    /// per tick until the pool is known, and the argv is read once.
-    fn shared_pool_move_due(&self, base_url: &str) -> bool {
-        let endpoint = crate::ai::openai_endpoints::OpenAiBase::new(base_url);
-        if !crate::inference::slots::directory().adopted_replacement_ready(endpoint.root()) {
-            return false;
-        }
-        let Some(engine) = self.server.served_incarnation() else {
-            return false;
-        };
-        let pid = u64::from(engine.pid);
-        if self.shared_pool_move_tried.swap(pid, Ordering::Relaxed) == pid {
-            return false;
-        }
-        let due = self.server.pool_launch().is_some_and(|launch| !launch.current());
-        if due {
-            continuum_base::probe!(
-                target: "continuum_core::modules::serving_daemon", class = "serving.pool.move",
-                pid,
-                launch = ?self.server.pool_launch(),
-                "an adopted engine not launched as the pool launch is now (fixed slots, or a pool that clears idle slots) can be checkpointed: moving it, once"
-            );
-        }
-        due
-    }
-
     pub(super) fn reconcile_to_plan(&self) -> Option<JoinHandle<()>> {
         let operation = match self.lifecycle.try_operation() {
             Some(operation) => operation,
@@ -174,6 +140,7 @@ impl ServingDaemonModule {
                 live.vision_ready = false;
                 live.vision_base_url = None;
                 live.vision_model = None;
+                live.vision_sidecar_window = None;
                 live.degraded_reason =
                     Some("KV paging completion unverified; replacing owned engine".into());
                 Self::emit_serving(self.bus.get(), &live);
@@ -263,7 +230,7 @@ impl ServingDaemonModule {
                 let verified_target = self.verified_target.clone();
                 let intent_owner = self.intent.clone();
                 let revision = planned.intent_revision;
-                let reason = self.no_candidate_reason();
+                let unserved = self.unserved();
                 let bus = self.bus.get().cloned();
                 return Some(tokio::spawn(async move {
                     let operation = operation;
@@ -292,7 +259,7 @@ impl ServingDaemonModule {
                             // An admitted retirement request is not a capacity receipt.
                             // Publish physical unavailability even if newer intent arrived;
                             // the next normal owner pass reconciles that newer intent.
-                            let snapshot = ServingSnapshot::degraded(reason);
+                            let snapshot = ServingSnapshot::unserved(unserved);
                             Self::emit_serving(bus.as_ref(), &snapshot);
                             let _ = serving_tx.send_replace(snapshot);
                         }
@@ -348,8 +315,6 @@ impl ServingDaemonModule {
             if live.ready
                 && live.active_model.as_deref() == Some(desired.as_str())
                 && live.adapters == desired_adapter_paths
-                && !self.shared_pool_move_due(&live.base_url)
-                && !self.pool_growth_due(&desired, served_ctx, lanes)
             {
                 // The lanes this hour served: the health window's maximum (the lane-bound rest
                 // stands on it).
@@ -402,7 +367,7 @@ impl ServingDaemonModule {
             let mut pending = self
                 .pending_model_change
                 .lock()
-                .unwrap_or_else(|p| p.into_inner());
+                .unwrap_or_else(|p| p.into_inner()); // unwrap_or_else: a poisoned lock still holds the pending change; recover it
             let verdict = model_change_gate(
                 live.ready,
                 live.active_model.as_deref(),
@@ -412,25 +377,14 @@ impl ServingDaemonModule {
                 MODEL_CHANGE_SUSTAINED_TICKS,
             );
             match verdict {
-                ModelChangeGate::Defer { streak } => {
-                    continuum_base::probe!(
-                        target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.model",
-                        decision = "deferred",
-                        live_model = live.active_model.as_deref().unwrap_or("<none>"),
-                        plan_model = desired.as_str(),
-                        streak = streak as u64,
-                        needs_streak = MODEL_CHANGE_SUSTAINED_TICKS as u64,
-                        "plan wants a DIFFERENT model on a ready lane — the swap must \
-                         persist across ticks before it re-homes minds (#438: a one-tick \
-                         bogus-sample fallback once served citizens a 0.5B)",
-                    );
+                ModelChangeGate::Defer { .. } => {
                     return None;
                 }
                 ModelChangeGate::Commit { streak } => {
                     continuum_base::probe!(
                         target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.model",
                         decision = "swapping",
-                        live_model = live.active_model.as_deref().unwrap_or("<none>"),
+                        live_model = live.active_model.as_deref().unwrap_or("<none>"), // probe field: no live model
                         plan_model = desired.as_str(),
                         streak = streak as u64,
                         "sustained plan disagreement — committing the model swap",

@@ -37,7 +37,7 @@ use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::llama_server::{
     ensure_model_serving_if_current, serving_v1_url, AdapterEntry, EnsureOutcome,
-    LlamaServerControl, LlamaServerProcess, ServingSnapshot, ServingTarget, READY_TIMEOUT,
+    LlamaServerControl, LlamaServerProcess, NoModel, ServingSnapshot, ServingTarget, Unserved, READY_TIMEOUT,
 };
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
@@ -168,7 +168,7 @@ pub struct ServingDaemonModule {
     /// `/v1` url. Adapters read THIS instead of probing the process; a grid
     /// allocator reads it to contract `(model, genome)` leases. Node down →
     /// empties; node up → republished. The grid seam.
-    serving_tx: watch::Sender<ServingSnapshot>,
+    serving_tx: crate::inference::llama_server::ServingState,
     /// The serving lifecycle gate: at most one operation (a reconcile, which may spawn and wait
     /// for a model load; a teacher batch; a training admission) in flight. A tick that finds
     /// one running skips, so relaunches never stack. The operation stamps its start and step;
@@ -350,24 +350,29 @@ pub struct ServingDaemonModule {
     /// the one launch lays its pool out on it, so the engine holds the memory the planner just
     /// proved it may. `None` until a plan has been computed.
     planned_budget: Arc<parking_lot::Mutex<Option<PlannedBudget>>>,
-    /// The engine process this core last asked to move onto the shared pool: one try per
-    /// engine, so a refused move is never retried every tick.
-    shared_pool_move_tried: Arc<std::sync::atomic::AtomicU64>,
-    /// The models whose one upward pool relaunch this core run has asked for (`pool_growth`): once
-    /// per model, never once per engine process, since the relaunch itself makes a new one (S2 debt).
-    pool_growth_models: Arc<parking_lot::Mutex<std::collections::BTreeSet<String>>>,
+    /// The host's memory as the last two readings saw it (`settle`): a launch below the seated
+    /// minds' needs waits while memory is still being returned.
+    host_settle: parking_lot::Mutex<settle::HostSettle>,
+    /// The host's last memory reading (`settle`): the room a launch's pool fits (`host_fit`).
+    host_reading: parking_lot::Mutex<Option<continuum_host::host_memory::HostMemoryReading>>,
+    /// The pool the minds' grants share as the host's room has moved it, published by the pool's
+    /// step and read by the one grant publisher (`live_pool`, `grants.rs`).
+    live_pool: watch::Sender<live_pool::LivePool>,
     /// Each local mind's grant on the engine's pool (`grants.rs`): what her binding follows.
     /// `None` until a ready engine has been granted from.
     grants_tx: watch::Sender<Option<crate::capacity::window_grant::PoolGrants>>,
     /// Every grants evaluation, changed or not (`publish_grants`).
     evaluations_tx: watch::Sender<Option<crate::capacity::window_grant::GrantEvaluation>>,
-    fair_grants: Arc<parking_lot::Mutex<crate::capacity::window_grant::FairGrantState>>,
-    /// Whether the engine process `pid` runs on the shared pool: read off its argv once per
-    /// process, never every tick.
-    shared_pool_of: Arc<parking_lot::Mutex<Option<(u32, bool)>>>,
-    /// The pool the running engine reports (`served_pool_tokens`, its `context_geometry`), as
+    fair_grants: Arc<parking_lot::Mutex<crate::capacity::window_grant::DispatchState>>,
+    /// The pool the running engine reports (`served_geometry`, its `context_geometry`), as
     /// the launch's ready path last read it; `0` = not read. The grants' one source for the pool.
     served_pool: Arc<std::sync::atomic::AtomicU32>,
+    /// Whether that engine holds each mind's KV in her own block (`KvHolding::PerMind`): then no
+    /// grant is taken from another's, each is capped by one sequence alone.
+    served_per_mind: Arc<std::sync::atomic::AtomicBool>,
+    /// The most one sequence may hold, from the same report (`max_tokens_per_sequence`); `0` =
+    /// not read. The grants' one source for a mind's limit (CONTINUUM-ENGINE.md, serving engine: admission (4.8)).
+    served_sequence: Arc<std::sync::atomic::AtomicU32>,
 
     /// L10 (#438): consecutive plan ticks wanting a DIFFERENT base model than the
     /// ready incumbent, and which model that was. A model swap re-homes every
@@ -419,6 +424,7 @@ impl ServingDaemonModule {
         resource_daemon: Arc<ResourceDaemon>,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
+        serving: crate::inference::llama_server::ServingState,
     ) -> Self {
         Self::with_control(
             gpu,
@@ -427,6 +433,7 @@ impl ServingDaemonModule {
             Arc::new(LlamaServerProcess::new()),
             catalog,
             pin_store,
+            serving,
         )
     }
 
@@ -442,13 +449,13 @@ impl ServingDaemonModule {
         server: Arc<dyn LlamaServerControl>,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
+        serving: crate::inference::llama_server::ServingState,
     ) -> Self {
         let (plan_tx, _rx) = watch::channel(ServingPlanSnapshot {
             intent_revision: 0,
             plan: None,
         });
         let (plan_view_tx, _) = watch::channel(None);
-        let (serving_tx, _srx) = watch::channel(ServingSnapshot::empty());
         let (verified_target, _) = watch::channel(None);
         // The operator's pin is durable intent: seed the channel from the store so the
         // FIRST plan is computed under it (cards 3160b3d0 / 9552a01e — every reboot
@@ -488,12 +495,6 @@ impl ServingDaemonModule {
                     .get(&pin.model_id)
                     .is_some_and(|entry| entry.status.availability == Availability::Ready);
                 if servable {
-                    continuum_base::probe!(
-                        class = "serving.pin.restored",
-                        model_id = %pin.model_id,
-                        set_at_ms = pin.set_at_ms,
-                        "serving pin restored from the state dir before the first plan"
-                    );
                     Some(pin.model_id)
                 } else {
                     continuum_base::probe!(
@@ -519,7 +520,7 @@ impl ServingDaemonModule {
             plan_tx,
             plan_view_tx,
             server,
-            serving_tx,
+            serving_tx: serving,
             lifecycle: LifecycleGate::new(plan_published.clone()),
             reconcile_busy_said_ms: Arc::new(AtomicU64::new(0)),
             plan_published,
@@ -555,13 +556,15 @@ impl ServingDaemonModule {
             intent,
             lane_demand: Arc::new(std::sync::atomic::AtomicU32::new(1)),
             planned_budget: Arc::new(parking_lot::Mutex::new(None)),
-            shared_pool_move_tried: Arc::new(std::sync::atomic::AtomicU64::new(0)),
-            pool_growth_models: Arc::new(parking_lot::Mutex::new(std::collections::BTreeSet::new())),
+            host_settle: parking_lot::Mutex::new(settle::HostSettle::default()),
+            host_reading: parking_lot::Mutex::new(None),
+            live_pool: watch::channel(live_pool::LivePool::default()).0,
             grants_tx: watch::channel(None).0,
             evaluations_tx: watch::channel(None).0,
-            fair_grants: Arc::new(parking_lot::Mutex::new(crate::capacity::window_grant::FairGrantState::default())),
-            shared_pool_of: Arc::new(parking_lot::Mutex::new(None)),
+            fair_grants: Arc::new(parking_lot::Mutex::new(crate::capacity::window_grant::DispatchState::default())),
             served_pool: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            served_per_mind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            served_sequence: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             model_change_streak: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             pending_model_change: Arc::new(std::sync::Mutex::new(None)),
             serving_hold: Arc::new(parking_lot::Mutex::new(None)),
@@ -574,10 +577,10 @@ impl ServingDaemonModule {
             division: Arc::new(std::sync::Mutex::new(None)),
             served_resident: Arc::new(std::sync::Mutex::new(None)),
             host_cache_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             device_budget_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             // Read ONCE here (single config entry point, no per-tick I/O). Off by default.
             measure_force_expert_budget_bytes: continuum_base::config_env::read(
@@ -614,9 +617,9 @@ use placement::{
 };
 mod moe_cache;
 #[cfg(test)]
-use moe_cache::moe_host_cache_lease_inputs;
+use moe_cache::{measured_recency_window, moe_host_cache_lease_inputs};
 use moe_cache::{
-    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes, HOST_CACHE_LEASE_BAND_DIVISOR,
+    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes,
 };
 mod intent;
 use intent::ServingPlanSnapshot;
@@ -647,7 +650,7 @@ mod device_budget;
 #[cfg(test)]
 use device_budget::governed_pool_ceiling;
 use device_budget::{
-    device_delta_beyond_weights, engine_props, governed_vram_ceiling,
+    boot_device_room, device_delta_beyond_weights, engine_props, governed_vram_ceiling,
     governed_vram_ceiling_or_report, vram_physical_used,
 };
 pub use device_budget::{plan_fill, plan_fraction, seed_device_vram_prior};
@@ -689,8 +692,10 @@ mod grants;
 mod hold;
 mod own_credit;
 use own_credit::{OwnCredit, PlanBudget, PlannedBudget};
-mod pool_growth;
 mod reconcile;
+mod settle;
+mod host_fit;
+mod live_pool;
 mod tick;
 
 #[cfg(test)]

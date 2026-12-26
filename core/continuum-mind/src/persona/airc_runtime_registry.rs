@@ -61,6 +61,7 @@ use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 
+use crate::cognition::dream_consolidation::{HostedStays, Hosting, Stay};
 use crate::persona::airc_runtime::PersonaAircRuntime;
 use crate::persona::service_loop::ServeOutcome;
 
@@ -92,6 +93,9 @@ pub struct PersonaSlot {
     quiesced: Arc<AtomicBool>,
     /// The role the spawner named for her (`set_role`), read by the grid allocator.
     role: OnceLock<crate::experience::role::RoleId>,
+    /// Her stay in this slot: ended when she departs or another slot replaces it, and with it the
+    /// work done for her (her dreams).
+    hosting: Hosting,
 }
 
 /// Registry of personas currently online in The Grid.
@@ -187,8 +191,11 @@ impl PersonaAircRuntimeRegistry {
             service_loop: Mutex::new(None),
             quiesced: Arc::new(AtomicBool::new(false)),
             role: OnceLock::new(),
+            hosting: Hosting::begin(),
         });
-        self.inner.insert(persona_id, slot);
+        if let Some(replaced) = self.inner.insert(persona_id, slot) {
+            replaced.hosting.end();
+        }
         continuum_engine::inference::resource_admission::resident_seated(persona_id);
         tracing::info!(
             persona_id = %persona_id,
@@ -546,6 +553,7 @@ impl PersonaAircRuntimeRegistry {
     /// Returns `None` if the persona wasn't registered.
     pub async fn shutdown_slot(&self, persona_id: Uuid) -> Option<Arc<PersonaAircRuntime>> {
         let slot_arc = self.inner.get(&persona_id)?.clone();
+        slot_arc.hosting.end();
         let handle_opt = {
             let mut loop_slot = slot_arc.service_loop.lock().await;
             loop_slot.take()
@@ -556,7 +564,10 @@ impl PersonaAircRuntimeRegistry {
             // discard — we did the shutdown intentionally.
             let _ = handle.await;
         }
-        let (_, slot_owned) = self.inner.remove(&persona_id)?;
+        // Only the slot shut down here: one registered while its loop drained is another hosting of her.
+        let Some((_, slot_owned)) = self.inner.remove_if(&persona_id, |_, slot| Arc::ptr_eq(slot, &slot_arc)) else {
+            return Some(slot_arc.runtime.clone());
+        };
         continuum_engine::inference::resource_admission::resident_departed(persona_id);
         let agent_name = slot_owned.runtime.agent_name().to_string();
         tracing::info!(
@@ -575,6 +586,7 @@ impl PersonaAircRuntimeRegistry {
     /// instead per the doc-comment on the registry.
     pub fn remove(&self, persona_id: Uuid) -> Option<Arc<PersonaAircRuntime>> {
         self.inner.remove(&persona_id).map(|(_, slot)| {
+            slot.hosting.end();
             continuum_engine::inference::resource_admission::resident_departed(persona_id);
             tracing::info!(
                 persona_id = %persona_id,
@@ -610,6 +622,12 @@ impl PersonaAircRuntimeRegistry {
     /// True when no personas are online.
     pub fn is_empty(&self) -> bool {
         self.inner.is_empty()
+    }
+}
+
+impl HostedStays for PersonaAircRuntimeRegistry {
+    fn stay(&self, persona: Uuid) -> Option<Stay> {
+        self.inner.get(&persona).map(|slot| slot.hosting.stay())
     }
 }
 

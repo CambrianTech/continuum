@@ -20,7 +20,7 @@
 //! law), the pure [`decide`] applied, a probe at every seam. A source outage DEGRADES
 //! (`SourceUnavailable`) — the running build stands, never a wedge, never a deploy on a
 //! guess. `gh` manages its own rate-limiting, so the reqwest rate-limit primitive
-//! (`provisioning::rate_limit`, for direct HF calls) is not threaded here.
+//! (`continuum_fetch::rate_limit`, for direct HF calls) is not threaded here.
 
 use continuum_base::time::EpochMs;
 use std::any::Any;
@@ -32,7 +32,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 
 use crate::modules::deploy_actuator::{ActuateOutcome, DeployActuator};
-use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
+use continuum_cli_lifecycle::deploy_tracker::{decide, Checks, ChecksFault, DeployRequest, DeploySource, DeployVerdict, Hold, RequestOutcome, TickInputs};
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 
 /// The deploy tracker checks the tip on this cadence.
@@ -205,34 +205,41 @@ fn origin_repo(repo_dir: &std::path::Path) -> Option<String> {
 }
 
 /// Read one exact revision with the same bounded source and suite policy used by tracking.
-/// Call from a blocking task; a missing origin or source answer never authorizes a build.
-pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, String> {
-    use crate::system_resources::bounded_command::probe;
-    let repo = origin_repo(repo_dir).ok_or_else(|| format!("checkout {} has no github origin", repo_dir.display()))?;
-    // Check-state via gh (gh manages its own rate-limiting). gh unreachable → Unknown → wait.
+/// Call from a blocking task (both callers do): the origin read and the GitHub budget's file
+/// I/O run on it, and the two check reads are driven on the runtime from it. Both go through
+/// the code/github client in the budget's deferrable Beacon share. A missing origin, or either
+/// read held back or failed, is Unknown (the node waits a tick, never deploys on a guess); an
+/// unreadable budget is a fault, returned as one.
+pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, ChecksFault> {
+    use continuum_hands::commands::code::github::{poll_gh_within, GhRunError};
+    let repo = origin_repo(repo_dir).ok_or_else(|| ChecksFault::NoOrigin { checkout: repo_dir.to_path_buf() })?;
+    let Ok(runtime) = tokio::runtime::Handle::try_current() else { return Err(ChecksFault::NoRuntime) };
     // Both reads ask gh for ONLY the fields `parse_tip_checks` uses: the raw bodies
     // (31 KB and 90 KB on a canary tip, growing with every check) overran the 64 KB
     // probe capture, the runs body arrived cut in half, and #4706's exclusion never
     // applied: every node waited on the 44-73 min core-binaries legs.
-    let path = format!("repos/{repo}/commits/{tip}/check-runs?per_page=100");
-    let gh_out = probe(
-        "gh",
-        &["api", &path, "--jq", "{check_runs: [.check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}]}"],
-        GH_TIMEOUT,
-    );
-    let Some(check_runs) = gh_out.stdout_if_ok() else {
-        return Ok(Checks::Unknown); // gh unreachable = Unknown = wait, never a deploy on a guess
+    let read = |path: String, jq: &str| -> Result<Result<String, GhRunError>, ChecksFault> {
+        let args = vec!["api".to_string(), path, "--jq".to_string(), jq.to_string()];
+        match runtime.block_on(poll_gh_within(repo_dir, &args, GH_TIMEOUT)) {
+            Err(GhRunError::Budget { args, why }) => Err(ChecksFault::Budget { args, why }),
+            answered => Ok(answered),
+        }
     };
+    let check_runs = read(
+        format!("repos/{repo}/commits/{tip}/check-runs?per_page=100"),
+        "{check_runs: [.check_runs[] | {name, status, conclusion, check_suite: {id: .check_suite.id}}]}",
+    )?;
     // The sha's workflow runs carry the triggering EVENT the check-runs body lacks;
-    // without them a scheduled audit's failure reads as the tip's own (#4243). A
-    // failed read here degrades to the all-checks rule inside `parse_tip_checks`.
-    let runs_path = format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100");
-    let runs_out = probe(
-        "gh",
-        &["api", &runs_path, "--jq", "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}"],
-        GH_TIMEOUT,
-    );
-    let read = parse_tip_checks(check_runs, runs_out.stdout_if_ok());
+    // without them a scheduled audit's failure reads as the tip's own (#4243).
+    let runs = match &check_runs {
+        Ok(_) => Some(read(
+            format!("repos/{repo}/actions/runs?head_sha={tip}&per_page=100"),
+            "{workflow_runs: [.workflow_runs[] | {event, path, check_suite_id}]}",
+        )?),
+        Err(_) => None,
+    };
+    let unread = [Some(&check_runs), runs.as_ref()].into_iter().flatten().find_map(|r| r.as_ref().err()).map(ToString::to_string);
+    let read = judged(check_runs.as_deref().ok(), runs.as_ref().and_then(|r| r.as_deref().ok()));
     if read.excluded > 0 || !read.filtered {
         continuum_base::probe!(
             class = "deploy.tip.checks",
@@ -241,11 +248,26 @@ pub fn revision_checks(repo_dir: &std::path::Path, tip: &str) -> Result<Checks, 
             total = read.total,
             excluded = read.excluded,
             filtered = read.filtered,
-            runs_read = runs_out.outcome(),
-            "the tip's verdict is judged over its own push's suites; excluded = another event's check-runs on the same sha, filtered=false = the runs read failed and every check counted"
+            unread = ?unread,
+            "the tip's verdict is judged over its own push's suites; excluded = another event's check-runs on the same sha; unread = a read the budget held or gh failed, so the verdict is Unknown"
         );
     }
     Ok(read.checks)
+}
+
+/// A tip's verdict from its two reads: both must have answered, and the own-suite filter must
+/// have applied, or it is Unknown. A green check-runs read with the workflow-runs read held back,
+/// empty or malformed must not authorize a deploy, so the all-checks degradation of
+/// [`parse_tip_checks`] never decides a deploy here. The counts of an unfiltered read are kept,
+/// so the probe still says what was seen.
+fn judged(check_runs: Option<&str>, workflow_runs: Option<&str>) -> TipChecks {
+    match (check_runs, workflow_runs) {
+        (Some(check_runs), Some(workflow_runs)) => match parse_tip_checks(check_runs, Some(workflow_runs)) {
+            read if read.filtered => read,
+            unfiltered => TipChecks { checks: Checks::Unknown, ..unfiltered },
+        },
+        _ => TipChecks { checks: Checks::Unknown, total: 0, excluded: 0, filtered: false },
+    }
 }
 
 #[async_trait]
@@ -316,17 +338,7 @@ impl DeploySource for GitGhDeploySource {
 /// reason is the file's text (so an old hold is still honored AND flagged stale by the
 /// pure core, the ee76c0df fix). `None` = no hold.
 fn read_hold(state_dir: &std::path::Path) -> Option<Hold> {
-    let text = std::fs::read_to_string(state_dir.join("deploy-hold")).ok()?;
-    if let Ok(hold) = serde_json::from_str::<Hold>(&text) {
-        return Some(hold);
-    }
-    let created_ms = std::fs::metadata(state_dir.join("deploy-hold"))
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| continuum_base::time::EpochMs::of(t).ok())
-        .map(continuum_base::time::EpochMs::millis)
-        .unwrap_or(0); // unwrap_or: an unreadable mtime = epoch 0 = immediately stale, which is loud not silent
-    Some(Hold { reason: text.trim().to_string(), created_ms, ttl_ms: None })
+    continuum_cli_lifecycle::deploy_hold_file::read(state_dir).honored()
 }
 
 /// Atomically record the deploy request the supervisor consumes.
@@ -458,7 +470,7 @@ impl DeployTrackerModule {
                 if let Some(mut child) = child {
                     // Reap the consumer off the tick and say how it exited — a consumer
                     // that exits before its reboot stops this core is a receipt worth having
-                    // (NothingOwed, RefuseDirty, a failed build: its log names which).
+                    // (NothingOwed, a refusal or a failed build: its log names which).
                     let tip = tip_sha.to_owned();
                     tokio::task::spawn_blocking(move || {
                         let status = child.wait();
@@ -474,21 +486,6 @@ impl DeployTrackerModule {
             }
         }
         Ok(())
-    }
-
-    fn tree_dirty(&self) -> bool {
-        // The same per-tick resolution the source uses; no checkout = nothing to be dirty.
-        let Some(dir) = checkout_now().ok().map(|p| p.to_string_lossy().into_owned()) else {
-            return false;
-        };
-        // TRACKED changes only (an untracked file cannot change what a detached checkout of the
-        // tip builds: the 5090 sat at RefuseDirty behind regenerated ts-rs bindings, 2026-09-19),
-        // judged by the consumer's own predicate, so a moved submodule pointer the consumer
-        // aligns is never dirt here (enrico read RefuseDirty on one for hours, card a1e1af51).
-        let mut args = vec!["-C", dir.as_str()];
-        args.extend(continuum_git::submodules::STATUS_ARGS);
-        let out = crate::system_resources::bounded_command::probe("git", &args, GIT_TIMEOUT);
-        out.stdout_if_ok().map(|s| continuum_git::submodules::has_operator_work(&s)).unwrap_or(false) // unwrap_or: an unreadable git status = assume clean; a real dirty tree still refuses via the guard
     }
 }
 
@@ -511,6 +508,21 @@ impl ServiceModule for DeployTrackerModule {
         // unknown, once per boot, on the receipt (`deploy.actuate.outcome`).
         // A pre-1970 clock reads 0 here: the decision degrades safely.
         self.actuator.report_boot_outcome(running_sha(), EpochMs::now().millis());
+        // an older hold file becomes the typed form once, explicitly, said on its probe
+        use continuum_cli_lifecycle::deploy_hold_file::{migrate, Migrated};
+        match migrate(&self.state_dir) {
+            Ok(Migrated::Nothing) => {}
+            Ok(Migrated::Rewritten(hold)) => continuum_base::probe!(class = "deploy.hold.migrated", reason = %hold.reason, created_ms = hold.created_ms,
+                "an older deploy hold was rewritten in the typed form as an operator's"),
+            Ok(Migrated::Refused(why)) => continuum_base::probe!(class = "deploy.hold.migration_refused", why = %why,
+                "the deploy hold file is neither typed nor an older form: left as it is, it holds"),
+            Ok(Migrated::RefusedRereading { first, again }) => continuum_base::probe!(class = "deploy.hold.migration_refused",
+                why = %first, again = ?again, "the deploy hold file could not be read again to migrate: left as it is, it holds"),
+            // The tracker still starts: a hold file it cannot migrate reads as unreadable, and an
+            // unreadable hold holds (deploy_hold_file::HoldRead::honored).
+            Err(why) => continuum_base::probe!(class = "deploy.hold.migration_failed", state_dir = %self.state_dir.display(),
+                error = %why, "the deploy hold could not be migrated: an unreadable hold holds, so the tracker waits on it"),
+        }
         Ok(())
     }
 
@@ -544,7 +556,6 @@ impl ServiceModule for DeployTrackerModule {
             checks,
             hold: read_hold(&self.state_dir),
             build_in_flight,
-            tree_dirty: self.tree_dirty(),
             now_ms: now,
         };
 
@@ -811,6 +822,24 @@ mod tests {
         assert_eq!(verdict(own_failure, Some(runs)), Checks::Red, "a failure in the tip's own suite is the tip's verdict");
         let pending = r#"{"check_runs":[{"status":"in_progress","check_suite":{"id":96068500514}},{"status":"completed","conclusion":"failure","check_suite":{"id":96070172760}}]}"#;
         assert_eq!(verdict(pending, Some(runs)), Checks::Pending, "the schedule's failure does not pre-empt the push's pending suite");
+    }
+
+    // what this catches: Codex on #6505: a green check-runs read whose workflow-runs read was held by
+    // the GitHub budget (or failed) falling through to the all-checks rule and authorizing a deploy.
+    // Any read that did not answer, or a runs body the own-suite filter could not apply to, is Unknown.
+    #[test]
+    fn a_held_read_is_unknown_never_a_deploy() {
+        let green = r#"{"check_runs":[{"name":"build","status":"completed","conclusion":"success","check_suite":{"id":1}}]}"#;
+        let runs = r#"{"workflow_runs":[{"event":"push","path":".github/workflows/ci.yml","check_suite_id":1}]}"#;
+        assert_eq!(judged(Some(green), Some(runs)).checks, Checks::Green, "both answered: the verdict is read");
+        assert_eq!(judged(Some(green), None).checks, Checks::Unknown, "green first, held second: wait");
+        assert_eq!(judged(None, Some(runs)).checks, Checks::Unknown, "first held: wait");
+        assert_eq!(judged(None, None).checks, Checks::Unknown);
+        // Codex on 24a9e37e78: an answered but empty or malformed runs body leaves the filter unapplied
+        let empty = judged(Some(green), Some("{}"));
+        assert_eq!((empty.checks, empty.total, empty.filtered), (Checks::Unknown, 1, false), "an empty runs body: wait, counts kept");
+        let malformed = judged(Some(green), Some("not json"));
+        assert_eq!((malformed.checks, malformed.total, malformed.filtered), (Checks::Unknown, 1, false), "a malformed runs body: wait, counts kept");
     }
 
     // what this catches (card 7c0990b0): the promote-main workflow runs on the default

@@ -1,4 +1,4 @@
-//! What each element she perceives follows from (MIND-CONTEXT-AND-ENGINE-CONFIG.md, "causality is
+//! What each element she perceives follows from (CONTINUUM-ENGINE.md, "causality is
 //! in the type"). Every element is one occurrence in a causal chain: an act and its result, a
 //! message and its reply, a move and the position after it. The view keeps chains whole at their
 //! heads, folds a chain without breaking it, and renders an element only with its cause
@@ -19,6 +19,12 @@ impl ElementId {
 
     pub const fn as_u128(self) -> u128 {
         self.0
+    }
+
+    /// The id as an item's key ([`crate::source::Item::occurrence`]): one rendering, so an item
+    /// about nothing but its own occurrence carries no second identity beside it.
+    pub fn key(self) -> String {
+        format!("{:032x}", self.0)
     }
 
     /// The id named by a producer's stable identity, given as its parts (whose, which producer,
@@ -46,7 +52,7 @@ fn length_prefixed_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8;
     hasher.finalize().into()
 }
 
-/// What an act asked for (MIND-CONTEXT invariant 4): its calls in order, each the verb and its
+/// What an act asked for (CONTINUUM-ENGINE section 5 invariant 4): its calls in order, each the verb and its
 /// arguments as the tool saw them (`ToolCall::canonical_input`). No argument is excluded here;
 /// an exclusion is named only by the tool's own schema. Two acts with equal fingerprints asked
 /// the same thing; whether the outcome was unchanged is the producer's evidence, never this.
@@ -54,6 +60,11 @@ fn length_prefixed_digest<'a>(parts: impl IntoIterator<Item = &'a [u8]>) -> [u8;
 pub struct Fingerprint([u8; 32]);
 
 impl Fingerprint {
+    /// Its 32 bytes, as an identity another owner keys by (SAGE's `ActKey`).
+    pub const fn bytes(self) -> [u8; 32] {
+        self.0
+    }
+
     /// The fingerprint of an act's calls, each `(verb, canonical arguments)`, in the order made.
     pub fn of<'a>(calls: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> Self {
         Self(length_prefixed_digest(
@@ -66,12 +77,20 @@ impl Fingerprint {
 /// command in the kernel's descriptor and read here.
 pub use continuum_base::tool_effect::ToolEffect;
 
-/// What an act asked for and what its tool declares it does: the producer's half of invariant 4.
-/// Whether its outcome was unchanged is decided by the view, from this and the item's content.
+/// A refusal's typed identity, on the floor beside the effect: the producer's evidence that a call changed nothing.
+pub use continuum_base::refusal_key::RefusalKey;
+
+/// What an act asked for, what its tool declares it does, and whether its producer refused it before any effect: the
+/// producer's half of invariant 4. Whether its outcome was unchanged is decided by the view, from this and the item's
+/// content.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Act {
     pub fingerprint: Fingerprint,
     pub effect: ToolEffect,
+    /// `Some` only when the producer refused the call before any effect (THE-WHOLE-MIND.md §7, "One history"): the
+    /// same request refused with the same key is a repeat, whatever `effect` declares. An error after dispatch is
+    /// `None`.
+    pub refused: Option<RefusalKey>,
 }
 
 /// What an element follows from.
@@ -108,14 +127,26 @@ pub enum Content {
 }
 
 /// The hash of an element's whole, computed once where the whole is held or stored, so a deferred
-/// whole is compared without being read again.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+/// whole is compared without being read again. Serialized so a record whose body left RAM keeps
+/// it across a checkpoint (`ActionRecord::stored_content`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct ContentHash([u8; 32]);
 
 impl ContentHash {
     /// The hash of a whole's text.
     pub fn of(whole: &str) -> Self {
-        Self(Sha256::digest(whole.as_bytes()).into())
+        Self::of_bytes(whole.as_bytes())
+    }
+
+    /// The hash of a whole's bytes.
+    pub fn of_bytes(whole: &[u8]) -> Self {
+        Self(Sha256::digest(whole).into())
+    }
+
+    /// The hash of a whole born as token ids under tokenizer revision `revision`: its identity before it has bytes.
+    pub fn of_tokens(revision: u64, ids: &[i32]) -> Self {
+        const _: () = assert!(cfg!(target_endian = "little"), "token ids are hashed as the little-endian bytes they lie as");
+        Self(length_prefixed_digest([b"tokens".as_slice(), &revision.to_le_bytes(), bytemuck::cast_slice::<i32, u8>(ids)]))
     }
 
     /// The address a stored whole is filed under: the hash's leading 64 bits as 16 hex digits,

@@ -1,72 +1,17 @@
-//! Learning in place on arrival (card 4114a2c6): the trigger's consumer of accepted examples.
+//! What every learner of the trigger shares, whichever engine she learns on: where a lesson starts
+//! in the journal ([`start`]), whether a bucket learns now and with what ([`decide`]), which buckets
+//! wait ([`waiting_by_base`]), her other competences in flight ([`in_flight`]), the name every file
+//! of a bucket carries ([`bucket_stem`]), and a committed generation's candidate sweep and eviction.
 //!
-//! Each accepted example is learned by the engine that serves her, on the same resident weights,
-//! inside her own learning memory (`genome::learner`), on her own slot when her page is warm
-//! (`slots::learn_slot`): no trainer, lane, window or batch. A bucket's shadow stays seated while
-//! its examples keep arriving.
-//!
-//! Durability: an update the engine committed lives in its memory until a checkpoint generation
-//! holding it is published, so the journal's cursor moves only with a confirmed generation
-//! (`durable::LearnCheckpoint`). Progress since the newest one is volatile: after a restart the
-//! bucket's fresh shadow is restored from its generation and the examples past its positions are
-//! learned again. Effects uncertain: the shadow is stopped and its volatile progress dropped.
-//!
-//! Ownership: each engine's learning is serialized by its own lock (one context learns one step at
-//! a time); a bucket that finds its engine busy defers rather than queueing, so one wedged engine
-//! never holds another's buckets. Each step runs inside the trigger's owned operations, and a lost
-//! answer's fence (a confirmed incarnation-bound stop, or the engine's verified death) runs as its
-//! own owned operation holding that engine's lock and the slot, never on the tick.
+//! The learning itself is the node engine's, driven by `on_engine` (IN-PROCESS-LEARNING.md L3, card
+//! 28aac827): durability is a committed generation, so the journal's cursor moves only with one, and
+//! progress since the newest is volatile and learned again after a restart.
 
-use super::durable::{Arrival, LearnCheckpoint, Position};
+use super::durable::{Arrival, LearnCheckpoint};
 use super::{BucketKey, TrainingTriggerState};
-use crate::genome::learner::{
-    example::learn_messages,
-    memory::EngineWorkspace,
-    mind::{LearnFailure, MindLearner, StartFailure},
-    policy::{learn_policy, LearnPolicy},
-    seat::Authority,
-};
-use crate::inference::engine_residency::{EngineIncarnation, Liveness};
-use crate::inference::llama_server::{CheckpointAnswer, FreshShadow, LearnOutcome, LearningEngine, LedgerAnswer, RestoreCheckpoint, RestoreOutcome};
-use crate::inference::slots::LearnSlot;
-use std::collections::HashMap;
+use crate::genome::learner::policy::{learn_policy, LearnPolicy};
 use std::sync::Arc;
 use uuid::Uuid;
-
-/// What an outcome means for the example's place in the journal.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Verdict {
-    /// The engine committed its update with certain effects: volatile progress moves past it.
-    Learned,
-    /// Nothing was committed (refused, deferred, or a step that ended before an update): again later.
-    Again,
-    /// A failure mid-step left the shadow's parameters uncertain: it is quarantined and stopped.
-    Quarantined,
-}
-
-/// PURE: the verdict for one learning outcome.
-pub(crate) fn verdict(outcome: &LearnOutcome) -> Verdict {
-    // a non-finite loss is a poisoned update: never counted, never checkpointed, so every generation
-    // holds only finite steps (Codex on 5f26871bc)
-    if outcome.effects_uncertain || !outcome.loss.is_finite() {
-        Verdict::Quarantined
-    } else if outcome.committed_steps > 0 {
-        Verdict::Learned
-    } else {
-        Verdict::Again
-    }
-}
-
-/// PURE: the verdict for one restore (restored is learned's analogue).
-pub(crate) fn restored(outcome: &RestoreOutcome) -> Verdict {
-    if outcome.effects_uncertain {
-        Verdict::Quarantined
-    } else if outcome.restored {
-        Verdict::Learned
-    } else {
-        Verdict::Again
-    }
-}
 
 /// PURE: the example a row's next step starts at: past everything its journal row, its learner's
 /// newest generation and its volatile progress hold (a row neither names holds none there).
@@ -74,356 +19,62 @@ pub(crate) fn start(journal: u32, checkpointed: Option<u32>, progress: Option<u3
     journal.max(checkpointed.unwrap_or(0)).max(progress.unwrap_or(0)) // unwrap_or: a row the generation or progress does not name holds none there
 }
 
-/// The learners seated in place, per engine, held for as long as the trigger lives.
-pub(crate) struct InPlace {
-    /// The authorities learning answers to, handed in by the core that built the trigger.
-    authority: Authority,
-    engines: dashmap::DashMap<EngineIncarnation, Arc<tokio::sync::Mutex<EngineLearning>>>,
+
+/// What a bucket learns with, decided before any engine is touched: the competence decision, its
+/// policy, and the bucket's newest generation (projected, so a crash between a commit and its
+/// projection is repaired here).
+pub(crate) struct Decided {
+    pub(crate) policy: LearnPolicy,
+    pub(crate) signature: Option<crate::genome::signature::GeneSignature>,
+    pub(crate) generation: Option<LearnCheckpoint>,
 }
 
-/// One engine's learning: its seated learners and its one workspace.
-#[derive(Default)]
-struct EngineLearning {
-    minds: HashMap<BucketKey, Seated>,
-    workspace: Option<EngineWorkspace>,
-}
-
-struct Seated {
-    /// This seat's identity, as her other competences see it in flight, and the id her shadow's
-    /// file is named for.
-    id: Uuid,
-    policy: LearnPolicy,
-    /// The signature of the competence she learns here, minted from the examples that seated her
-    /// (a fork's parent on it): stamped on the gene her generation becomes.
-    signature: Option<crate::genome::signature::GeneSignature>,
-    /// The longest grant the engine accepts, as it reported it: what a renewal asks for.
-    expiry: std::time::Duration,
-    mind: MindLearner,
-    /// The binding her checkpoints carry: the bucket's identity.
-    binding: String,
-    /// A generation to restore before her first step (a reseat after a restart or a stop).
-    restore: Option<LearnCheckpoint>,
-    /// Examples learned since the newest confirmed generation, per submission: volatile.
-    progress: HashMap<Uuid, u32>,
-    /// The positions her newest confirmed generation holds: the floor every step starts from, so a
-    /// row read before its projection (a crash between a commit and its projection) is never
-    /// learned again (Codex on 76f829e2b).
-    checkpointed: HashMap<Uuid, u32>,
-    /// Her name, for the provenance her candidates carry.
-    persona_name: String,
-}
-
-/// What one bucket's pass did.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct BucketPass {
-    pub(crate) learned: u32,
-    pub(crate) deferred: bool,
-    pub(crate) quarantined: bool,
-    pub(crate) checkpointed: bool,
-}
-
-impl InPlace {
-    pub(crate) fn new(authority: Authority) -> Self {
-        Self { authority, engines: Default::default() }
-    }
-
-    fn engine(&self, engine: EngineIncarnation) -> Arc<tokio::sync::Mutex<EngineLearning>> {
-        Arc::clone(self.engines.entry(engine).or_default().value())
-    }
-
-    /// One step of bucket `key`, holding its gate, its engine and `slot`: seat her learner if needed,
-    /// then learn her next pending example on `slot` (or restore her generation before it). A lost
-    /// answer's fence runs on its own, holding this engine and the slot until the stop is confirmed.
-    async fn step(&self, state: &Arc<TrainingTriggerState>, mut held: tokio::sync::OwnedMutexGuard<EngineLearning>, key: &BucketKey, rows: &[Arrival], engine: EngineIncarnation, slot: LearnSlot, renewed: &mut bool, pass: &mut BucketPass) -> Result<Next, String> {
-        // Bound first: the step's borrow of `held` ends here, before the arm below moves `held` into the fence.
-        let stepped = step_on(&self.authority, &mut held, key, rows, slot, renewed, pass).await?;
-        match stepped {
-            Stepped::Next(next) => Ok(next),
-            Stepped::Lost { mind, slot } => {
-                state.spawn_owned(async move {
-                    fence(mind, engine).await;
-                    drop(slot);
-                    drop(held);
-                })
-                .await;
-                Ok(Next::Fenced)
-            }
-        }
-    }
-
-    /// Seat `key`'s learner if needed and cover her next pending example's memory, waiting for this
-    /// engine (holding no serving resource): the step that follows only revalidates. Seating's
-    /// embeddings, competence decision and leases all happen here, never under her serving guards.
-    async fn prepare(&self, state: &TrainingTriggerState, key: &BucketKey, rows: &[Arrival], engine: EngineIncarnation) -> Result<Prepared, String> {
-        let mut held = self.engine(engine).lock_owned().await;
-        for row in rows {
-            let total = u32::try_from(row.examples.len()).map_err(|_| format!("submission {} holds too many examples to count", row.id))?;
-            match seat(&self.authority, state, &mut held, key, row, rows, engine).await? {
-                Seating::Seated => {}
-                Seating::NotNow => return Ok(Prepared::Deferred),
-                Seating::AwaitMemory(wait) => return Ok(Prepared::AwaitMemory(wait)),
-            }
-            let EngineLearning { minds, workspace } = &mut *held;
-            let Some(seated) = minds.get_mut(key) else {
-                return Err(format!("the learner seated for {} left before its cover", key.persona_id));
-            };
-            let learned = start(row.learned, seated.checkpointed.get(&row.id).copied(), seated.progress.get(&row.id).copied());
-            if learned >= total {
-                continue;
-            }
-            let framed = learn_messages(&row.examples[learned as usize]);
-            return match seated.mind.cover(&self.authority, workspace, &framed.messages, framed.tools.as_ref()).await {
-                Ok(()) => Ok(Prepared::Ready),
-                Err(LearnFailure::Uncovered(crate::genome::learner::seat::SeatRefusal::AwaitingMemory(wait))) => Ok(Prepared::AwaitMemory(wait)),
-                Err(failure) => {
-                    continuum_base::probe!(class = "training.in_place.deferred", persona = %key.persona_id, reason = %failure,
-                        "her next example's memory was not covered; it is tried again on a later pass");
-                    Ok(Prepared::Deferred)
-                }
-            };
-        }
-        Ok(Prepared::Nothing)
-    }
-
-    /// Publish what `key`'s seated learner learned since its newest generation, waiting for its
-    /// engine holding no serving resource. `false` when nothing was published.
-    async fn publish(&self, state: &TrainingTriggerState, key: &BucketKey, engine: EngineIncarnation) -> Result<bool, String> {
-        let mut held = self.engine(engine).lock_owned().await;
-        match held.minds.get_mut(key) {
-            Some(seated) => Ok(checkpoint(state, key, seated).await?.is_some()),
-            None => Ok(false),
-        }
-    }
-}
-
-/// What a bucket does after one step.
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Next {
-    /// Learned or restored: her next example is admitted next.
-    Again,
-    /// Deferred, quarantined or nothing pending: the bucket's pass ends here.
-    Stop,
-    /// The answer was lost: her learner is gone and the fence holds the engine until its stop is
-    /// confirmed, so nothing is published.
-    Fenced,
-    /// The step's memory was not free on this attempt: everything was let go; wait, then again.
-    AwaitMemory(crate::inference::training_admission::TrainingWait),
-}
-
-/// Where a bucket stands before its next step, decided holding no serving resource.
-enum Prepared {
-    /// Seated, her next example's memory covered: admit the step.
-    Ready,
-    /// Nothing pending for her learner.
-    Nothing,
-    /// Not now (not seated for a reason that is not memory, or the cover failed): the pass ends.
-    Deferred,
-    /// Her shadow's or her step's memory is not free: wait for the authority, holding nothing.
-    AwaitMemory(crate::inference::training_admission::TrainingWait),
-}
-
-/// What one step left: the bucket's next move, or a lost answer the fence must hold.
-enum Stepped {
-    Next(Next),
-    Lost { mind: MindLearner, slot: LearnSlot },
-}
-
-/// One step of `key` on `slot`, under its gate and engine.
-#[allow(clippy::too_many_arguments)] // the step's whole custody, each owned by its caller
-async fn step_on(
-    authority: &Authority,
-    held: &mut EngineLearning,
-    key: &BucketKey,
-    rows: &[Arrival],
-    mut slot: LearnSlot,
-    renewed: &mut bool,
-    pass: &mut BucketPass,
-) -> Result<Stepped, String> {
-    for row in rows {
-        let total = u32::try_from(row.examples.len()).map_err(|_| format!("submission {} holds too many examples to count", row.id))?;
-        let EngineLearning { minds, workspace } = held;
-        let Some(seated) = minds.get_mut(key) else {
-            // stopped since it was prepared: prepare again, holding nothing (seating waits on
-            // embeddings and memory, never under her serving resources)
-            return Ok(Stepped::Next(Next::Again));
-        };
-        let learned = start(row.learned, seated.checkpointed.get(&row.id).copied(), seated.progress.get(&row.id).copied());
-        if learned >= total {
-            continue;
-        }
-        let framed = learn_messages(&row.examples[learned as usize]);
-        let rate = seated.policy.learning_rate;
-        // revalidate its memory under these owners (the engine's shared workspace may have moved),
-        // one attempt: short, everything is let go and the step waits holding nothing
-        match seated.mind.cover(authority, workspace, &framed.messages, framed.tools.as_ref()).await {
-            Ok(()) => {}
-            Err(LearnFailure::Uncovered(crate::genome::learner::seat::SeatRefusal::AwaitingMemory(wait))) => {
-                return Ok(Stepped::Next(Next::AwaitMemory(wait)));
-            }
-            Err(failure) => {
-                continuum_base::probe!(class = "training.in_place.deferred", persona = %key.persona_id, reason = %failure,
-                    "a learning step's memory was not covered; it is tried again on a later pass");
-                pass.deferred = true;
-                return Ok(Stepped::Next(Next::Stop));
-            }
-        }
-        // the POST is about to be sent: from here the slot holds whatever the engine leaves
-        slot.dispatching();
-        let step = match seated.restore.as_ref() {
-            Some(generation) => {
-                let from = RestoreCheckpoint { name: generation.name.clone(), binding: generation.binding.clone(), steps: generation.steps };
-                // a restore proves nothing about her served tail: her residency is forgotten
-                seated.mind.restore(authority, workspace, framed.messages, framed.tools, slot.slot(), rate, &from).await.map(|outcome| (restored(&outcome), true, outcome.refusal))
-            }
-            None => seated.mind.learn(authority, workspace, framed.messages, framed.tools, slot.slot(), rate).await.map(|outcome| {
-                slot.answered(&outcome);
-                (verdict(&outcome), false, outcome.refusal)
-            }),
-        };
-        return match step {
-            Ok((Verdict::Learned, true, _)) => {
-                seated.restore = None; // restored: the same example is learned next
-                Ok(Stepped::Next(Next::Again))
-            }
-            Ok((Verdict::Learned, false, _)) => {
-                seated.progress.insert(row.id, learned + 1);
-                pass.learned += 1;
-                Ok(Stepped::Next(Next::Again))
-            }
-            Ok((Verdict::Again, _, refusal)) if refusal == "unknown_grant" && !*renewed => {
-                // her grant expired: renew it at this quiescent boundary and try the step again
-                drop(slot);
-                *renewed = true;
-                if let Err(why) = seated.mind.renew_grant(seated.expiry).await {
-                    continuum_base::probe!(class = "training.in_place.grant_unrenewed", persona = %key.persona_id, reason = %why, "her grant expired and was not renewed; tried again on a later pass");
-                    pass.deferred = true;
-                    return Ok(Stepped::Next(Next::Stop));
-                }
-                Ok(Stepped::Next(Next::Again))
-            }
-            Ok((Verdict::Again, _, _)) => {
-                pass.deferred = true;
-                Ok(Stepped::Next(Next::Stop))
-            }
-            Ok((Verdict::Quarantined, _, _)) => {
-                drop(slot);
-                stop(held, key).await;
-                pass.quarantined = true;
-                Ok(Stepped::Next(Next::Stop))
-            }
-            Err(LearnFailure::Engine(error)) => {
-                // A lost answer is not proof the step ended (it may not have begun): the slot is
-                // held until her shadow's incarnation-bound stop is confirmed, or the engine is
-                // verifiably dead; her volatile progress goes with the shadow.
-                continuum_base::probe!(class = "training.in_place.answer_lost", persona = %key.persona_id, error = %error,
-                    "a learning step's answer was lost; her shadow is stopped before the slot is released");
-                pass.deferred = true;
-                let Some(seated) = held.minds.remove(key) else {
-                    return Err(format!("the learner seated for {} left before its fence", key.persona_id));
-                };
-                Ok(Stepped::Lost { mind: seated.mind, slot })
-            }
-            Err(failure) => {
-                continuum_base::probe!(class = "training.in_place.deferred", persona = %key.persona_id, reason = %failure,
-                    "a learning step did not run; it is tried again on a later pass");
-                pass.deferred = true;
-                Ok(Stepped::Next(Next::Stop))
-            }
-        };
-    }
-    Ok(Stepped::Next(Next::Stop)) // nothing pending
-}
-
-/// Publish a checkpoint of what `seated` learned since its newest generation and move the journal's
-/// cursor with it. Unconfirmed, the progress stays volatile and the next pass publishes again.
-async fn checkpoint(state: &TrainingTriggerState, key: &BucketKey, seated: &mut Seated) -> Result<Option<String>, String> {
-    if seated.progress.is_empty() || seated.restore.is_some() {
-        return Ok(None);
-    }
-    let positions: Vec<Position> = seated.progress.iter().map(|(submission, learned)| Position { submission: *submission, learned: *learned }).collect();
-    let name = format!("{}-{}.gguf", bucket_stem(key), Uuid::new_v4().simple());
-    // the manifest records what the generation consumed (ONE-RESIDENT 9.2): each submission and how
-    // many of its examples, merged over the generations before it
-    let mut consumed: HashMap<Uuid, u32> = seated.checkpointed.clone();
-    for position in &positions {
-        let held = consumed.entry(position.submission).or_default();
-        *held = (*held).max(position.learned);
-    }
-    let consumed: Vec<Position> = consumed.into_iter().map(|(submission, learned)| Position { submission, learned }).collect();
-    let provenance = serde_json::json!({
-        "personaId": key.persona_id, "traitKind": key.trait_kind, "baseModel": key.base_model,
-        "consumed": consumed, "signature": seated.signature.as_ref().map(|sig| sig.corpus.content_hash.clone()),
-    });
-    match seated.mind.checkpoint(&name, &seated.binding, provenance.clone()).await {
-        Ok(CheckpointAnswer::Saved(generation)) => {
-            let store = state.durable.require()?;
-            let published = super::durable::Generation {
-                name,
-                path: generation.path.clone(),
-                binding: seated.binding.clone(),
-                steps: generation.steps,
-                provenance,
-                persona_name: seated.persona_name.clone(),
-                signature: seated.signature.clone(),
-            };
-            store.commit_checkpoint(key, published, &positions).await?;
-            for position in &positions {
-                let floor = seated.checkpointed.entry(position.submission).or_default();
-                *floor = (*floor).max(position.learned);
-            }
-            seated.progress.clear();
-            Ok(Some(generation.path))
-        }
-        Ok(CheckpointAnswer::NoOptimizerState) => Err(format!("{} learned {} examples but the engine holds no optimizer state for her shadow", key.persona_id, positions.len())),
-        Err(error) => {
-            continuum_base::probe!(class = "training.in_place.checkpoint_unconfirmed", persona = %key.persona_id, error = %error,
-                "a checkpoint was not confirmed; its progress stays volatile and is published on a later pass");
-            Ok(None)
-        }
-    }
-}
-
-/// Whether her learner is seated.
-enum Seating {
-    Seated,
-    /// Not now (the competence does not learn, the policy is unlearnable, the engine is not
-    /// reachable): the bucket's pass ends, the examples stay pending.
+/// Whether a bucket learns now.
+pub(crate) enum Decision {
+    Learn(Decided),
+    /// The competence does not learn now, or its policy names nothing learnable: the examples stay
+    /// pending. Probed with why.
     NotNow,
-    /// Her shadow's memory is not free on this attempt; nothing is held.
-    AwaitMemory(crate::inference::training_admission::TrainingWait),
 }
 
-/// Make sure a learner is seated for `key` in `held`'s engine, restored from the bucket's newest
-/// generation when it has one. `false` when it cannot be seated now; the bucket defers.
-async fn seat(authority: &Authority, state: &TrainingTriggerState, held: &mut EngineLearning, key: &BucketKey, row: &Arrival, rows: &[Arrival], engine: EngineIncarnation) -> Result<Seating, String> {
-    if held.minds.contains_key(key) {
-        return Ok(Seating::Seated);
-    }
+/// What a bucket has waiting, for [`decide`]: its first pending row, how many examples wait, and
+/// the competence signature minted from them.
+pub(crate) struct Pending<'a> {
+    pub(crate) row: &'a Arrival,
+    pub(crate) examples: usize,
+    pub(crate) signature: Option<crate::genome::signature::GeneSignature>,
+}
+
+/// Decide whether bucket `key` learns now and with what. `in_flight` holds her other competences
+/// already learning on this base: a near one joins it rather than minting a second gene beside it
+/// (Codex on e473f72b1). The one owner of this decision for every path that seats a learner.
+pub(crate) async fn decide(
+    state: &TrainingTriggerState,
+    key: &BucketKey,
+    pending: Pending<'_>,
+    in_flight: &[(Uuid, crate::genome::signature::GeneSignature)],
+) -> Result<Decision, String> {
+    let Pending { row, examples, mut signature } = pending;
     // WHICH gene this competence trains, by the one rule (competence::decide): the bucket's pending
     // examples are the competence; nothing of hers learns it yet (no learner is seated for it).
-    let examples: Vec<crate::genome::fine_tuning::types::TrainingExample> = rows.iter().flat_map(|r| r.examples.iter().cloned()).collect();
-    let mut signature = super::competence::mint_signature(format!("inline:{}", key.trait_kind), &key.trait_kind, &examples).await;
     if let Some(sig) = signature.as_mut() {
-        let asking = super::competence::Asking { persona_id: key.persona_id, persona_name: &row.persona_name, trait_kind: &key.trait_kind, base_model: &key.base_model, examples: examples.len() };
+        let asking = super::competence::Asking { persona_id: key.persona_id, persona_name: &row.persona_name, trait_kind: &key.trait_kind, base_model: &key.base_model, examples };
         let adoption = crate::genome::gene_trial::Adoption::default_paths();
-        // her other learners seated on this base are her competences in flight: a near one joins it
-        // rather than minting a second gene beside it (Codex on e473f72b1)
-        let in_flight = in_flight(key, held.minds.iter().map(|(other, seated)| (other, seated.id, seated.signature.as_ref())));
-        match super::competence::decide(&asking, sig, &adoption, &in_flight).await {
+        match super::competence::decide(&asking, sig, &adoption, in_flight).await {
             Ok(crate::genome::competence::Decision::Mint) => {}
             Ok(crate::genome::competence::Decision::Fork { parent, .. }) => sig.parent = Some(parent), // learned from the base with its lineage, as the trainer it replaces did
             Ok(crate::genome::competence::Decision::Reuse { gene, similarity }) => {
                 super::competence::reuse(&asking, &gene, similarity, &adoption).await; // probed either way; the examples wait for its trial
-                return Ok(Seating::NotNow);
+                return Ok(Decision::NotNow);
             }
             Ok(other) => {
                 continuum_base::probe!(class = "training.in_place.not_learning", persona = %key.persona_id, decision = ?other,
                     "the competence decision does not learn now (another of her learners has it, a trial awaits, or memories suffice); the examples stay pending");
-                return Ok(Seating::NotNow);
+                return Ok(Decision::NotNow);
             }
             Err(why) => {
                 continuum_base::probe!(class = "training.in_place.undecided", persona = %key.persona_id, reason = %why, "the competence could not be decided; nothing learns blind");
-                return Ok(Seating::NotNow);
+                return Ok(Decision::NotNow);
             }
         }
     }
@@ -432,7 +83,7 @@ async fn seat(authority: &Authority, state: &TrainingTriggerState, held: &mut En
         Err(why) => {
             continuum_base::probe!(class = "training.in_place.unlearnable_policy", persona = %key.persona_id, reason = %why,
                 "this bucket's policy names nothing the engine can learn; it stays pending");
-            return Ok(Seating::NotNow);
+            return Ok(Decision::NotNow);
         }
     };
     let store = state.durable.require()?;
@@ -440,185 +91,24 @@ async fn seat(authority: &Authority, state: &TrainingTriggerState, held: &mut En
     if let Some(generation) = &generation {
         store.project(generation).await?; // a crash between a commit and its projection is repaired here
     }
-    let learning = LearningEngine::of(engine);
-    let expiry = match learning.learn_ledger().await {
-        Ok(LedgerAnswer::Ledger(ledger)) => std::time::Duration::from_millis(ledger.max_expiry_ms),
-        Ok(LedgerAnswer::NoLedger) => return Err("the serving engine has no learning ledger: nothing can learn in place".into()),
-        Err(_unreachable) => return Ok(Seating::NotNow),
-    };
-    let id = Uuid::new_v4();
-    let shadow = FreshShadow {
-        name: format!("{}-{}.gguf", bucket_stem(key), id.simple()),
-        rank: policy.rank,
-        alpha: policy.alpha,
-        targets: policy.targets.clone(),
-        top_layers: policy.top_layers,
-        seed: id.as_u128() as u32, // a seed per shadow; the truncation keeps 32 of its random bits
-    };
-    let consumer = format!("learning:{}:{}", key.persona_id, key.trait_kind);
-    match MindLearner::start(authority, learning, &consumer, shadow, expiry).await {
-        Ok(mind) => {
-            let binding = format!("{}:{}:{}", key.persona_id, key.trait_kind, key.base_model);
-            let checkpointed = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
-            held.minds.insert(
-                key.clone(),
-                Seated {
-                    id, // the shadow's own: her file in the train dir is named for this seat
-                    policy,
-                    signature,
-                    expiry,
-                    mind,
-                    binding,
-                    restore: generation,
-                    progress: HashMap::new(),
-                    checkpointed,
-                    persona_name: row.persona_name.clone(),
-                },
-            );
-            Ok(Seating::Seated)
-        }
-        Err(StartFailure::NotSeated(crate::genome::learner::seat::SeatRefusal::AwaitingMemory(wait))) => Ok(Seating::AwaitMemory(wait)),
-        Err(StartFailure::NotSeated(why)) => {
-            continuum_base::probe!(class = "training.in_place.unseated", persona = %key.persona_id, reason = %why, "her shadow was not seated; tried again on a later pass");
-            Ok(Seating::NotNow)
-        }
-        Err(StartFailure::Ungranted { why, seated }) => {
-            continuum_base::probe!(class = "training.in_place.ungranted", persona = %key.persona_id, reason = %why, "seated but not granted; stopped, tried again on a later pass");
-            let _orphaned = seated.stop().await; // what it holds stays in custody until the engine confirms each release
-            Ok(Seating::NotNow)
-        }
-    }
+    Ok(Decision::Learn(Decided { policy, signature, generation }))
 }
 
-/// What a shutdown left: each learner checkpointed and stopped, each engine's workspace released.
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct Quiesced {
-    pub(crate) stopped: u32,
-    /// Learners whose last progress could not be published: it is learned again from the journal.
-    pub(crate) unpublished: u32,
-    /// Stops and workspace releases the engine did not confirm: custody holds what they held.
-    pub(crate) unconfirmed: u32,
+
+/// The buckets with a pending submission, split by whether `served_model` names their base: keys
+/// only (a projected scan of the pending journal), so a pass never holds another bucket's rows. A
+/// pass counts one bucket's rows when it takes that bucket's gate (`DurableStore::pending_counts`).
+pub(crate) struct Waiting {
+    /// On the base this engine serves: what a pass may seat.
+    pub(crate) here: Vec<BucketKey>,
+    /// On a base it does not serve: nothing here learns them.
+    pub(crate) elsewhere: Vec<BucketKey>,
 }
 
-impl InPlace {
-    /// Shutdown, after every owned operation has drained: publish what each seated learner learned
-    /// since its newest generation, stop it, and release each engine's workspace. Nothing is left
-    /// seated in the trigger; what an engine did not confirm stays in custody.
-    pub(crate) async fn quiesce(&self, state: &TrainingTriggerState) -> Quiesced {
-        let mut quiesced = Quiesced::default();
-        let engines: Vec<_> = self.engines.iter().map(|entry| Arc::clone(entry.value())).collect();
-        self.engines.clear();
-        for engine in engines {
-            let mut held = engine.lock().await;
-            let keys: Vec<BucketKey> = held.minds.keys().cloned().collect();
-            for key in keys {
-                if let Some(seated) = held.minds.get_mut(&key) {
-                    if let Err(why) = checkpoint(state, &key, seated).await {
-                        quiesced.unpublished += 1;
-                        continuum_base::probe!(class = "training.in_place.shutdown_unpublished", persona = %key.persona_id, reason = %why,
-                            "a learner's progress since its newest generation was not published at shutdown; the journal still holds it");
-                    }
-                }
-                if let Some(seated) = held.minds.remove(&key) {
-                    match seated.mind.stop().await {
-                        Ok(()) => quiesced.stopped += 1,
-                        Err((_orphaned, why)) => {
-                            quiesced.unconfirmed += 1;
-                            continuum_base::probe!(class = "training.in_place.stop_unconfirmed", persona = %key.persona_id, reason = %why,
-                                "a learner's stop at shutdown is unconfirmed; custody holds what it held");
-                        }
-                    }
-                }
-            }
-            if let Some(workspace) = held.workspace.take() {
-                if let Err((_kept, why)) = workspace.release().await {
-                    quiesced.unconfirmed += 1;
-                    continuum_base::probe!(class = "training.in_place.workspace_unconfirmed", reason = %why,
-                        "an engine's learning workspace release at shutdown is unconfirmed; custody holds it");
-                }
-            }
-        }
-        quiesced
-    }
-}
-
-impl InPlace {
-    /// Delete `key`'s generations older than `current` from its train dir: nothing reads them again.
-    /// Run under the bucket's gate; every outcome is probed.
-    async fn evict(&self, key: &BucketKey, current: &LearnCheckpoint) {
-        let stem = bucket_stem(key);
-        let Some(newest) = evict::named_id(&stem, &current.name) else {
-            continuum_base::probe!(class = "training.in_place.evict_unparsed", persona = %key.persona_id, name = %current.name,
-                "the bucket's generation name is not its own pattern; nothing of it is evicted");
-            return;
-        };
-        let Some(dir) = std::path::Path::new(&current.path).parent().map(std::path::Path::to_path_buf) else {
-            return; // a generation path with no directory names no train dir
-        };
-        let swept = tokio::task::spawn_blocking(move || evict::sweep(&dir, &stem, newest)).await;
-        match swept {
-            Ok(Ok(0)) => {}
-            Ok(Ok(deleted)) => continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
-                "a bucket's superseded generations left the train dir"),
-            Ok(Err(why)) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
-                "a bucket's old files could not all be deleted; the next sweep tries again"),
-            Err(join) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %join,
-                "a bucket's eviction task ended without an answer; the next sweep tries again"),
-        }
-    }
-}
-
-/// Stop `key`'s learner; whatever it still holds stays in custody until the engine confirms it.
-async fn stop(held: &mut EngineLearning, key: &BucketKey) {
-    if let Some(seated) = held.minds.remove(key) {
-        if let Err((_orphaned, why)) = seated.mind.stop().await {
-            continuum_base::probe!(class = "training.in_place.stop_unconfirmed", persona = %key.persona_id, reason = %why,
-                "a learner's stop is unconfirmed; custody holds what it held until the engine releases it");
-        }
-    }
-}
-
-/// Stop `mind` until the engine confirms it (its shadow unloaded and released, bound to the
-/// incarnation), or until that engine's process is verifiably dead.
-async fn fence(mind: MindLearner, engine: EngineIncarnation) {
-    let mut every = tokio::time::interval(std::time::Duration::from_secs(1));
-    let mut mind = mind;
-    loop {
-        match mind.stop().await {
-            Ok(()) => return,
-            Err((unconfirmed, _why)) => mind = unconfirmed,
-        }
-        if engine.liveness() == Liveness::Dead {
-            return; // the engine that held it is gone; custody keeps what the mind leased
-        }
-        every.tick().await;
-    }
-}
-
-/// Every pending submission whose base `served_model` names, grouped by bucket, oldest first. Pages
-/// the whole pending journal, so rows for other bases never hide eligible ones behind them.
-pub(crate) async fn eligible_buckets(store: &super::durable::DurableStore, served_model: &str) -> Result<Vec<(BucketKey, Vec<Arrival>)>, String> {
-    const PAGE: usize = 256;
-    let mut buckets: Vec<(BucketKey, Vec<Arrival>)> = Vec::new();
-    let mut after = 0u64;
-    loop {
-        let page = store.arrivals(after, PAGE).await?;
-        let last = page.last().map(|row| row.sequence);
-        let full = page.len() == PAGE;
-        for row in page {
-            if !crate::model_registry::artifacts::names_the_same_base(served_model, &row.key.base_model) {
-                continue;
-            }
-            match buckets.iter_mut().find(|(key, _)| *key == row.key) {
-                Some((_, rows)) => rows.push(row),
-                None => buckets.push((row.key.clone(), vec![row])),
-            }
-        }
-        match (full, last) {
-            (true, Some(last)) => after = last,
-            _ => return Ok(buckets),
-        }
-    }
+pub(crate) async fn waiting_by_base(store: &super::durable::DurableStore, served_model: &str) -> Result<Waiting, String> {
+    let keys = store.pending_keys().await?;
+    let (here, elsewhere) = keys.into_iter().partition(|key| crate::model_registry::artifacts::names_the_same_base(served_model, &key.base_model));
+    Ok(Waiting { here, elsewhere })
 }
 
 /// PURE: the competences of `key`'s persona already learning on `key`'s base, from the seated
@@ -647,36 +137,11 @@ pub(crate) fn bucket_stem(key: &BucketKey) -> String {
     format!("{}-{hex}", key.persona_id.simple())
 }
 
-impl TrainingTriggerState {
-    /// Learn every pending submission whose base `engine` serves (`served_model`), one bucket at a
-    /// time, each through the trigger's owned operations. Pages the whole pending journal, so rows
-    /// for other bases never hide eligible ones behind them.
-    pub(crate) async fn learn_in_place(self: &Arc<Self>, engine: EngineIncarnation, served_model: &str) -> Result<(), String> {
-        let store = self.durable.require()?;
-        self.in_place.authority.custody.settle_orphans().await;
-        let buckets = eligible_buckets(&store, served_model).await?;
-        // learning and candidates progress together: a bucket waiting (for her act, her memory, her
-        // slot) never holds a ready candidate from its trial (Codex on #5905). Both are joined here,
-        // in this pass; each candidate is taken under its own bucket's gate.
-        let served = served_model.to_owned();
-        let learning = self.learn_each(buckets, move |state, key, rows| {
-            let served = served.clone();
-            async move {
-                let pass = state.learn_bucket(key.clone(), rows, engine).await?;
-                if pass.checkpointed {
-                    // a generation published in this pass is offered as a candidate now, not a pass later
-                    state.sweep_bucket(&key, &served).await?;
-                }
-                Ok(pass)
-            }
-        });
-        let (learned, swept) = tokio::join!(learning, self.sweep_all(&store, served_model));
-        learned?;
-        swept
-    }
 
+
+impl TrainingTriggerState {
     /// `key`'s newest generation, offered as a candidate the way the sweep offers every bucket's.
-    async fn sweep_bucket(self: &Arc<Self>, key: &BucketKey, served_model: &str) -> Result<(), String> {
+    pub(crate) async fn sweep_bucket(self: &Arc<Self>, key: &BucketKey, served_model: &str) -> Result<(), String> {
         let store = self.durable.require()?;
         match store.checkpoint_of(key).await? {
             Some(current) => self.sweep_candidates(vec![current], served_model).await,
@@ -686,8 +151,9 @@ impl TrainingTriggerState {
 
     /// Every bucket's newest generation is candidate work of its own, retried until taken: a
     /// candidate interrupted after its generation, or a bucket with nothing pending, is not lost.
-    async fn sweep_all(self: &Arc<Self>, store: &super::durable::DurableStore, served_model: &str) -> Result<(), String> {
+    pub(crate) async fn sweep_all(self: &Arc<Self>, served_model: &str) -> Result<(), String> {
         const PAGE: usize = 64;
+        let store = self.durable.require()?;
         let mut after: Option<String> = None;
         loop {
             let page = store.checkpoints(after.as_deref(), PAGE).await?;
@@ -700,137 +166,8 @@ impl TrainingTriggerState {
         }
     }
 
-    /// Run `step` on each bucket under its owned gate, in order. The owner refusing (shutdown) ends
-    /// the pass; one bucket's own failure never does: it is probed, its durable work stays, and the
-    /// next bucket runs (Codex on 086d60123: a persistent bucket error starved every later bucket).
-    /// Every bucket's pass at once, joined here: one bucket waiting for her act or her slot never
-    /// holds another's. A bucket's failure is its own; the others' passes still run.
-    pub(crate) async fn learn_each<F, Fut>(self: &Arc<Self>, buckets: Vec<(BucketKey, Vec<Arrival>)>, step: F) -> Result<(), String>
-    where
-        F: Fn(Arc<Self>, BucketKey, Vec<Arrival>) -> Fut + Clone + Send + 'static,
-        Fut: std::future::Future<Output = Result<BucketPass, String>> + Send + 'static,
-    {
-        let passes = buckets.into_iter().map(|(key, rows)| {
-            let persona = key.persona_id;
-            let pass = step.clone()(Arc::clone(self), key, rows);
-            async move { (persona, pass.await) }
-        });
-        for (persona, pass) in futures::future::join_all(passes).await {
-            match pass {
-                Ok(pass) if pass.learned > 0 || pass.quarantined || pass.checkpointed => {
-                    continuum_base::probe!(class = "training.in_place.pass", learned = u64::from(pass.learned), quarantined = pass.quarantined,
-                        checkpointed = pass.checkpointed, deferred = pass.deferred, "accepted examples learned in place");
-                }
-                Ok(_) => {}
-                Err(why) => continuum_base::probe!(class = "training.in_place.bucket_failed", persona = %persona, reason = %why,
-                    "one bucket's pass failed; its durable work stays, the other buckets' passes ran and the next pass tries it again"),
-            }
-        }
-        Ok(())
-    }
-
-    /// Learn bucket `key`'s pending `rows` on `engine` until it stops, then publish what it learned.
-    /// Each step: (1) her acts finish, holding nothing; (2) her learner is seated and the example's
-    /// memory covered under the bucket's gate and the engine, holding no serving resource, every
-    /// memory lease one attempt, a shortfall waited for holding nothing; (3) her slot is admitted as
-    /// a keyed dream (lane, permit, page); (4) the gate and the engine are only tried, and on
-    /// contention everything is let go and waited for holding no serving resource; (5) the step
-    /// revalidates its memory, marks custody and posts, inside the owned operations (Codex on B).
-    pub(crate) async fn learn_bucket(self: &Arc<Self>, key: BucketKey, rows: Vec<Arrival>, engine: EngineIncarnation) -> Result<BucketPass, String> {
-        let mut pass = BucketPass::default();
-        if rows.iter().all(|row| row.learned as usize >= row.examples.len()) {
-            return Ok(pass); // nothing pending: no slot is taken for nothing
-        }
-        let rows = Arc::new(rows);
-        let mut renewed = false;
-        let mut stepped_any = false;
-        loop {
-            // 1. her acts first, holding nothing
-            if let Err(why) = crate::inference::slots::her_acts_done(key.persona_id).await {
-                continuum_base::probe!(class = "training.in_place.step_deferred", persona = %key.persona_id, reason = %why,
-                    "her act gate could not be waited on; the examples stay pending");
-                pass.deferred = true;
-                break;
-            }
-            // subscribed BEFORE any attempt, so a release between the attempt and the wait is seen
-            let mut changes = self.in_place.authority.resources.subscribe();
-            changes.borrow_and_update();
-            // 2. seat and cover her next example, holding no serving resource
-            let prepare_rows = Arc::clone(&rows);
-            let prepared = self
-                .run_owned(key.clone(), move |state, key| async move { state.in_place.prepare(&state, &key, &prepare_rows, engine).await })
-                .await??;
-            match prepared {
-                Prepared::Ready => {}
-                Prepared::Nothing => break,
-                Prepared::Deferred => {
-                    pass.deferred = true;
-                    break;
-                }
-                Prepared::AwaitMemory(wait) => {
-                    self.await_memory(&key, &mut changes, &wait).await?;
-                    continue;
-                }
-            }
-            stepped_any = true; // a seated learner may hold progress to publish
-            // 3. her slot as a keyed dream (an act begun since step 1 refuses it: back to step 1)
-            let slot = match crate::inference::slots::learn_slot(engine, key.persona_id).await {
-                Ok(slot) => slot,
-                Err(crate::inference::slots::LearnSlotRefusal::Busy) => continue, // her act began after the wait: it comes first
-                Err(refusal) => {
-                    // every deferral says why: a step that never runs is a miss, never a quiet slower path
-                    continuum_base::probe!(class = "training.in_place.step_deferred", persona = %key.persona_id, reason = %refusal,
-                        "her learning step was not given a slot; the examples stay pending");
-                    pass.deferred = true;
-                    break;
-                }
-            };
-            let Some(lease) = self.submit_gates.try_acquire(&key) else {
-                drop(slot);
-                drop(self.submit_gates.acquire(&key).await);
-                continue;
-            };
-            let engine_learning = self.in_place.engine(engine);
-            let Ok(held) = Arc::clone(&engine_learning).try_lock_owned() else {
-                drop((slot, lease));
-                drop(engine_learning.lock_owned().await);
-                continue;
-            };
-            let step_rows = Arc::clone(&rows);
-            let (next, stepped, renewed_now) = self
-                .run_leased(lease, key.clone(), move |state, key| async move {
-                    let (mut stepped, mut renewed) = (BucketPass::default(), renewed);
-                    let next = state.in_place.step(&state, held, &key, &step_rows, engine, slot, &mut renewed, &mut stepped).await;
-                    (next, stepped, renewed)
-                })
-                .await?;
-            renewed = renewed_now;
-            pass.learned += stepped.learned;
-            pass.deferred |= stepped.deferred;
-            pass.quarantined |= stepped.quarantined;
-            match next? {
-                Next::Again => continue,
-                Next::Stop => break,
-                Next::Fenced => return Ok(pass),
-                Next::AwaitMemory(wait) => self.await_memory(&key, &mut changes, &wait).await?,
-            }
-        }
-        if stepped_any {
-            // only a pass that seated her learner can have progress to publish
-            pass.checkpointed = self.run_owned(key, move |state, key| async move { state.in_place.publish(&state, &key, engine).await }).await??;
-        }
-        Ok(pass)
-    }
-
-    /// Wait, holding nothing, for what kept her learner's memory from being granted.
-    async fn await_memory(&self, key: &BucketKey, changes: &mut tokio::sync::watch::Receiver<crate::resources::LeaseBoard>, wait: &crate::inference::training_admission::TrainingWait) -> Result<(), String> {
-        continuum_base::probe!(class = "training.in_place.awaiting_memory", persona = %key.persona_id, wait = %wait,
-            "her learning step waits for memory holding no serving resource; her acts run meanwhile");
-        crate::inference::training_admission::await_training_change(changes, wait).await
-    }
-
     /// Take each due candidate in `page` whose base `served_model` serves, under its bucket's gate.
-    async fn sweep_candidates(self: &Arc<Self>, page: Vec<super::durable::LearnCheckpoint>, served_model: &str) -> Result<(), String> {
+    async fn sweep_candidates(self: &Arc<Self>, page: Vec<LearnCheckpoint>, served_model: &str) -> Result<(), String> {
         for generation in page {
             if !crate::model_registry::artifacts::names_the_same_base(served_model, &generation.base_model) {
                 continue;
@@ -839,11 +176,11 @@ impl TrainingTriggerState {
             let key = BucketKey { persona_id: generation.persona_id, trait_kind: generation.trait_kind.clone(), base_model: generation.base_model.clone() };
             let persona = key.persona_id;
             let swept = self
-                .run_owned(key, move |state, key| async move {
+                .run_owned(key, super::OwnedKind::Sweep, move |state, key| async move {
                     let store = state.durable.require()?;
                     if let Some(current) = store.checkpoint_of(&key).await? {
                         snapshot::maybe(&store, &current).await;
-                        state.in_place.evict(&key, &current).await;
+                        evict(&key, &current).await;
                     }
                     Ok::<(), String>(())
                 })
@@ -855,11 +192,29 @@ impl TrainingTriggerState {
         }
         Ok(())
     }
+}
 
-    /// Run `operation` as one of the trigger's owned operations, outliving the caller; shutdown
-    /// drains it like every other.
-    async fn spawn_owned(&self, operation: impl std::future::Future<Output = ()> + Send + 'static) {
-        self.operations.lock().await.spawn(operation);
+/// Delete `key`'s generations older than `current` from its train dir: nothing reads them again.
+/// Run under the bucket's gate; every outcome is probed.
+async fn evict(key: &BucketKey, current: &LearnCheckpoint) {
+    let stem = bucket_stem(key);
+    let Some(newest) = evict::named_id(&stem, &current.name) else {
+        continuum_base::probe!(class = "training.in_place.evict_unparsed", persona = %key.persona_id, name = %current.name,
+            "the bucket's generation name is not its own pattern; nothing of it is evicted");
+        return;
+    };
+    let Some(dir) = std::path::Path::new(&current.path).parent().map(std::path::Path::to_path_buf) else {
+        return; // a generation path with no directory names no train dir
+    };
+    let swept = tokio::task::spawn_blocking(move || evict::sweep(&dir, &stem, newest)).await;
+    match swept {
+        Ok(Ok(0)) => {}
+        Ok(Ok(deleted)) => continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
+            "a bucket's superseded generations left the train dir"),
+        Ok(Err(why)) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
+            "a bucket's old files could not all be deleted; the next sweep tries again"),
+        Err(join) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %join,
+            "a bucket's eviction task ended without an answer; the next sweep tries again"),
     }
 }
 

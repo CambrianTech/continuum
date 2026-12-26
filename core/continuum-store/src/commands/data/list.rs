@@ -15,6 +15,7 @@ crate::action_command! {
     pub struct DataList { state: Arc<DataState> }
     name: "data/list",
     access: AiSafe,
+    effect: Observes,
     params: DataListParams,
     output: DataListResult,
     run(this, _ctx, p) => {

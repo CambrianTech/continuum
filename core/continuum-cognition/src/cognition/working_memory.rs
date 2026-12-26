@@ -82,11 +82,15 @@ pub const WM_SETTLEMENT_PREFIX: &str = "[answered]";
 // behavior on a small machine is unchanged while a big window finally gets a big budget).
 // [[never-hardcode-a-context-window-4k-defaults-destroy-the-moe-thesis]]
 use crate::cognition::act_observe::Observation;
-use crate::cognition::tool_executor::tool_output::Reopen;
+use crate::cognition::result_store::reopen::Reopen;
 
 /// Her context view, the type her working memory checkpoints.
 pub(crate) type ContextView =
     continuum_context::view::View<crate::cognition::context_streams::ContextMessage>;
+
+/// Her views, one per activity she is in (THE-WHOLE-MIND.md §7, "Focus"): each its own FIFO, never
+/// a share of another's.
+pub(crate) type ActivityViews = std::collections::HashMap<continuum_persona_engine::protocol::ActivityId, ContextView>;
 
 
 
@@ -118,6 +122,8 @@ impl std::fmt::Display for ResultAttribution<'_> {
 }
 
 impl<'a> ResultAttribution<'a> {
+    /// The label of a result shown in part (a summary): it names the saved handle that reopens the
+    /// rest.
     pub fn of(record: &'a action_log::ActionRecord) -> Self {
         Self {
             seq: record.seq,
@@ -125,6 +131,14 @@ impl<'a> ResultAttribution<'a> {
             operation: Some(&record.operation),
             spill_handle: record.handle.as_deref(),
         }
+    }
+
+    /// The label of a result shown WHOLE: no reopen call, because there is nothing more to reopen.
+    /// A ready-made `tool_output({...})` on a whole result is a template a small model copies as
+    /// her next act, re-reading what she already holds (the IntelMac, 2026-11-22: a 1.5B resident
+    /// reopened one saved read 4 times in a row, the whole of it in her prompt each time).
+    pub fn shown_whole(record: &'a action_log::ActionRecord) -> Self {
+        Self { spill_handle: None, ..Self::of(record) }
     }
 }
 
@@ -171,7 +185,7 @@ struct TurnPinnedFact {
 #[derive(Debug)]
 pub struct WorkingMemory {
     /// Process-unique construction ordinal. It keys this mind's set of live spill handles
-    /// (`spill::publish_live_handles`), and it lets any probe
+    /// (`result_store::publish_live_handles`), and it lets any probe
     /// that renders from this instance say WHICH instance it is, so a duplicate
     /// cycle serving the same persona (two working memories alternating under
     /// one mind — the 2026-08-21 split-brain, taken=3389 vs taken=0 in the same
@@ -189,10 +203,9 @@ pub struct WorkingMemory {
     /// until re-pinned: her view retires each one's notice instead of showing an ended
     /// condition until its next turnover. Bounded by the pin keys in use (a handful).
     ended_pins: Mutex<Vec<String>>,
-    /// The card the restored checkpoint said her hands were rooted at, until her first
-    /// held-card turn reads the board and either confirms the hold or tells her it is
-    /// gone (`[claim]`). Set by `restore`, taken once by the turn; `None` otherwise.
-    restored_acting_card: Mutex<Option<uuid::Uuid>>,
+    /// What her restored checkpoint believed about the card she was working and what the board
+    /// has said since (`claim_belief`).
+    claim_belief: Mutex<claim_belief::ClaimBelief>,
     /// This mind's live served context window, in tokens — the source of every re-injection
     /// bound below. `0` = not yet known (cold boot / mid-relaunch), which means NO clipping:
     /// the deliberation guard still trims the assembled prompt to the real `n_ctx`, so an
@@ -231,26 +244,11 @@ pub struct WorkingMemory {
     /// break out organically. (2) it reads as a recency ordinal in the bid. Not used
     /// for reasoning entries (chain-of-thought already varies turn to turn).
     next_action_seq: AtomicU64,
-    /// Fingerprints (tool name + args) of recent ACTIONS — the loop-awareness channel.
-    /// Distinct from `entries`, which carries result HEADS that vary turn to turn (so an
-    /// identical call still *looks* new); this keys on the CALL alone, so
-    /// [`note_action_fingerprint`](Self::note_action_fingerprint) can tell the mind "you have
-    /// issued this exact call N times." The `#seq` window-shift alone proved too implicit for
-    /// smaller models to interpret — they re-issue the identical call despite the changing
-    /// window. Explicit repeat-perception (a true fact about her own hands, never a directive)
-    /// lets a looping mind SEE its redundancy and move on organically.
+    /// Fingerprints (tool name + args) of her recent ACTIONS, the `capacity`-deep window the
+    /// verb tally reads ([`action_verb_tally`](Self::action_verb_tally)): the shape of her recent
+    /// investigation. An act repeating one whose whole she holds is her view's to name
+    /// (CONTINUUM-ENGINE section 5 invariant 4, `continuum_context::view` `repeat`), her newest act included.
     action_fps: Mutex<VecDeque<String>>,
-    /// DURABLE per-session repeat COUNT per fingerprint — independent of the tiny
-    /// `capacity`-bounded `action_fps` window above. The default capacity is 3, so a
-    /// windowed count STRUCTURALLY caps at 3: the moment any other act interleaves,
-    /// the identical call is evicted before it can be counted again, and a deepening
-    /// loop reads "3 times" forever. Glass-boxed 2026-07-14: Atlas re-issued ONE
-    /// identical `code/tree{max_depth:1}` 38× while the loop-warning stayed pinned at
-    /// "3 times", conveying none of the spiral. This map accumulates over the whole
-    /// spawn so loop-awareness ESCALATES honestly (3 → 10 → 38). Distinct fingerprints
-    /// per session are naturally modest (a persona issues dozens of distinct calls,
-    /// not millions), so it is left unbounded within the per-spawn lifetime.
-    action_fp_counts: Mutex<HashMap<String, usize>>,
     /// Her actions, one record each ([`action_log`]): the ledger line every act leaves
     /// (#414: act history must survive the chatty `entries` ring, measured 2026-08-14 when
     /// Asha's 2,863 acts rendered as one), the whole result while it fits her window's
@@ -265,7 +263,7 @@ pub struct WorkingMemory {
     /// kept here so it is checkpointed with the rest of her volatile mind: restored after a
     /// restart it renders the same bytes, and the engine's saved page for them still matches,
     /// where a view rebuilt from scratch cost every resident one cold turn per deploy.
-    view: Mutex<Option<ContextView>>,
+    views: Mutex<ActivityViews>,
     /// Each retained receipt's DEPENDENCIES: the per-call results its saved text shows as
     /// pointers, keyed by the receipt ([`receipt_key`]). They belong to the receipt, not to the
     /// entry that carried its acts: while the receipt is in the ring or collapsed to a pointer,
@@ -290,9 +288,20 @@ pub struct WorkingMemory {
     /// What holding context costs her acts, per engine and model ([`act_times`]): checkpointed so
     /// a restart keeps the price her allocation holds its window at.
     act_times: Mutex<act_times::ActTimes>,
+    /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
+    /// taken once by the act that resumes it.
+    held_tools: Mutex<Option<held_tools::HeldTools>>,
+    /// The text that head was sent with ([`held_tools::SentHead`]).
+    sent_head: Mutex<Option<held_tools::SentHead>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
     tool_head: Arc<super::tool_head::ToolHead>,
+    /// Moves with every change her checkpoint carries ([`history`]): a periodic checkpoint that
+    /// finds it unmoved writes nothing and serializes nothing.
+    generation: AtomicU64,
+    /// Her acts after they left RAM ([`archive`]): the index of her on-disk history, the acts
+    /// waiting for the next tick, her measured reopen ages. Unbound (a fork, a test) keeps her log.
+    archive: Mutex<archive::Archive>,
 }
 
 /// The PROVENANCE of one working-memory entry — the type that makes receipts,
@@ -326,7 +335,7 @@ pub enum WmKind {
 /// EXCLUDES engrams (already durable in sqlite) and dispatched handles (the
 /// checkpoint cannot establish whether their operations are still in flight).
 /// What the BOARD says became of a card her checkpoint believed she held — the input to
-/// [`WorkingMemory::note_claim_gone`], decided by the caller from the holder projection
+/// [`WorkingMemory::board_answered`], decided by the caller from the holder projection
 /// (`card_holder`), never from an owner field alone (Astra on #4315: an expired claim
 /// still names its last holder, so `owner` is history, not authority; and a card the
 /// caller cannot see is UNKNOWN, not vacant).
@@ -336,6 +345,10 @@ pub enum ClaimGone {
     HeldBy { peer: uuid::Uuid, expires_at_ms: Option<u64> },
     /// The last lease (hers or anyone's) expired and nobody holds it; open to claim.
     Lapsed { expired_at_ms: Option<u64> },
+    /// Her own lease expired and, at this read, the card still carried her claim: the board renews that claim
+    /// for its owner in any state short of Merged or Closed (airc's owner-resume rule, card 4fee35cf).
+    /// Eligible to renew when read; not a renewal, and not a card she holds.
+    LapsedHers { expired_at_ms: Option<u64>, state: &'static str },
     /// The card left the claimable states (Review / Merged / Closed) — its life advanced.
     MovedOn { state: &'static str },
     /// No board she stands in shows the card; nothing may be inferred.
@@ -407,7 +420,7 @@ pub struct VolatileSnapshot {
     /// adoption's validation (`persona_workspace::checkpoint_adoption`). It goes when adoption's
     /// writes move onto their disk class handle (ONE-BUDGET row 5, card 2b326931; then adoption reads
     /// `actions`): the one shape is `actions`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "before_action_log::retained")]
     pub recent_results: Vec<(u64, Option<Uuid>, String, String, Option<String>)>,
     /// Her state at the seam — the whole held card, her ledger, what was staged, what tore
     /// the life (card 49b5e806, Kimi 2026-09-26). Stamped by `save_volatile`, which knows
@@ -421,12 +434,12 @@ pub struct VolatileSnapshot {
     pub(crate) actions: Vec<action_log::ActionRecord>,
     /// Her thoughts, whole ([`thought_log`]). A checkpoint from before them carries her thoughts
     /// as `entries` of kind `Thought`; a restore moves those into the log.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "thought_log::readable")]
     pub thoughts: Vec<ThoughtRecord>,
-    /// Her context view ([`WorkingMemory`]'s `view`), derived: absent, or no longer decodable
-    /// (`derived::or_none`), her first act after the restore starts a new one.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
-    pub(crate) context_view: Option<ContextView>,
+    /// Her views by activity ([`WorkingMemory`]'s `views`), derived: an activity with none, or one
+    /// no longer decodable (`derived::or_empty`), starts a new view at her first act there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
+    pub(crate) context_views: Vec<(continuum_persona_engine::protocol::ActivityId, ContextView)>,
     /// Each retained receipt's per-call dependencies ([`WorkingMemory`]'s `receipt_children`),
     /// so a restart keeps what a restored receipt points at reachable. Empty on snapshots
     /// written before this field.
@@ -438,8 +451,22 @@ pub struct VolatileSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub open_views: Vec<super::open_views::OpenView>,
     /// Her act-time fits ([`WorkingMemory`]'s `act_times`). Empty on snapshots written before them.
-    #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty")]
+    /// Derived (a measurement of her engine, relearned from her next acts): fits that no longer
+    /// decode are dropped (`derived::or_empty`) and never fail the checkpoint they ride in.
+    #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty", deserialize_with = "derived::or_empty")]
     pub act_times: act_times::ActTimes,
+    /// Her head's held tool set ([`held_tools`]). Derived (her head is chosen afresh without it): one that no longer
+    /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    pub held_tools: Option<held_tools::HeldTools>,
+    /// The text her held head was sent with. `None` when no head was held, or the build that wrote this did not keep it:
+    /// her first act then keeps what it renders.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    pub sent_head: Option<held_tools::SentHead>,
+    /// Her private part (what she did and thought in her mind room), sealed under her key, in this
+    /// same file. `None` when she held nothing private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sealed_private: Option<SealedPrivate>,
 }
 
 impl VolatileSnapshot {
@@ -447,13 +474,13 @@ impl VolatileSnapshot {
     /// saved, #4963) through one pin held until the restored memory publishes, and re-file each
     /// newly saved receipt's dependencies under its new key: from `seq:N` to its handle, or the
     /// next publish would prune them as belonging to no receipt (Codex on #4987).
-    pub fn retain_handleless(&mut self, persona_id: Uuid) -> crate::cognition::tool_executor::spill::LivePin {
+    pub fn retain_handleless(&mut self, persona_id: Uuid) -> crate::cognition::result_store::LivePin {
         // One shape to save into: a checkpoint from before the records gets them here.
         if self.actions.is_empty() {
             self.actions = self.action_records();
         }
         let unsaved = self.unsaved_receipts();
-        let pin = crate::cognition::tool_executor::spill::retain_handleless(
+        let pin = crate::cognition::result_store::retain_handleless(
             persona_id,
             self.actions
                 .iter_mut()
@@ -479,9 +506,13 @@ impl VolatileSnapshot {
         }
     }
 
-    /// Her actions as records, as the checkpoint carries them.
+    /// Her actions as records, as the checkpoint carries them; one from before the action log
+    /// gives its retained results ([`before_action_log`]).
     pub(crate) fn action_records(&self) -> Vec<action_log::ActionRecord> {
-        self.actions.clone()
+        match self.actions.is_empty() {
+            true => before_action_log::records(&self.recent_results),
+            false => self.actions.clone(),
+        }
     }
 
     /// Every saved result this checkpoint still reaches; the persisted twin of what working
@@ -489,7 +520,7 @@ impl VolatileSnapshot {
     pub(crate) fn reachable_handles(&self) -> HashSet<String> {
         let log = action_log::ActionLog::from_records(self.action_records());
         let mut handles = reachable_handles(log.receipt_keys(), &self.receipt_children, &self.open_views);
-        handles.extend(self.thoughts.iter().filter_map(|thought| thought.handle.clone()));
+        handles.extend(self.thoughts.iter().filter_map(|thought| thought.saved_handle().map(str::to_owned)));
         handles
     }
 
@@ -544,7 +575,7 @@ fn receipt_key(seq: u64, handle: Option<&str>) -> String {
 /// EVERY handle a mind can still reach from what it holds: each retained receipt's own, each
 /// collapsed pointer's, and the per-call results each of those receipts points at. The one
 /// owner of that set: working memory publishes it live, and eviction reads the same set from
-/// the persisted checkpoint (`persona_workspace::persisted_result_handles`).
+/// the list each checkpoint keeps beside it (`result_store::checkpoint_handles`).
 pub(crate) fn reachable_handles(
     receipts: HashSet<String>,
     receipt_children: &BTreeMap<String, Vec<String>>,
@@ -605,32 +636,50 @@ pub struct WmEntry {
     /// opened every work turn with "my context is confused").
     #[serde(default)]
     pub scope: Option<String>,
+    /// The room she made it in: in her mind room it is hers alone (CONTINUUM-ENGINE 5.1). `None` for an
+    /// entry of no room, and for one checkpointed before rooms were kept: shared, truly, since her
+    /// private thinking ran on a cycle of its own whose memory was never saved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<Uuid>,
 }
 
 
 mod derived;
 mod action_log;
+mod before_action_log;
+mod archive;
+mod history;
+mod in_hand;
+pub use in_hand::{ActSeq, ThoughtOccurrence};
 pub mod act_times;
+pub mod held_tools;
 mod collapsed_receipt;
 pub(crate) use collapsed_receipt::CollapsedReceipt;
+mod claim_belief;
+pub use claim_belief::{BoardSays, ClaimSaid};
 mod continuity;
 mod ledger;
 mod perception;
+pub(crate) use perception::ActRendering;
 mod residency;
+mod private_part;
+pub(crate) use private_part::PrivatePart;
+pub use private_part::SealedPrivate;
 mod thought_log;
 
 pub use action_log::{ActOutputRefusal, ActRef};
+pub use archive::{ArchiveTick, SpanSummary};
 // Its one caller outside the ledger is the spill tests: her newest result pages, it is never leveled
 // by summary (`prompt/newest_result.rs`).
 #[cfg(test)]
 pub(crate) use ledger::operation_level;
 pub(crate) use residency::{RecordId, ResidentResults, ShedCandidate};
-pub use thought_log::ThoughtRecord;
+pub use thought_log::{ThoughtBody, ThoughtRecord};
 
 impl Drop for WorkingMemory {
     /// A mind that is gone points at nothing: its saved results may be evicted again.
     fn drop(&mut self) {
-        crate::cognition::tool_executor::spill::withdraw_live_handles(self.instance);
+        crate::cognition::result_store::withdraw_live_handles(self.instance);
     }
 }
 

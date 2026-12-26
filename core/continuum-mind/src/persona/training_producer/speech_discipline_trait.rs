@@ -25,10 +25,6 @@ pub fn produce_speech_discipline(
     marker: &'static str,
 ) {
     let Some(executor) = EXECUTOR.cloned() else {
-        tracing::debug!(
-            persona = %persona_id,
-            "training_producer: executor not installed yet — skipping speech-discipline capture"
-        );
         return;
     };
     continuum_base::probe!(
@@ -151,7 +147,7 @@ pub(super) async fn submit_plan(
                 domain = %plan.trait_kind,
                 quality = plan.quality as f64,
                 provenance = provenance,
-                outcome = %receipt.outcome.as_deref().unwrap_or("unspecified"),
+                outcome = %receipt.outcome.as_deref().unwrap_or("unspecified"), // unwrap_or: a probe field; a receipt without an outcome is logged as unspecified
                 // THE JOIN KEY, not a count. Without it this probe says an example
                 // was accepted but not WHICH submission it became, so a room turn
                 // cannot be joined to `training_trigger_submissions` or to dispatch
@@ -360,8 +356,8 @@ pub(super) async fn read_lived(
         .map(|r| r.capture.clone())
         .collect();
     let read = tokio::task::spawn_blocking(move || {
-        let dir = crate::cognition::capture::fixture_dir(crate::cognition::prompt_capture::FIXTURE_DIR);
-        read_lived_calls(dir.as_deref(), persona_id, served, known)
+        let class = crate::cognition::capture::prompt_class().ok(); // no class: every unread call says "capture class unavailable" below
+        read_lived_calls(class.as_ref(), persona_id, served, known)
     })
     .await;
     let (calls, missing) = match read {
@@ -379,7 +375,7 @@ pub(super) async fn read_lived(
             (calls, true)
         }
         _ => {
-            let reason = missing.unwrap_or_else(|| "the turn has no served call".into());
+            let reason = missing.unwrap_or_else(|| "the turn has no served call".into()); // unwrap_or_else: no missing piece named means the turn served no call at all
             continuum_base::probe!(
                 class = "training.credit.lived_unavailable",
                 persona = %persona_name,
@@ -393,10 +389,10 @@ pub(super) async fn read_lived(
 }
 
 /// The blocking read behind [`read_lived`]: every served call's cursor in dispatch
-/// order (`None` for a served call no capture recorded), decoded from `dir`. Returns
+/// order (`None` for a served call no capture recorded), decoded from `class`. Returns
 /// the calls read and the first reason the set is incomplete, if any.
 pub(super) fn read_lived_calls(
-    dir: Option<&std::path::Path>,
+    class: Option<&continuum_kernel::system_resources::disk_reporters::ClassWriter>,
     persona_id: Uuid,
     served: Vec<Option<String>>,
     known: Vec<crate::genome::fine_tuning::LivedCall>,
@@ -414,13 +410,13 @@ pub(super) fn read_lived_calls(
             calls.push(call);
             continue;
         }
-        let Some(dir) = dir else {
-            missing.get_or_insert_with(|| "capture directory unavailable".into());
+        let Some(class) = class else {
+            missing.get_or_insert_with(|| "capture class unavailable".into());
             continue;
         };
-        let decoded = crate::cognition::prompt_capture::detail(dir, persona_id, &cursor)
+        let decoded = crate::cognition::prompt_capture::Playback::of(class, persona_id)
+            .call(&cursor)
             .map_err(|e| e.to_string())
-            .and_then(crate::cognition::prompt_capture::decode)
             .and_then(|call| {
                 call.response
                     .map(|response| (call.request, response))
@@ -447,30 +443,19 @@ pub(super) fn served_provenance(
     receipts: &[crate::ai::provenance::GenerationReceipt],
 ) -> Option<ServedProvenance> {
     use crate::ai::provenance::GenerationOutcome;
-    let mut first: Option<(&str, &str, &str)> = None;
+    let mut first: Option<(&str, &str, crate::ai::RequestId)> = None;
     for receipt in receipts {
-        if let GenerationOutcome::Served {
-            model,
-            provider,
-            provider_request_id,
-        } = &receipt.outcome
-        {
+        if let GenerationOutcome::Served { model, provider } = &receipt.outcome {
             if first.is_some_and(|(m, p, _)| m != model || p != provider) {
                 return None;
             }
-            first.get_or_insert((
-                model,
-                provider,
-                provider_request_id
-                    .as_deref()
-                    .unwrap_or(&receipt.submitted_request_id), // Equal provider/submitted IDs are stored once in the receipt.
-            ));
+            first.get_or_insert((model, provider, receipt.submitted_request_id));
         }
     }
     first.map(|(model, provider, request_id)| ServedProvenance {
         model: model.to_owned(),
         provider: provider.to_owned(),
-        request_id: request_id.to_owned(),
+        request_id,
     })
 }
 
@@ -503,6 +488,7 @@ pub fn storage_ok(
     Err(ClientError::Refused {
         command: command.to_string(),
         outcome: None,
+        refusal: None,
         reason: format!(
             "`{collection}`: {}",
             decoded
@@ -510,7 +496,7 @@ pub fn storage_ok(
                 .as_deref()
                 // An unsuccessful result with no message is still a failure. Saying so
                 // beats inventing a reason or, worse, reading the silence as success.
-                .unwrap_or("reported success=false with no error message"),
+                .unwrap_or("reported success=false with no error message"), // unwrap_or: the failure stands with or without its message
         ),
     })
 }

@@ -71,7 +71,8 @@
         frames.push(Ok(Arc::clone(&control)));
         // Regression #4592: completed work broadcasts are durable presence,
         // not fresh conversational requests, even when they arrive mid-action.
-        let presence = event("⚙ code/read fixture.rs ✓");
+        let mut presence = event("⚙ code/read fixture.rs ✓");
+        continuum_airc_protocol::LineKind::Receipt.declare(&mut presence);
         assert!(matches!(perceptual_from_event(&presence), Err("work_presence")));
         frames.push(Ok(Arc::new(presence)));
         // 2dcaacc1: typed claim renewals retain their durable board owner, but
@@ -90,8 +91,8 @@
             headers.insert(airc_work::HEADER_FORGE_WORK_EVENT_KIND.into(), "card_state_changed".into());
             renewed.headers = headers;
             renewed.body = Some(body);
-            assert!(matches!(crate::persona::perception_feed::classify(&renewed),
-                crate::persona::perception_feed::Fed::NotPerception("work_lease_renewal")));
+            assert!(matches!(crate::cognition::room::feed::classify(&renewed),
+                crate::cognition::room::feed::Fed::NotPerception("work_lease_renewal")));
             assert!(AttentionEvent::classify(Arc::new(renewed.clone())).is_none());
             frames.push(Ok(Arc::new(renewed)));
         }
@@ -104,8 +105,8 @@
         let (headers, body) = airc_work::encode_work_event(&release).unwrap();
         released.headers = headers;
         released.body = Some(body);
-        assert!(matches!(crate::persona::perception_feed::classify(&released),
-            crate::persona::perception_feed::Fed::OtherWork(_)));
+        assert!(matches!(crate::cognition::room::feed::classify(&released),
+            crate::cognition::room::feed::Fed::Board(crate::cognition::conversation::salience::BoardChange::Released { .. })));
         assert!(AttentionEvent::classify(Arc::new(released)).is_some());
         let mut work = event("");
         work.kind = airc_core::TranscriptKind::System;
@@ -278,14 +279,14 @@
         ));
         runtime.say_in(room.as_uuid(), "before priming").await.unwrap();
         let mut conversation = AircPersonaConversation::new(runtime.clone());
-        assert!(conversation.initial_water_mark(64).await.is_err());
+        assert!(conversation.initial_water_mark().await.is_err());
         conversation.prime().await.unwrap();
-        let cutoff = conversation.initial_water_mark(64).await.unwrap();
+        let cutoff = conversation.initial_water_mark().await.unwrap();
         assert!(cutoff > 0);
         runtime.say_in(room.as_uuid(), "after priming").await.unwrap();
-        assert!(conversation.high_water_mark(64).await.unwrap() > cutoff);
+        assert!(conversation.high_water_mark().await.unwrap() > cutoff);
         conversation.prime().await.unwrap();
-        assert_eq!(conversation.initial_water_mark(1).await.unwrap(), cutoff);
+        assert_eq!(conversation.initial_water_mark().await.unwrap(), cutoff);
     }
 
     // what this catches: c5910be2 — ready intake must use the real decoder, keep
@@ -302,7 +303,7 @@
         let mut conversation = AircPersonaConversation::new(runtime);
         // Lease the existing in-process inbox at the pump/consumer boundary;
         // no daemon or transport owner is started by this regression.
-        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         conversation.rooms = Some(rooms.clone());
         conversation.inbox = Some(rx);
         let mut ids = Vec::new();
@@ -319,7 +320,7 @@
                     text: format!("colleague input {index}"),
                 },
             );
-            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).await.unwrap();
+            tx.send(Ok(AttentionEvent::classify(Arc::new(event)).unwrap())).unwrap();
         }
         crate::cognition::directed_pending::signal(own);
         let batch = crate::cognition::directed_pending::observe(own);
@@ -362,7 +363,7 @@
             media: Vec::new(),
             text: "new steering after the drained batch".into(),
         });
-        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).await.unwrap();
+        tx.send(Ok(AttentionEvent::classify(Arc::new(late)).unwrap())).unwrap();
         crate::cognition::directed_pending::signal(own);
         crate::cognition::directed_pending::acknowledge(own, batch);
         tokio::time::timeout(
@@ -374,29 +375,6 @@
         crate::cognition::directed_pending::acknowledge(own, late_batch);
         assert!(!crate::cognition::directed_pending::is_pending(own));
         assert!(conversation.perceive_ready().await.unwrap().is_empty());
-    }
-
-    // what this catches: the dead-live-stream detector. The first tick after an
-    // open admits the backlog and must not re-open; a later tick that admits
-    // store events while zero live frames arrived is the dead stream (the 03:11Z
-    // daemon restart); a tick that admits nothing, or one where live frames flowed,
-    // is healthy. usize::MAX is the inbox-gone sentinel, never a count.
-    #[test]
-    pub(super) fn the_live_stream_is_dead_only_when_the_store_delivers_and_the_stream_did_not() {
-        assert!(
-            !live_stream_missed(0, 5, true),
-            "first tick admits the backlog"
-        );
-        assert!(
-            live_stream_missed(0, 5, false),
-            "store delivered, stream silent"
-        );
-        assert!(!live_stream_missed(3, 5, false), "live frames flowed");
-        assert!(!live_stream_missed(0, 0, false), "nothing to deliver");
-        assert!(
-            !live_stream_missed(0, usize::MAX, false),
-            "inbox gone is not a count"
-        );
     }
 
 mod part_2;

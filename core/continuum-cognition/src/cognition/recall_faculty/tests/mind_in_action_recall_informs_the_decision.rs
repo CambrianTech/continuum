@@ -352,14 +352,17 @@ use super::*;
         fn dim(&self) -> usize {
             2
         }
-        async fn embed(&self, text: &str) -> Vec<f32> {
-            if text.contains("BLUEHERON") {
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+        }
+        async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
+            Ok(if text.contains("BLUEHERON") {
                 vec![0.8, 0.6] // cos vs query = 0.8 → z = (0.8−0.27)/0.04 ≈ 13 — significant
             } else if text.contains("deploy codename") {
                 vec![1.0, 0.0] // the query
             } else {
                 vec![0.28, 0.96] // cos vs query = 0.28 ≈ the null — NOT significant
-            }
+            })
         }
         fn unrelated_null(&self) -> Option<(f32, f32)> {
             Some((0.27, 0.04)) // the measured anisotropy of this space

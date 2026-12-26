@@ -454,14 +454,9 @@ fn the_lane_wait_bound_is_derived_from_the_measured_queue_not_a_constant() {
     );
     // An empty queue on a fast node still waits the floor — a median is not a promise.
     assert_eq!(lane_wait_bound(0, 4, 1_000, 30), Some(LANE_WAIT_FLOOR));
-    // A long queue on slow lanes is clamped: past this it is a starve, not a queue,
-    // and she defers with her act budget intact instead of burning the act deadline.
+    // A long queue on slow lanes is clamped: past this the estimate is reported as exceeded (a probe; her
+    // queue place is kept).
     assert_eq!(lane_wait_bound(40, 1, 600_000, 30), Some(LANE_WAIT_CEILING));
-    assert!(
-        LANE_WAIT_CEILING < Duration::from_secs(25 * 60),
-        "the wait's own bound must trip BEFORE the per-act TICK_DEADLINE, or the act \
-         deadline is still what ends the wait (residue_ms = 1,500,001)"
-    );
     // Zero lanes cannot divide by zero: the floor of one lane is the honest read.
     assert!(lane_wait_bound(1, 0, 120_000, 5).is_some());
 }
@@ -479,14 +474,16 @@ fn the_lane_wait_bound_is_derived_from_the_measured_queue_not_a_constant() {
 // the lanes were actually holding four to seven minutes.
 #[test]
 fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() {
-    use crate::inference::turn_bound::{effective_bound, effective_bound_with_source, from_expectation, BoundSource};
+    use crate::inference::turn_bound::{bound_with, effective_bound, effective_bound_with_source, BoundSource};
     use std::time::Duration;
     // The exact row: p50 82,918 ms over 2 samples, nobody ahead, 2 lanes serving.
     let queue = lane_wait_bound(0, 2, 82_918, 2).expect("measured");
     assert_eq!(queue, Duration::from_millis(165_836), "the 165 s the six minds waited");
     // A mind whose own turns measure ~7 minutes on this box may not be told a lane is
-    // hopeless in 165 s. Her bound is her expectation with headroom, and it wins.
-    let hers = from_expectation(Some(Duration::from_secs(424))).expect("a measured turn");
+    // hopeless in 165 s. Her bound is her expectation stretched by the worst turn overrun
+    // measured on the box (here: twice), and it wins.
+    let overrun = Some(2.0);
+    let hers = bound_with(Some(Duration::from_secs(424)), overrun).expect("a measured turn");
     let (bound, source) = effective_bound_with_source(queue, Some(hers));
     assert_eq!(source, BoundSource::TurnBound);
     assert_eq!(bound, hers);
@@ -506,21 +503,13 @@ fn the_queues_estimate_is_a_floor_under_her_own_measured_turn_never_a_ceiling() 
     // …and the queue keeps its own number whenever IT is the larger of the two: a
     // mind with a one-minute turn on a queue two rounds deep waits the queue's 480 s.
     let deep = lane_wait_bound(3, 2, 120_000, 12).expect("measured");
-    let short = from_expectation(Some(Duration::from_secs(60))).expect("a measured turn");
+    let short = bound_with(Some(Duration::from_secs(60)), overrun).expect("a measured turn");
     assert_eq!(deep, Duration::from_secs(480));
     assert_eq!(effective_bound(deep, Some(short)), deep, "the larger of the two, always");
     // No measured turn (her first, or an unmeasured box) → the queue governs alone,
     // exactly as before this change.
     assert_eq!(effective_bound(queue, None), queue);
-    assert_eq!(effective_bound(queue, from_expectation(None)), queue);
-    // THE COMPOSITION INVARIANT the flat ceiling used to carry: the gate must still
-    // trip before the ACT does, now that both are derived. The act covers two turn
-    // bounds, the gate one — so the gate trips first at every measured rate.
-    let (act, _) = crate::inference::turn_bound::act_bound_with_source(
-        crate::inference::turn_bound::TICK_DEADLINE,
-        Some(Duration::from_secs(424)),
-    );
-    assert!(act > bound, "the act must outlast the lane wait it contains");
+    assert_eq!(effective_bound(queue, bound_with(None, overrun)), queue);
 }
 
 // what this catches (the M5, 2026-10-28): a reserved lane idling for a mention while work
@@ -546,47 +535,62 @@ fn directed_wait_percentiles_are_nearest_rank() {
 }
 
 
-// A busy directed reserve is not evidence that a stuck work budget advances.
+
+// what this catches (timer audit row H3, 2026-11-14): a released lane woke its parked callers
+// from the permit's Drop BODY, which runs before its fields (the permits) drop. A caller woken
+// on another worker tried, found nothing free, and parked with no further wake coming; a fixed
+// 1 s re-check hid it. The waker here records what a woken caller would find at the instant of
+// the wake: the budget permit must already be back.
 #[tokio::test]
-async fn queue_progress_names_only_blocking_budget_holders() {
+async fn a_release_wakes_parked_callers_only_after_its_budget_permit_is_back() {
+    struct FreeAtWake {
+        gate: &'static LaneAdmission,
+        seen: parking_lot::Mutex<Vec<usize>>,
+    }
+    impl std::task::Wake for FreeAtWake {
+        fn wake(self: std::sync::Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &std::sync::Arc<Self>) {
+            self.seen.lock().push(self.gate.nondirected_lanes().available_permits());
+        }
+    }
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
-    gate.set_served_lane_count(2);
-    let worker = uuid::Uuid::new_v4();
-    let directed = uuid::Uuid::new_v4();
-    let work = gate.acquire_serving_lane(Some(worker), LanePriority::Work, None).await;
-    let reserve = gate.acquire_serving_lane(Some(directed), LanePriority::Directed, None).await;
-    let (wait, acquire) = gate.serving_lane_request(None, LanePriority::Work, None);
-    let before = wait.progress();
-    assert_eq!(before.holders.len(), 1);
-    assert_eq!(before.holders[0].1, worker);
-    drop(reserve);
-    let reserve = gate.acquire_serving_lane(Some(directed), LanePriority::Directed, None).await;
-    assert_eq!(wait.progress().grants, before.grants, "reserved-lane churn cannot hide leaked work permit");
-    drop(acquire);
-    drop(work);
-    drop(reserve);
-    assert!(wait.progress().holders.is_empty());
+    gate.set_served_lane_count(2); // non-directed budget = 1
+    let held = gate.acquire_serving_lane(None, LanePriority::Work, None).await;
+    assert_eq!(gate.nondirected_lanes().available_permits(), 0);
+    let at_wake = std::sync::Arc::new(FreeAtWake { gate, seen: parking_lot::Mutex::new(Vec::new()) });
+    let waker = std::task::Waker::from(std::sync::Arc::clone(&at_wake));
+    let parked = gate.released.notified();
+    tokio::pin!(parked);
+    assert!(std::future::Future::poll(parked.as_mut(), &mut std::task::Context::from_waker(&waker)).is_pending());
+    drop(held);
+    assert_eq!(*at_wake.seen.lock(), vec![1], "the first wake of a release finds its budget permit already free");
 }
 
-// The dependency crosses budgets when a nondirected holder is still waiting
-// for physical capacity: the physical holders are then relevant to its follower.
-#[tokio::test]
-async fn queue_progress_follows_budget_holders_waiting_for_physical_slots() {
+// what this catches (timer audit row H3): parked callers re-checked on a fixed 1 s arm, so an
+// admission could move forward on a timer instead of the release. On a paused clock any timer
+// advances virtual time; a held-work caller and then an ambient caller must each be granted at
+// the very instant the lane they wait on is released.
+#[tokio::test(start_paused = true)]
+async fn a_release_grants_the_parked_caller_at_the_same_instant() {
+    use std::time::Duration;
     let gate: &'static LaneAdmission = Box::leak(Box::new(LaneAdmission::new()));
-    gate.set_served_lane_count(2);
-    let one = uuid::Uuid::new_v4();
-    let two = uuid::Uuid::new_v4();
-    let first = gate.acquire_serving_lane(Some(one), LanePriority::Directed, None).await;
-    let second = gate.acquire_serving_lane(Some(two), LanePriority::Directed, None).await;
-    let (_, acquire) = gate.serving_lane_request(None, LanePriority::Work, None);
-    tokio::pin!(acquire);
-    assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(std::future::Future::poll(acquire.as_mut(), cx).is_pending())).await);
-    let (follower, queued) = gate.serving_lane_request(None, LanePriority::Work, None);
-    let holders = follower.progress().holders;
-    assert_eq!(holders.len(), 2);
-    assert!(holders.iter().any(|(_, persona)| *persona == one));
-    assert!(holders.iter().any(|(_, persona)| *persona == two));
-    drop(queued);
-    drop(first);
-    drop(second);
+    gate.set_served_lane_count(2); // non-directed budget = 1
+    let held = gate.acquire_serving_lane(None, LanePriority::Ambient, None).await;
+    let work = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Work, None).await });
+    let ambient = tokio::spawn(async move { gate.acquire_serving_lane(None, LanePriority::Ambient, None).await });
+    tokio::task::yield_now().await;
+    assert_eq!(gate.work_waiting(), 1, "the work caller is parked");
+    assert!(!ambient.is_finished(), "the ambient caller stands aside for held work");
+    let released_at = tokio::time::Instant::now();
+    drop(held);
+    // The bound only turns a missed wake into a failure instead of a hang.
+    let work = tokio::time::timeout(Duration::from_secs(60), work).await.expect("test: the release wakes work").expect("test: join");
+    assert_eq!(released_at.elapsed(), Duration::ZERO, "work is granted by the release itself, never a timer");
+    let released_at = tokio::time::Instant::now();
+    drop(work);
+    let ambient = tokio::time::timeout(Duration::from_secs(60), ambient).await.expect("test: the release wakes ambient").expect("test: join");
+    assert_eq!(released_at.elapsed(), Duration::ZERO, "ambient is granted by the release itself, never a timer");
+    drop(ambient);
 }

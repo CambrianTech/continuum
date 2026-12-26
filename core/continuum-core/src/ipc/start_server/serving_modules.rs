@@ -31,12 +31,45 @@ pub(super) fn register_serving_daemon(
             std::io::Error::other(format!("serving pin store needs the continuum home: {e}"))
         })?,
     );
-    let serving_daemon = Arc::new(crate::modules::serving_daemon::ServingDaemonModule::new(
+    // The node's ONE engine, in this process: serving drives it through the same control seam it
+    // drove llama-server through, and publishes it once so every resident (and the re-home
+    // reconciler) binds to this handle. Nothing is launched for residents; the weights load once.
+    // Its lane captures every decision (which mind steps), issue and outcome, through the
+    // node's capture writer into each decision's own log
+    // (under the captures retention), in exact windows of the plan's 15 minutes (SELECTION.md; Codex, 2026-11-29).
+    let lane_capture = crate::inference::backends::persona_scheduler::lane_capture::LaneCapture::to(crate::inference::backends::persona_scheduler::lane_capture::Sinks {
+        // plain data in its own fixed layout (decide::packed): nothing encoded field by field
+        lane: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::LANE_OWNER, continuum_capture::decision_frames::WINDOW))),
+    });
+    // Every mind's prefill learns into her own shadow as she serves (MIND-PARTS §8c), its shape and rate from the one
+    // owner of the learner's policy: a default it cannot learn with is a defect at boot, never learning turned off.
+    let policy = crate::genome::learner::policy::learn_policy(None, None).map_err(|why| std::io::Error::other(format!("the learner's default policy: {why}")))?;
+    let in_work = crate::inference::learning::InWorkPolicy {
+        rank: policy.rank,
+        alpha: policy.alpha,
+        targets: policy.targets,
+        top_layers: policy.top_layers,
+        optimizer: crate::inference::learning::Optimizer::adamw(policy.learning_rate),
+    };
+    let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture, Some(in_work)));
+    if crate::inference::in_process_engine::install(Arc::clone(&engine)).is_err() {
+        return Err(std::io::Error::other("the node's in-process engine was installed twice"));
+    }
+    // The serving state's one writer, on the node's bus: the trainer and every other reader hear
+    // each change there (serving/snapshot). A second writer on the node is a wiring defect.
+    let serving = crate::inference::llama_server::ServingState::on(
+        continuum_sage::component::node(),
+        crate::inference::llama_server::ServingSnapshot::empty(),
+    )
+    .map_err(|taken| std::io::Error::other(format!("the node's serving state was claimed twice ({})", taken.0 .0)))?;
+    let serving_daemon = Arc::new(crate::modules::serving_daemon::ServingDaemonModule::with_control(
         gpu_manager.clone(),
         system_monitor.clone(),
         resource_daemon.clone(),
+        engine,
         model_catalog.clone(),
         pin_store,
+        serving,
     ));
     // Training admission reads governed memory under this gate (aae8af55).
     crate::inference::serving_lifecycle::LifecycleGate::set_global(serving_daemon.lifecycle_gate());

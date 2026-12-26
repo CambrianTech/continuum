@@ -40,11 +40,11 @@ pub struct FactContext<'a> {
     pub turns: &'a [BurstTurn],
     /// The persona's own-speech ring (say-seam recorded; primary self-history
     /// source so self-knowledge never depends on the room's context budget).
-    pub own_speech: &'a [String],
+    pub own_speech: &'a [&'a str],
     /// The room's recent-message ring (attach-seam recorded, once per
     /// message; #264) — room-history knowledge that never depends on the
     /// workspace's context budget, exactly as own_speech is for self.
-    pub room_speech: &'a [String],
+    pub room_speech: &'a [&'a str],
     /// Typed working memory when the persona has one (live spawns); eval
     /// forks and replays may run without it — ledger-class facts skip.
     pub working_memory: Option<&'a Arc<WorkingMemory>>,
@@ -59,6 +59,9 @@ pub struct FactContext<'a> {
     /// unconvictable — three personas legitimately shared the round room.
     /// `None` (replays/tests) renders exactly as before.
     pub persona_id: Option<Uuid>,
+    /// What her detectors (EmptyAct, Repetition: MIND-PARTS §8b) said last, read once from her bus when this context
+    /// is gathered. `None` where no owner of her runs (an eval fork, a replay).
+    pub her_runs: Option<super::mind_parts::HerRuns>,
 }
 
 /// One structural fact about the persona's present. `render` returns the
@@ -125,6 +128,54 @@ impl PerceptionFact for OwnRepetition {
     }
 }
 
+/// Her run of empty acts, as her own thought (EmptyAct's state, MIND-PARTS §8b): what happened, never what to do.
+/// Renders only once at least one of her acts in a row has said nothing.
+struct HerEmptyActs;
+
+impl PerceptionFact for HerEmptyActs {
+    fn id(&self) -> &'static str {
+        "her_empty_acts"
+    }
+
+    fn render(&self, cx: &FactContext) -> Option<String> {
+        let acts = cx.her_runs.as_ref()?.empty?.acts;
+        match acts {
+            0 => None,
+            1 => Some("My last act said and did nothing.".to_string()),
+            n => Some(format!("My last {n} acts said and did nothing.")),
+        }
+    }
+}
+
+/// Where she has been getting better or worse lately, and what is new to her, as her own thought (Curiosity's state,
+/// MIND-BRAINSTORM I): what happened, never what to do.
+struct HerProgress;
+
+impl PerceptionFact for HerProgress {
+    fn id(&self) -> &'static str {
+        "her_progress"
+    }
+
+    fn render(&self, cx: &FactContext) -> Option<String> {
+        super::mind_parts::in_her_words(cx.her_runs.as_ref()?.curious.as_deref()?)
+    }
+}
+
+/// The act she has made most since she last answered, as her own thought (Repetition's state, MIND-PARTS §8b).
+/// Renders only once one act has been made at least twice: what repeating means.
+struct HerRepeatedAct;
+
+impl PerceptionFact for HerRepeatedAct {
+    fn id(&self) -> &'static str {
+        "her_repeated_act"
+    }
+
+    fn render(&self, cx: &FactContext) -> Option<String> {
+        let most = cx.her_runs.as_ref()?.repeating.as_ref()?.most()?;
+        (most.times >= 2).then(|| format!("Since I last answered, I have made the same {} call {} times.", most.verbs.join(" + "), most.times))
+    }
+}
+
 /// Her last utterance reproducing a TEAMMATE's message (#152) — the
 /// cross-persona axis the per-persona ring cannot see. Sense, not steer.
 struct PeerEcho;
@@ -135,7 +186,7 @@ impl PerceptionFact for PeerEcho {
     }
 
     fn render(&self, cx: &FactContext) -> Option<String> {
-        peer_echo_fact(cx.turns, cx.own_speech.last().map(String::as_str))
+        peer_echo_fact(cx.turns, cx.own_speech.last().copied())
     }
 }
 
@@ -196,6 +247,9 @@ impl PerceptionFact for ContextBounds {
 fn standard_facts() -> Vec<Box<dyn PerceptionFact>> {
     vec![
         Box::new(OwnRepetition),
+        Box::new(HerEmptyActs),
+        Box::new(HerRepeatedAct),
+        Box::new(HerProgress),
         Box::new(TemplateLoop),
         Box::new(PeerEcho),
         Box::new(InboundRestates),
@@ -245,6 +299,29 @@ mod tests {
         BurstTurn::attributed(is_self, author, content, None)
     }
 
+    // what this catches (MIND-PARTS §8b): her detectors' facts missing from her view, rendered before anything
+    // happened, or rendered as an instruction instead of what happened. Each renders in her own words only once it
+    // happened: no run, nothing; one empty act, one; a call made twice since she answered, the repeat.
+    #[test]
+    fn her_detectors_facts_render_in_her_own_words_once_they_happened() {
+        use crate::cognition::act_observe::ActReport;
+        use crate::cognition::mind_parts::{EmptyRun, HerRuns, RepeatRun};
+        let read = ActReport::Called { verbs: vec!["code/read".into()], act: continuum_context::cause::Fingerprint::of([("code/read", br#"{"path":"a.rs"}"#.as_slice())]) };
+        let render = |runs: Option<HerRuns>| {
+            let cx = FactContext { turns: &[], own_speech: &[], room_speech: &[], working_memory: None, room_id: None, persona_id: None, her_runs: runs };
+            (HerEmptyActs.render(&cx), HerRepeatedAct.render(&cx))
+        };
+        assert_eq!(render(None), (None, None), "no owner of her here: nothing");
+        assert_eq!(render(Some(HerRuns { empty: Some(EmptyRun { acts: 0 }), repeating: None, curious: None })), (None, None), "nothing happened yet");
+        let once = RepeatRun::default().after(&read);
+        let twice = once.after(&read);
+        let (empty, repeated) = render(Some(HerRuns { empty: Some(EmptyRun { acts: 3 }), repeating: Some(std::sync::Arc::new(once)), curious: None }));
+        assert_eq!(empty.as_deref(), Some("My last 3 acts said and did nothing."));
+        assert_eq!(repeated, None, "one call is not a repeat");
+        let (_, repeated) = render(Some(HerRuns { empty: None, repeating: Some(std::sync::Arc::new(twice)), curious: None }));
+        assert_eq!(repeated.as_deref(), Some("Since I last answered, I have made the same code/read call 2 times."));
+    }
+
     // what this catches: the registry rendering the same facts, in the same
     // order, as the inline blocks it replaced — context bounds always fires,
     // repetition/echo only on evidence, and order is stable (bounds before
@@ -261,7 +338,7 @@ mod tests {
             turn("Asha", "sounds good, starting now", true),
             BurstTurn::perception("The current room is available."),
         ];
-        let own = vec!["sounds good, starting now".to_string()];
+        let own = vec!["sounds good, starting now"];
         let cx = FactContext {
             turns: &turns,
             own_speech: &own,
@@ -269,6 +346,7 @@ mod tests {
             working_memory: None,
             room_id: None,
             persona_id: None,
+            her_runs: None,
         };
         let facts = render_facts(&cx, &FactPolicy::default());
         assert_eq!(facts.len(), 1, "quiet room: only the bounds fact renders");
@@ -282,7 +360,7 @@ mod tests {
     #[test]
     fn policy_disable_silences_one_fact_without_touching_others() {
         let turns = vec![turn("Anwen", "hello there team", false)];
-        let own: Vec<String> = Vec::new();
+        let own: Vec<&str> = Vec::new();
         let cx = FactContext {
             turns: &turns,
             own_speech: &own,
@@ -290,6 +368,7 @@ mod tests {
             working_memory: None,
             room_id: None,
             persona_id: None,
+            her_runs: None,
         };
         let mut policy = FactPolicy::default();
         policy.disable("context_bounds");

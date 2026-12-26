@@ -67,14 +67,10 @@ pub struct ContextParams {
     /// prompts >1k tokens fail `llama_decode` with rc=1 ("no KV slot").
     /// Single-persona chat only uses sequence 0, so default to 1.
     pub n_seq_max: u32,
+    /// How the sequences hold their K/V: a stream each, or one pool they all draw cells from.
+    pub kv: KvLayout,
     /// Flash attention setting. Default `Auto` — runtime picks per-backend.
     pub flash_attn: FlashAttn,
-    /// Fused Gated Delta Net autoregressive graph. Some new Metal stacks can
-    /// compile the kernels but throw foreign exceptions during graph setup;
-    /// callers can disable the fused graph while keeping the model on GPU.
-    pub fused_gdn_ar: bool,
-    /// Fused Gated Delta Net chunked graph. Same contract as fused_gdn_ar.
-    pub fused_gdn_ch: bool,
     /// KV cache element type for K. Default `F16` (lossless).
     pub type_k: KvCacheType,
     /// KV cache element type for V. Default `F16` (lossless).
@@ -111,12 +107,36 @@ pub enum PoolingType {
 }
 
 impl ContextParams {
+    /// The logical batch width selected by the linked native backend for a default context.
+    pub fn native_batch_width() -> u32 {
+        // SAFETY: this takes no inputs and returns the backend defaults by value.
+        unsafe { sys::llama_context_default_params().n_batch }
+    }
+
     /// The window llama allocates for a requested `n_ctx`: it pads every context to a multiple of
     /// 256 tokens (`llama-context.cpp`, `cparams.n_ctx = GGML_PAD(cparams.n_ctx, 256)`), so what a
     /// context costs is priced on this, never on the request.
     pub fn allocated_n_ctx(n_ctx: u32) -> u32 {
         n_ctx.next_multiple_of(256)
     }
+}
+
+/// How a context's sequences hold their K/V (`llama_context_params.kv_unified`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KvLayout {
+    /// A stream per sequence, each `n_ctx / n_seq_max` cells: a sequence's window is reserved whether she uses it or
+    /// not.
+    Streams,
+    /// One pool of `n_ctx` cells every sequence draws from, each attending to her own cells through her row list (the
+    /// fork's `llama-kv-cache-pool.cpp`): a sequence holds the cells her context touches, and sequences in it share
+    /// cells by reference (`PersonaCheckpoint::share`).
+    Pool {
+        /// The minds one step carries, said at creation so the context's first compute reserve is taken at that
+        /// width (`llama_context_params.n_seq_step`), never at every sequence: Qwen4 at a 1,048,576-cell pool of 20
+        /// sequences asked 78,803,302,016 bytes of Metal compute and was refused (the M5, 2026-12-11 21:23:29Z);
+        /// at one mind a step it plans 7,974 MiB.
+        step: std::num::NonZeroU32,
+    },
 }
 
 impl Default for ContextParams {
@@ -126,9 +146,8 @@ impl Default for ContextParams {
             n_batch: 512,
             n_ubatch: 512,
             n_seq_max: 1,
+            kv: KvLayout::Streams,
             flash_attn: FlashAttn::Auto,
-            fused_gdn_ar: true,
-            fused_gdn_ch: true,
             type_k: KvCacheType::F16,
             type_v: KvCacheType::F16,
             embeddings: false,
@@ -140,12 +159,22 @@ impl Default for ContextParams {
 
 /// An inference context for a model. Single-threaded.
 pub struct Context<'m> {
+    /// A submitted image keeps its charge until this context settles or is
+    /// destroyed. A cancelled walk cannot free the device's live input.
+    pub(crate) visual_rows: Option<crate::mtmd::Rows>,
     pub(super) ptr: NonNull<sys::llama_context>,
     pub(super) _model: PhantomData<&'m Model>,
+    /// The model this context was created from: what its optimizer trains against (`learn.rs`),
+    /// never a model passed in separately.
+    pub(super) model: NonNull<sys::llama_model>,
     /// Keeps the expert-observer bridge alive for the callback's `user_data` pointer.
     /// Declared AFTER `ptr` so it drops after `Drop::drop`'s `llama_free` runs — no
     /// callback can fire against a freed bridge. `None` when no observer was set.
     pub(super) _observer: Option<Box<ExpertObserverBridge>>,
+    /// The learning callbacks' holder (`learn.rs`): the optimizer and the context keep pointers to
+    /// it past a reply, so it lives exactly as long as the context. Declared after `ptr` for the
+    /// same reason as `_observer`. `None` until the context first learns.
+    pub(super) learn_callbacks: Option<Box<super::learn::CallbackHolder>>,
 }
 
 impl<'m> Context<'m> {
@@ -157,9 +186,45 @@ impl<'m> Context<'m> {
         self.ptr.as_ptr()
     }
 
+    /// Wait until every computation submitted to this context has finished on the device.
+    /// `llama_decode` may return while the device still runs the graph; libllama synchronizes on
+    /// result retrieval, and this is the explicit form.
+    pub fn synchronize(&mut self) {
+        unsafe { sys::llama_synchronize(self.ptr.as_ptr()) }
+        crate::mtmd::retire(self.ptr, &mut self.visual_rows);
+    }
+
+    /// How many times this context has reused a built compute graph instead of rebuilding it
+    /// (libllama's own counter, `llama_perf_context().n_reused`). A decode that rebuilds its graph
+    /// pays the build on the CPU before the device starts.
+    pub fn graphs_reused(&self) -> u64 {
+        // SAFETY: `self.ptr` is a live context; the call only reads its counters.
+        u64::try_from(unsafe { sys::llama_perf_context(self.ptr.as_ptr()) }.n_reused).unwrap_or(0) // unwrap_or: libllama's counter starts at 0 and only counts up; a negative reads as none reused
+    }
+
     /// Context window size.
     pub fn n_ctx(&self) -> u32 {
         unsafe { sys::llama_n_ctx(self.ptr.as_ptr()) }
+    }
+
+    /// The logical batch the context was created with (llama.cpp may clamp what was asked).
+    pub fn n_batch(&self) -> u32 {
+        unsafe { sys::llama_n_batch(self.ptr.as_ptr()) }
+    }
+
+    /// The physical micro-batch the context was created with.
+    pub fn n_ubatch(&self) -> u32 {
+        unsafe { sys::llama_n_ubatch(self.ptr.as_ptr()) }
+    }
+
+    /// The window one sequence may use, as the context applied it.
+    pub fn n_ctx_seq(&self) -> u32 {
+        unsafe { sys::llama_n_ctx_seq(self.ptr.as_ptr()) }
+    }
+
+    /// The sequences the context holds.
+    pub fn n_seq_max(&self) -> u32 {
+        unsafe { sys::llama_n_seq_max(self.ptr.as_ptr()) }
     }
 
     /// Bytes llama.cpp has actually committed to the KV cache for the given
@@ -186,13 +251,9 @@ impl<'m> Context<'m> {
     ///   2 — aborted (partial state retained)
     ///  -1 — invalid batch
     /// <-1 — fatal
-    pub fn decode(&mut self, batch: &Batch) -> Result<(), String> {
-        let rc = unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }?;
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(format!("llama_decode returned {rc}"))
-        }
+    /// A refusal is typed ([`DecodeRefusal`](super::DecodeRefusal)): every code is named.
+    pub fn decode(&mut self, batch: &Batch) -> Result<(), super::DecodeRefusal> {
+        unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }
     }
 
     /// Compute a pooled, L2-normalized embedding for `tokens`. Requires the
@@ -201,34 +262,25 @@ impl<'m> Context<'m> {
     /// pooled sequence embedding via `llama_get_embeddings_seq`. The vector is
     /// L2-normalized so callers use a plain dot product for cosine.
     ///
-    /// Fails LOUD on a null or degenerate (zero / non-finite) embedding — a null
-    /// pointer means the context was NOT built in embedding mode (or nothing
-    /// decoded). Per the no-silent-degrade rule we never feed an empty/short
-    /// vector into recall.
-    pub fn embed(&mut self, tokens: &[i32]) -> Result<Vec<f32>, String> {
+    /// A refusal is typed ([`EmbedRefusal`](super::EmbedRefusal)): no vector reaches recall from a context
+    /// that pooled nothing, or from a compute that produced NaN, infinite or all-zero values.
+    pub fn embed(&mut self, tokens: &[i32]) -> Result<Vec<f32>, super::EmbedRefusal> {
         if tokens.is_empty() {
-            return Err("embed: empty token slice".to_string());
+            return Err(super::EmbedRefusal::NoTokens);
         }
         let n_embd = unsafe { sys::llama_model_n_embd(self.model_ptr()) };
         if n_embd <= 0 {
-            return Err(format!("embed: invalid n_embd {n_embd}"));
+            return Err(super::EmbedRefusal::NoDimensions(n_embd));
         }
-        let batch = Batch::for_tokens(tokens.to_vec());
+        let batch = Batch::for_embedding(tokens.to_vec());
         self.decode(&batch)?;
         let ptr = unsafe { sys::llama_get_embeddings_seq(self.ptr.as_ptr(), 0) };
         if ptr.is_null() {
-            return Err("embed: llama_get_embeddings_seq returned null — context not in \
-                        embedding mode (ContextParams.embeddings=true + a pooling_type), \
-                        or nothing was decoded"
-                .to_string());
+            return Err(super::EmbedRefusal::NotPooled);
         }
         let raw = unsafe { std::slice::from_raw_parts(ptr, n_embd as usize) };
-        // L2-normalize so downstream cosine is a dot product; reject degenerate.
-        let norm: f32 = raw.iter().map(|x| x * x).sum::<f32>().sqrt();
-        if !norm.is_finite() || norm == 0.0 {
-            return Err("embed: degenerate (zero / non-finite) embedding".to_string());
-        }
-        Ok(raw.iter().map(|x| x / norm).collect())
+        // L2-normalize so downstream cosine is a dot product
+        super::embed_refusal::Degenerate::unit(raw).map_err(super::EmbedRefusal::Degenerate)
     }
 
     /// Logits for the i-th token position in the last batch (tokens with
@@ -312,13 +364,23 @@ impl<'m> Context<'m> {
         unsafe { sys::llama_get_model(self.ptr.as_ptr()) }
     }
 
-    /// Free the KV cache for a given sequence id (positions [p0, p1)).
-    /// Use `p0=-1, p1=-1` to remove the whole sequence. Required when
-    /// reusing a seq_id slot in a shared multi-sequence context.
-    pub fn memory_seq_rm(&mut self, seq_id: i32, p0: i32, p1: i32) -> bool {
+    /// Drop everything `seq_id` holds. False when the engine could not.
+    pub fn memory_seq_clear(&mut self, seq_id: i32) -> bool {
+        self.memory_seq_rm(seq_id, -1)
+    }
+
+    /// Drop what `seq_id` holds at `from` and after, keeping what precedes it. False when the
+    /// engine could not.
+    pub fn memory_seq_truncate(&mut self, seq_id: i32, from: super::Pos) -> bool {
+        self.memory_seq_rm(seq_id, from.native())
+    }
+
+    /// llama.cpp's removal over `[from, end)`, where its `-1` means "from the start": the two named
+    /// operations above are the only callers, so no caller passes a sentinel.
+    fn memory_seq_rm(&mut self, seq_id: i32, from: sys::llama_pos) -> bool {
         unsafe {
             let mem = sys::llama_get_memory(self.ptr.as_ptr());
-            sys::llama_memory_seq_rm(mem, seq_id, p0, p1)
+            sys::llama_memory_seq_rm(mem, seq_id, from, -1)
         }
     }
 
@@ -332,15 +394,16 @@ impl<'m> Context<'m> {
         }
     }
 
-    /// Highest absolute KV position currently held for `seq_id`, or -1 if
-    /// the sequence is empty. Used by the batch scheduler to know what
-    /// `pos` to assign the next token in a continuous-batching loop.
-    pub fn memory_seq_pos_max(&self, seq_id: i32) -> i32 {
-        unsafe {
+    /// The highest position `seq_id` holds, or `None` when it holds nothing. Used by the batch
+    /// scheduler to know what position to give the next token.
+    pub fn memory_seq_pos_max(&self, seq_id: i32) -> Option<super::Pos> {
+        let native = unsafe {
             let mem = sys::llama_get_memory(self.ptr.as_ptr());
             sys::llama_memory_seq_pos_max(mem, seq_id)
-        }
+        };
+        super::Pos::from_native(native)
     }
+
 }
 
 impl<'m> Drop for Context<'m> {
@@ -368,7 +431,9 @@ pub(super) enum BatchStorage {
     /// Owns the token Vec that `inner.token` points into. The Vec is never
     /// read directly from Rust — llama.cpp dereferences the raw pointer
     /// during decode — but it MUST outlive the batch, so we pin it here.
-    OneSequence(#[allow(dead_code)] Vec<i32>),
+    /// `outputs`, when not empty, is the per-token output flags `inner.logits` points into (an
+    /// embedding batch marks every token); empty leaves llama's default, the last token only.
+    OneSequence { _tokens: Vec<i32>, _outputs: Vec<i8> },
     /// C-allocated via `llama_batch_init`; must `llama_batch_free` on drop.
     /// The seq_id[i] slots are llama-owned (pre-allocated with n_seq_max
     /// slots each); we write INTO them on push, never replace the pointers.
@@ -378,6 +443,17 @@ pub(super) enum BatchStorage {
 }
 
 unsafe impl Send for Batch {}
+
+/// One labelled row of a lesson: `token` at `pos` in sequence `seq`, whose next token should have been `label`,
+/// counting `weight` in the loss.
+#[derive(Clone, Copy)]
+pub struct LabelledRow {
+    pub token: i32,
+    pub pos: super::Pos,
+    pub seq: i32,
+    pub label: super::Label,
+    pub weight: f32,
+}
 
 impl Batch {
     /// Single-sequence batch of the given tokens. Positions auto-assigned by
@@ -389,7 +465,24 @@ impl Batch {
         let inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
         Self {
             inner,
-            storage: BatchStorage::OneSequence(tokens),
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: Vec::new() },
+        }
+    }
+
+    /// Single-sequence batch for a pooled embedding: positions auto-assigned as in
+    /// [`Self::for_tokens`], every token marked as an output, which pooling reads. Without the
+    /// marks llama overrode the batch on every embedding and said so ("embeddings required but
+    /// some input tokens were not marked as outputs -> overriding", the M5 2026-12-12).
+    pub fn for_embedding(mut tokens: Vec<i32>) -> Self {
+        backend_init();
+        let mut outputs = vec![1i8; tokens.len()];
+        // SAFETY: both Vecs are kept alive in `storage` for the batch's life and never resized;
+        // llama_batch_get_one points at the token slice, `logits` at the flags, neither owned.
+        let mut inner = unsafe { sys::llama_batch_get_one(tokens.as_mut_ptr(), tokens.len() as i32) };
+        inner.logits = outputs.as_mut_ptr();
+        Self {
+            inner,
+            storage: BatchStorage::OneSequence { _tokens: tokens, _outputs: outputs },
         }
     }
 
@@ -413,13 +506,13 @@ impl Batch {
     /// Append a token to an `allocated` batch. Panics if called on a
     /// `for_tokens` batch, if the batch is already at capacity, or if
     /// `seq_ids.len() > n_seq_max`.
-    pub fn push(&mut self, token: i32, pos: i32, seq_ids: &[i32], want_logits: bool) {
+    pub fn push(&mut self, token: i32, pos: super::Pos, seq_ids: &[i32], want_logits: bool) {
         let (n_seq_max, capacity) = match self.storage {
             BatchStorage::Allocated {
                 n_seq_max,
                 capacity,
             } => (n_seq_max, capacity),
-            BatchStorage::OneSequence(_) => panic!("push() on single-sequence batch"),
+            BatchStorage::OneSequence { .. } => panic!("push() on single-sequence batch"),
         };
         assert!(
             self.inner.n_tokens < capacity,
@@ -442,15 +535,31 @@ impl Batch {
         // each slot, so keeping llama's allocation intact is required.
         unsafe {
             *self.inner.token.add(idx) = token;
-            *self.inner.pos.add(idx) = pos;
+            *self.inner.pos.add(idx) = pos.native();
             *self.inner.n_seq_id.add(idx) = seq_ids.len() as i32;
             let seq_slot = *self.inner.seq_id.add(idx);
             for (i, &sid) in seq_ids.iter().enumerate() {
                 *seq_slot.add(i) = sid;
             }
             *self.inner.logits.add(idx) = i8::from(want_logits);
+            // an ordinary row trains nothing, whatever a labelled row left in this slot at an earlier step
+            *self.inner.label.add(idx) = -1;
         }
         self.inner.n_tokens += 1;
+    }
+
+    /// Append a labelled row (MIND-PARTS §8c, see [`LabelledRow`]): `token` at `pos` in `seq`, whose next token should have been
+    /// `label`, counting `weight` in the open lesson's loss (`Learner::open_lesson`).
+    pub fn push_labelled(&mut self, row: LabelledRow) {
+        let LabelledRow { token, pos, seq, label, weight } = row;
+        self.push(token, pos, &[seq], false);
+        let idx = (self.inner.n_tokens - 1) as usize; // the row just pushed
+        // SAFETY: llama_batch_init allocated label and label_weight for every slot (the fork's
+        // llama_batch_init_impl); push checked idx is within capacity.
+        unsafe {
+            *self.inner.label.add(idx) = label.native();
+            *self.inner.label_weight.add(idx) = weight;
+        }
     }
 
     /// Reset an `allocated` batch to empty.
@@ -583,35 +692,6 @@ impl SamplerChainBuilder {
     /// Probabilistic final step. Usually the last thing in a chain.
     pub fn dist(self, seed: u32) -> Self {
         let s = unsafe { sys::llama_sampler_init_dist(seed) };
-        self.add(s)
-    }
-
-    /// Add a GBNF grammar constraint. Forces output to match the grammar
-    /// — invalid tokens get probability zero. `grammar_root` is the
-    /// start-symbol name in the grammar (typically "root"). Use this to
-    /// enforce JSON output or any other structured format.
-    ///
-    /// Needs the model's vocab — pass the loaded `Model` so the chain
-    /// can wire the grammar against the right token table. Belongs early
-    /// in the chain (before temp / dist), so the constraint applies
-    /// before probabilistic sampling.
-    pub fn grammar(self, model: &Model, grammar_str: &str, grammar_root: &str) -> Self {
-        let g = std::ffi::CString::new(grammar_str).expect("grammar contains nul");
-        let r = std::ffi::CString::new(grammar_root).expect("grammar_root contains nul");
-        let s = unsafe {
-            let vocab = sys::llama_model_get_vocab(model.ptr.as_ptr());
-            sys::llama_sampler_init_grammar(vocab, g.as_ptr(), r.as_ptr())
-        };
-        // llama.cpp returns NULL on grammar parse failure. Adding a null
-        // sampler to the chain crashes inside llama_sampler_sample on
-        // first use (verified 2026-04-20: 'scheduler closed without Done
-        // event' for all personas when JSON grammar didn't parse). Skip
-        // the null pointer rather than ship a corrupted chain — caller
-        // gets unconstrained sampling instead of a crash.
-        if s.is_null() {
-            eprintln!("[safe.rs] grammar parse failed for root='{grammar_root}' — skipping (chain unconstrained)");
-            return self;
-        }
         self.add(s)
     }
 

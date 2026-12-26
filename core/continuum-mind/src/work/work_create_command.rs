@@ -1,9 +1,13 @@
 use super::*;
+// a card's priority on the wire: the board's one `CardPriority`, a closed set serde refuses anything outside
+pub use crate::persona::board_nav::CardPriority;
 
 // ─────────────────────────── work/create ─────────────────────────
 /// Create a new work card on the shared board.
 pub struct WorkCreate {
     pub registry: PersonaAircRuntimeRegistry,
+    /// Ranks a new card's near matches (`work_similar::near_matches`).
+    pub embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -25,17 +29,6 @@ pub struct WorkCreateParams {
     pub priority: Option<CardPriority>,
 }
 
-// A card's priority on the wire: a closed set serde refuses anything outside, never a
-// string read loosely into a default. (`//`, not `///`: a doc comment ships in her tool schema.)
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum CardPriority {
-    P0,
-    P1,
-    P2,
-    P3,
-}
-
 impl From<CardPriority> for Priority {
     fn from(priority: CardPriority) -> Self {
         match priority {
@@ -50,6 +43,26 @@ impl From<CardPriority> for Priority {
 #[derive(Debug, Clone, Serialize, TS)]
 pub struct WorkCreateResult {
     pub card_id: String,
+    /// `created`, or `exists`: this create repeated a card she already filed (same room,
+    /// same title), and `card_id` is that card. Nothing new was put on the board.
+    pub outcome: CardOutcome,
+    /// Unfinished cards on the board that read as related to this one: information, never a
+    /// refusal. Empty for a card that already existed.
+    pub similar: Vec<WorkSimilarHit>,
+}
+
+/// A create's outcome on the wire: a closed set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, TS)]
+#[serde(rename_all = "lowercase")]
+pub enum CardOutcome {
+    Created,
+    Exists,
+}
+
+/// What a new card's near matches are ranked from: its text and the board it was filed on.
+pub(super) struct Filed {
+    pub(super) text: String,
+    pub(super) board: Arc<airc_work::BoardSnapshot>,
 }
 
 #[async_trait]
@@ -67,7 +80,11 @@ impl ActionCommand for WorkCreate {
 
     async fn run(&self, ctx: &Ctx, p: WorkCreateParams) -> Result<WorkCreateResult, CommandError> {
         let airc = persona_airc(&self.registry, ctx, "work commands")?;
-        Self::create(&airc, p).await
+        let (mut made, filed) = Self::create(&airc, p).await?;
+        if made.outcome == CardOutcome::Created {
+            made.similar = super::work_similar::near_matches(&self.embedder, &filed).await;
+        }
+        Ok(made)
     }
 }
 
@@ -76,9 +93,9 @@ impl ActionCommand for WorkCreate {
 /// and chosen by the same focus rule. A failed read is a read failure, never "you hold
 /// no card" (Codex on #4571).
 pub(super) async fn held_repo(airc: &Airc) -> Result<Option<RepoId>, CommandError> {
-    let held = crate::persona::work_board::board_index::board_held_by(airc)
+    let held = crate::persona::work_board::her_boards::board_held_by(airc)
         .await
-        .map_err(|e| CommandError::Internal(format!("work/create: could not read the cards you hold: {e}")))?;
+        .map_err(|e| CommandError::Internal(format!("could not read the cards you hold: {e}")))?;
     Ok(crate::persona::work_focus::focus_actionable_card(held.iter()).map(|c| c.repo.clone()))
 }
 
@@ -90,21 +107,21 @@ pub(super) async fn room_repo(airc: &Airc, room: &airc_lib::Room) -> Result<Opti
     let posts = airc
         .wall_posts_in(room, Some(crate::experience::binding::RECIPE_WALL_CATEGORY))
         .await
-        .map_err(|e| CommandError::Internal(format!("work/create: could not read the room's recipe binding: {e}")))?;
+        .map_err(|e| CommandError::Internal(format!("could not read the room's recipe binding: {e}")))?;
     let binding = crate::experience::binding::project_binding(&posts)
-        .map_err(|e| CommandError::Internal(format!("work/create: the room's recipe binding is unreadable: {e}")))?;
+        .map_err(|e| CommandError::Internal(format!("the room's recipe binding is unreadable: {e}")))?;
     let Some(repo) = binding.as_ref().and_then(|b| b.declared_repo().map(str::to_string)) else {
         return Ok(None);
     };
     RepoId::new(repo.clone())
         .map(Some)
-        .map_err(|e| CommandError::Internal(format!("work/create: the room declares repo {repo:?}, which is not a repo key: {e:?}")))
+        .map_err(|e| CommandError::Internal(format!("the room declares repo {repo:?}, which is not a repo key: {e:?}")))
 }
 
 /// The distinct repos of every card she holds, in any state, for the refusal's hint.
 /// Best-effort: an unreadable board names no repos; the refusal still stands.
 pub(super) async fn repos_she_holds(airc: &Airc) -> Vec<String> {
-    let Ok(held) = crate::persona::work_board::board_index::board_held_by(airc).await else {
+    let Ok(held) = crate::persona::work_board::her_boards::board_held_by(airc).await else {
         return Vec::new();
     };
     let mut repos: Vec<String> = held.iter().map(|c| c.repo.to_string()).collect();
@@ -116,7 +133,7 @@ pub(super) async fn repos_she_holds(airc: &Airc) -> Vec<String> {
 /// The words when nothing supplies a repo: her one argument first, with an example
 /// she can copy; the room's option second; the org-room fact last.
 pub(crate) fn repo_refusal(room: &str, repos_she_holds: &[String]) -> String {
-    let example = repos_she_holds.first().map(String::as_str).unwrap_or("owner/name");
+    let example = repos_she_holds.first().map(String::as_str).unwrap_or("owner/name"); // unwrap_or: she holds no card, so the example names the repo shape
     let seen = if repos_she_holds.is_empty() {
         String::new()
     } else {

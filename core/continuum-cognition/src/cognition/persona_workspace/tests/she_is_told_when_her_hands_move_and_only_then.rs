@@ -16,7 +16,7 @@ use super::*;
         let card = |owner: Option<PeerId>, claimed: bool, expires: Option<u64>, state: CardState| WorkCard {
             card_id: WorkCardId::new(),
             repo: RepoId::new("CambrianTech/continuum").expect("valid repo id in fixture"),
-            title: "a card".to_string(),
+            title: "a card".into(),
             body: None,
             priority: Priority::P2,
             lane_id: None,
@@ -37,10 +37,14 @@ use super::*;
         let her = PeerId::new();
         let me = her.as_uuid();
         let peer = PeerId::new();
-        // Her own EXPIRED claim: the owner field still says her — the verdict must be Lapsed,
-        // never "her took it".
+        // Her own EXPIRED claim, still on the card: hers to renew (the board resumes it for its owner), never
+        // "her took it" and never a card she lost. Sahar was told NO LONGER YOURS 14 wakes in a row about a
+        // card whose claim renewed under the same id each time (5bd642f7, 2026-12-23).
         let lapsed_self = card(Some(her), true, Some(now - 1), CardState::Claimed);
-        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: Some(now - 1) }));
+        assert_eq!(claim_gone_verdict(&lapsed_self, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "claimed" }));
+        // Her name left on a card whose claim is gone (released, or reopened): that is history, and it is open.
+        let released_self = card(Some(her), false, None, CardState::Open);
+        assert_eq!(claim_gone_verdict(&released_self, now, me), Some(ClaimGone::Lapsed { expired_at_ms: None }));
         // Her own LIVE hold on the second read (a renewal or re-claim landed between the
         // wake's two board reads): nothing is gone — never "you lost it, <her uuid> took it".
         let held_self = card(Some(her), true, Some(now + 60_000), CardState::Claimed);
@@ -56,6 +60,19 @@ use super::*;
         for state in [CardState::Review, CardState::Merged, CardState::Closed] {
             let moved = card(Some(her), true, Some(now + 60_000), state);
             assert!(matches!(claim_gone_verdict(&moved, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
+        }
+        // Her own Review card: the board renews an expired claim for its owner there too, so it is eligible,
+        // not "nothing to re-claim"; while her lease is live it has only moved on. Anyone else's Review card,
+        // and her own Merged or Closed one, moved on whatever the lease says.
+        let review_lapsed = card(Some(her), true, Some(now - 1), CardState::Review);
+        assert_eq!(claim_gone_verdict(&review_lapsed, now, me), Some(ClaimGone::LapsedHers { expired_at_ms: Some(now - 1), state: "review" }));
+        let review_live = card(Some(her), true, Some(now + 60_000), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_live, now, me), Some(ClaimGone::MovedOn { .. })));
+        let review_peer = card(Some(peer), true, Some(now - 1), CardState::Review);
+        assert!(matches!(claim_gone_verdict(&review_peer, now, me), Some(ClaimGone::MovedOn { .. })));
+        for state in [CardState::Merged, CardState::Closed] {
+            let settled = card(Some(her), true, Some(now - 1), state);
+            assert!(matches!(claim_gone_verdict(&settled, now, me), Some(ClaimGone::MovedOn { .. })), "{state:?}");
         }
         // Unclaimed and open: lapsed-and-open is the honest word for "nobody holds it".
         let open = card(None, false, None, CardState::Open);
@@ -79,7 +96,7 @@ use super::*;
         let row = |owner: Option<PeerId>, claim: Option<ClaimId>, expires: Option<u64>, state: CardState| WorkCard {
             card_id,
             repo: RepoId::new("CambrianTech/continuum").expect("valid repo id in fixture"),
-            title: "a card".to_string(),
+            title: "a card".into(),
             body: None,
             priority: Priority::P1,
             lane_id: None,
@@ -124,7 +141,7 @@ use super::*;
     // SURVIVE the next checkpoint. `snapshot()` writes `acting_card: None` and the writer
     // stamps the ambient root; with her hands unheld and the board unseen, that wrote None
     // and a second restart forgot the comparison. Restore → unknown → save → restore must
-    // carry the same card; once the board has answered (take), the next save stamps the
+    // carry the same card; once the board has answered, the next save stamps the
     // ambient root again.
     #[test]
     pub(super) fn an_unanswered_belief_survives_the_next_checkpoint() {
@@ -138,92 +155,79 @@ use super::*;
         snap.acting_card = Some(believed);
         let woke = WorkingMemory::new(8);
         woke.restore(snap);
-        assert_eq!(woke.peek_restored_acting_card(), Some(believed));
+        assert_eq!(woke.unanswered_claim(), Some(believed));
         // The board is unseen this lifetime (Unknown keeps the belief); hands unheld, so
         // the ambient root is None. The periodic checkpoint runs.
-        woke.note_claim_gone(believed, crate::cognition::working_memory::ClaimGone::Unknown);
+        woke.board_answered(believed, crate::cognition::working_memory::BoardSays::Unseen);
         assert_eq!(acting_card_of(persona), None, "fixture premise: hands unheld");
-        save_volatile(persona, SaveReason::Seam, None, &woke).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &woke, None).unwrap();
         let persisted = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(persisted.wm.acting_card, Some(believed), "the unanswered belief is carried, not settled by forgetting");
         // Second restart: the comparison is still pending.
         let again = WorkingMemory::new(8);
         again.restore(persisted.wm);
-        assert_eq!(again.peek_restored_acting_card(), Some(believed));
+        assert_eq!(again.unanswered_claim(), Some(believed));
         // The board answers: consumed. The next checkpoint stamps the ambient root (None here).
-        again.take_restored_acting_card();
-        save_volatile(persona, SaveReason::Seam, None, &again).unwrap();
+        again.board_answered(believed, crate::cognition::working_memory::BoardSays::Hers);
+        save_volatile(persona, SaveReason::Seam, None, &again, None).unwrap();
         let settled = load_volatile(persona).unwrap().expect("checkpoint written");
         assert_eq!(settled.wm.acting_card, None, "answered beliefs are not resurrected");
     }
 
     // what this catches: the restart gap (Astra on card 9197cd01). Across the restart a deploy
-    // performs, before a mind restores, its references exist only in its persisted checkpoint;
-    // the spill guard must read them from there. A newer checkpoint is seen (the cache keys on
-    // its modification time), and an unreadable one is an error the guard fails closed on.
+    // performs, before a mind restores, its references exist only in its persisted checkpoint; the
+    // list beside the checkpoint names them, including a result that collapsed out of the ring and is
+    // reachable only by its pointer (Astra on acdfb010a), and a newer checkpoint's set replaces the old.
     #[test]
-    pub(super) fn a_persisted_checkpoint_s_result_handles_are_readable_before_restore() {
-        let dir = std::env::temp_dir().join(format!("volatile-test-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("volatile.json");
-        let write = |handle: &str, age_secs: u64| {
-            let memory = WorkingMemory::new(8);
-            memory.record_receipt_typed(
-                &[],
-                "a saved result",
-                None,
-                crate::ai::types::ResultCustody::Whole { handle: handle.into() },
-            );
-            let persisted = PersistedVolatile {
-                wm: memory.snapshot(),
-                own_speech: OwnSpeechPersisted::ByRoom(Vec::new()),
-            };
-            std::fs::write(&path, serde_json::to_vec(&persisted).unwrap()).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(age_secs))
-                .unwrap();
+    pub(super) fn a_persisted_checkpoint_names_its_result_handles_before_restore() {
+        let checkpoint_of = |memory: &WorkingMemory| PersistedVolatile {
+            wm: memory.snapshot(),
+            mind: None,
         };
-        // A result that collapsed out of the ring is referenced by its POINTER: the checkpoint
-        // of a mind with no live working memory still protects it (Astra on acdfb010a).
-        {
-            let memory = WorkingMemory::new(8);
-            let cap = 8_192; // a test body size; a shed below it collapses the older ones
-            let saved = |handle: &str| crate::ai::types::ResultCustody::Whole { handle: handle.into() };
-            memory.record_receipt_typed(&[], &"c".repeat(cap / 2), None, saved("c011a75ed0000001"));
-            for _ in 0..4 {
-                memory.record_receipt_typed(&[], &"s".repeat(cap / 2), None, saved("5000000000000002"));
-            }
-            memory.record_settlement("done", None);
-            memory.evict_resident_results_over(0, &|_, _| true);
-            let persisted = PersistedVolatile {
-                wm: memory.snapshot(),
-                own_speech: OwnSpeechPersisted::ByRoom(Vec::new()),
-            };
-            drop(memory);
-            std::fs::write(&path, serde_json::to_vec(&persisted).unwrap()).unwrap();
-            std::fs::File::options()
-                .write(true)
-                .open(&path)
-                .unwrap()
-                .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(200))
-                .unwrap();
-            assert!(
-                result_handles_at(&path).unwrap().contains("c011a75ed0000001"),
-                "a collapsed result's handle is protected through its persisted pointer"
-            );
+        let saved = |handle: &str| crate::ai::types::ResultCustody::Whole { handle: handle.into() };
+        // A result that collapsed out of the ring is referenced by its POINTER.
+        let memory = WorkingMemory::new(8);
+        let cap = 8_192; // a test body size; a shed below it collapses the older ones
+        memory.record_receipt_typed(&[], &"c".repeat(cap / 2), None, saved("c011a75ed0000001"));
+        for _ in 0..4 {
+            memory.record_receipt_typed(&[], &"s".repeat(cap / 2), None, saved("5000000000000002"));
         }
-        write("0123456789abcdef", 100);
-        assert!(result_handles_at(&path).unwrap().contains("0123456789abcdef"));
-        write("fedcba9876543210", 10);
-        let handles = result_handles_at(&path).unwrap();
-        assert!(handles.contains("fedcba9876543210") && !handles.contains("0123456789abcdef"));
-        std::fs::write(&path, b"not a checkpoint").unwrap();
-        assert!(result_handles_at(&path).is_err(), "unreadable: the guard fails closed");
-        assert!(result_handles_at(&dir.join("absent.json")).unwrap().is_empty());
-        std::fs::remove_dir_all(&dir).ok();
+        memory.record_settlement("done", None);
+        memory.evict_resident_results_over(0, &|_, _| true);
+        assert!(
+            named_handles(&checkpoint_of(&memory)).contains("c011a75ed0000001"),
+            "a collapsed result's handle is named through its persisted pointer"
+        );
+        let one = |handle: &str| {
+            let memory = WorkingMemory::new(8);
+            memory.record_receipt_typed(&[], "a saved result", None, saved(handle));
+            named_handles(&checkpoint_of(&memory))
+        };
+        assert!(one("0123456789abcdef").contains("0123456789abcdef"));
+        let newer = one("fedcba9876543210");
+        assert!(newer.contains("fedcba9876543210") && !newer.contains("0123456789abcdef"), "a newer checkpoint names its own");
+    }
+
+    // what this catches: a checkpoint that lands without the list eviction reads beside it, or a list
+    // that lags it. After each save the list names exactly what that checkpoint names; a save that
+    // replaces the checkpoint leaves the list naming the new set, and spill protects by it.
+    #[test]
+    pub(super) fn each_save_keeps_the_list_of_handles_beside_its_checkpoint() {
+        let dir = tempfile::tempdir().unwrap();
+        let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
+        let persona = Uuid::new_v4();
+        let saved = |handle: &str| crate::ai::types::ResultCustody::Whole { handle: handle.into() };
+        let path = volatile_path(persona).unwrap();
+        let first = WorkingMemory::new(8);
+        first.record_receipt_typed(&[], "a saved result", None, saved("0123456789abcdef"));
+        save_volatile(persona, SaveReason::Seam, None, &first, None).unwrap();
+        let listed = crate::cognition::result_store::checkpoint_handles::listed(&path).unwrap().unwrap_or_default();
+        assert!(listed.contains("0123456789abcdef"), "the first checkpoint's handle is listed beside it: {listed:?}");
+        let second = WorkingMemory::new(8);
+        second.record_receipt_typed(&[], "another saved result", None, saved("fedcba9876543210"));
+        save_volatile(persona, SaveReason::Seam, None, &second, None).unwrap();
+        let protected = crate::cognition::result_store::checkpoint_handles::protected(persona).unwrap();
+        assert!(protected.contains("fedcba9876543210") && !protected.contains("0123456789abcdef"), "the list follows the checkpoint that landed: {protected:?}");
     }
 
     // Uses the real persisted schema and WorkingMemory writer, not a second
@@ -237,9 +241,9 @@ use super::*;
         memory.record_receipt(text);
         let snapshot = PersistedVolatile {
             wm: memory.snapshot(),
-            own_speech: OwnSpeechPersisted::ByRoom(vec![(Uuid::new_v4(), vec![text.into()])]),
+            mind: None,
         };
-        let bytes = serde_json::to_vec(&snapshot).expect("test: actual snapshot serializes");
+        let bytes = encode_checkpoint(&snapshot).expect("test: actual snapshot serializes");
         let path = root.join(persona.to_string()).join("volatile.json");
         std::fs::create_dir_all(path.parent().expect("test: fixture parent"))
             .expect("test: fixture directory");
@@ -258,12 +262,12 @@ use super::*;
         let memory = WorkingMemory::new(8);
         memory.record_receipt("different previous lifetime");
         memory.record_receipt("higher sequence is not a selection policy");
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         let destination = volatile_path(persona).unwrap();
         let original = std::fs::read(&destination).unwrap();
         let (source, selected) =
             adoption_source(&dir.path().join("legacy"), persona, "selected work");
-        let plan = inspect(&source, persona).unwrap();
+        let plan = inspect(&source, persona.try_into().unwrap()).unwrap();
         assert!(
             plan.source.summary.next_action_seq
                 < plan
@@ -311,7 +315,7 @@ use super::*;
             let persona = Uuid::new_v4();
             let (source, selected) =
                 adoption_source(&dir.path().join("legacy"), persona, "selected work");
-            let plan = inspect(&source, persona).unwrap();
+            let plan = inspect(&source, persona.try_into().unwrap()).unwrap();
             assert!(plan.prior_destination.is_none());
             let (other, changed) =
                 adoption_source(&dir.path().join("other"), persona, "concurrent work");
@@ -348,7 +352,7 @@ use super::*;
         let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
         let persona = Uuid::new_v4();
         let (source, _) = adoption_source(&dir.path().join("legacy"), persona, "selected work");
-        let plan = inspect(&source, persona).unwrap();
+        let plan = inspect(&source, persona.try_into().unwrap()).unwrap();
         let mut checks = 0;
         let outcome = adopt(&plan, || {
             checks += 1;
@@ -376,7 +380,7 @@ use super::*;
         let persona = Uuid::new_v4();
         let (source, selected) =
             adoption_source(&dir.path().join("legacy"), persona, "selected work");
-        let plan = inspect(&source, persona).unwrap();
+        let plan = inspect(&source, persona.try_into().unwrap()).unwrap();
         for _ in 0..2 {
             let mut checks = 0;
             assert!(adopt(&plan, || {
@@ -443,12 +447,12 @@ use super::*;
         let persona = Uuid::new_v4();
         let (source, _) = adoption_source(&dir.path().join("legacy"), persona, "selected work");
         assert!(matches!(
-            inspect(&source, Uuid::new_v4()),
+            inspect(&source, Uuid::new_v4().try_into().unwrap()),
             Err(AdoptionError::Invalid(_))
         ));
         std::fs::write(&source, b"{}").unwrap();
         assert!(matches!(
-            inspect(&source, persona),
+            inspect(&source, persona.try_into().unwrap()),
             Err(AdoptionError::Invalid(_))
         ));
         assert!(
@@ -461,7 +465,7 @@ use super::*;
         std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
         std::fs::write(&destination, b"corrupt native checkpoint").unwrap();
         assert!(matches!(
-            inspect(&source, persona),
+            inspect(&source, persona.try_into().unwrap()),
             Err(AdoptionError::Invalid(_))
         ));
         assert_eq!(
@@ -479,7 +483,7 @@ use super::*;
         let _home = crate::paths::NativeHomeOverride::install(&dir.path().join("native"));
         let persona = Uuid::new_v4();
         let (source, _) = adoption_source(&dir.path().join("legacy"), persona, "selected work");
-        let plan = inspect(&source, persona).unwrap();
+        let plan = inspect(&source, persona.try_into().unwrap()).unwrap();
         let owner = lock_checkpoint(&plan.destination_path, true).unwrap();
         assert!(
             matches!(adopt(&plan, || Ok(())), Err(AdoptionError::Io(error)) if error.kind() == fs2::lock_contended_error().kind())
@@ -499,7 +503,7 @@ use super::*;
         let memory = super::super::super::working_memory::WorkingMemory::new(8);
         let receipt = "review complete: the caller keeps its room membership";
         memory.record_receipt(receipt);
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         assert_eq!(
             volatile_path(persona).unwrap(),
             home.path()
@@ -583,26 +587,65 @@ use super::*;
     // restore her scratchpad nor publish over her current action receipt.
     // what this catches: a turn in her mind room running on her LIVE cycle, sharing its
     // working memory with her public turns (PRIVACY-OF-THOUGHT.md §4, build step 2), or her
-    // mind cycle reaching the volatile checkpoint and so landing on disk in plaintext.
+    // mind cycle checkpointed as a resident of its own, on disk outside her sealed private part.
     #[tokio::test]
     pub(super) async fn her_mind_room_runs_on_its_own_cycle_never_checkpointed() {
         let home = tempfile::tempdir().unwrap();
         let _native = crate::paths::NativeHomeOverride::install(home.path());
         let registry = PersonaWorkspaceRegistry::new();
         let her = Uuid::new_v4();
-        let live = registry.register_from_cfg(cfg_for(her)).expect("live cycle");
+        let cycles = registry.register_from_cfg(cfg_for(her)).expect("her cycles");
         let mind_room = crate::cognition::mind_room::mind_room_id(her);
-        let mind = registry.cycle_for_room(&her, mind_room).expect("her mind cycle");
-        assert!(!Arc::ptr_eq(&live, &mind), "her mind room runs on its own cycle");
-        assert!(
-            Arc::ptr_eq(&mind, &registry.cycle_for_room(&her, mind_room).expect("again")),
-            "one mind cycle, reused"
-        );
-        assert!(
-            Arc::ptr_eq(&live, &registry.cycle_for_room(&her, Uuid::new_v4()).expect("public")),
-            "every other room runs on her live cycle"
-        );
+        let mind = cycles.for_room(mind_room);
+        assert!(!Arc::ptr_eq(cycles.live(), &mind), "her mind room runs on its own cycle");
+        assert!(Arc::ptr_eq(&mind, &cycles.for_room(mind_room)), "one mind cycle, reused");
+        assert!(Arc::ptr_eq(cycles.live(), &cycles.for_room(Uuid::new_v4())), "every other room runs on her live cycle");
         assert_eq!(registry.checkpoint_volatile_all().len(), 1, "only her live cycle is checkpointed");
+    }
+
+    // what this catches: her mind cycle's memory, and so her mind room's view, lost at a restart. Unsaved, the engine
+    // re-prefilled her mind room past its head at every boot (the M5, 2026-12-06 16:21Z and 16:55Z: 39k-98k tokens a
+    // mind after a divergence ~9.7k in). It comes back sealed in her one checkpoint, into her mind cycle only: never her
+    // live memory, never plain on disk.
+    #[tokio::test]
+    pub(super) async fn her_mind_room_comes_back_after_a_restart_sealed_and_only_there() {
+        let home = tempfile::tempdir().unwrap();
+        let _native = crate::paths::NativeHomeOverride::install(home.path());
+        let her = Uuid::new_v4();
+        crate::cognition::mind_seal::seat(her, Arc::new(super::her_private_part_is_sealed_at_rest::XorSeal(0x2c)));
+        let mind_room = crate::cognition::mind_room::mind_room_id(her);
+        let thought = "a doubt only my mind room holds";
+        let first = PersonaWorkspaceRegistry::new();
+        let cycles = first.register_from_cfg(cfg_for(her)).expect("her cycles");
+        let mind_memory = || first.mind_cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her mind cycle");
+        mind_memory().record_action_statement(thought, mind_room);
+        assert!(first.flush_volatile_all().iter().all(|(_, saved)| saved.is_ok()), "her checkpoint is written");
+        drop(cycles);
+        let on_disk: Vec<u8> = walkdir_bytes(home.path());
+        assert!(!on_disk.windows(thought.len()).any(|w| w == thought.as_bytes()), "nothing of her mind room plain at rest");
+
+        let next = PersonaWorkspaceRegistry::new();
+        let _cycles = next.register_from_cfg(cfg_for(her)).expect("her cycles again");
+        let held = |memory: &WorkingMemory| memory.snapshot().action_statements.iter().any(|(_, entry)| entry.text.contains(thought));
+        let mind = next.mind_cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her mind cycle");
+        assert!(held(&mind), "her mind room's memory is restored into her mind cycle");
+        let live = next.cycles.lock().get(&her).map(|entry| Arc::clone(&entry.working_memory)).expect("her live cycle");
+        assert!(!held(&live), "and never into her live memory");
+    }
+
+    fn walkdir_bytes(root: &std::path::Path) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut dirs = vec![root.to_path_buf()];
+        while let Some(dir) = dirs.pop() {
+            for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let path = entry.path();
+                match path.is_dir() {
+                    true => dirs.push(path),
+                    false => out.extend(std::fs::read(&path).unwrap_or_default()),
+                }
+            }
+        }
+        out
     }
 
     #[tokio::test]
@@ -672,7 +715,7 @@ use super::*;
             std::fs::read(volatile_path(persona).unwrap()).unwrap(),
             checkpoint
         );
-        assert!(!Arc::ptr_eq(&old_cycle, &current));
+        assert!(!Arc::ptr_eq(old_cycle.live(), current.live()));
         drop((old_cycle, current, fork, adapter_fork, registry));
         tokio::task::yield_now().await;
         assert_eq!(
@@ -690,7 +733,7 @@ use super::*;
         let persona = Uuid::new_v4();
         let memory = WorkingMemory::new(8);
         memory.record_receipt("resident-only scratchpad");
-        save_volatile(persona, SaveReason::Seam, None, &memory).unwrap();
+        save_volatile(persona, SaveReason::Seam, None, &memory, None).unwrap();
         let before = std::fs::read(volatile_path(persona).unwrap()).unwrap();
         let mut cfg = cfg_for(persona);
         cfg.defer_recall = true;
@@ -723,9 +766,9 @@ use super::*;
         }
         let path = volatile_path(failed).unwrap();
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        // Deterministic on Unix and Windows: a directory cannot be overwritten
-        // by the temporary checkpoint file, regardless of user permissions.
-        std::fs::create_dir(path.with_extension("json.tmp")).unwrap();
+        // Deterministic on Unix and Windows: a directory where the checkpoint goes cannot be
+        // replaced by the staged checkpoint file, regardless of user permissions.
+        std::fs::create_dir(&path).unwrap();
         let outcomes = registry.flush_volatile_all();
         assert_eq!(outcomes.len(), 2);
         assert!(outcomes
@@ -746,4 +789,18 @@ use super::*;
             .wm
             .last_action
             .is_some());
+    }
+
+    // what this catches (Codex on 303ef29327): a private turn whose hands hold a card in another room
+    // resolved to that card's room, so its acts and settlement landed in a shared activity while its
+    // thoughts stayed private. The step's activity has one owner: a turn in her mind room is her
+    // private activity whatever her hands hold, so everything the step records is hers alone.
+    #[tokio::test]
+    pub(super) async fn a_private_turn_is_her_mind_room_whatever_her_hands_hold() {
+        let her = Uuid::new_v4();
+        let card = Uuid::new_v4();
+        let context = crate::identity::hands_context::HandsContext::for_claim(her, card, Uuid::new_v4());
+        crate::cognition::persona_workspace::acting_hands::note_acting_card_in(her, Some(context), card);
+        let mind = crate::cognition::mind_room::mind_room_id(her);
+        assert_eq!(crate::cognition::persona_workspace::activity_room_for(her, Some(context), mind).await, mind);
     }

@@ -1,32 +1,7 @@
 #![cfg(test)]
 use super::*;
+use crate::genome::learner::seat::Authority;
 
-fn outcome(committed_steps: i64, effects_uncertain: bool) -> LearnOutcome {
-    outcome_with_loss(committed_steps, effects_uncertain, 0.0)
-}
-
-fn outcome_with_loss(committed_steps: i64, effects_uncertain: bool, loss: f64) -> LearnOutcome {
-    let mut outcome: LearnOutcome = serde_json::from_value(serde_json::json!({
-        "success": committed_steps > 0, "committed_steps": committed_steps, "effects_uncertain": effects_uncertain,
-        "refusal": "none", "loss": 0.0, "n_labels": 0, "t_ms": 0.0, "max_chunk_ms": 0.0, "restoration_ms": 0.0,
-        "entry_ms": 0.0, "max_graph_ms": 0.0, "max_restore_ms": 0.0, "cleanup_ms": 0.0
-    }))
-    .expect("test: an engine outcome");
-    outcome.loss = loss; // JSON has no NaN: a non-finite loss is set on the decoded outcome
-    outcome
-}
-
-// what this catches: the cursor moving on an example the engine did not commit, or a quarantined
-// shadow kept learning. Only a committed update with certain effects counts; uncertainty wins.
-#[test]
-fn only_a_committed_certain_update_moves_the_cursor() {
-    assert_eq!(verdict(&outcome(1, false)), Verdict::Learned);
-    assert_eq!(verdict(&outcome(0, false)), Verdict::Again, "refused, deferred, or ended before an update");
-    assert_eq!(verdict(&outcome(1, true)), Verdict::Quarantined, "committed, then uncertain: quarantined, never counted");
-    assert_eq!(verdict(&outcome(0, true)), Verdict::Quarantined);
-    assert_eq!(verdict(&outcome_with_loss(1, false, f64::NAN)), Verdict::Quarantined, "a non-finite loss is a poisoned update, never counted");
-    assert_eq!(verdict(&outcome_with_loss(1, false, f64::INFINITY)), Verdict::Quarantined);
-}
 
 // what this catches: two buckets whose files share a name in one train dir, so one bucket's sweep
 // deletes the other's (Codex on f13a6abea): traits that sanitize alike, one trait on two bases.
@@ -47,109 +22,11 @@ fn authority() -> Authority {
     Authority { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: crate::genome::learner::custody::Custody::isolated() }
 }
 
-fn engine(port: u16) -> EngineIncarnation {
-    EngineIncarnation::of(std::process::id(), port).expect("test: this process's start time is readable")
-}
 
-// what this catches (Codex on B, card 23069702): her learner waiting for her act while holding her
-// bucket's gate, so her own submit stalled behind her background work. The learner waits for her
-// acts first, holding nothing of the trigger; the gate stays free, and once her act ends the pass
-// moves on (here to the trigger's own refusal: this bare trigger never recovered durable state).
-#[tokio::test]
-async fn her_waiting_learner_never_holds_her_bucket_gate() {
-    let state = Arc::new(TrainingTriggerState::new(authority()));
-    let persona = Uuid::new_v4();
-    let key = BucketKey { persona_id: persona, trait_kind: "code".into(), base_model: "qwen".into() };
-    let example = crate::genome::fine_tuning::types::TrainingExample { prompt: "p".into(), completion: "c".into(), metadata: None, lived: None };
-    let row = Arrival { id: Uuid::new_v4(), sequence: 1, key: key.clone(), persona_name: "her".into(), examples: vec![example], learned: 0, lora: None, schedule: None };
-    let acting = crate::inference::slots::begin_act_for_test(persona).await;
-    let mut pass = Box::pin(state.learn_bucket(key.clone(), vec![row], engine(9)));
-    assert!(futures::poll!(&mut pass).is_pending(), "her act comes first: the learner waits");
-    assert!(state.submit_gates.try_acquire(&key).is_some(), "her bucket's gate is free while her learner waits");
-    assert!(state.in_place.engine(engine(9)).try_lock_owned().is_ok(), "and so is the engine");
-    drop(acting);
-    let moved_on = tokio::time::timeout(std::time::Duration::from_secs(5), pass).await.expect("test: the pass moves on once her act ends");
-    assert!(moved_on.is_err_and(|why| why.contains("has not recovered")), "past her act, the trigger's own refusal");
-}
-
-// what this catches (Codex on B): one mind's pass waiting (for her act, her slot, an engine) holding
-// every other bucket's pass behind it. Passes run together; a bucket that never finishes does not
-// stop another from running and finishing.
-#[tokio::test]
-async fn a_waiting_bucket_never_holds_another_buckets_pass() {
-    let state = Arc::new(TrainingTriggerState::new(authority()));
-    let (waiting, other) = (
-        BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() },
-        BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() },
-    );
-    let finished = Arc::new(tokio::sync::Notify::new());
-    let seen = Arc::clone(&finished);
-    let stuck = waiting.clone();
-    let passes = state.learn_each(vec![(waiting, vec![]), (other, vec![])], move |_state, key, _rows| {
-        let (seen, stuck) = (Arc::clone(&seen), stuck.clone());
-        async move {
-            if key == stuck {
-                std::future::pending::<()>().await;
-            }
-            seen.notify_one();
-            Ok(BucketPass { learned: 1, ..Default::default() })
-        }
-    });
-    tokio::pin!(passes);
-    tokio::select! {
-        _ = finished.notified() => {}
-        _ = &mut passes => panic!("the waiting bucket's pass never ends"),
-        _ = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("the other bucket was held behind the waiting one"),
-    }
-}
-
-// what this catches (Codex on #5905 at 0e7e4f4f5): the candidate sweep ran only after every bucket's
-// pass, so one bucket waiting (for her act, her memory, her slot) kept every ready candidate from its
-// trial. Mind A's due checkpoint opens its trial while mind B's pass still waits for her act.
-#[tokio::test]
-async fn a_due_candidate_reaches_its_trial_while_another_bucket_waits() {
-    use crate::commands::training_trigger::test_support::{build_runtime_trigger_only, ex, submit_params};
-    let (trigger, executor, _dir) = build_runtime_trigger_only().await;
-    let state = trigger.state.clone();
-    let competence = crate::genome::competence::MIN_EXAMPLES;
-    let (a, b) = (Uuid::new_v4(), Uuid::new_v4());
-    let examples = |n: usize| (0..n).map(|i| ex(&format!("p{i}"), "c")).collect::<Vec<_>>();
-    executor.execute_json("genome/training-trigger/submit", submit_params(a, "code", examples(competence))).await.expect("test: A submitted");
-    executor.execute_json("genome/training-trigger/submit", submit_params(b, "code", examples(1))).await.expect("test: B submitted");
-    let store = state.durable.require().expect("test: the store");
-    let arrivals = store.arrivals(0, 16).await.expect("test: arrivals");
-    let a_row = arrivals.iter().find(|row| row.key.persona_id == a).expect("test: A's row");
-    let a_key = a_row.key.clone();
-    // A's learner learned every example: its generation holds an adapter and retires A's row
-    let generation_dir = tempfile::tempdir().expect("test: a generation dir");
-    std::fs::write(generation_dir.path().join("adapter.gguf"), b"adapter bytes").expect("test: the adapter");
-    let generation = super::super::durable::Generation {
-        name: "a-generation-1.gguf".into(),
-        path: generation_dir.path().display().to_string(),
-        binding: "binding".into(),
-        steps: competence as i64,
-        provenance: serde_json::json!({}),
-        persona_name: "test-p".into(),
-        signature: None,
-    };
-    store.commit_checkpoint(&a_key, generation, &[Position { submission: a_row.id, learned: competence as u32 }]).await.expect("test: A's generation");
-    let _b_acting = crate::inference::slots::begin_act_for_test(b).await;
-    let pass = state.learn_in_place(engine(9), "synthetic");
-    tokio::pin!(pass);
-    let opened = async {
-        loop {
-            let row = store.checkpoint_of(&a_key).await.expect("test: A's checkpoint").expect("test: present");
-            if row.candidate_trial.is_some() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-    };
-    tokio::select! {
-        _ = opened => {}
-        ended = &mut pass => panic!("B's pass cannot end while her act runs: {ended:?}"),
-        _ = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("A's candidate was held behind B's waiting pass"),
-    }
+/// Hold one owned operation running until the trigger is dropped: what a seat's act in flight looks
+/// like to the drain.
+fn hold_an_operation(state: &TrainingTriggerState) {
+    state.operations.lock().spawn(state.running.named(super::super::OwnedKind::Test, None, std::future::pending()));
 }
 
 // what this catches: a restored learner re-teaching examples its generation already holds, when the
@@ -186,36 +63,109 @@ fn a_candidate_is_due_once_a_competence_is_learned_since_the_last() {
     assert!(snapshot::due(2 * competence, competence));
 }
 
-// what this catches: one bucket's persistent failure (a checkpoint the engine answers with no
-// optimizer state, say) ending the whole pass, so every later bucket and the candidate sweep never
-// ran again (Codex on 086d60123). The first bucket fails; the second still runs, through the real
-// loop and its owned gates.
-#[tokio::test]
-async fn a_failing_bucket_never_starves_the_next() {
-    let (trigger, _executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
-    let state = trigger.state.clone();
-    let (failing, healthy) = (
-        BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() },
-        BucketKey { persona_id: Uuid::new_v4(), trait_kind: "code".into(), base_model: "qwen".into() },
-    );
-    let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let seen = Arc::clone(&ran);
-    let refused = failing.clone();
-    state
-        .learn_each(vec![(failing.clone(), vec![]), (healthy.clone(), vec![])], move |_state, key, _rows| {
-            let (seen, refused) = (Arc::clone(&seen), refused.clone());
-            async move {
-                seen.lock().expect("test: lock").push(key.clone());
-                if key == refused {
-                    Err("the engine holds no optimizer state for her shadow".to_string())
-                } else {
-                    Ok(BucketPass { learned: 1, ..Default::default() })
+/// The test binary's one probe router, installed once as the global subscriber: a thread-local
+/// default misses events when the suite runs in parallel (this test, 2026-11-22: it passed alone and
+/// with --test-threads=1, and received nothing in the full parallel suite).
+fn probe_router() -> &'static continuum_kernel::routing::ProbeRouterLayer {
+    static ROUTER: std::sync::OnceLock<continuum_kernel::routing::ProbeRouterLayer> = std::sync::OnceLock::new();
+    ROUTER.get_or_init(|| {
+        use tracing_subscriber::layer::SubscriberExt;
+        let layer = continuum_kernel::routing::ProbeRouterLayer::new();
+        let handle = layer.clone();
+        tracing::subscriber::set_global_default(tracing_subscriber::registry().with(layer)).expect("test: this suite's only global subscriber"); // test fixture
+        handle
+    })
+}
+
+/// What one `training.in_place.no_learning_engine` probe says waits, decoded once from its fields.
+#[derive(serde::Deserialize)]
+struct Waiting {
+    examples_waiting: String,
+    buckets: String,
+}
+
+/// Every no-learning-engine probe received so far that names `persona_name`'s bucket. Other tests in
+/// this binary emit the same class for their own buckets, so a test reads only its own.
+fn named_for(received: &mut tokio::sync::broadcast::Receiver<continuum_kernel::routing::ProbeEvent>, persona_name: &str) -> Vec<Waiting> {
+    let mut mine = Vec::new();
+    loop {
+        match received.try_recv() {
+            Ok(event) => {
+                let waiting: Waiting = serde_json::from_value(serde_json::to_value(&event.fields).expect("test: probe fields")).expect("test: the probe names what waits"); // test fixture
+                if waiting.buckets.contains(persona_name) {
+                    mine.push(waiting);
                 }
             }
-        })
-        .await
-        .expect("test: a bucket's own failure does not fail the pass");
-    assert_eq!(*ran.lock().expect("test: lock"), vec![failing, healthy], "the healthy bucket after the failing one still ran");
+            Err(tokio::sync::broadcast::error::TryRecvError::Lagged(_)) => continue,
+            Err(_) => return mine,
+        }
+    }
+}
+
+// what this catches (Codex, the 5090 2026-11-22: 8 accepted examples, learned=0, no checkpoint,
+// and silence): a node with accepted examples and no learning engine read as nothing to do. The
+// emitted probe itself is asserted: none for her bucket while nothing waits, exactly one across two
+// passes once her example waits, naming her bucket and its count.
+#[tokio::test]
+async fn accepted_examples_with_no_learning_engine_are_named_once() {
+    let mut received = probe_router().subscribe("training.in_place.no_learning_engine");
+    let home = tempfile::tempdir().expect("test: home"); // test fixture
+    let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+    assert!(crate::modules::training_trigger::on_engine::port().is_none(), "test: no node engine in this process");
+    let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+    let state = trigger.state.clone();
+    let persona_name = format!("no-engine-fixture-{}", Uuid::new_v4());
+    state.recover_pass().await.expect("test: the pass runs"); // test fixture
+    assert!(named_for(&mut received, &persona_name).is_empty(), "nothing accepted: nothing said");
+    let params = serde_json::json!({
+        "personaId": Uuid::new_v4(), "personaName": persona_name, "baseModel": "qwen", "traitKind": "geography",
+        "examples": [crate::commands::training_trigger::test_support::ex("What is the capital of Kansas?", "Topeka.")], "source": "operator_curated",
+    });
+    let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
+    assert_eq!(answer["success"], true, "test: the arrival is accepted: {answer}");
+    state.recover_pass().await.expect("test: the pass runs"); // test fixture
+    state.recover_pass().await.expect("test: the pass runs"); // test fixture
+    let named = named_for(&mut received, &persona_name);
+    assert_eq!(named.len(), 1, "named once across two passes, never a quiet Ok and never every pass");
+    assert_eq!(named[0].examples_waiting.parse::<u64>().ok(), Some(1), "the total waiting");
+    assert!(named[0].buckets.contains(&format!("{persona_name}/geography/qwen: 1")), "her bucket and its count: {}", named[0].buckets);
+}
+
+// what this catches (the 5090, 2026-11-22: the trainer's drain exceeded 2 s and its join timed out,
+// with no step named): a shutdown step that reports only after it ends says nothing when it is the one
+// that hung and the runtime drops it. Each step announces its begin first, then its end with its ms.
+/// One `training.shutdown.step` probe, decoded once from its fields.
+#[derive(serde::Deserialize)]
+struct ShutdownStep {
+    step: String,
+    phase: String,
+    ms: Option<String>,
+}
+
+/// The shutdown-step probes received so far for `step` alone (other tests shut triggers down too).
+fn steps_named(received: &mut tokio::sync::broadcast::Receiver<continuum_kernel::routing::ProbeEvent>, step: &str) -> Vec<ShutdownStep> {
+    std::iter::from_fn(|| received.try_recv().ok())
+        .map(|event| serde_json::from_value::<ShutdownStep>(serde_json::to_value(&event.fields).expect("test: probe fields")).expect("test: a shutdown step names itself")) // test fixture
+        .filter(|seen| seen.step == step)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_shutdown_step_announces_its_begin_before_it_runs_and_its_end_after() {
+    let mut received = probe_router().subscribe("training.shutdown.step");
+    const STEP: &str = "test.a_shutdown_step_announces_its_begin";
+    let ran = crate::modules::training_trigger::shutdown_step(STEP, async {
+        let begun = steps_named(&mut received, STEP);
+        assert_eq!(begun.len(), 1, "its begin is out before the step's work runs");
+        assert_eq!(begun[0].phase, "begin");
+        7
+    })
+    .await;
+    assert_eq!(ran, 7, "the step's own result passes through");
+    let ended = steps_named(&mut received, STEP);
+    assert_eq!(ended.len(), 1, "one end after it finishes");
+    assert_eq!(ended[0].phase, "end");
+    assert!(ended[0].ms.is_some(), "the end carries how long the step took");
 }
 
 // what this catches: an eviction that deletes a file it does not own (Codex on f13a6abea): the same
@@ -257,144 +207,103 @@ fn eviction_deletes_only_this_buckets_superseded_generations() {
 ///
 ///   CONTINUUM_LEARN_ENGINE=<pid>:<port> CONTINUUM_LEARN_BASE=<served model id> CONTINUUM_LEARN_SLOTS=<-np> \
 ///     cargo test -p continuum-dreaming --lib --features live-engine-tests live_engine
-#[cfg(feature = "live-engine-tests")]
-mod live_engine {
-    use super::*;
-    use crate::commands::training_trigger::test_support::build_runtime_under;
-    use crate::inference::llama_server::{LearningEngine, LedgerAnswer};
+// what this catches (Codex, BigMama 8bed install 2026-11-11): the trigger answering the runtime's
+// drain with 0 while a learning operation still runs, so the shutdown receipt said Drained and the
+// join then timed out. A running operation is counted, and nothing new is admitted after it.
 
-    fn named_engine() -> (EngineIncarnation, String) {
-        let spec = std::env::var("CONTINUUM_LEARN_ENGINE").expect("live-engine-tests: CONTINUUM_LEARN_ENGINE=<pid>:<port> names the engine");
-        let (pid, port) = spec.split_once(':').expect("live-engine-tests: CONTINUUM_LEARN_ENGINE is <pid>:<port>");
-        let engine = EngineIncarnation::of(pid.parse().expect("test: pid"), port.parse().expect("test: port")).expect("test: the engine's start time is readable");
-        let base = std::env::var("CONTINUUM_LEARN_BASE").expect("live-engine-tests: CONTINUUM_LEARN_BASE names the model the engine serves");
-        (engine, base)
+// what this catches (Codex, BigMama 8bed install 2026-11-11): the trigger answering the runtime's
+// drain with 0 while a learning operation still runs, so the shutdown receipt said Drained and the
+// join then timed out. A running operation is counted, and nothing new is admitted after it.
+#[tokio::test]
+async fn a_drain_counts_the_learning_still_running() {
+    let state = Arc::new(TrainingTriggerState::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog()));
+    hold_an_operation(&state);
+    assert_eq!(state.stop_admitting().await, 1, "the running operation is in flight, not drained");
+    assert!(state.require_ready().is_err(), "a stopping trigger admits nothing new");
+}
+
+// what this catches (Codex on #5928 at f8dfb9bcc; the M5, 2026-12-06): the trigger's drain or save override
+// removed, so the runtime's hooks fall back to the trait defaults (drain 0, save a no-op) and the receipt says
+// Drained while learning runs; or a drain that counts the operation and returns, so the save checkpoints seats
+// before the step lands and the receipt says `Incomplete { in_flight: 1 }`. The drain waits for the learning
+// still running, answers 0 once it lands, and the save then checkpoints the seats (none here: no node engine).
+#[tokio::test]
+async fn the_runtime_hooks_drain_and_save_through_the_trigger() {
+    use crate::runtime::ServiceModule;
+    let trigger = Arc::new(crate::modules::training_trigger::TrainingTriggerModule::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog()));
+    let (landed, land) = tokio::sync::oneshot::channel::<()>();
+    trigger.state.operations.lock().spawn(trigger.state.running.named(super::super::OwnedKind::Settle, None, async move {
+        let _ = land.await;
+    }));
+    let draining = Arc::clone(&trigger);
+    let drain = tokio::spawn(async move { draining.drain().await });
+    tokio::task::yield_now().await;
+    assert!(!drain.is_finished(), "the drain waits for the learning still running");
+    landed.send(()).expect("test: the step is still waiting");
+    assert_eq!(drain.await.expect("test: the drain joins"), Ok(0), "drained once the step landed");
+    trigger.save_state().await.expect("test: the save reaches the trigger and checkpoints its seats");
+}
+
+// what this catches (8c78a414; the M5, 2026-11-28 03:25Z: a recovery pass in flight held the trainer's
+// save until it timed out, 1 of 65 modules unsaved): a stop that waits for what runs again at the next
+// wake, or one that stops waiting for a seat's act it must settle. The pass is aborted, the settle is
+// waited for, and the drain reports no failure for the abort.
+#[tokio::test]
+async fn a_stop_cancels_a_recovery_pass_and_waits_for_a_settle() {
+    let state = Arc::new(TrainingTriggerState::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog()));
+    let recovering = Arc::clone(&state);
+    let pass = tokio::spawn(async move { recovering.run_operation(super::super::OwnedKind::Recover, None, std::future::pending::<()>()).await });
+    let (settled, settle) = tokio::sync::oneshot::channel::<()>();
+    let settling = Arc::clone(&state);
+    let act = tokio::spawn(async move { settling.run_operation(super::super::OwnedKind::Settle, None, async move { let _ = settle.await; }).await });
+    while state.operations.lock().len() < 2 {
+        tokio::task::yield_now().await;
     }
-
-    /// Mock capacity for both kinds: a CPU engine holds learning memory in RAM, a GPU one in VRAM.
-    fn live_authority() -> Authority {
-        let resources = crate::resources::ResourceDaemon::start(
-            vec![
-                Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Vram, 64 << 30)),
-                Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Ram, 64 << 30)),
-            ],
-            vec![],
-            crate::resources::DaemonConfig::default(),
-        );
-        Authority { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: crate::genome::learner::custody::Custody::isolated() }
+    let stopping = Arc::clone(&state);
+    let drain = tokio::spawn(async move { stopping.drain_operations().await });
+    // the abort lands when the pass leaves the running set; the settle is still held, so the drain cannot end
+    while state.running.now().iter().any(|op| op.kind == super::super::OwnedKind::Recover) {
+        tokio::task::yield_now().await;
     }
+    assert!(!drain.is_finished(), "the stop waits for the settle");
+    assert_eq!(state.running.now().iter().map(|op| op.kind).collect::<Vec<_>>(), [super::super::OwnedKind::Settle], "the recovery pass was aborted, not waited for");
+    settled.send(()).expect("test: the settle waits");
+    assert_eq!(drain.await.expect("test: the drain joins"), Ok(()), "an abort at stop is not a failure");
+    assert!(pass.await.expect("test: the caller joins").is_err(), "the aborted pass's caller hears it did not finish");
+    act.await.expect("test: the caller joins").expect("test: the settle ran");
+    assert_eq!(state.operations.lock().len(), 0, "nothing is left in flight");
+}
 
-    async fn submit(executor: &crate::runtime::CommandExecutor, persona: Uuid, base: &str, prompt: &str, completion: &str) {
-        let params = serde_json::json!({
-            "personaId": persona, "personaName": "live-fixture", "baseModel": base, "traitKind": "geography",
-            "examples": [crate::commands::training_trigger::test_support::ex(prompt, completion)], "source": "operator_curated",
-        });
-        let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes");
-        assert_eq!(answer["success"], true, "test: the arrival is accepted: {answer}");
-    }
-
-    /// Name `engine` the live lane serving `base`, where `live_lane` reads it: the record and pidfile
-    /// serving's launch writes. Under the fixture's pinned home, never the machine's.
-    fn register_live_lane(engine: EngineIncarnation, base: &str, slots: u32) {
-        let record = crate::inference::lane_registry::LaneRecord {
-            pid: engine.pid,
-            port: engine.port,
-            role: crate::inference::lane_registry::LaneRole::Live,
-            model: base.to_owned(),
-            context_window: 0,
-            lanes: slots,
-            page_dir: None,
-            engine_bin: None,
-            started_s: engine.started_s,
-            placement: None,
-            weights: None,
-        };
-        crate::inference::lane_registry::record(&record).expect("test: lane record");
-        crate::inference::lane_pidfile::write(engine.pid).expect("test: lane pidfile");
-        assert_eq!(crate::inference::lane_registry::live_lane().map(|lane| lane.incarnation()), Some(engine), "test: the engine reads as the live lane");
-    }
-
-    /// One pass the way the module runs it: its tick wakes the serving-wake worker, which runs the
-    /// recovery pass over the live lane. Waits until `key`'s generation holds `learned` examples.
-    async fn pass_by_tick(trigger: &crate::modules::training_trigger::TrainingTriggerModule, key: &BucketKey, learned: u32) -> LearnCheckpoint {
-        use crate::runtime::ServiceModule;
-        trigger.serving_wake.start(trigger.state.clone()).await;
-        trigger.tick().await.expect("test: the tick runs");
-        let store = trigger.state.durable.require().expect("test: storage");
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(300);
-        loop {
-            if let Some(generation) = store.checkpoint_of(key).await.expect("test: read") {
-                if generation.learned() >= learned {
-                    return generation;
-                }
-            }
-            assert!(tokio::time::Instant::now() < deadline, "the tick's pass published no generation holding {learned} within 300s");
-            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        }
-    }
-
-    async fn residencies(engine: EngineIncarnation) -> usize {
-        match LearningEngine::of(engine).learn_ledger().await.expect("test: the engine answers its ledger") {
-            LedgerAnswer::Ledger(ledger) => ledger.residencies.len(),
-            LedgerAnswer::NoLedger => panic!("test: the named engine has no learning ledger"),
-        }
-    }
-
-    // what this catches: in-place learning proven only by driving MindLearner by hand, while the
-    // trigger's own route (journal -> pass -> generation -> shutdown -> restart -> restore) is unrun.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_trigger_learns_checkpoints_quiesces_and_resumes_on_a_live_engine() {
-        // the probes are the fixture's account of each refusal
-        let _ = tracing_subscriber::fmt().with_env_filter(tracing_subscriber::EnvFilter::new("info")).with_test_writer().try_init();
-        let home = tempfile::tempdir().expect("test: home");
-        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await; // the lane pidfile resolves HOME
-        let (engine, base) = named_engine();
-        // the engine's slots as serving registers a launched engine: a pool at its address, stamped
-        // with its incarnation (3+ slots keep a scratch slot, which a cold learning step takes)
-        let root = engine.root_url();
-        let slots: u32 = std::env::var("CONTINUUM_LEARN_SLOTS").ok().and_then(|n| n.parse().ok()).expect("live-engine-tests: CONTINUUM_LEARN_SLOTS is the engine's -np (3 or more)");
-        crate::inference::slots::register_engine_for_fixture(&root, slots, engine.pid, engine.started_s);
-        register_live_lane(engine, &base, slots);
-        let before = residencies(engine).await;
-        let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
-        let persona = Uuid::new_v4();
-        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: base.clone() };
-
-        // first life: two arrivals, one pass, a confirmed generation
-        let authority = live_authority();
-        let custody = Arc::clone(&authority.custody);
-        let (trigger, executor) = build_runtime_under(adapter.clone(), authority).await;
-        submit(&executor, persona, &base, "What is the capital of Kansas?", "Topeka.").await;
-        submit(&executor, persona, &base, "What is the capital of Oregon?", "Salem.").await;
-        let first = pass_by_tick(&trigger, &key, 2).await;
-        assert_eq!(first.learned(), 2, "both arrivals are in the generation: {:?}", first.positions);
-        assert_eq!(first.steps, 2, "one committed update per arrival, as the engine counted them");
-        assert!(std::path::Path::new(&first.path).join("adapter.gguf").exists(), "the generation is on disk at {}", first.path);
-        // the pass's sweep ran with her seated: her shadow and its save dir must survive it
-        let train_dir = std::path::Path::new(&first.path).parent().expect("test: train dir").to_path_buf();
-        let prefix = format!("{}-", bucket_stem(&key));
-        let shadows: Vec<String> = std::fs::read_dir(&train_dir)
-            .expect("test: list")
-            .filter_map(|e| e.ok()?.file_name().into_string().ok())
-            .filter(|name| name.starts_with(&prefix) && name.ends_with(".gguf"))
-            .collect();
-        assert_eq!(shadows.len(), 1, "her seated shadow survives the sweep: {shadows:?}");
-
-        // shutdown: nothing stays seated, nothing stays in custody, the engine holds none of hers
-        crate::runtime::ServiceModule::shutdown(trigger.as_ref()).await.expect("test: shut down");
-        assert_eq!(custody.held(), (0, 0), "every lease left custody on a confirmed release");
-        assert_eq!(residencies(engine).await, before, "the engine holds no residency of hers after shutdown");
-
-        // second life over the same journal: restore the generation, learn the next arrival on it
-        let (trigger, executor) = build_runtime_under(adapter.clone(), live_authority()).await;
-        submit(&executor, persona, &base, "What is the capital of Maine?", "Augusta.").await;
-        let second = pass_by_tick(&trigger, &key, 3).await;
-        assert_ne!(second.name, first.name, "a new generation, on top of the restored one");
-        assert_eq!(second.learned(), 3, "the first two stay learned and are not learned again; the third joins: {:?}", second.positions);
-        assert_eq!(second.steps, 3, "the restored generation's 2 updates plus exactly 1: a replayed arrival would commit more");
-        assert!(!std::path::Path::new(&first.path).exists(), "the first generation left the train dir once the second was committed");
-        assert!(std::path::Path::new(&second.path).join("adapter.gguf").exists(), "the newest generation stays: a reseat restores it");
-        crate::runtime::ServiceModule::shutdown(trigger.as_ref()).await.expect("test: shut down");
-        assert_eq!(residencies(engine).await, before, "the second life leaves nothing on the engine either");
-    }
+// what this catches (Fable on 8c78a414): the fact a cancel at stop rests on, that aborting an operation
+// does not interrupt a blocking write it started, broken by a later change. The ORM's writes run in
+// spawn_blocking (orm/sqlite/sqlite_adapter.rs `create`, `batch`); this pins the runtime's half: a pass
+// aborted while its blocking write is in flight still sees that write finish whole. (Whether a given
+// write goes through the pool is the adapter's, read there, not proven here.)
+#[tokio::test]
+async fn an_aborted_pass_never_interrupts_the_blocking_write_it_started() {
+    let state = Arc::new(TrainingTriggerState::new(authority(), &crate::commands::training_trigger::test_support::fixture_catalog()));
+    let (entered, in_write) = std::sync::mpsc::channel::<()>();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let (landed, committed) = std::sync::mpsc::channel::<()>();
+    let recovering = Arc::clone(&state);
+    let pass = tokio::spawn(async move {
+        recovering
+            .run_operation(super::super::OwnedKind::Recover, None, async move {
+                let _ = tokio::task::spawn_blocking(move || {
+                    entered.send(()).expect("test: the write began"); // expect: the test's own channel
+                    released.recv().expect("test: the write is released"); // expect: the test's own channel
+                    landed.send(()).expect("test: the write landed"); // expect: the test's own channel
+                })
+                .await;
+            })
+            .await
+    });
+    tokio::task::spawn_blocking(move || in_write.recv()).await.expect("test: join").expect("test: the write began");
+    let stopping = Arc::clone(&state);
+    let drain = tokio::spawn(async move { stopping.drain_operations().await });
+    assert_eq!(drain.await.expect("test: the drain joins"), Ok(()), "the pass is aborted while its write is in flight");
+    assert!(pass.await.expect("test: the caller joins").is_err(), "the pass was aborted");
+    release.send(()).expect("test: release the write");
+    let finished = tokio::task::spawn_blocking(move || committed.recv()).await.expect("test: join");
+    assert!(finished.is_ok(), "the write the aborted pass started finished whole");
 }

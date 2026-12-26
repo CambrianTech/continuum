@@ -110,7 +110,17 @@ static LAST_HOUR: parking_lot::Mutex<Option<CitizenHealth>> = parking_lot::Mutex
 /// a peek does not), plus what is served now.
 fn assemble(read: Read) -> CitizenHealth {
     let now_ms = EpochMs::now().millis();
-    let window_secs = now_ms.saturating_sub(WINDOW_OPENED_MS.load(Ordering::Relaxed)) / 1000;
+    let opened_ms = WINDOW_OPENED_MS.load(Ordering::Relaxed);
+    let window_secs = now_ms.saturating_sub(opened_ms) / 1000;
+    // the hour's prefix reuse is the run's account over the same window (OBSERVABILITY, "A run's account"): resident
+    // turns' reused and fresh prompt tokens, never a counter of its own; a window holding no time holds no turns
+    // and the engine's evidence for the verdict is the same read: the minds it served, its turns still running, its time
+    let window_read = crate::cognition::account::Window::new(opened_ms, now_ms)
+        .map(|window| crate::cognition::account::store().write().read(window, now_ms));
+    let (prompt_cached_tokens, prompt_prefill_tokens) = match &window_read {
+        Some(read) => (read.account.reused_tokens, read.account.fresh_tokens),
+        None => (0, 0),
+    };
     let c = hour(read);
     let resident = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|r| r.live_personas().len() as u64)
@@ -138,7 +148,8 @@ fn assemble(read: Read) -> CitizenHealth {
         directed_wait_p50_ms,
         directed_wait_p90_ms,
         directed_waits: directed_waits as u64,
-        served_window: serving.served_context_window as u64,
+        // what one mind may hold here (`SeatWindow`), 0 until reported, never the pool's equal share
+        served_window: u64::from(crate::capacity::window_grant::current_seat().wire_tokens()),
         acts: c.acts,
         writes: c.writes,
         lanes_granted: c.lanes_granted,
@@ -149,13 +160,17 @@ fn assemble(read: Read) -> CitizenHealth {
         generations: c.generations,
         generations_dropped: c.generations_dropped,
         knee: knee_of(serving.active_model.as_deref()),
-        prompt_cached_tokens: c.prompt_cached,
-        prompt_prefill_tokens: c.prompt_prefilled,
+        prompt_cached_tokens,
+        prompt_prefill_tokens,
         lane_starved: c.lane_starved,
         moves_opportunity: c.moves_opportunity,
         moves_failure: c.moves_failure,
         oldest_dormant_turn_age_ms: oldest_dormant_turn_age_ms(),
         held_for: serving.held_for.clone(),
+        engine: match &window_read {
+            Some(read) => EngineHour::of(read, lanes),
+            None => EngineHour::UNREAD,
+        },
     }
 }
 
@@ -247,10 +262,7 @@ impl ServiceModule for CitizenHealthModule {
             let named: Vec<String> = stuck.iter().map(|a| a.line()).collect();
             said.push_str(&format!(" · residents stuck: {}", named.join("; ")));
         }
-        said.push_str(&continuum_cli_lifecycle::deploy_health::read(
-            &crate::paths::continuum_root(),
-            env!("CONTINUUM_BUILD_GIT_SHA"),
-        ).line(EpochMs::now().millis()));
+        said.push_str(&deploy_now().line);
         crate::modules::grid::say_in_org_room(&said).await;
         Ok(())
     }
@@ -261,10 +273,7 @@ impl ServiceModule for CitizenHealthModule {
                 let mut h = assemble(Read::Peek);
                 h.review_queue = super::review_queue::read().await;
                 let v = verdict(&h);
-                let deploy = continuum_cli_lifecycle::deploy_health::read(
-                    &crate::paths::continuum_root(),
-                    env!("CONTINUUM_BUILD_GIT_SHA"),
-                );
+                let deploy = deploy_now();
                 CommandResult::json(&serde_json::json!({
                     // BOTH NUMBERS, because the gap between them is the diagnosis and a
                     // machine reader must not be left with the one the verdict did NOT use.
@@ -294,10 +303,10 @@ impl ServiceModule for CitizenHealthModule {
                     "moves_opportunity": h.moves_opportunity, "moves_failure": h.moves_failure,
                     "oldest_dormant_turn_age_ms": h.oldest_dormant_turn_age_ms,
                     "window_secs": h.window_secs,
-                    "verdict": v.as_str(), "line": format!("{}{}", line(&h, &v), deploy.line(EpochMs::now().millis())),
+                    "verdict": v.as_str(), "line": format!("{}{}", line(&h, &v), deploy.line),
                     // The last closed hour, so a read just after a close still sees a full hour.
                     "last_hour": LAST_HOUR.lock().as_ref().map(|hour| line(hour, &verdict(hour))),
-                    "deploy": deploy,
+                    "deploy": deploy.health, "deploy_capacity_now": deploy.capacity,
                     "note": "counters since the last hourly tick (not reset by this read)"
                 }))
             }
@@ -329,4 +338,23 @@ pub(super) fn peek_for_test() -> CitizenHealth {
 #[cfg(test)]
 pub(super) fn last_hour_for_test() -> Option<CitizenHealth> {
     LAST_HOUR.lock().clone()
+}
+
+/// The node's deploy health as said now: the consumer's receipts and the hold (`deploy_health`), and,
+/// for a volume-capacity refusal, that volume as the disk monitor last published it, so a day-old
+/// refusal is never told as today's disk (IntelMac 2026-12-06). Reads only: no disk is sampled here.
+struct DeployNow {
+    health: continuum_cli_lifecycle::deploy_health::DeployHealth,
+    capacity: Option<continuum_cli_lifecycle::deploy_health::CapacityNow>,
+    line: String,
+}
+
+fn deploy_now() -> DeployNow {
+    let now_ms = EpochMs::now().millis();
+    let health = continuum_cli_lifecycle::deploy_health::read(&crate::paths::continuum_root(), env!("CONTINUUM_BUILD_GIT_SHA"), now_ms);
+    let capacity = health
+        .capacity_probe()
+        .map(|(path, projected)| crate::paths::artifacts::published_capacity(path, projected));
+    let line = health.line(now_ms, capacity.as_ref());
+    DeployNow { health, capacity, line }
 }

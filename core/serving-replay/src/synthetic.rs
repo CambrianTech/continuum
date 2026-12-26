@@ -8,12 +8,12 @@ use crate::target::{ActRequest, Message, MindId};
 
 #[derive(Debug, Clone)]
 pub struct SyntheticSpec {
-    pub minds: usize,
+    /// Each mind's own starting context (her history before the replay begins), one per mind: how many minds there
+    /// are is how many starts were given.
+    pub bases: Vec<usize>,
     pub acts: usize,
     /// System prompt every mind shares (the grounding and tool doctrine all residents get).
     pub shared_head_chars: usize,
-    /// Each mind's own starting context (her history before the replay begins).
-    pub base_chars: usize,
     /// The new perception each act appends.
     pub tail_chars: usize,
     /// Her reply to each act, appended before her next one.
@@ -65,15 +65,16 @@ fn prose(rng: &mut Rng, chars: usize) -> String {
 pub fn build(spec: &SyntheticSpec) -> ActSequence {
     let mut rng = Rng(spec.seed.max(1));
     let head = prose(&mut rng, spec.shared_head_chars);
-    let mut histories: Vec<Vec<Message>> = (0..spec.minds)
-        .map(|_| vec![Message { role: "user".into(), content: prose(&mut rng, spec.base_chars) }])
+    let minds = spec.bases.len();
+    let mut histories: Vec<Vec<Message>> = spec.bases.iter()
+        .map(|&base| vec![Message { role: "user".into(), content: prose(&mut rng, base) }])
         .collect();
-    let mut counts = vec![0usize; spec.minds];
+    let mut counts = vec![0usize; minds];
     let mut acts = Vec::with_capacity(spec.acts);
     let mut mind = 0usize;
     for i in 0..spec.acts {
-        if i > 0 && spec.minds > 1 && rng.unit() < spec.switch {
-            mind = (mind + 1 + rng.below(spec.minds - 1)) % spec.minds;
+        if i > 0 && minds > 1 && rng.unit() < spec.switch {
+            mind = (mind + 1 + rng.below(minds - 1)) % minds;
         }
         let history = &mut histories[mind];
         if counts[mind] > 0 {
@@ -88,8 +89,8 @@ pub fn build(spec: &SyntheticSpec) -> ActSequence {
         counts[mind] += 1;
     }
     let label = format!(
-        "synthetic: {} acts of {} minds, head {} + base {} chars, +{} tail +{} reply per act, switch {}, seed {}",
-        spec.acts, spec.minds, spec.shared_head_chars, spec.base_chars, spec.tail_chars, spec.reply_chars, spec.switch, spec.seed
+        "synthetic: {} acts of {} minds, head {} + bases {:?} chars, +{} tail +{} reply per act, switch {}, seed {}",
+        spec.acts, minds, spec.shared_head_chars, spec.bases, spec.tail_chars, spec.reply_chars, spec.switch, spec.seed
     );
     ActSequence { label, acts }
 }
@@ -105,7 +106,7 @@ mod tests {
     // the same sequence so two engines are compared on identical input.
     #[test]
     fn minds_switch_and_contexts_grow_append_only() {
-        let spec = SyntheticSpec { minds: 4, acts: 24, shared_head_chars: 300, base_chars: 2000, tail_chars: 200, reply_chars: 50, switch: 0.6, seed: 7, n_predict: 1 };
+        let spec = SyntheticSpec { bases: vec![2000; 4], acts: 24, shared_head_chars: 300, tail_chars: 200, reply_chars: 50, switch: 0.6, seed: 7, n_predict: 1 };
         let seq = build(&spec);
         assert_eq!(seq, build(&spec));
         assert_eq!(seq.minds().len(), 4);

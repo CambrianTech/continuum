@@ -12,7 +12,8 @@ use crate::cognition::persona_workspace::{
     acting_card_in, acting_root_in, claim_gone_verdict, close_acting_context, claim_has_ended, claimed_places_of, drive_create_workspace, focus_of,
     note_acting_card_in, note_acting_root_in, set_focus, ActingHands,
 };
-use crate::cognition::workspace::WorkspaceCycle;
+use crate::cognition::working_memory::{BoardSays, ClaimSaid};
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use crate::identity::hands_context::HandsContext;
 use crate::persona::service_loop::CitizenConversation;
 
@@ -30,9 +31,14 @@ pub(crate) async fn root_at_held_card(
 ) -> HeldCardTurn {
     let turn = bind_held_card(cycle, peer_id, conversation).await;
     // A turn bound to no claim's hands acts with her default hands, at home: her
-    // perception follows the same hands the turn acts with.
+    // perception follows the same hands the turn acts with, and so does the scope her
+    // receipts carry. A scope left at the last card's checkout labelled her home acts with
+    // the card's root (Aris's `[action #8136]`, the M5, 2026-11-14; card 566e390e).
     if turn.hands.is_none() {
         set_focus(peer_id, None);
+        if let Some(body) = cycle.acting() {
+            body.working_memory.set_scope(None);
+        }
     }
     turn
 }
@@ -51,52 +57,34 @@ pub(crate) async fn bind_held_card(
     let Ok(held) = citizen.active_claims().await else {
         return HeldCardTurn::unheld();
     };
-    // THE WAKE'S FIRST READ OF THE BOARD answers what the checkpoint believed (card
-    // c8303c32, Kimi 2026-09-21): her hands were rooted at a card when the snapshot was
-    // written; if the board no longer lists it among her holds, she is told NOW — in her
-    // window, before she resumes as its holder — instead of by a submit refusal hours on.
-    // The verdict is the board's, through the SAME holder projection the board renders
-    // (`card_holder`), never an owner field read as authority (Astra on #4315: an expired
-    // claim still names its last holder). The belief is consumed only once the board has
-    // ANSWERED; a card no board she stands in shows is UNKNOWN — said as such, and asked
-    // again next turn — never "nobody holds it".
+    // THE BOARD ANSWERS WHAT HER CHECKPOINT BELIEVED (card c8303c32, Kimi 2026-09-21): her hands
+    // were rooted at a card when the snapshot was written; if the board no longer lists it among
+    // her holds she is told NOW, in her window, instead of by a submit refusal hours on. The
+    // verdict is the board's, through the SAME holder projection the board renders
+    // (`card_holder`), never an owner field read as authority (Astra on #4315: an expired claim
+    // still names its last holder). The card's own row is a SECOND read after `active_claims`,
+    // so a renewal landing between them is reconciled with HER identity. The question stays open
+    // while its notice stands: a renewal or a takeover seen on a later read replaces the notice
+    // (`working_memory::claim_belief` owns the belief, the notice and its end).
     if let Some(body) = cycle.acting() {
-        if let Some(believed) = body.working_memory.peek_restored_acting_card() {
-            if held.iter().any(|c| c.card_id.as_uuid() == believed) {
-                // The board agrees with the checkpoint: nothing to say, nothing to keep.
-                body.working_memory.take_restored_acting_card();
+        if let Some(asked) = body.working_memory.claim_to_ask() {
+            let says = if held.iter().any(|c| c.card_id.as_uuid() == asked) {
+                BoardSays::Hers
             } else {
-                // The card's own row is a SECOND read; a renewal or re-claim can land
-                // between it and `active_claims`, so the verdict is reconciled with HER
-                // identity — a live hold that is hers is not gone (Astra, #4315 round 2).
-                // Three outcomes: the row shows her holding it (settled, silent); the row
-                // shows it gone (settled, said); no board she stands in shows the row
-                // (unsettled — said as unknown, the belief kept for the next read).
-                let now_ms = EpochMs::now().millis();
-                let row = citizen.card(believed).await;
-                let verdict = row.as_ref().map(|card| claim_gone_verdict(card, now_ms, peer_id));
-                match verdict {
-                    Some(None) => {
-                        body.working_memory.take_restored_acting_card();
-                    }
-                    Some(Some(v)) => {
-                        body.working_memory.take_restored_acting_card();
-                        body.working_memory.note_claim_gone(believed, v);
-                    }
-                    None => body.working_memory.note_claim_gone(
-                        believed,
-                        crate::cognition::working_memory::ClaimGone::Unknown,
-                    ),
+                match citizen.card(asked).await {
+                    None => BoardSays::Unseen,
+                    Some(row) => claim_gone_verdict(&row, EpochMs::now().millis(), peer_id).map_or(BoardSays::Hers, BoardSays::Gone),
                 }
-                if !matches!(verdict, Some(None)) {
-                    continuum_base::probe!(
-                        class = "persona.claim.gone_on_wake",
-                        peer = %peer_id,
-                        card = %believed,
-                        verdict = ?verdict.flatten(),
-                        "her checkpoint rooted her at a card the board no longer counts as hers — told in her window on the first held-card read"
-                    );
-                }
+            };
+            let said = body.working_memory.board_answered(asked, says);
+            if said != ClaimSaid::Nothing {
+                continuum_base::probe!(
+                    class = "persona.claim.notice",
+                    peer = %peer_id,
+                    card = %asked,
+                    said = ?said,
+                    "the board answered what her checkpoint believed about a card: a notice was pinned in her window, replaced, or taken down"
+                );
             }
         }
     }
@@ -201,8 +189,7 @@ pub async fn bind_card(
     };
     let lease = match crate::identity::hands_gate::admit(context) {
         Ok(lease) => lease,
-        Err(why) => {
-            continuum_base::probe!(class = "persona.work.hands_closing", peer = %peer_id, card = %focus.card_id.as_uuid(), why = %why, "the claim's hands are closing; nothing acts on the card this turn");
+        Err(_) => {
             return HeldCardTurn::unrooted(credit, peer_id, focus.card_id.as_uuid());
         }
     };
@@ -368,13 +355,6 @@ pub struct CardHands {
     pub(crate) lease: std::sync::Arc<crate::identity::hands_gate::HandsLease>,
 }
 
-impl CardHands {
-    /// Where these hands stand: the claim's checkout, rooted once.
-    pub(crate) fn root(&self) -> Option<std::path::PathBuf> {
-        acting_root_in(self.hands.persona_id, Some(self.context))
-    }
-}
-
 /// The end of one turn on a card: the act's work is WIP-committed on the card's branch and
 /// pushed (card 73eefbbb), so a node she is next staged on fetches it and a seat change waits
 /// on it. Her hands stay where they are; nothing is restored, because nothing moved.
@@ -459,6 +439,10 @@ pub(crate) async fn drive_in_held_card(
         Some(&mut capture as &mut dyn crate::cognition::act_observe::TurnCredit),
     )
     .await;
+    // Every turn ends here, whatever woke her: her turn-scoped pins age once.
+    if let Some(body) = cycle.acting() {
+        body.working_memory.end_of_turn();
+    }
     let credit = capture.into_credit();
     let sync = CardSync { hands: held.hands, acts: outcome.acts };
     (outcome, credit, sync)
@@ -512,6 +496,25 @@ mod tests {
         let line = rooted_notice("CambrianTech/career-wrangler", card, "af4e2cea/a-real-product");
         for want in ["/w/worktrees/af4e2cea", "af4e2cea/a-real-product", "docs/x.md", "home workspace is unchanged"] {
             assert!(line.contains(want), "{want}: {line}");
+        }
+    }
+
+    // what this catches (cards c8546b52, 566e390e): a live turn driven with no hands bound,
+    // which acts in her home workspace while her other turns act in her card's checkout. The
+    // ambient self-tick drove `drive_to_settle_with_input` directly: Aris's relative edit and
+    // `code/list` ran at home between two turns that ran in her card's checkout (the M5,
+    // 2026-11-14). Every live turn driver reaches the cycle through this file's one binding.
+    #[test]
+    fn every_live_turn_drives_through_the_held_card_binding() {
+        for (file, source) in [
+            ("service_loop/self_cycle.rs", include_str!("service_loop/self_cycle.rs")),
+            ("service_loop/turn_cycle.rs", include_str!("service_loop/turn_cycle.rs")),
+        ] {
+            let production = source.split("#[cfg(test)]").next().unwrap_or(source); // unwrap_or: split always yields a first piece; the whole file when it has no tests
+            assert!(production.contains("drive_in_held_card("), "{file}: a live turn drives through the held-card binding");
+            for unbound in ["drive_to_settle_with_input(", "drive_to_settle_with_credit(", "settle_step("] {
+                assert!(!production.contains(unbound), "{file} drives a turn with no hands bound: {unbound}");
+            }
         }
     }
 }

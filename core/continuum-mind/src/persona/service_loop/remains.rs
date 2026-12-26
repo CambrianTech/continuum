@@ -15,19 +15,15 @@ pub trait CitizenConversation: PersonaConversation {
     }
 }
 
-/// Publish an utterance and record it before subsequent work can begin.
-/// All resident speech paths share this boundary; refused publications never
-/// enter the own-speech repetition-observation ring. Assistant history still
-/// comes from the attributed room timeline. The conversation owns transport.
+/// Publish an utterance. All resident speech paths share this boundary; a refused
+/// publication is never her utterance. What she said is the room's: her next turn reads
+/// it from the airc room, like everything else said there. The conversation owns transport.
 pub(crate) async fn publish_own_speech(
     conversation: &dyn PersonaConversation,
-    peer: crate::identity::PeerId,
     room: Uuid,
     text: &str,
 ) -> Result<(), String> {
-    conversation.say_in(room, text).await?;
-    crate::cognition::deliberation_budget::record_own_speech(peer, room, text);
-    Ok(())
+    conversation.say_in(room, text).await
 }
 
 /// Behavioral knobs for the service loop. Keep small — substrate-
@@ -35,13 +31,7 @@ pub(crate) async fn publish_own_speech(
 /// thread state through.
 #[derive(Debug, Clone)]
 pub struct ServeOptions {
-    /// How many transcript events to consult when computing the
-    /// pre-attach high-water mark. Matches the demo binary's
-    /// `PAGE_RECENT_LIMIT` (currently 50).
-    pub page_recent_limit: usize,
-    /// RAG fetch limit threaded into the inspection request. Today
-    /// matches `page_recent_limit`; future slices may tune
-    /// independently as the RAG layer grows multiple sources.
+    /// RAG fetch limit threaded into the inspection request.
     pub rag_fetch_limit: usize,
     /// "Now" supplied as a function so the loop stays pure-of-clock
     /// for testability — same as `inspect_persona_rag` already does.
@@ -63,7 +53,6 @@ pub struct ServeOptions {
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
-            page_recent_limit: 50,
             rag_fetch_limit: 50,
             now_ms: || {
                 EpochMs::now().millis()

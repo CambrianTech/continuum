@@ -2,6 +2,7 @@
 //! deliberation, tool execution, recall) and the faculties around them.
 
 pub mod conversation;
+pub mod room;
 pub mod extensions;
 pub mod admission;
 pub mod admission_persistence;
@@ -19,11 +20,18 @@ pub use continuum_rooms::card_facts;
 pub use continuum_rooms::card_holder;
 pub use continuum_rooms::work_preconditions;
 pub use continuum_rooms::review_queue;
+pub use continuum_rooms::review_verdict;
 pub use continuum_grounding::grounding_invalidation;
 pub use continuum_rooms::room_substrates;
 pub use continuum_prompt::framing_echo;
 pub use continuum_prompt::not_speech;
 pub mod act_observe;
+/// Saved tool results: the content-addressed store a persona reopens with tool/output, its live
+/// pins and what a checkpoint protects (moved out of tool_executor, which working memory reached into).
+pub mod result_store;
+/// When an act runs and how long it waits for its turn: the timing every layer stamps (moved out of
+/// the deliberation faculty, which act_observe and workspace reached into for it).
+pub(crate) mod admission_clock;
 pub use continuum_vitals::directed_pending;
 pub use continuum_vitals::grid_allocation;
 pub mod channel_digest;
@@ -32,9 +40,6 @@ pub mod channel_element;
 pub mod channel_substrate;
 pub use continuum_prompt::context_budget;
 pub mod deferred_faculty;
-// Lock follow-up #5856: its speech-ring unwraps are fixed once its sized constants have
-// owners (the self_sized rule forbids touching the file before then).
-#[allow(clippy::unwrap_used)]
 pub mod deliberation_budget;
 pub mod deliberation_parse;
 pub mod deliberation_prompt;
@@ -43,12 +48,15 @@ pub use continuum_vitals::activity_gate;
 pub use continuum_vitals::turn_ingress;
 pub mod faculty_pulse;
 pub use continuum_vitals::vitals_pulse;
+pub use continuum_vitals::account;
 pub use continuum_engram::focus_policy;
 pub mod generate_recipe;
 pub mod generate_response;
 pub(crate) mod generation_drop;
 pub mod inference_session;
 pub mod introspect_commands;
+pub mod genome_slot;
+pub mod mind_parts;
 pub mod llm_deliberation_faculty;
 pub(crate) mod context_streams;
 pub mod tool_surface;
@@ -63,6 +71,7 @@ pub mod perception_facts;
 pub mod persona_slot;
 pub mod persona_tools;
 pub mod persona_workspace;
+pub mod mind_seal;
 pub use continuum_rooms::handoff;
 pub use continuum_rooms::bounded_room_ledger;
 pub use continuum_prompt::prompt_prefix;
@@ -92,6 +101,7 @@ pub mod vision_describe;
 pub mod working_memory;
 pub mod working_set;
 pub mod workspace;
+pub mod workspace_cycle;
 pub mod workspace_capture;
 // Leaf modules peeled down from persona (they name no persona module): the capture
 // fixture policy, the faculty ids persona's sources deliver under, the one budget

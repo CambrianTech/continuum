@@ -35,6 +35,7 @@ use std::sync::atomic::AtomicUsize;
 /// stub for the reconcile WIRING; the reconcile DECISION itself is tested in
 /// `inference::llama_server` against its own fake.
 pub(super) struct FakeServer {
+    heartbeat: crate::inference::llama_server::Heartbeat,
     serves: Arc<AtomicUsize>,
     idles: Arc<AtomicUsize>,
     ok: bool,
@@ -68,6 +69,7 @@ impl FakeServer {
             ok,
             idles: Arc::new(AtomicUsize::new(0)),
             smoke_ok: Arc::new(AtomicBool::new(true)),
+            heartbeat: crate::inference::llama_server::Heartbeat::External,
             wedge: Default::default(),
             slots_fp: Default::default(),
             paging_endpoint: None,
@@ -84,6 +86,12 @@ impl FakeServer {
 
 #[async_trait]
 impl LlamaServerControl for FakeServer {
+    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat { self.heartbeat }
+
+    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
+        crate::inference::llama_server::StreamLayout::Roster
+    }
+
     fn paging_recovery_required(&self) -> bool {
         self.paging_endpoint
             .as_ref()
@@ -111,6 +119,15 @@ impl LlamaServerControl for FakeServer {
             None => Err(LlamaServerError::Unreachable("test: nothing up".into())),
         }
     }
+    async fn set_prompt_cache_limit(
+        &self,
+        _limit_mib: std::num::NonZeroU64,
+    ) -> Result<crate::inference::llama_server::PromptCacheLimit, LlamaServerError> {
+        // No daemon test here resizes the cache: the fake is an engine without the route.
+        Err(LlamaServerError::PromptCacheRefused(
+            crate::inference::llama_server::PromptCacheRefusal::RouteMissing,
+        ))
+    }
     async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
         Ok(Vec::new())
     }
@@ -136,9 +153,9 @@ impl LlamaServerControl for FakeServer {
         // so the reconcile publishes a READY snapshot carrying a real window.
         Ok(11008)
     }
-    async fn served_pool_tokens(&self) -> Result<u32, LlamaServerError> {
+    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         // One sequence's worth of the fixed window above: the share these tests publish.
-        Ok(11008)
+        Ok(crate::inference::weight_residency::ContextGeometry { allocated_tokens: 11008, max_tokens_per_sequence: 11008, sequence_capacity: 1, holding: crate::inference::weight_residency::KvHolding::Shared })
     }
     async fn served_lanes(&self) -> Result<u32, LlamaServerError> {
         // 0 = "this fake's /props names no slot count", i.e. nothing to compare
@@ -173,7 +190,9 @@ impl LlamaServerControl for FakeServer {
 pub(super) fn fake_model(id: &str) -> Model {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     Model {
-        weights_bytes: None,
+        // A real row carries its weights (stamped where the GGUF resolves); without them it has no footprint and a
+        // launch refuses it, since its geometry sizes the prompt cache (19f465f98f deleted the fixed CACHE_RAM_MIB).
+        weights_bytes: Some(9 << 30),
         mmproj_bytes: None,
         id: id.to_string(),
         name: None,
@@ -214,6 +233,13 @@ pub(super) fn fake_model(id: &str) -> Model {
 pub(super) fn test_catalog() -> Arc<ModelCatalog> {
     let reg = crate::model_registry::catalog::registry().expect("Rust catalog must validate");
     Arc::new(ModelCatalog::from_registry(&reg))
+}
+
+/// The daemon's serving state on a bus of its own: the real owner, isolated from the node's bus
+/// and from every other test's daemon.
+pub(super) fn test_serving() -> crate::inference::llama_server::ServingState {
+    crate::inference::llama_server::ServingState::on(&continuum_sage::component::Bus::new(), ServingSnapshot::empty())
+        .expect("test: a fresh bus has no serving writer")
 }
 
 pub(super) fn test_resource_daemon() -> Arc<ResourceDaemon> {
@@ -451,6 +477,7 @@ pub(super) fn daemon_on_authority(
         server,
         test_catalog(),
         test_pin_store(),
+        test_serving(),
     );
     // Every harness daemon OWNS its demand pool: a private working set and an empty
     // leased-in ring. Both are process globals in production and shared by every test
@@ -523,8 +550,10 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     }
 }
 

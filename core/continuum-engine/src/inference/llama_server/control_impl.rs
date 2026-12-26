@@ -2,6 +2,12 @@
 use super::*;
 #[async_trait]
 impl LlamaServerControl for LlamaServerProcess {
+    fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
+
+    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
+        crate::inference::llama_server::StreamLayout::Roster
+    }
+
     fn paging_recovery_required(&self) -> bool {
         crate::inference::slots::directory()
             .endpoint(&self.root)
@@ -14,6 +20,14 @@ impl LlamaServerControl for LlamaServerProcess {
 
     fn launched_prompt_cache_mib(&self) -> Option<u32> {
         LlamaServerProcess::launched_prompt_cache_mib(self)
+    }
+
+    async fn set_prompt_cache_limit(&self, limit_mib: std::num::NonZeroU64) -> Result<super::PromptCacheLimit, LlamaServerError> {
+        super::prompt_cache_limit::post_prompt_cache_limit(&self.client, &self.root, limit_mib).await
+    }
+
+    async fn finish_pending_readiness(&self, current: &ServingLifecycleCheck<'_>) -> Result<(), LlamaServerError> {
+        self.publish_retained_engine(current).await
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
@@ -78,13 +92,14 @@ impl LlamaServerControl for LlamaServerProcess {
     async fn adopt_genome_in_place(
         &self,
         target: &ServingTarget,
+        operation: &crate::inference::serving_lifecycle::ServingOperation,
     ) -> Result<GenomeInPlace, LlamaServerError> {
         // an unasked binary is asked, never read as no; another binary's answer is not this one's
         let takes = self.engine_takes_train_dir().await?;
         let Some(dir) = engine_train_dir().filter(|_| takes) else {
             return Ok(GenomeInPlace::Unsupported);
         };
-        self.converge_genome(&dir, target).await
+        self.converge_genome(&dir, target, operation).await
     }
 
     async fn served_context_window(&self) -> Result<u32, LlamaServerError> {
@@ -109,10 +124,10 @@ impl LlamaServerControl for LlamaServerProcess {
             })
     }
 
-    async fn served_pool_tokens(&self) -> Result<u32, LlamaServerError> {
+    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         let body = self.props_json().await?;
         crate::inference::weight_residency::ContextGeometry::from_props(&body)
-            .and_then(|geometry| u32::try_from(geometry.allocated_tokens).ok())
+            .filter(|geometry| geometry.pool_tokens().is_some())
             .ok_or_else(|| {
                 LlamaServerError::Unreachable(
                     "/props has no valid context_geometry: the engine is not our fork's (refusing \
@@ -190,14 +205,16 @@ impl LlamaServerControl for LlamaServerProcess {
                 resp.status()
             )));
         }
-        let body: serde_json::Value = resp
+        /// The one `/props` field this probe reads; absent means the engine publishes no modalities.
+        #[derive(serde::Deserialize)]
+        struct Props {
+            modalities: Option<MultimodalSupport>,
+        }
+        let props: Props = resp
             .json()
             .await
             .map_err(|e| LlamaServerError::Unreachable(e.to_string()))?;
-        Ok(body.get("modalities").map(|m| MultimodalSupport {
-            vision: m.get("vision").and_then(|v| v.as_bool()).unwrap_or(false),
-            audio: m.get("audio").and_then(|v| v.as_bool()).unwrap_or(false),
-        }))
+        Ok(props.modalities)
     }
 
     async fn decode_smoke_ok(&self) -> bool {
@@ -338,7 +355,7 @@ impl LlamaServerControl for LlamaServerProcess {
     }
 
     fn owns_child(&self) -> bool {
-        self.child.lock().unwrap().is_some()
+        self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() // unwrap_or_else: a poisoned lock still holds the child handle; whether one exists is a plain read
     }
 
     async fn record_observed_placement(&self) {
@@ -347,6 +364,10 @@ impl LlamaServerControl for LlamaServerProcess {
 
     fn follow_engine_log(&self) {
         self.follow_served_engine();
+    }
+
+    fn publish_served_lane(&self) {
+        crate::inference::lane_registry::sync_live();
     }
 
     fn served_incarnation(&self) -> Option<crate::inference::engine_residency::EngineIncarnation> {
@@ -417,6 +438,16 @@ impl LlamaServerControl for LlamaServerProcess {
         } else {
             EngineRetirementStatus::Pending
         })
+    }
+
+    fn engine_exit(
+        &self,
+        receipt: &EngineRetirementReceipt,
+    ) -> Result<crate::inference::slots::EngineExit, EngineRetirementError> {
+        if !receipt.identity.owner.ptr_eq(&Arc::downgrade(&self.child)) {
+            return Err(EngineRetirementError::NotOwned);
+        }
+        Ok(receipt.identity.generation.exit())
     }
 
     async fn idle(&self) -> Result<(), LlamaServerError> {
@@ -534,7 +565,7 @@ impl LlamaServerControl for LlamaServerProcess {
         let checkpoint = transition
             .checkpoint_residents(&self.client, &self.root)
             .await
-            .map_err(LlamaServerError::Spawn)?;
+            .map_err(|failure| LlamaServerError::Spawn(failure.to_string()))?;
         self.validate_owned_launch(&session.original).await?;
         if !current() {
             return Err(LlamaServerError::Superseded);

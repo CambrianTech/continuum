@@ -44,7 +44,6 @@ Column key. **Fmt/ver**: format and whether there is a version field. **Load val
 | E8 | `inference/engine_slots/attempts.rs` | per-slot admission attempt record | `<slot>/.engine-attempt.json` | JSON `schema: u32` = 1, `stamp` | `schema != 1 or empty stamp` gives an Err string | `durable::replace` | inside the slot dir | – | the only engine store besides the ledger with a schema check |
 | E9 | `inference/weights_stamp.rs`, `llama_server/placement_stamp.rs` | which weights file the lane opened (path, size, mtime, file id); lane placement | on the lane record (E6) | JSON camelCase | typed "why the bytes cannot be vouched for" | – | – | – | validates a world fact (file identity) at load time. A pattern worth keeping |
 | E10 | `llama_server/genome.rs` `ENGINE_PROBES` | per engine binary: does it accept `--train-dir` | **memory only** (`Mutex<BTreeMap<String,ProbeOutcome>>`) | – | keyed by the **binary path string**, not its content identity | – | lost on restart, so the probe runs again | – | 11-07: an unasked flag was read as "no", which caused a cold relaunch (doc comment). The key is a path, so a binary replaced at the same path keeps the old answer (inference) |
-| E11 | `llama_server/gene_pages.rs` | gene residency, device to host RAM (fork #72) | in the engine process | – | asks the engine (`GET /lora-adapters`) | page_in/page_out reply | – | – | the live process is the authority, which is correct; nothing saved |
 | E12 | `capacity/window_grant{,/lease,/lease/fair}.rs` | held grants per mind, lease revisions | **memory only**; lease publishes "engine-terminal progress survives finish/restart **between publisher ticks**" | – | held state rebuilt from need (C6) on restart | – | – | – | grants come back cold after a restart; the input that persists is need (C6) |
 | E13 | `ai/embedding/embedding_cache_max.rs` | content-addressed embedding cache snapshot | under the cache (flushed periodically) | JSON | probe `embedding.cache.loaded` | tmp + rename | (inside core-artifacts? not verified) | `embedding.cache.flushed` | |
 | E14 | `inference/child_log.rs` | llama-server logs | `~/.continuum/logs/llama-server-<port>.log` (+ rotated) | text | – | – | T `logs` | `serving.llama.log_sink_*` | |
@@ -53,7 +52,7 @@ Column key. **Fmt/ver**: format and whether there is a version field. **Load val
 
 | # | Owner | State | Storage | Fmt / ver | Load validates; on mismatch | Confirm | Retention | Probe | Known defects |
 |---|---|---|---|---|---|---|---|---|---|
-| C1 | `cognition/persona_workspace/{own_speech_persisted,root_acting_workspace,default_workspace_capacity,checkpoint_adoption}.rs` + `working_memory.rs` `VolatileSnapshot` | **the volatile mind**: WM entries, actions, thoughts, handoff, acting_card, open_views, receipt_children, own-speech rings by room, **`context_view` (continuum-context epoch view incl. `Motion` + `Rereads` births)** | `~/.continuum/personas/<id>/volatile.json` + `.volatile.lock` (**path hand-built via `paths::home_dir().join(".continuum/personas")`, not `continuum_home` and not ClassWriter**, while working_set uses the `personas` class) | JSON. **No format version**: about 15 `#[serde(default)]` fields carry history; `build_sha` is recorded; `OwnSpeechPersisted` untagged Legacy/ByRoom | strict decode, and an Err fails registration ("only an absent checkpoint permits a fresh resident"). **But `context_view` uses `deserialize_with = derived::or_none`: an undecodable view is silently dropped** (her next act starts a new epoch). Legacy own-speech is dropped with a probe. `build_sha` is shown to her as a fact, never checked | lifecycle receipt (periodic and shutdown `SaveReason`). **Own code:** File::create + sync_all + rename + `sync_parent`. It duplicates `durable::replace` | T `personas`, E "#155/#437 never blind-LRU'd, ghost dirs only". **Owner not built** | `persona.volatile.restored`, `...own_speech_legacy_dropped` | the one save carries 15 sub-states with 15 separate migration paths |
+| C1 | `cognition/persona_workspace/{volatile_checkpoint,root_acting_workspace,default_workspace_capacity,checkpoint_adoption}.rs` + `working_memory.rs` `VolatileSnapshot` | **the volatile mind**: WM entries, actions, thoughts, handoff, acting_card, open_views, receipt_children (what she said is not here: her speech part pages it from the transcript), **`context_view` (continuum-context epoch view incl. `Motion` + `Rereads` births)** | `~/.continuum/personas/<id>/volatile.json` + `.volatile.lock` (**path hand-built via `paths::home_dir().join(".continuum/personas")`, not `continuum_home` and not ClassWriter**, while working_set uses the `personas` class) | JSON. **No format version**: about 15 `#[serde(default)]` fields carry history; `build_sha` is recorded | strict decode, and an Err fails registration ("only an absent checkpoint permits a fresh resident"). **But `context_view` uses `deserialize_with = derived::or_none`: an undecodable view is silently dropped** (her next act starts a new epoch). `build_sha` is shown to her as a fact, never checked | lifecycle receipt (periodic and shutdown `SaveReason`). **Own code:** File::create + sync_all + rename + `sync_parent`. It duplicates `durable::replace` | T `personas`, E "#155/#437 never blind-LRU'd, ghost dirs only". **Owner not built** | `persona.volatile.restored` | the one save carries 15 sub-states with 15 separate migration paths |
 | C2 | (branch) `cognition/working_memory/act_times.rs` + `continuum-context/src/price.rs` `ActTimeFit` | per (provider, model) running least-squares act-time fit | inside C1 `VolatileSnapshot.act_times` | serde default, empty when absent | keyed by **provider-id string + requested model name**: no engine build, quant or node in the key | as C1 | as C1 | – | **never forgets**: running sums `acts, sxx, sxy...` with no decay or window. A model whose name is unchanged after an engine or quant upgrade keeps feeding the old fit (stale data used silently) |
 | C3 | `continuum-context/src/{motion,rereads}.rs` | `Motion` (per-source tracks, last_order, last_epoch_acts) and `Rereads` (curves, acts, **births** map) | inside C1 `context_view` | serde with `#[serde(default)]` per added field; `fingerprint` uses `DefaultHasher` ("fixed-keyed... a toolchain change costs one mismatched comparison") | as C1 (`or_none`: the whole view is dropped on any decode failure) | as C1 | `births` drained at each epoch start to the items the sources still offer | – | a hash that depends on the toolchain is part of the persisted identity |
 | C4 | `continuum-capture/src/{prompt_capture,prompt_capture_store,capture_owner}.rs` | **prompt captures** (request + terminal per call), two segments per persona | `<continuum_home>/fixtures/prompt-captures/<persona>{,.prev}.{jsonl,pidx}` | JSONL + fixed-width index, `schema_version: 4`, segment `generation` uuid | `Segment::open` checks schema 4, generation pair, entry bound; an integrity issue leads to **rotate** (the current segment goes to .prev, the older one is deleted). Reader `decode` gives an Err string | the index slot is written after the payload (`write_slot` + flush); there is no fsync | T `fixtures` (eviction "re-creatable"?), self-bounded to 2 x 64 MiB x 1024 entries per persona | **write failure: `tracing::warn!` only** (`"prompt lifecycle capture incomplete"`), not a probe; open failure at spawn: `tracing::warn!` "runs without verbatim capture" | **Likely cause of "captures stopped for two minds" (inference from reading, not reproduced):** in `Store::append`, a failed index write runs `self.data.take(); self.index.take()`, and every later append then fails at `"capture writer unavailable"` *before* the rotate check, so the sink is **dead until the process restarts**. Each failure is one `warn` line with no probe, no counter and no reopen. The capture owner lease shares that dead `Store` across forks |
@@ -120,7 +119,7 @@ Each owner re-implements some subset of these steps, each in its own way:
 4. **Save**: stage, write, place atomically. About 20 call sites use `durable`; about 15 still hand-roll `rename`, some with `let _ =`.
 5. **Confirm**: a receipt that the save completed and is eligible. Only KV (engine `n_saved` then ledger), ORM intent rows, spill `fence` and capture index-after-payload do this. Everything else treats "rename returned" as "saved", or ignores even that.
 6. **Load and validate**, producing in effect one of `Absent | Matched | Diverged{what, at} | Stale{age or contract} | Corrupt{why} | Newer{found, known}`. Today these collapse into: default (silent), a probe plus default, an Err string, or (rarely) a typed enum (`AdoptRefusal`, `PersonaSeedError`, `Terminal`).
-7. **Migrate or fold**: the ledger fold of per-activity pages into per-mind pages, own-speech Legacy, legacy page dirs, serde defaults. Each is one-off code that is never deleted.
+7. **Migrate or fold**: the ledger fold of per-activity pages into per-mind pages, legacy page dirs, serde defaults. Each is one-off code that is never deleted.
 8. **Retention**: ages (24 h KV, hold TTL), budgets (128 GiB KV, 2 x 64 MiB captures, 16-sample rings), generations (capture `.prev`), "owner not built" (personas, progress), or nothing (`state/`, fork pages, the act-time fit, airc `v<N>`).
 9. **Probe**: per-owner class strings (`inference.kv_page.*`, `serving.window.store_*`, `mind.state.*`, `persona.volatile.*`), plain `tracing::warn!` (capture, working_set), or nothing.
 10. **Custody at stop**: page_io's `SettleBeforeStop` (KV), the C1 checkpoint gate and lock, the deploy claim. Only KV holds a stop open until its saves confirm.
@@ -189,7 +188,7 @@ pub enum Loaded<T, C> {
 3. **Save with a receipt**: `save()` returns `Saved{generation}` or a typed error, and **a failed save never latches the owner dead**. The trunk re-opens on the next save and counts consecutive failures in a probe, which fixes the capture latch by construction.
 4. **Retention by policy, with the eviction decision derived.** `Retention` plus `StateClass` produce the `TrackedDir` row and the `eviction_decisions` entry, so `standard_tracked_dirs` stops being a hand list and the `state/`, `run/` and `sentinel/` gaps close. `WhileReferenced` lets a **fork page** (key lifetime = fork lifetime) be dropped when its fork ends and swept at boot (no live owner). That fixes the fork leak without a budget constant. Forgetting is never a retention policy: a half-life is a constant. A derived fit persists its observer state, its Contract names what it depends on (the engine config), so a change loads `Diverged{what}` and its observer widens its variance (the controller pattern, card 8a983e31).
 5. **Stop custody**: every `SavedState` with in-flight saves registers as a `SettleBeforeStop` participant (generalizing `page_io`), so no save that has started is cut silently by an exit.
-6. **One migration seam**: `fn upgrade(from: u32, bytes) -> Result<Self, CorruptCause>`, recorded with a probe and deleted when the ratchet sees no file older than N. This replaces serde-default accretion, untagged Legacy enums and one-off folds.
+6. **No migration** (Joel, 2026-12-10: "There is no legacy"): a change to a kind's value, key or contract bumps its `FORMAT`, and a file of an older format loads as `Older`, refused, never read as the current shape. A kind whose state can be re-measured (`Rebuildable`) starts it again; a preserved mind starts cold once. This replaces serde-default accretion, untagged Legacy enums, one-off folds and the `upgrade` seam that was here (deleted with `adopt_bare` and the JSON-envelope reader).
 7. **A replay and validator hook** (goal 11): the trunk can round-trip every kind in a seconds-scale test (save, load, `Matched`; perturb each contract field, `Diverged{what}`), from one generic test instead of one test per owner.
 
 ### Where it lives (placement map vs crate graph)
@@ -207,7 +206,7 @@ pub enum Loaded<T, C> {
 
 1. Floor crate: `SavedState`, `Loaded`, `ClassFile` medium, the generic round-trip validator. Migrate E3, E4 x4, E7, C5 (the small snapshots), which deletes four copies of the rate-store load/save code and the `let _ = rename` calls.
 2. `ExternalBlob` + generic confirmed-save ledger; move E1/E2 onto it. `WhileReferenced` closes the fork leak; `Diverged{what}` gives the layout-change signal; the 128 GiB constant is replaced by a measured budget.
-3. C1 volatile split into per-concern kinds (wm, own_speech, context_view as `Derived`, act_times as `Derived` observer state) under one envelope; delete the hand-built path and the duplicated durable code.
+3. C1 volatile split into per-concern kinds (wm, context_view as `Derived`, act_times as `Derived` observer state) under one envelope; delete the hand-built path and the duplicated durable code.
 4. Capture as an append-segment medium, with the save receipt and no latch.
 5. Register `state/`, `run/` and `sentinel/` through the kinds; add the ratchet.
 
@@ -230,3 +229,38 @@ pub enum Loaded<T, C> {
 - **A save receipt binds what was written:** the generation and a digest of the placed bytes, never a bare confirmed flag.
 - **Captures (append segments):** an append receipt binds the segment generation, the entry's offset, length and digest, and the index commit. A payload written before its index leaves a detectable unindexed tail; reopen reconciles or truncates it under the existing writer lock before any retry.
 - **`ExternalBlob` (KV pages):** `Matched` metadata means eligible to try, never an engine-confirmed restore or prefix reuse. `confirm` binds the operation, the engine incarnation, the slot and the page revision, and the entry is invalidated before any overwrite. `Diverged { at }` comes only from the engine's report of what it reused, never fabricated from a low cached count.
+
+## 7. Binary, read the header, decode the body once (Joel, 2026-12-06)
+
+> "Would a game engine be shitting into json for no reason ... It's a huge waste of performance." "Parsing if you might not need
+> the contents, is a cardinal sin. And once parsed the string moves by reference, never repeatedly parsed." "Just build the
+> objects and extend so you get it (or are forced to override abstract methods/properties) to comply."
+
+Measured, the M5, build 4d7916c436, 18:06-18:22Z: her volatile checkpoint (C1) was rewritten whole as JSON 79 times in 16 minutes,
+3.2-4.6 MB and 24-60 ms each (`persona.volatile.checkpoint`). The trunk's own envelope was JSON too: every load parsed the whole
+document into a `serde_json::Value` to read five header fields, re-encoded the live contract to JSON to compare it, and handed each
+load a clone of the value.
+
+**The envelope** is a fixed little-endian header, then the body:
+
+```text
+[magic "CSV\x01"][u32 header length][header][u32 body length][body]
+header = [u32 format][u64 generation][u64 saved_at_ms][u8 len, kind][u8 len, build][u16 len, key bytes][u32 len, contract bytes]
+```
+
+A load reads the header only. The kind and format are compared as integers and bytes. The key is compared as the bytes of the
+asked key's encoding, so nothing is decoded. The contract is decoded and asked which field diverged. The body is decoded only on
+a match, once per process, and held as an `Arc`: every later load gets that same handle, never a clone or a second decode.
+
+**The parent forces each kind to comply** (`continuum_saved_state::Encoded`, `Contract`): a value, a key and a contract each
+implement `encode(&self, &mut Vec<u8>)` and `decode(&[u8])`; a contract also implements `diverged(&self, saved) ->
+Option<&'static str>`. Nothing has a default. A byte value (`Vec<u8>`) is copied in place; a structured value may encode
+positionally (`positional::encode`, MessagePack arrays: no field names written) and says so in its own impl.
+
+**No migration:** a file that does not start with the magic is not this envelope and loads as `Corrupt { NotAnEnvelope }`; an
+envelope of an older format loads as `Older`. Neither is read as the current shape.
+
+**Next, C1 on the trunk:** her checkpoint becomes sections (working memory, actions, thoughts, views by activity, act times, held
+tools, her continuation and checkpoint ladder, her sealed private part), each a block with the same kind of header. A save
+appends only the sections that changed since the last one. A restore reads the headers and decodes a section only when its
+owner asks for it; a parked activity's view stays bytes until she returns to it. The file compacts at an epoch start.

@@ -11,9 +11,81 @@ use super::*;
 /// duplicates (the bench cards' titles are identical); the body catches engineering cards that name
 /// the same defect in different words. The embedder takes the text whole and owns its own length.
 pub(super) fn card_text(c: &WorkCard) -> String {
-    match c.body.as_deref().map(str::trim).filter(|b| !b.is_empty()) {
-        Some(body) => format!("{}\n{}", c.title, body),
-        None => c.title.clone(),
+    title_and_body(&c.title, c.body.as_deref())
+}
+
+/// The same text for a card not yet on the board (a create's request).
+pub(super) fn title_and_body(title: &str, body: Option<&str>) -> String {
+    match body.map(str::trim).filter(|b| !b.is_empty()) {
+        Some(body) => format!("{title}\n{body}"),
+        None => title.to_string(),
+    }
+}
+
+/// Cards ranked against a text, significant at "related" (3 standard deviations above the
+/// embedder's unrelated-pair mean; "the same card" is `work/duplicates`' tighter 6): the one
+/// ranking `work/similar` and a new card's near matches share.
+async fn rank_related(
+    embedder: &Arc<dyn crate::ai::embedding::EmbeddingProvider>,
+    query: &str,
+    candidates: &[continuum_embedding::commands::similar::SimilarCandidate],
+    k: usize,
+) -> Result<continuum_embedding::commands::similar::SimilarResult, CommandError> {
+    continuum_embedding::commands::similar::rank_texts(embedder, query, candidates, k, 0.0, 3.0).await
+}
+
+/// The ranked hits as the board names them: a hit whose card is gone is dropped.
+fn board_hits(
+    ranked: continuum_embedding::commands::similar::SimilarResult,
+    cards: &[WorkCard],
+) -> Vec<WorkSimilarHit> {
+    let by_id: std::collections::HashMap<String, &WorkCard> =
+        cards.iter().map(|c| (short8(c.card_id.as_uuid()), c)).collect();
+    ranked
+        .results
+        .into_iter()
+        .filter_map(|h| {
+            by_id.get(&h.id).map(|c| WorkSimilarHit {
+                id: h.id,
+                title: c.title.clone(),
+                state: state_str(&c.state).to_string(),
+                similarity: h.similarity,
+                z: h.z,
+                significant: h.significant,
+            })
+        })
+        .collect()
+}
+
+/// A new card's near matches on the board it was filed on (the board BEFORE it, so never
+/// itself): information in `work/create`'s result, never a refusal. Only the significant
+/// hits ([`rank_related`]) among unfinished cards. Ranking that cannot
+/// run (an uncalibrated embedder) leaves the card created and the list empty, probed.
+pub(super) async fn near_matches(
+    embedder: &Arc<dyn crate::ai::embedding::EmbeddingProvider>,
+    filed: &super::work_create_command::Filed,
+) -> Vec<WorkSimilarHit> {
+    let unfinished: Vec<WorkCard> = filed
+        .board
+        .cards
+        .iter()
+        .filter(|c| !matches!(c.state, CardState::Merged | CardState::Closed))
+        .cloned()
+        .collect();
+    if unfinished.is_empty() {
+        return Vec::new();
+    }
+    let candidates = card_candidates(&unfinished, &[]);
+    match rank_related(embedder, &filed.text, &candidates, default_similar_k()).await {
+        Ok(ranked) => board_hits(ranked, &unfinished).into_iter().filter(|h| h.significant).collect(),
+        Err(error) => {
+            continuum_base::probe!(
+                class = "work.create.near_matches_unranked",
+                error = %error,
+                "the card was created; its near matches could not be ranked"
+            );
+            Vec::new()
+        }
     }
 }
 
@@ -102,6 +174,7 @@ pub struct WorkSimilar {
 
 #[async_trait]
 impl ActionCommand for WorkSimilar {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/similar";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -151,40 +224,14 @@ impl ActionCommand for WorkSimilar {
             .filter(|c| exclude.as_deref() != Some(c.id.as_str()))
             .collect();
         let searched = candidates.len();
-        let ranked = continuum_embedding::commands::similar::rank_texts(
-            &self.embedder,
-            &query_text,
-            &candidates,
-            p.k,
-            0.0,
-            3.0,
-        )
-        .await?;
-        let by_id: std::collections::HashMap<String, &WorkCard> = board
-            .cards
-            .iter()
-            .map(|c| (short8(c.card_id.as_uuid()), c))
-            .collect();
-        let hits = ranked
-            .results
-            .into_iter()
-            .filter_map(|h| {
-                by_id.get(&h.id).map(|c| WorkSimilarHit {
-                    id: h.id,
-                    title: c.title.clone(),
-                    state: state_str(&c.state).to_string(),
-                    similarity: h.similarity,
-                    z: h.z,
-                    significant: h.significant,
-                })
-            })
-            .collect();
+        let ranked = rank_related(&self.embedder, &query_text, &candidates, p.k).await?;
+        let (space, gate) = (ranked.space.clone(), ranked.gate.clone());
         Ok(WorkSimilarResult {
             query: query_label,
             searched,
-            space: ranked.space,
-            gate: ranked.gate,
-            hits,
+            space,
+            gate,
+            hits: board_hits(ranked, &board.cards),
         })
     }
 }
@@ -247,6 +294,7 @@ pub struct WorkDuplicates {
 
 #[async_trait]
 impl ActionCommand for WorkDuplicates {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "work/duplicates";
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -287,7 +335,7 @@ impl ActionCommand for WorkDuplicates {
                 titles: g
                     .ids
                     .iter()
-                    .map(|id| title_of.get(id).cloned().unwrap_or_default())
+                    .map(|id| title_of.get(id).cloned().unwrap_or_default()) // unwrap_or_default: every grouped id came from this board's cards
                     .collect(),
                 ids: g.ids,
                 cohesion: g.cohesion,
@@ -307,6 +355,8 @@ impl ActionCommand for WorkDuplicates {
 
 pub struct WorkGet {
     pub registry: PersonaAircRuntimeRegistry,
+    /// Finished CI rollups by head: a card read at a finished head never asks GitHub again.
+    pub checks: Arc<airc_lib::card_checks::ChecksAtHead>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -353,6 +403,12 @@ pub struct WorkGetResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next: Option<String>,
+    /// The card's pull request checks at its head (`airc_lib::card_checks`, the same read `airc work
+    /// show` makes): what her submit caused in CI. Absent for a card with no linked pull request. Not
+    /// in the TypeScript binding: the web client does not render it; the reader is the resident.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(skip)]
+    pub checks: Option<airc_lib::card_checks::CardChecks>,
 }
 
 /// PURE: whole seconds until a claim expiring at `expires_at_ms` lapses, seen at `now_ms`;
@@ -371,6 +427,7 @@ impl WorkGet {
         airc: &Arc<Airc>,
         requested: &str,
         reader: Uuid,
+        checks: &airc_lib::card_checks::ChecksAtHead,
     ) -> Result<WorkGetResult, CommandError> {
         let exact = match continuum_base::id_resolve::normalize(requested) {
             continuum_base::id_resolve::IdMatch::Full(id) => Some(WorkCardId::from_uuid(id)),
@@ -393,18 +450,29 @@ impl WorkGet {
             .await
             .unwrap_or(None); // unwrap_or: an unreadable wall reads as no ledger, named by the store's own probe
         let mut receipt = Self::receipt(room, card, ledger, EpochMs::now().millis(), reader);
-        let parent = card.reviews.and_then(|id| board.card(id)).unwrap_or(card);
+        let parent = card.reviews.and_then(|id| board.card(id)).unwrap_or(card); // unwrap_or: a card reviewing nothing on this board is its own subject
         receipt.reviews = parent.submissions.iter()
             .flat_map(|s| board.submission_reviews_for(s.submission_id))
             .filter(|r| r.card_id == parent.card_id)
             .map(submission::WorkReviewResult::from).collect();
         // the holder's card only: a review card's next step is its verdict, not a submission
         if card.reviews.is_none() {
-            let latest = card.latest_submission().map(|s| s.submission_id);
-            let outcomes: Vec<_> = latest
-                .map(|id| board.submission_reviews_for(id).filter(|r| r.card_id == card.card_id).map(|r| r.outcome).collect())
-                .unwrap_or_default(); // unwrap_or_default: no submission, no outcomes
-            receipt.next = crate::persona::work_board::submissions::next_after_submission(latest.map(|id| id.as_uuid()), &outcomes, crate::recipe::benchmark_catalog::graded_at_submit(&card.title), crate::persona::work_board::submissions::submission_review_handoff(board, card.card_id, latest), card.pull_request.as_ref());
+            let latest = card.latest_submission();
+            let policy = crate::persona::work_board::review::room_policy(airc, room).await.counted();
+            let state = match latest {
+                Some(submission) => crate::persona::work_board::submissions::review_state(board, submission, &policy),
+                None => crate::cognition::review_verdict::ReviewState::Awaiting { passes: 0, required: policy.required },
+            };
+            let latest = latest.map(|s| s.submission_id);
+            receipt.next = crate::persona::work_board::submissions::next_after_submission(latest.map(|id| id.as_uuid()), state, crate::recipe::benchmark_catalog::graded_at_submit(&card.title), crate::persona::work_board::submissions::submission_review_handoff(board, card.card_id, latest), card.pull_request.as_ref());
+        }
+        // What her submit caused in CI, said before her next step (card f8acf115).
+        receipt.checks = checks.read(card).await;
+        if let Some(said) = receipt.checks.as_ref().and_then(airc_lib::card_checks::CardChecks::said) {
+            receipt.next = Some(match receipt.next.take() {
+                Some(next) => format!("{said} {next}"),
+                None => said,
+            });
         }
         Ok(receipt)
     }
@@ -427,7 +495,7 @@ impl WorkGet {
             id: short8(card.card_id.as_uuid()),
             room_id: room.channel,
             room: room.name.clone(),
-            is_self: holder.is_self,
+            is_self: holder.is_self(),
             claimable: holder.claimable(),
             lease: holder.lease_word().map(str::to_string),
             observed_at_ms: now_ms,
@@ -441,14 +509,15 @@ impl WorkGet {
             claim_id: card.claim_id.map(|c| short8(c.as_uuid())),
             ledger,
             next: None,
+            checks: None,
         }
     }
 }
 
 #[async_trait]
 impl ActionCommand for WorkGet {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "work/get";
-    const ALIASES: &'static [&'static str] = &["get_task"];
     const NATIVE: bool = true; // core room workflow — re-reading a card's spec mid-task must not require asking the room
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
@@ -461,7 +530,7 @@ impl ActionCommand for WorkGet {
     async fn run(&self, ctx: &Ctx, p: WorkGetParams) -> Result<WorkGetResult, CommandError> {
         let airc = persona_airc(&self.registry, ctx, "work commands")?;
         let reader = ctx.caller.as_ref().map(|c| c.peer_id.as_uuid()).unwrap_or_default(); // An absent caller has no self identity; never attribute the claim to the operator.
-        Self::read_card(&airc, &p.card_id, reader).await
+        Self::read_card(&airc, &p.card_id, reader, &self.checks).await
     }
 }
 
@@ -562,6 +631,7 @@ impl ServiceModule for WorkModule {
             }),
             Arc::new(WorkGet {
                 registry: self.registry.clone(),
+                checks: Arc::default(),
             }),
             Arc::new(WorkSimilar {
                 registry: self.registry.clone(),
@@ -576,6 +646,7 @@ impl ServiceModule for WorkModule {
             }),
             Arc::new(WorkCreate {
                 registry: self.registry.clone(),
+                embedder: self.embedder.clone(),
             }),
             Arc::new(submission::WorkSubmit {
                 registry: self.registry.clone(),

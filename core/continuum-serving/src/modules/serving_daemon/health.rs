@@ -2,15 +2,9 @@
 
 use super::*;
 
-/// Slow liveness HEARTBEAT cadence (#175 self-heal): reconcile ticks between decode
-/// smoke-probes of the LIVE lane. The reconcile fast-path trusts the published `ready`
-/// snapshot and never re-probes a child it owns ([`crate::inference::llama_server`] —
-/// "trusted thereafter, no per-tick decode load"), so a Metal-GPU-OOM-POISONED backend —
-/// which answers every control-plane read (`/health`, `/v1/models`, `/props`) with 200
-/// while every `llama_decode` 500s (`kIOGPUCommandBufferCallbackErrorOutOfMemory`) — stays
-/// `ready:true` FOREVER and the persona substrate is bricked until a human reboots. This
-/// heartbeat re-verifies the actual COMPUTE path on a cadence far slower than [`TICK`], so
-/// it costs one tiny generation per minute, not one per tick.
+/// Reconcile ticks between health observations. An in-process lane publishes its own work
+/// and progress. A quiet external process requires a compute check because its control
+/// endpoint can still respond after the device has failed.
 pub(super) const HEALTH_PROBE_EVERY_TICKS: u64 = 12; // 12 × 5s ≈ 60s
 
 /// Consecutive failed heartbeats before the lane is declared WEDGED and flipped
@@ -88,6 +82,16 @@ impl FrozenSlots {
 }
 
 pub(super) const HEALTH_FAILS_TO_RELAUNCH: u8 = 2;
+
+/// The pool whose seated residents the smoke probe must not overwrite. An engine never probed has
+/// seated no turn yet (its first turn discovers the pool), and one without paging seats none.
+fn seated_pool(root: &str) -> Option<std::sync::Arc<crate::inference::slots::KvSlotPool>> {
+    use continuum_base::probed::Probed;
+    match crate::inference::slots::directory().get(root) {
+        Probed::Known(pool) => Some(pool),
+        Probed::NotAsked | Probed::Absent(_) => None,
+    }
+}
 
 impl ServingDaemonModule {
     #[cfg(test)]
@@ -211,6 +215,28 @@ impl ServingDaemonModule {
             );
             return None;
         }
+        // The driver publishes each step and the work it is currently doing. Overrun owns
+        // long steps, wedge_flag owns device faults. Observing neither submits nor seats a turn.
+        use crate::inference::llama_server::Heartbeat;
+        match self.server.heartbeat() {
+            Heartbeat::External => {}
+            Heartbeat::Unpublished => return None,
+            Heartbeat::Published { incarnation, work, progress } => {
+                let now = std::time::Instant::now();
+                continuum_base::probe!(
+                    class = "serving.health.observed",
+                    incarnation = incarnation.get(),
+                    doing = ?work.doing,
+                    last_work = ?progress.map(|step| step.work),
+                    overrun = ?work.longest.map(|_| work.outlasted(now).is_some()),
+                    last_rows = ?progress.map(|step| step.rows.get()),
+                    work_age_ms = ?now.checked_duration_since(work.since).map(|age| age.as_millis()),
+                    progress_age_ms = ?progress.and_then(|step| now.checked_duration_since(step.at)).map(|age| age.as_millis()),
+                    "engine observation from its own work and progress"
+                );
+                return None;
+            }
+        }
         // DELIVERY BEATS PROBING. `decode_smoke_ok` is a real multi-token generation through
         // the LIVE slots, so it competes for the same slots as actual work. A lane saturated by
         // long prefills cannot hand it a slot, the miss reads as "no decode", and
@@ -328,10 +354,7 @@ impl ServingDaemonModule {
             .base_url
             .strip_suffix("/v1")
             .map(str::to_string);
-        let live_pool = live_root
-            .as_deref()
-            .and_then(|root| crate::inference::slots::directory().get(root))
-            .flatten();
+        let live_pool = live_root.as_deref().and_then(seated_pool);
         if let Some(pool) = live_pool.as_ref() {
             if pool.smoke_would_overwrite_a_resident() {
                 continuum_base::probe!(
@@ -373,10 +396,7 @@ impl ServingDaemonModule {
             // engine whose pool is still undiscovered has seated no turn yet; a first turn that
             // discovers it DURING the probe is the remaining window, open on card 030ffc01 (the
             // fix is the probe going through the shared /props discovery before its POST).
-            let live_pool = live_root
-                .as_deref()
-                .and_then(|root| crate::inference::slots::directory().get(root))
-                .flatten();
+            let live_pool = live_root.as_deref().and_then(seated_pool);
             let _reserved = match live_pool
                 .as_ref()
                 .filter(|p| p.scratch_slot().is_none() && p.n_slots() == 1)
@@ -497,7 +517,7 @@ impl ServingDaemonModule {
     /// alive by every liveness measure, and making no progress by the only one that mattered.
     pub(super) fn declare_lane_wedged(
         force_relaunch: &Arc<AtomicBool>,
-        serving_tx: &watch::Sender<ServingSnapshot>,
+        serving_tx: &crate::inference::llama_server::ServingState,
         bus: Option<&Arc<MessageBus>>,
         reason: &str,
     ) {
@@ -542,7 +562,7 @@ impl ServingDaemonModule {
             &self.force_relaunch,
             &self.serving_tx,
             self.bus.get(),
-            "a slot reported impossible progress (>1.0)",
+            "the live engine reported it cannot serve (a slot's impossible progress, or its device failed)",
         );
     }
 }

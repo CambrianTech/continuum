@@ -5,8 +5,11 @@ use super::*;
 #[derive(Debug, Clone, Serialize, Deserialize, Entity)]
 #[serde(rename_all = "camelCase")]
 #[entity(collection = "training_trigger_submissions")]
-#[entity(index(name = "idx_training_submission_bucket", fields = ["personaId", "traitKind", "baseModel", "isPending", "sequence"]))]
-#[entity(index(name = "idx_training_submission_pending", fields = ["isPending", "sequence"]))]
+// Both hold every column a count reads (the store's own columns included), so a count is answered from the index alone:
+// `batch` is megabytes and stands before the counters in the row, and reaching them there reads all of it (card 1d43006d,
+// the 5090: 2.0-3.7 s for one row between two lessons).
+#[entity(index(name = "idx_training_submission_bucket_counts", fields = ["personaId", "traitKind", "baseModel", "isPending", "sequence", "learned", "exampleCount", "id", "createdAt", "updatedAt", "version"]))]
+#[entity(index(name = "idx_training_submission_pending_counts", fields = ["isPending", "sequence", "personaId", "traitKind", "baseModel", "learned", "exampleCount", "id", "createdAt", "updatedAt", "version"]))]
 pub(in crate::modules::training_trigger) struct Submission {
     #[serde(flatten)]
     pub(super) base: BaseEntity,
@@ -32,6 +35,27 @@ pub(in crate::modules::training_trigger) struct Submission {
     /// every example is. Absent on rows written before in-place learning: none learned.
     #[serde(default)]
     pub(super) learned: u32,
+    /// How many examples `batch` holds, written with the row, so a reader counts a bucket's pending
+    /// examples from this column and never decodes a batch to count (card d1e5675c: on the 5090,
+    /// decoding Kimi's 784 rows took 34.7 s and freeing them 340.4 s, under her bucket's gate).
+    /// Absent only on a row written before the column: the first count of it reads its batch once
+    /// and writes the count back ([`DurableStore::pending_counts`]).
+    #[serde(default)]
+    pub(super) example_count: Option<u64>,
+    /// The row her outstanding examples were carried to, on another base
+    /// (`genome/training-trigger/transfer`). A carried row keeps what it learned here, leaves pending
+    /// and is never pending again: only a pending row is carried, and a pending row names no dispatch, so
+    /// reclaim never returns it. Absent on every row not carried.
+    #[serde(default)]
+    pub(super) carried_to: Option<Uuid>,
+    /// The submission this row's examples were carried from: they are its examples from
+    /// `carried_offset` on, its batch otherwise the same, so whatever this row learns names its
+    /// origin. Absent on every row submitted directly.
+    #[serde(default)]
+    pub(super) carried_from: Option<Uuid>,
+    /// The first of the origin's examples this row carries (its learned position when carried).
+    #[serde(default)]
+    pub(super) carried_offset: u32,
 }
 
 /// The journaled withdrawal of bucket-pending submissions: what was pulled back
@@ -173,7 +197,7 @@ impl DurableStore {
             .data
             .ok_or("training pending query omitted rows")?
             .into_iter()
-            .map(|row| serde_json::from_value(row.data).map_err(|error| error.to_string())) // Decode persisted ORM rows into the typed submission owner; no transcript re-encoding.
+            .map(|row| row.decode().map_err(|error| error.to_string())) // Decode persisted ORM rows into the typed submission owner; no transcript re-encoding.
             .collect()
     }
 
@@ -205,7 +229,7 @@ impl DurableStore {
             let rows = result.data.ok_or("training pending query omitted rows")?;
             let page = rows.len();
             for row in rows {
-                let row: Submission = serde_json::from_value(row.data).map_err(|error| error.to_string())?; // Decode persisted ORM rows into the typed submission owner; no transcript re-encoding.
+                let row: Submission = row.decode().map_err(|error| error.to_string())?; // Decode persisted ORM rows into the typed submission owner; no transcript re-encoding.
                 after = after.max(row.sequence);
                 let on_card = row.batch.examples.iter().any(|example| {
                     example
@@ -291,7 +315,7 @@ impl PendingBatch {
 /// come back unsurprised is never dispatched.
 pub(super) fn unsurprised(persona: Uuid) -> Option<f32> {
     let now_ms = continuum_base::time::EpochMs::now().millis(); // pre-epoch clock: every tally reads outside its window = not measured
-    crate::persona::perception_feed::awareness_of(persona, now_ms)
+    crate::persona::senses::of(persona).and_then(|senses| senses.awareness(now_ms))
         .and_then(|a| a.verdict_surprise())
         .map(|v| v.s)
         .filter(|s| *s < crate::genome::competence::SURPRISE_FLOOR)

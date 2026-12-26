@@ -24,7 +24,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use crate::capacity::gossip::{global_ledger, CapacityOffer, PUBLISH_INTERVAL_MS};
+use crate::capacity::gossip::{CapacityOffer, PUBLISH_INTERVAL_MS};
 use crate::resources::{ResourceDaemon, ResourceKind};
 use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModulePriority, ServiceModule};
 use airc_core::RoomId;
@@ -121,7 +121,7 @@ impl ServiceModule for GridCapacityModule {
                 "kind": "existing_schema",
                 "payload": {
                     "schema": "grid_capacity",
-                    "inline": serde_json::to_value(&offer)
+                    "inline": serde_json::to_value(&offer) // boundary: the offer leaves this node on the airc realtime wire to every peer
                         .map_err(|e| format!("capacity offer encode failed: {e}"))?,
                 }
             },
@@ -130,18 +130,6 @@ impl ServiceModule for GridCapacityModule {
             .execute_json("airc/realtime-publish", json!({ "envelope": envelope }))
             .await
             .map_err(|e| format!("grid-capacity offer publish failed: {e}"))?;
-
-        // Glass box: speak on change (rounded GB), silent on a steady offer.
-        let free_gb = offer.gpu_free_bytes_live / 1_000_000_000;
-        if self.last_probed_free_gb.swap(free_gb, Ordering::AcqRel) != free_gb {
-            continuum_base::probe!(
-                class = "grid.capacity.offer",
-                free_gb = free_gb,
-                total_gb = (offer.gpu_total_bytes / 1_000_000_000),
-                heard_peers = global_ledger().heard_count(),
-                "capacity offer published to the grid",
-            );
-        }
         Ok(())
     }
 
@@ -189,7 +177,9 @@ pub(crate) fn offer_from_board(
         free_slots_live: crate::persona::placement_reservation::free_slots_live_now(serving.lanes, at_ms),
         lane_wait_p50_ms: crate::inference::resource_admission::leased_in_wait_p50_ms().0,
         lane_wait_samples: crate::inference::resource_admission::leased_in_wait_p50_ms().1,
-        served_context_window: serving.served_context_window,
+        // One seat's width, by the same owner as this node's own row (`LanePlan::serving`), so local and
+        // foreign rows agree; 0 (the beacon's unknown) until the grant owner reports, never the share.
+        served_context_window: crate::capacity::window_grant::current_seat().wire_tokens(),
         // This seat's measured speed for what it serves, so peers can ORDER placement by it
         // (card 86fef3c3); unmeasured beacons 0.
         decode_tps_milli: serving
@@ -214,7 +204,7 @@ mod tests {
     fn a_ram_only_board_offers_cpu_capacity_and_an_empty_board_offers_nothing() {
         use crate::resources::{KindLedger, LeaseBoard};
         let ram_only = LeaseBoard {
-            kinds: vec![KindLedger { kind: ResourceKind::Ram, capacity_bytes: 16 << 30, granted_bytes: 0, available_bytes: 8 << 30, measured_bytes: 0, physical_used_bytes: 0, external_bytes: 0, lease_count: 0 }],
+            kinds: vec![KindLedger { kind: ResourceKind::Ram, capacity_bytes: 16 << 30, granted_bytes: 0, available_bytes: 8 << 30, measured_bytes: 0, physical_used_bytes: 0, external_bytes: 0, fixed_bytes: 0, ceiling_bytes: 0, lease_count: 0 }],
             leases: Vec::new(),
             attributions: Vec::new(),
         };

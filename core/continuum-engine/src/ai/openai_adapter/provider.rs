@@ -47,12 +47,14 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     /// existing physical residency is warm; failure leaves the turn backstop
     /// responsible for restoring or prefilling normally.
     fn warm_ahead(&self, key: crate::inference::slots::PageKey) {
+        use continuum_base::probed::Probed;
         let root = self.endpoints().root().to_string();
         // Discovery is the pin path's job — warm-ahead only acts on servers
         // whose slot pool is already installed (every server after its first
         // real turn), so it can never race the /props probe or mis-latch it.
-        let Some(Some(pool)) = crate::inference::slots::directory().get(&root) else {
-            return;
+        let pool = match crate::inference::slots::directory().get(&root) {
+            Probed::Known(pool) => pool,
+            Probed::NotAsked | Probed::Absent(_) => return,
         };
         if pool.scratch_slot().is_none() {
             // Without reserved scratch, already-admitted keyless traffic can
@@ -80,6 +82,14 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
             )
             .await;
         });
+    }
+
+    /// The llama.cpp extensions are what pin a page's slot and keep its prompt cache.
+    fn prompt_cache(&self) -> crate::ai::adapter::PromptCache {
+        match self.config.llamacpp_sampling_extensions {
+            true => crate::ai::adapter::PromptCache::PinnedSlot,
+            false => crate::ai::adapter::PromptCache::NotKept,
+        }
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
@@ -231,7 +241,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         // Gated on the TYPED capability (#55), never the provider id.
         if self.config.dynamic_model_catalog {
             match self.refresh_runtime_models().await {
-                Ok(count) => clog_info!("DMR live model catalog: {} model(s) available", count),
+                Ok(_) => {}
                 Err(e) => clog_warn!(
                     "DMR model catalog fetch failed at init: {}. DMR will report no models available until a successful refresh.",
                     e
@@ -480,6 +490,7 @@ impl crate::ai::adapter::DispatchTermsPolicy for OpenAICompatibleAdapter {
         terms: crate::ai::types::DispatchTerms,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        crate::ai::adapter::refuse_continuation(&terms)?;
         self.stream_checked(request, terms, sink).await
     }
 }

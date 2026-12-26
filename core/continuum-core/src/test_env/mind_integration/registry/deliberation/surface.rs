@@ -16,7 +16,7 @@ fn faculty_on(window: u32) -> LlmDeliberationFaculty {
 // which re-prefills everything after her system prompt. Aiko on the M5, 2026-10-24:
 // `delib.prompt.reuse_split` diverged in `tools` (`edit_file` one act, `conclude_activity`
 // the next) because a message turn took the whole registry (51 schemas), a work or
-// initiative turn her hands (23), a review card two more verbs, and the tool share
+// initiative turn her hands (23; the initiative turn is gone, THE-WHOLE-MIND law 9), a review card two more verbs, and the tool share
 // followed the turn's audience and measured prefill rate. Every kind of turn, under either
 // audience, now sends the same bytes, and those bytes carry the reviewer verbs and her
 // coding arc. Goal 10 (card ecd5dff3).
@@ -29,8 +29,7 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     let message = Workspace::new("anything open?");
     let mut work = Workspace::new("fix the failing test");
     work.workspace_deliverable = true;
-    let mut initiative = Workspace::new("your own time");
-    initiative.initiative = true;
+    let own = Workspace::new("nothing woke her but her own mind");
     let mut held_review = Workspace::new("review card deec4ac2: is the fix right?");
     held_review.workspace_deliverable = true;
     let wire = |ws: &Workspace| {
@@ -39,13 +38,13 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     };
     let first = wire(&message);
     assert_eq!(first.0, SurfaceReason::Hands);
-    for (kind, ws) in [("work", &work), ("initiative", &initiative), ("held review", &held_review), ("message", &message)] {
+    for (kind, ws) in [("work", &work), ("her own", &own), ("held review", &held_review), ("message", &message)] {
         for who in [Audience::Interactive, Audience::Unattended] {
             let act = audience::with(who, async { wire(ws) }).await;
             assert_eq!(act, first, "a {who:?} {kind} act changed the tool schemas");
         }
     }
-    for must in ["edit_file", "bash", "list_commands", "help"] {
+    for must in ["code_edit", "code_shell", "commands_list", "commands_help"] {
         assert!(first.1.contains(&format!("\"{must}\"")), "{must} rides natively: {}", first.1);
     }
     // An on-demand verb (concluding an activity) is one commands/help away, not a schema every act.
@@ -53,7 +52,7 @@ async fn consecutive_acts_in_one_activity_send_byte_identical_tool_schemas() {
     // holds: `work_preconditions::in_hand`, the fix for Benchy's 2026-11-04 review card), never
     // as core hands: offered on every card, residents called work/review on their own card 22
     // times and work/submission on cards with nothing submitted 27 times (the M5, 2026-11-07).
-    for absent in ["conclude_activity", "work_review", "work_submission"] {
+    for absent in ["activity_archive", "work_review", "work_submission"] {
         assert!(!first.1.contains(&format!("\"{absent}\"")), "{absent} stays one commands/help away: {}", first.1);
     }
 }
@@ -156,13 +155,15 @@ fn the_real_registry_declares_her_own_work_as_core_hands() {
         [
             "code/edit", "code/git/add", "code/git/commit", "code/git/diff", "code/git/push",
             "code/git/status", "code/github/pr-comment", "code/github/pr-create", "code/list",
-            "code/read", "code/run", "code/search", "code/shell", "code/shell-poll", "code/tree",
+            "code/read", "code/run", "code/search", "code/shell", "code/tree",
             "code/write", "work/claim", "work/create", "work/get", "work/heartbeat", "work/list",
             "work/note", "work/release", "work/state", "work/submit",
         ],
         "her core hands are exactly these; a new native command declares where it sits"
     );
     assert_eq!(declared("code/git/apply"), Some(Disclosure::Withheld));
+    // A command's end is pushed to her [tasks], so a read of a running one is withheld (#5939).
+    assert_eq!(declared("code/shell-poll"), Some(Disclosure::Withheld));
     let hands = hands_surface(&offers);
     assert!(hands.len() > core_hands(&offers).len(), "some of her hands are on demand");
 }

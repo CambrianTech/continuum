@@ -2453,11 +2453,19 @@ function Mod-LlamaServer {
     Set-Content -LiteralPath (Join-Path $scratch 'start-livekit-windows.ps1') -Value 'param([string]$BridgeBinary,[string]$LivekitServerBinary); Set-Content -LiteralPath (Join-Path $PSScriptRoot "media-started") -Value $BridgeBinary'
     $core = Join-Path $scratch 'core with spaces.exe'
     $socket = Join-Path $scratch 'socket with spaces.sock'
-    & $shell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -ExecutablePath $child -CorePath $core -SocketPath $socket -EnginePath $child -LogDirectory $logs
+    # A surviving daemon can hold the previous launcher's stderr across an upgrade.
+    $legacyLog = Join-Path $logs 'service.err.log'
+    Set-Content -LiteralPath $legacyLog -Value 'previous failure'
+    $heldLog = [IO.File]::OpenRead($legacyLog)
+    try {
+        & $shell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -ExecutablePath $child -CorePath $core -SocketPath $socket -EnginePath $child -LogDirectory $logs
+    } finally { $heldLog.Dispose() }
+    if ((Get-Content -LiteralPath $legacyLog -Raw).Trim() -ne 'previous failure') { throw 'Launch changed inherited stderr' }
     if ($LASTEXITCODE -ne 7) { throw "Hidden host lost child exit code: $LASTEXITCODE" }
     if ((Get-Content -LiteralPath (Join-Path $scratch 'media-started') -Raw).Trim() -ne (Join-Path $scratch 'livekit-bridge.exe')) { throw 'Prebuilt supervisor did not start its staged media bundle' }
-    if ((Get-Content (Join-Path $logs 'service.out.log') -Raw).Trim() -ne "service-host|$core|$socket|$child") { throw 'Hidden host changed argument boundaries' }
-    if ((Get-Content (Join-Path $logs 'service.err.log') -Raw).Trim() -ne 'child failure receipt') { throw 'Hidden host lost stderr' }
+    $firstAttempt = (Get-ChildItem -LiteralPath (Join-Path $logs 'service-attempts') -Directory -ErrorAction Stop).FullName
+    if ((Get-Content (Join-Path $firstAttempt 'service.out.log') -Raw).Trim() -ne "service-host|$core|$socket|$child") { throw 'Hidden host changed argument boundaries' }
+    if ((Get-Content (Join-Path $firstAttempt 'service.err.log') -Raw).Trim() -ne 'child failure receipt') { throw 'Hidden host lost stderr' }
     Write-Output 'PASS: native supervisor preserves arguments, both logs, and child exit 7'
 
     $childMarker = Join-Path $scratch 'descendant-ready'
@@ -2472,6 +2480,24 @@ function Mod-LlamaServer {
         if ($descendant -and -not $descendant.HasExited) { $descendant.Kill(); $descendant.WaitForExit(); $descendant.Dispose() }
     }
     Write-Output 'PASS: supervisor reports host exit while a warm descendant remains alive'
+
+    # Regression: rollback must not erase the failed candidate's redirected output.
+    $preserved = @(Get-ChildItem -LiteralPath (Join-Path $logs 'service-attempts') -Directory)
+    if ($preserved.Count -ne 2) { throw 'Restart did not preserve exactly one prior attempt' }
+    if ((Get-Content -LiteralPath (Join-Path $firstAttempt 'service.out.log') -Raw).Trim() -ne "service-host|$core|$socket|$child") { throw 'Restart overwrote prior stdout' }
+    if ((Get-Content -LiteralPath (Join-Path $firstAttempt 'service.err.log') -Raw).Trim() -ne 'child failure receipt') { throw 'Restart overwrote prior failure stderr' }
+    Write-Output 'PASS: restart preserves the preceding failure receipts'
+
+    # A failed archive must not fall through to truncating the only failure receipt.
+    $blockedLogs = Join-Path $scratch 'blocked-log-archive'
+    New-Item -ItemType Directory -Path $blockedLogs | Out-Null
+    Set-Content -LiteralPath (Join-Path $blockedLogs 'service-attempts') -Value 'not a directory'
+    Set-Content -LiteralPath (Join-Path $blockedLogs 'service.err.log') -Value 'retain this failure'
+    & $shell -NoProfile -NonInteractive -ExecutionPolicy RemoteSigned -File $runner -ExecutablePath $child -CorePath $core -SocketPath $socket -EnginePath $child -LogDirectory $blockedLogs
+    if ($LASTEXITCODE -eq 0) { throw 'Failed output preservation reported success' }
+    if ((Get-Content -LiteralPath (Join-Path $blockedLogs 'service.err.log') -Raw).Trim() -ne 'retain this failure') { throw 'Failed preservation truncated stderr' }
+    if (Test-Path -LiteralPath (Join-Path $blockedLogs 'service.out.log')) { throw 'Child ran after preservation failure' }
+    Write-Output 'PASS: failed preservation refuses launch without losing prior stderr'
 
     # Published engines use an explicit backend on GPU-less CI and cannot reuse
     # a native-CPU stamp. Extend this fixture without building an engine.

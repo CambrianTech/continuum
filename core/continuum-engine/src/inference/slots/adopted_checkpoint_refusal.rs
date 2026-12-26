@@ -10,12 +10,9 @@ pub enum AdoptedCheckpointRefusal {
     /// This core owns a generation on the endpoint, or its paging is uncertain.
     #[error("adopted checkpoint requires an unowned, certain pool")]
     OwnedOrUncertain,
-    /// The endpoint was never probed: its pool is discovered before the checkpoint
-    /// (`SlotDirectory::adopted_checkpoint_pool`), never refused for it alone.
-    #[error("adopted checkpoint pool is not yet discovered")]
-    Unprobed,
     /// Discovery came back without a pool (engine not answering props, no geometry, mismatch),
-    /// or an earlier probe latched the endpoint unsupported.
+    /// or an earlier probe latched the endpoint unsupported. A never-probed endpoint is not a
+    /// refusal: `SlotDirectory::adopted_checkpoint_pool` discovers its pool first.
     #[error("adopted checkpoint requires a known pool: {0}")]
     UnknownPool(#[source] crate::inference::slots::PoolDiscoveryMiss),
     #[error("adopted checkpoint requires a verified ledger")]
@@ -29,9 +26,12 @@ pub enum AdoptedCheckpointRefusal {
     IdentityUnverified,
     #[error("adopted checkpoint intent changed")]
     IntentChanged,
-    /// The save itself failed; its detail is display-only.
-    #[error("adopted checkpoint save failed: {0}")]
-    Save(String),
+    /// The page-write negotiation failed before any save; its detail is the engine's.
+    #[error("adopted checkpoint page admission failed: {0}")]
+    Admission(String),
+    /// A resident's save ended without a confirmed page.
+    #[error("adopted checkpoint save of slot {slot}: {kind:?}")]
+    Save { slot: u32, kind: crate::inference::slots::SaveFailure },
     #[error("adopted replacement intent changed after checkpoint")]
     IntentChangedAfterCheckpoint,
 }

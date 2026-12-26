@@ -149,7 +149,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     assert!(seen.capacity_error.is_none());
     assert_ne!(seen.input_identity, view.input_identity);
     assert!(seen.messages.iter().any(|m| matches!(&m.content, MessageContent::Parts(parts) if parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))));
-    assert!(seen.protocol_error.is_none());
     // Follow the same message through request construction AND the
     // final provider serializer. A Parts value alone is not wire proof.
     let request = faculty.build_request_within(
@@ -199,7 +198,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let legacy_faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::new(HeuristicInferenceAdapter::new()))
         .with_context_window(8192).with_working_memory(legacy_memory);
     let legacy_view = legacy_faculty.prompt_view_with_visual_feedback(&ws, 8192, PromptCalibration::default(), Some(&visual));
-    assert!(legacy_view.protocol_error.is_none());
     let legacy_wire = crate::inference::request_body::wire_messages(&legacy_view.messages, None, true, false, "llama-server");
     assert!(legacy_wire.iter().all(|m| m.get("tool_calls").is_none()));
     assert_eq!(legacy_wire.iter().filter_map(|m| m["content"].as_array()).flatten().filter(|p| p.get("image_url").is_some()).count(), 2);
@@ -239,7 +237,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     wm.record_native_action_statement("", ws.activity_room_id, &native_calls);
     wm.record_receipt_typed(&batch, "batch receipt", Some(ws.activity_room_id), crate::ai::types::ResultCustody::Unsaved);
     let batch_prompt = faculty.messages_unfitted(&ws, None);
-    assert!(batch_prompt.active_protocol_error().is_none());
     let required = batch_prompt.required_tokens();
     let fitted = faculty.fit_messages(batch_prompt, required).unwrap();
     let wire_batch = crate::inference::request_body::wire_messages(&fitted.messages, None, true, false, "llama-server");
@@ -252,13 +249,6 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(wire_batch[at + 1 + i]["tool_call_id"], observation.call.id);
         assert_eq!(wire_batch[at + 1 + i]["content"], observation.output.result.content);
     }
-    let mut invalid = faculty.messages_unfitted(&ws, None);
-    if let MessageContent::Parts(parts) = &mut invalid.latest_result[1].content {
-        if let ContentPart::ToolResult { tool_use_id, .. } = &mut parts[0] {
-            *tool_use_id = "unmatched".into();
-        }
-    }
-    assert!(invalid.active_protocol_error().is_some());
     // Reproduce the mid-concern inventory loss: the result still has live
     // custody, but its body no longer fits beside the next native batch.
     let inventory = format!("inventory-13010\n{}", "source/location.rs:42 matched reference\n".repeat(400));
@@ -267,7 +257,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     // (a burst to pointers once the share is exceeded), so the window is sized to
     // hold this 16.8k-char inventory beside the next batch; a smaller window would
     // collapse it at the batch's receipt, which is the other mechanism, not this one.
-    let pin = crate::cognition::tool_executor::spill::LivePin::new();
+    let pin = crate::cognition::result_store::LivePin::new();
     let custody = pin.retain(persona, &inventory);
     let handle = custody.handle().expect("saved inventory").to_owned();
     wm.record_receipt_typed(&[], &inventory, Some(ws.activity_room_id), custody);
@@ -283,16 +273,18 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     // entire required native batch, without re-reading working memory.
     let estimate = PromptCalibration::default().estimate_all(&roomy.messages);
     let snapshot = DeliberationPromptView {
-        refit: roomy.refit, system: String::new(), input_identity: [0; 32],
+        pending_tools: None, refit: roomy.refit, activity: continuum_persona_engine::protocol::ActivityId(Uuid::from_u128(1)), system: String::new(), input_identity: [0; 32],
         estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
-        capacity_error: None, budget_fault: None, protocol_error: None, segments: Vec::new(),
+        capacity_error: None, budget_fault: None, segments: Vec::new(),
         newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
         messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
-        act_room: crate::cognition::working_set::ActRoom::Unmeasured, output_shortfall: None, tail_covers: Vec::new(),
+        act_room: crate::cognition::working_set::ActRoom::Unmeasured, output_shortfall: None, judged_tail: Vec::new(),
     };
     let corrected = faculty.refit_rejected_prompt(snapshot, estimate as u32 + 1, estimate as u32, 0).unwrap();
     assert!(corrected.estimated_prompt_tokens < estimate);
-    assert!(corrected.messages.iter().any(|m| m.content_text().contains(&handle)));
+    // The inventory stays reachable: whole in her view (a whole result carries no reopen call,
+    // ae790c5218) or collapsed to the pointer that names its handle.
+    assert!(corrected.messages.iter().any(|m| m.content_text().contains(&handle) || m.content_text().contains(inventory.trim())), "the inventory is whole or reachable by its handle");
     let corrected_wire = crate::inference::request_body::wire_messages(&corrected.messages, None, true, false, "llama-server");
     let call_at = corrected_wire.iter().position(|m| m["tool_calls"][0]["id"] == "capture").unwrap();
     for (i, observation) in batch.iter().enumerate() {
@@ -400,9 +392,8 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
         .iter()
         .map(|s| s.name.as_str())
         .collect();
-    // Names on the wire ride the DIALECT (tool_dialect): the conventional,
-    // charset-legal aliases tool-trained models actually saw in training.
-    for must in ["list_commands", "help", "edit_file", "bash", "grep"] {
+    // Names on the wire are each command's path, charset-legal (tool_dialect::wire_name).
+    for must in ["commands_list", "commands_help", "code_edit", "code_shell", "code_search"] {
         assert!(
             native.contains(&must),
             "tight window must NOT amputate the native surface — {must} missing: {native:?}"
@@ -432,9 +423,9 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
         .with_tools(persona_tools::native_tool_specs());
         f.tool_surface().registry().iter().map(|s| s.name.clone()).collect()
     };
-    // Wire names are the DIALECT aliases (tool_dialect) — the coding arc
-    // rides under the names the model was trained on, never our slashes.
-    for must in ["grep", "read_file", "edit_file", "bash"] {
+    // Wire names are each command's path, charset-legal (tool_dialect::wire_name), never
+    // our slashes and never an alias (card d2b6dbce: one scheme per family).
+    for must in ["code_search", "code_read", "code_edit", "code_shell"] {
         assert!(
             roomy_native.iter().any(|n| n == must),
             "roomy window ⇒ {must} offered natively: {roomy_native:?}"
@@ -446,7 +437,7 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // only since the 2026-07-10 prompt diet; args live in commands/help + the
     // #1916 inline error-manual, never an 8k menu wall.
     let expanded = BTreeSet::from(["cat".to_string()]);
-    let framing = faculty.compose_system(&expanded, false, false, None);
+    let framing = faculty.compose_system(&expanded, None);
     assert!(
         framing.contains("[Your tools]") && framing.contains("cat: command_0"),
         "an expanded category must name each verb under its header: {framing}"
@@ -457,7 +448,7 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
 );
     // Collapsed (nothing expanded) the same category renders as a one-line
     // bookmark — the spine still NAMES it, so she can open it on demand.
-    let collapsed = faculty.compose_system(&BTreeSet::new(), false, false, None);
+    let collapsed = faculty.compose_system(&BTreeSet::new(), None);
     assert!(
     collapsed.contains("cat (60 — commands/list --filter cat)"),
     "a collapsed category is a one-line bookmark naming it + its verb count: {collapsed}"
@@ -501,7 +492,7 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     assert!(
         faculty.describe_tool_tokens()
             + faculty.framing_floor_tokens() as usize
-            + LlmDeliberationFaculty::COMPLETION_FLOOR_TOKENS as usize // the reply's flex floor — the smallest grant production gives a reply
+            + 1 // the engine's one free cell, the least room a reply needs to begin
             <= needed as usize,
         "min_window_for_agentic_surface({needed}) must clear its own arithmetic"
     );
@@ -758,9 +749,51 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // an id, so the schema carries the value she means; its pattern was dropped and its docs cut.
     // Both verbs now declare `OnDemand`, so neither schema rides her prompt unless a held card puts
     // it in hand: this registry total grows, her act's surface shrinks. Measured locally at 17986.
-    const AGENTIC_SURFACE_CEILING: u32 = 17986;
-    let surface = faculty.describe_tool_tokens() as u32 + faculty.framing_floor_tokens();
-    println!("agentic surface: {surface} guard tokens; ceiling {AGENTIC_SURFACE_CEILING}");
+    // 17986 -> 18162 (#5945, 2026-11-11): code/edit's EditMode gains `batch` (several edits
+    // checked once, on their combined result: a fix valid only whole). Two refused repairs in one
+    // hour on the M5 were each valid only together (Aiko, not_speech.rs). Measured in CI.
+    // 18162 -> 18270 (#5843, card e0b2b5b1): work/list trades `limit` for `group`, the typed
+    // `BoardGroup` (claimable, held_by_others, merged, closed) a folded node opens, so every fold
+    // the board shows her is one exact call and no list is ever cut by a count. The 108 are the
+    // enum and its doc, the reach itself: measured in CI at 5c57eb8c9 (job 132356394952) as
+    // 17986 -> 18094 before #5945 landed; the two tools are independent, so the deltas add.
+    // 18270 -> 18705 (PR #6000, 2026-11-14, Joel: residents "are to be as capable as you are";
+    // "Persona can merge and review too"): code/github/pr-checks, code/github/pr-merge and
+    // code/git/merge joined her hands (`OnDemand`, native so the merge gate's refusals can name
+    // them as her next call). Descriptions cut to a line and param docs to a few words (they
+    // measured +670 first, CI job 132356505895); the 435 left are the three verbs' params, the
+    // reach itself (17986 -> 18421 in CI at d4fe3f7d3, job 132361302389; 18162 -> 18597 green in
+    // CI at 7dc2f34d2), independent of #5945 and #5843, so the deltas add.
+    // 18705 -> 18752 (#6001, cards 0174211f, 5a94e88e): work/review gains `verified_head`, the
+    // commit a pass verified (it must be the submission's head): Aiko passed a copy of 905cadb
+    // while the PR head failed CI. +47 measured in CI (18270 -> 18317 on e490eeca8 + canary),
+    // independent of #6000, so the deltas add.
+    // 18270 -> 18299 (#5998, card d2b6dbce, 2026-11-14, the M5: Aiko offered `claim_task` beside
+    // `work_create`, found no `work_release`, and re-created one card): every tool is now offered
+    // by its command path (`code_read`, `code_git_status`, `tool_output`), never a per-verb alias,
+    // so a family is one scheme. Path names are a few characters longer than the aliases they
+    // replace: +28 tokens alone at 8b69d5aea (17986 -> 18014); together with #5843 and #5945
+    // the total measured 18299 in CI at 27de29f37 (one token over the sum: tokenization merges).
+    // 18752 -> 18783 (#5998 merged onto canary with #6000 + #6001): the +29 above plus +2 for
+    // #6000's `code/git/merge`, now offered by its path `code_git_merge` rather than its alias
+    // `git_merge`. Measured in CI on merge 9f093107c (job 132431324749).
+    // 18783 -> 18869 (#6101, the M5 2026-11-17: Benchy was offered `code_git_merge` with NO parameters and
+    // was refused for a missing `action` three times): a params `oneOf` of object variants is now offered as
+    // the one object it merges into (`action` = start | continue | abort with each variant's line, `from`),
+    // never `properties: {}`. +86 is those parameters reaching the model. Measured in CI at 320cf9b71
+    // (job 133877655532).
+    // 18869 -> 18881 (#6102, card 60a8875d, the MacBookPro 2026-11-17: Iris's empty work/note erased her
+    // card's ledger, over and over): work/note's `known` is required with at least one fact (minItems 1).
+    // +7 measured alone in CI at bd44951a6 (job 133883093369), stacked on #6101's +86; then +5 for each fact's
+    // minLength 1 (the model is told a fact cannot be empty). 18881 measured in CI at 354709612 (job 133901816976).
+    // 18881 -> 18886 (#6441, 2026-12-18): the stack adds `vitals/window`, `vitals/compare` and `serving/replay` to
+    // her command index (a mind can read the node's window account herself) and cuts the yield verb's
+    // description to its mechanism; net +5, measured on the M5 at 4372c2e575 (tools 17662, framing 1224).
+    const AGENTIC_SURFACE_CEILING: u32 = 18886;
+    let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
+    let surface = tools + framing;
+    // its two parts apart, so a growth names whether her tools or her framing grew
+        println!("agentic surface: {surface} guard tokens (tools {tools}, framing {framing}); ceiling {AGENTIC_SURFACE_CEILING}");
     assert!(
         surface <= AGENTIC_SURFACE_CEILING,
         "the agentic surface is now {surface} tokens (ceiling \

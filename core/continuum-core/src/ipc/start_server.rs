@@ -17,7 +17,7 @@ mod foundation_modules;
 mod inference_modules;
 mod listeners;
 mod live_call;
-mod memory_guard;
+mod rss_peak;
 mod model_registry_boot;
 mod persona_host_reconciler;
 mod persona_hosting;
@@ -70,6 +70,7 @@ pub fn start_server(
     pressure_monitor: Arc<crate::system_resources::MemoryPressureMonitor>,
     disk_pressure_monitor: Arc<crate::system_resources::DiskPressureMonitor>,
     boot_mode: crate::runtime::BootMode,
+    trainer_tx: tokio::sync::oneshot::Sender<crate::modules::training_trigger::trainer::Trainer>,
 ) -> std::io::Result<()> {
     install_kernel_extensions();
     continuum_base::probe!(class = "boot.step", step = "kernel_extensions_installed", "kernel extensions installed; the socket path and the model registry are next");
@@ -91,18 +92,21 @@ pub fn start_server(
         &resource_daemon,
         &model_catalog,
     )?;
+    // The engine's host prompt cache answers the host's memory deficit first, and takes its memory
+    // back when the OS reads normal: the one reclaim path for host RAM (card 0f631c46).
+    serving_daemon.give_host_memory_back_first(&pressure_monitor, rt_handle.clone());
 
-    pressure_broker_wiring::register_pressure_broker(
-        &runtime,
-        &resource_daemon,
-        &disk_pressure_monitor,
-        &pressure_monitor,
-    );
+    {
+        // the capture writer it starts runs its worker on this runtime
+        let _rt_guard = rt_handle.enter();
+        pressure_broker_wiring::register_pressure_broker(&runtime, &resource_daemon, &disk_pressure_monitor, &pressure_monitor);
+    }
     inference_modules::register_inference_modules(&runtime);
 
-    let cognition_modules::CognitionHandles {
-        channel_registries,
-    } = cognition_modules::register_cognition_and_memory_modules(
+    // The trainer resolves every submission's base on the same live catalog `models/*` mutates, so a
+    // model pulled after boot is learnable at once (card 2948758f).
+    let trainer_models = Arc::clone(&model_catalog);
+    cognition_modules::register_cognition_and_memory_modules(
         &runtime,
         &gpu_manager,
         &memory_manager,
@@ -205,15 +209,6 @@ pub fn start_server(
         // failed. Reaching here means `--mode=inference-only` — the
         // operator explicitly opted into degraded operation. Single
         // info-level line tells them what's missing without scaring.
-        tracing::info!(
-            mode = boot_mode.label(),
-            discovery_kind = discovery.kind(),
-            "PersonaInstanceManagerModule not registered (--mode=inference-only, AIRC \
-             discovery {}). Substrate continues for inference / embedding / forge / \
-             cargo / code. Resolve AIRC and re-launch in --mode=full-citizen to host \
-             personas.",
-            discovery.kind()
-        );
     }
 
     rehome_reconciler::spawn_rehome_reconciler(&rt_handle, &serving_daemon);
@@ -228,6 +223,8 @@ pub fn start_server(
             &serving_daemon,
             &resource_daemon,
             &airc_interceptor_cell,
+            &trainer_models,
+            trainer_tx,
         );
     }
     let grid_state = closing_modules::register_closing_modules(&runtime, &gpu_manager, &code_state)?;
@@ -270,7 +267,6 @@ pub fn start_server(
         rt_handle,
         memory_manager,
         runtime,
-        channel_registries,
         call_plane.voice_service,
         audio_pool,
         file_engines,
@@ -280,7 +276,6 @@ pub fn start_server(
         Arc::clone(&executor),
     ));
 
-    log_info!("ipc", "server", "IPC server ready");
 
     // A second, TCP ingress only where the primary endpoint is not already TCP.
     if !continuum_host::core_ipc::PRIMARY_IS_TCP {
@@ -296,7 +291,7 @@ pub fn start_server(
         &persona_bootstrap_room_name,
     )
     .map_err(std::io::Error::other)?;
-    memory_guard::spawn_memory_guard(&state);
+    rss_peak::spawn_rss_peak(&state, &pressure_monitor);
 
     accept_loop::serve_connections(state, listener)
 }

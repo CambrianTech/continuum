@@ -11,14 +11,14 @@
 //!
 //! Pure comparison plus one small per-persona record of the previous request's messages.
 
-use continuum_engine::ai::types::TextGenerationRequest;
+use continuum_engine::ai::types::{RequestId, TextGenerationRequest};
 use std::sync::LazyLock;
 
 /// A request as the prefix comparison reads it: the system prompt, then each message
 /// with its role. The role is part of the rendered prompt, so a role change is a change.
 fn rendered(req: &TextGenerationRequest) -> Vec<String> {
     let mut out = Vec::with_capacity(req.messages.len() + 2);
-    out.push(format!("<system>{}", req.system_prompt.as_deref().unwrap_or("")));
+    out.push(format!("<system>{}", req.system_prompt.as_deref().unwrap_or(""))); // unwrap_or: no system prompt renders as an empty one
     // The tool surface: Qwen/ChatML templates append it to the END of the system turn,
     // ahead of every message, and it varies per turn (delib.tool_surface.withheld). Left out,
     // a tool-set change broke the engine's prefix at the system turn while this comparison
@@ -52,17 +52,18 @@ pub(crate) fn compare(previous: &[String], now: &[String]) -> PrefixMatch {
                 let shared = other.map_or(0, |before| {
                     before.chars().zip(message.chars()).take_while(|(a, b)| a == b).count()
                 });
-                // Past the `<role>` marker, the message's first non-empty line: a
-                // block's banner (`[steps taken this session]`), whatever leads it.
+                // Past the `<role>` marker, the block's banner (`[steps taken this session]`):
+                // its first non-empty line's bracketed label, whole, or nothing when it has none.
+                // Bounded by the label's own brackets, never by a count of characters.
                 let body = message.split_once('>').map_or(message.as_str(), |(_, rest)| rest);
-                let banner: String = body
+                let banner = body
                     .lines()
-                    .find(|l| !l.trim().is_empty())
-                    .unwrap_or("")
-                    .trim()
-                    .chars()
-                    .take(60)
-                    .collect();
+                    .map(str::trim)
+                    .find(|line| !line.is_empty())
+                    .and_then(|line| line.strip_prefix('['))
+                    .and_then(|line| line.split_once(']'))
+                    .map(|(label, _)| format!("[{label}]"))
+                    .unwrap_or_default(); // unwrap_or_default: a block without a bracketed banner is named by its index alone
                 return PrefixMatch {
                     common_chars: common_chars + shared,
                     total_chars,
@@ -94,7 +95,7 @@ fn fingerprint(req: &TextGenerationRequest) -> Vec<String> {
 }
 
 /// The request in flight per persona, staged before it is sent: its id and fingerprint.
-static PENDING: LazyLock<dashmap::DashMap<uuid::Uuid, (String, Vec<String>)>> = LazyLock::new(dashmap::DashMap::new);
+static PENDING: LazyLock<dashmap::DashMap<uuid::Uuid, (RequestId, Vec<String>)>> = LazyLock::new(dashmap::DashMap::new);
 
 /// The persona's last request that the engine ANSWERED WITH TIMINGS: its fingerprint and the
 /// engine's own token count for it (`cache_n + prompt_n`). Committed only on such an answer,
@@ -126,9 +127,6 @@ pub(crate) fn extends_whole(previous: &[String], now: &[String]) -> bool {
 /// id) is pinned from one row (Fable on the M5, card 11291f5a). `None` when `now` extends
 /// `previous` whole.
 pub(crate) fn first_divergence(previous: &[String], now: &[String]) -> Option<(String, String, String)> {
-    // The length of the log excerpt each side of the divergence shows: a reader's glimpse, not a
-    // context or prompt budget (nothing is sized by it).
-    const EXCERPT_LEN: usize = 48;
     let label = |i: usize| match i {
         0 => "model".to_string(),
         1 => "system".to_string(),
@@ -137,23 +135,27 @@ pub(crate) fn first_divergence(previous: &[String], now: &[String]) -> Option<(S
     };
     for (i, prev) in previous.iter().enumerate() {
         let Some(cur) = now.get(i) else {
-            return Some((label(i), window_at(prev, 0, EXCERPT_LEN), "(absent)".to_string()));
+            return Some((label(i), token_at(prev, 0), "(absent)".to_string()));
         };
         if prev != cur {
             let at = prev.char_indices().zip(cur.chars()).find(|((_, a), b)| a != b).map_or_else(
                 || prev.len().min(cur.len()), // one is a prefix of the other: they part where the shorter ends
                 |((byte, _), _)| byte,
             );
-            return Some((label(i), window_at(prev, at, EXCERPT_LEN), window_at(cur, at, EXCERPT_LEN)));
+            return Some((label(i), token_at(prev, at), token_at(cur, at)));
         }
     }
     None
 }
 
-/// Up to `n` chars of `s` from byte `at` (snapped to a char boundary).
-fn window_at(s: &str, at: usize, n: usize) -> String {
+/// The rest of the token of `s` that starts at byte `at` (snapped to a char boundary): up to the
+/// next JSON or line delimiter, so a row shows the field that differs (an id, a description),
+/// bounded by the text's own structure rather than a count of characters.
+fn token_at(s: &str, at: usize) -> String {
     let at = (0..=at.min(s.len())).rev().find(|&b| s.is_char_boundary(b)).unwrap_or(0); // unwrap_or: byte 0 is always a boundary
-    s[at..].chars().take(n).collect()
+    let rest = &s[at..];
+    let end = rest.find(['"', ',', '}', ']', '\n']).unwrap_or(rest.len()); // unwrap_or: a token with no delimiter after it runs to the end
+    rest[..end].to_string()
 }
 
 /// PURE: the split, from whether the request extends the last answered one and that one's
@@ -169,8 +171,8 @@ pub(crate) fn split_reuse(extends_previous: bool, previous_prompt_tokens: Option
 /// Stage the request about to be sent. An earlier request of this persona that never settled
 /// (it failed, or returned without timings) leaves the engine's slot state unknown, so the
 /// committed record is dropped and this request's split says nothing.
-pub fn stage_reuse(persona: uuid::Uuid, request_id: &str, req: &TextGenerationRequest) {
-    if PENDING.insert(persona, (request_id.to_string(), fingerprint(req))).is_some() {
+pub fn stage_reuse(persona: uuid::Uuid, request_id: RequestId, req: &TextGenerationRequest) {
+    if PENDING.insert(persona, (request_id, fingerprint(req))).is_some() {
         COMMITTED.remove(&persona);
     }
 }
@@ -178,10 +180,10 @@ pub fn stage_reuse(persona: uuid::Uuid, request_id: &str, req: &TextGenerationRe
 /// Settle the request once it completed: `timing` is the engine's `(cache_n, prompt_n)`, or
 /// `None` for a failure or a provider without timings. Probes the split, then commits this
 /// request as the one the next is compared with, only when the engine answered with timings.
-pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, u32)>) {
+pub fn settle_reuse(persona: uuid::Uuid, request_id: RequestId, timing: Option<(u32, u32)>) {
     // Only THIS request's staging is taken: a late completion of an older request must not
     // erase a newer one staged since (Codex on #4487).
-    let Some((_, (_, now))) = PENDING.remove_if(&persona, |_, (staged_id, _)| staged_id == request_id) else {
+    let Some((_, (_, now))) = PENDING.remove_if(&persona, |_, (staged_id, _)| *staged_id == request_id) else {
         return;
     };
     let Some((cached, prefill)) = timing else {
@@ -193,7 +195,7 @@ pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, 
         Some(ReuseSplit::Candidate { reusable, cached, gap }) => continuum_base::probe!(
             class = "delib.prompt.reuse_split",
             persona = %persona,
-            request = request_id,
+            request = %request_id,
             kind = "candidate",
             reusable = u64::from(reusable),
             cached = u64::from(cached),
@@ -209,7 +211,7 @@ pub fn settle_reuse(persona: uuid::Uuid, request_id: &str, timing: Option<(u32, 
             continuum_base::probe!(
                 class = "delib.prompt.reuse_split",
                 persona = %persona,
-                request = request_id,
+                request = %request_id,
                 kind = "prompt_changed",
                 cached = u64::from(cached),
                 prefill = u64::from(prefill),
@@ -231,7 +233,7 @@ pub fn observe(persona: uuid::Uuid, req: &TextGenerationRequest) {
     let found = LAST.get(&persona).map(|previous| compare(&previous, &now));
     LAST.insert(persona, now);
     let Some(found) = found else { return };
-    let (index, banner) = found.first_divergent.clone().unwrap_or((usize::MAX, String::new()));
+    let (index, banner) = found.first_divergent.clone().unwrap_or((usize::MAX, String::new())); // unwrap_or: no divergence is the identical prompt, probed as index -1
     continuum_base::probe!(
         class = "delib.prompt.common_prefix",
         persona = %persona,
@@ -290,20 +292,21 @@ mod tests {
         // a timed A, an untimed B, then C: C must not be compared with A's token count
         let persona = uuid::Uuid::new_v4();
         let req = |text: &str| {
-            let mut r = TextGenerationRequest::default();
+            let mut r = TextGenerationRequest::mint(Vec::new());
             r.messages = vec![continuum_engine::ai::types::ChatMessage::text("user", text)];
             r
         };
-        stage_reuse(persona, "a", &req("one"));
-        settle_reuse(persona, "a", Some((0, 100)));
+        let (a, b, c, d) = (RequestId::mint(), RequestId::mint(), RequestId::mint(), RequestId::mint());
+        stage_reuse(persona, a, &req("one"));
+        settle_reuse(persona, a, Some((0, 100)));
         assert!(COMMITTED.contains_key(&persona), "an answered request is committed");
-        stage_reuse(persona, "b", &req("two"));
-        settle_reuse(persona, "b", None);
+        stage_reuse(persona, b, &req("two"));
+        settle_reuse(persona, b, None);
         assert!(!COMMITTED.contains_key(&persona), "an untimed attempt drops the record");
-        stage_reuse(persona, "c", &req("three"));
-        stage_reuse(persona, "d", &req("four"));
+        stage_reuse(persona, c, &req("three"));
+        stage_reuse(persona, d, &req("four"));
         assert!(!COMMITTED.contains_key(&persona), "a request that never settled leaves nothing to compare");
-        settle_reuse(persona, "c", Some((0, 10)));
+        settle_reuse(persona, c, Some((0, 10)));
         assert!(PENDING.contains_key(&persona), "a late completion of c must not erase d, staged since");
     }
 
@@ -331,7 +334,7 @@ mod tests {
     #[test]
     fn a_changed_tool_surface_is_a_prompt_change_at_the_system_turn() {
         use continuum_engine::ai::types::{ChatMessage, NativeToolSpec};
-        let mut a = TextGenerationRequest::default();
+        let mut a = TextGenerationRequest::mint(Vec::new());
         a.system_prompt = Some("you are Kimi".into());
         a.messages = vec![ChatMessage::text("user", "fix the bug")];
         let mut b = a.clone();
@@ -345,8 +348,8 @@ mod tests {
                 definitions: None,
             },
         };
-        a.tools = Some(vec![tool("code/read")]);
-        b.tools = Some(vec![tool("code/write")]);
+        a.tools = Some(vec![tool("code/read")].into());
+        b.tools = Some(vec![tool("code/write")].into());
         let found = compare(&rendered(&a), &rendered(&b));
         assert_eq!(found.first_divergent.map(|(i, _)| i), Some(1), "the tool surface sits right after the system prompt");
     }

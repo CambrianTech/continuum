@@ -1,536 +1,334 @@
-# Continuum Rust Workspace
+# Continuum's Rust workspace: the one manifest for what every crate must agree on.
 #
-# Single workspace spans every Rust crate in the repo, grouped by tier:
-#   core/      — headless substrate (server-side)
-#   client/    — shared client lib (consumed by CLI + mobile FFI bridges)
-#   apps/      — thin app shells (CLI today; mobile/desktop/vr land here)
+# HOW A BUILD IS CHOSEN, outermost first. Each fact has one place.
 #
-# Add new crates to the members list below under their owning tier.
+#   1. Target (architecture and OS). Cargo decides it from the target triple, so it is never a feature. It
+#      appears only as `[target.'cfg(..)'.dependencies]` tables: a crate that exists on one OS ("By OS" below)
+#      is declared under that OS in every crate that uses it, and continuum-engine states which llama backend
+#      a target gets. Source branches on the OS only inside an adapter (the `os_branches_in_logic` ratchet).
+#   2. Device backend (the node's hardware): metal, cuda, vulkan, rocm, directml, openvino, accelerate.
+#      tools/scripts/shared/cargo-features.sh detects the set. A backend is a feature of the crates that
+#      implement it and of the binary, continuum-core, which forwards to them; no crate in between repeats
+#      it. From any crate: `cargo test -p <crate> --features continuum-engine/<backend>`.
+#   3. Node profile (what the node hosts): livekit-webrtc, avatar-3d and the rest, from CONTINUUM_NODE_FEATURES
+#      in ~/.continuum/config.env through tools/scripts/lib/core-features.sh. Unset is headless.
+#   4. Build kind: test-fixtures, stress-tests, validators. Never in a shipped binary.
+#
+# THIS FILE, in order: members (floor up), what every crate inherits, dependencies (ours, airc, every target
+# by purpose, then by OS), the build's vocabulary, CI policy, profiles, patches.
+#
+# A CRATE'S MANIFEST, in order: [package]; its targets ([lib], [[bin]], [[example]], [[test]], [[bench]]);
+# [dependencies]; [target.'cfg(..)'.dependencies] (several OSes, then macOS, Linux, Windows);
+# [build-dependencies]; [dev-dependencies]; [features]; [lints]. No empty table.
+#
+# A VERSION is written once, here, as soon as two crates need it: a crate says `{ workspace = true }` plus
+# its own features. A crate writes its own entry for a dependency declared here only to take FEWER features
+# than the workspace's, at the same version. A sibling crate is always `{ workspace = true }`, never a path.
+#
+# Checked, not remembered: `cargo test -p source-hygiene manifest_shape` (core/source-hygiene/src/manifest_shape.rs).
 
 [workspace]
 resolver = "2"
+# Floor up: a crate is listed after every sibling it is built on, so this list is the build order and a
+# crate's place says what it may depend on. An explicit list, never a glob: a stray crate elsewhere in the
+# tree is not a member.
 members = [
-    # core/ — rust substrate
-    "core/airc-test-fixtures",
+    # Below the kernel: the floor (base, host, sage, blocks), contracts shared with clients, the engine's
+    # bindings, the clients and the tools.
     "core/continuum-airc-protocol",
-    # "core/archive" removed (tag legacy-archive-2026-10-23, legacy/quarantine/archive-worker, #424):
-    # its only spawn wiring pointed at a dir that no longer exists.
-    "core/continuum-cli-lifecycle",
-    "core/continuum-tool-protocol",
-    "core/continuum-gateway",
     "core/continuum-base",
+    "core/livekit-protocol",
+    "core/continuum-contest",
+    "core/continuum-frame",
+    "core/continuum-host",
+    "core/continuum-fetch",
+    "core/continuum-frame-block",
+    "core/continuum-orm-derive",
+    "core/continuum-persona-engine",
+    "core/continuum-positron",
+    "core/continuum-proving-types",
+    "core/continuum-service",
+    "core/continuum-text-analysis",
+    "core/continuum-tool-protocol",
+    "core/expert-pager-policy",
+    "core/jtag-mcp",
+    "tools/manifest-gen",
+    "core/serving-replay",
+    "core/source-hygiene",
+    "core/airc-test-fixtures",
+    "core/continuum-cli-lifecycle",
+    "client/continuum-client",
     "core/continuum-flow",
     "core/continuum-git",
-    "core/continuum-host",
     "core/continuum-saved-state",
+    "core/step-replay",
+    "core/tool-working-set",
+    "apps/cli",
+    "client/continuum-client-ffi",
+    "core/continuum-sage",
+    "core/continuum-blocks",
+    "core/llama",
     "core/continuum-context",
-    "core/continuum-proving-types",
-    "core/continuum-core",
-    "core/continuum-sentinel",
+    "core/continuum-pass",
+    "core/livekit-bridge",
+    "core/continuum-persona-llama",
+
+    # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-experience",
+    "core/continuum-grounding",
+    "core/continuum-process",
+    "core/continuum-rooms",
+
+    # On the engine, below the mind: serving's parts, the stores, her hands and senses.
+    "core/continuum-engine",
+    "core/continuum-capture",
+    "core/continuum-embedding",
+    "core/continuum-engram",
+    "core/continuum-genome",
+    "core/continuum-hands",
+    "core/continuum-live",
+    "core/continuum-memory",
+    "core/continuum-models",
+    "core/continuum-prompt",
+    "core/continuum-sentinel",
+    "core/continuum-gateway",
+    "core/continuum-perception",
     "core/continuum-store",
-    "core/continuum-grid",
+    "core/continuum-vitals",
+
+    # The mind and what hosts it, up to the binary a node builds.
+    "core/continuum-cognition",
+    "core/continuum-academy",
     "core/continuum-mind",
     "core/continuum-dreaming",
-    "core/continuum-perception",
-    "core/continuum-genome",
-    "core/continuum-memory",
-    "core/continuum-experience",
-    "core/continuum-cognition",
-    "core/continuum-rooms",
-    "core/continuum-vitals",
-    "core/continuum-prompt",
-    "core/continuum-grounding",
-    "core/continuum-engram",
-    "core/continuum-capture",
-    "core/continuum-text-analysis",
-    "core/continuum-academy",
-    "core/continuum-live",
-    "core/continuum-hands",
-    "core/continuum-process",
-    "core/continuum-engine",
-    "core/continuum-models",
+    "core/continuum-grid",
     "core/continuum-serving",
-    "core/continuum-embedding",
-    "core/continuum-service",
-    "core/expert-pager-policy",
-    "core/source-hygiene",
-    "core/tool-working-set",
-    "core/serving-replay",
-    "core/continuum-orm-derive",
-    "core/continuum-positron",
-    "core/inference-grpc",
-    "core/jtag-mcp",
-    "core/livekit-bridge",
-    "core/livekit-protocol",
-    "core/llama",
-
-    # client/ — shared client lib (consumed by CLI + mobile SDK FFI)
-    "client/continuum-client",
-    # FFI-clean JSON-boundary facade — the single binding source per-platform SDKs wrap
-    "client/continuum-client-ffi",
-
-    # apps/ — first-party UI shells / embodiments
-    "apps/cli",
-
-    # tools/ — build-time codegen (not substrate, not shipped in the binary)
-    "tools/manifest-gen",
+    "core/continuum-core",
 ]
-# `members` is an explicit list — NOT a glob — so a stray crate elsewhere in the
-# tree is already not a member and needs no `exclude` entry to stay out.
-#
-# There used to be one here, for citizen project dirs that a persona's `cargo new`
-# had created at the REPO ROOT (her file engine roots at the process cwd until
-# #49 lands, and `cargo new` rewrites THIS file non-atomically — a persona's
-# git_diff caught a torn 2-line read of it live, 2026-07-11). It claimed to keep
-# their in-dir cargo builds working. It never did: those crates declare
-# `edition.workspace = true`, and an EXCLUDED package cannot inherit from the
-# workspace root, so `cargo` inside them failed with "failed to find a workspace
-# root" the whole time. The entries were decoration.
-#
-# They were removed (tag legacy-archive-2026-10-23, legacy/persona-exercises/). The real fix remains workspace isolation (#49): give a persona a real
-# workspace of her own, so what she writes is deliberate and reviewable like any
-# other contributor's — never something the substrate manifest has to fence off.
-# Shared dependencies - workers inherit these versions
-[workspace.dependencies]
-# airc substrate — git-pinned to a stable SHA for efficient-passthrough
-# integration (CBOR over Unix-socket IPC, no JSON re-encoding in the
-# hot path, byte-stable for ed25519 sig verify on L1-6 envelopes).
-# airc-ipc pulls airc-protocol + airc-core transitively. Bump the rev
-# when adopting an airc change; all crates resolve from the same
-# checkout so the IPC ABI version (IPC_PROTOCOL_VERSION) stays
-# consistent across the dependency graph.
-#
-# 2026-11-08 bump e05c44d → a3a7396: complete_card_history completes a shallow card clone's
-# history under airc's network bound, so arrival can prove whether HEAD left its creation anchor
-# (airc#1669; Kimi's shallow clone, continuum card f76005e8).
-#
-# 2026-11-08 bump 22c9c0e → e05c44d: ensure_card_clone re-allocates a card clone with no
-# allocation evidence when nothing in it is unpublished (HEAD and branch tips on the remote, clean
-# tree, no stash), else refuses naming what it holds (airc#1668; Kimi's weeks-old clone on the
-# Windows node). IPC_PROTOCOL_VERSION unchanged (6).
-#
-# 2026-09-16 bump 15f7b4b → 17abc10: inbox pages are byte-bounded and carry
-# `has_more` (airc#1440) — the daemon-attached paging loop continues past a
-# byte-cut page instead of reading it as "channel exhausted" (the M5 answered
-# one 23.9 MB page every 6 s for six hours).
-#
-# 2026-08-07 bump cf6e2c6 → 8dcfa76: project_room_work_board is now pub and
-# room_by_channel resolves a Room from the RoomId a caller already holds,
-# so a room-scoped caller passes the SAME room its gate checks instead of
-# letting the read resolve "my default subscription" independently (#345).
-#
-# 2026-05-31 bump 428f9281 → 5f6e25f: adopts airc v5 owner-core
-# rewrite (continuum task #82, headless break #3) AND the SDK-side
-# `impl From<>` conversions from airc#1096. Schema changes this PR
-# migrates daemon_transport.rs against:
-#   - Response::Event: { event: Box<TranscriptEvent> } → { envelope: Vec<u8> }
-#     (decoded via `airc_lib::decode_wire_event`)
-#   - PublishRequest: + from_peer/from_client/payload, − wire/body
-#   - InboxResponse: { events: Vec<TranscriptEvent> } → { envelopes: Vec<Vec<u8>> }
-#   - InboxRequest.since: TranscriptCursor → IpcCursor (via .into())
-#   - PublishRequest.kind: FrameKind → IpcKind (via .into())
-#   - PublishRequest.target: MentionTarget → IpcTarget (via .into())
-#   - ResolveWire removed (owner-core daemon owns channels)
-#
-# All on same SHA so IPC ABI version stays consistent.
-#
-# 2026-06-16 bump f6ed190 → 1a47231 (airc canary tip): adopts the
-# #1222 spawn contract — `Airc::publish_identity()` — so a persona
-# publishes its identity card after subscribe and is grounded by NAME,
-# not an anonymous peer-id. This is the airc half of the persona
-# identity-grounding work (continuum#1650 RoomRosterSource resolves
-# names from the IdentityPublished events publish_identity emits;
-# continuum#1651 RoomDoctrineSource reads room_doctrine). Also pulls
-# the airc update/doctor/network CLI fixes (#1218-#1222). Re-validate
-# attach_as (refactored open_as + with_daemon_client) on bump.
-#
-# 2026-06-22 bump 72824ba → a7ae4f4 (airc canary tip): adopts the
-# capability-grant transport (airc#1276) — the cross-grid command auth
-# gate continuum verifies against (`grid_auth::SignedCapabilityGrant::sign`,
-# `Airc::peer_public_key`, `HEADER_AIRC_CAPABILITY_GRANT`). Also pulls the
-# ~50-commit canary delta since 72824ba: the ai/generate 5090 compute-lease
-# facility (#1242), the ai/embedding grid facility (#1239-1241),
-# `TranscriptKind::ChannelPurposePublished` + `channel_purpose` (the typed
-# room-purpose seam for RoomPurposeSource), the relay self-election +
-# stream-plane crypto (#1247/#1261-1264), and StatusResponse.connected_lan_peers.
-# ABI deltas are ADDITIVE to types continuum only decodes (connected_lan_peers
-# is #[serde(default)]; the new TranscriptKind variant has no exhaustive match
-# against it), so the bump is decode-compatible — re-validate daemon_transport
-# + persona attach on bump regardless.
-#
-# 2026-06-22 bump a7ae4f4 → 4aa717d (airc#1277): widens `Airc::mesh_identity`
-# to pub so the command handler can pin this node's mesh as the expected mesh
-# when verifying a presented capability grant (else WrongMesh). Visibility-only.
-#
-# 2026-06-22 bump 4aa717d → 55790e1 (airc#1278): `Airc::sign_grant(grant)` —
-# the issuance half: an owner node signs a CapabilityGrant with its own key (key
-# never leaves airc) so a grantee can present it. Powers grid/grant/issue + the
-# end-to-end contracted-grid loop. Additive.
-#
-# 2026-06-29 bump 55790e1 → 17b238c (feat/airc-scoped-state, task #89): adopts
-# the generic scoped-state store (airc-store `scoped_state` key→JSON +
-# `ScopeRef` domain layer + `Airc::{get,set,list,delete}_scoped_state` facade +
-# `airc state` CLI) — the private/local sibling of the room wall — AND the wall
-# split-brain fix: `publish_wall_post` routes through the daemon when attached
-# (was client-local only, invisible to the daemon-backed read) and `wall_posts`
-# discriminates on the self-describing body, not the coarse bus kind the daemon
-# read path flattens to `System`. This unblocks the WallSource `[room-board]`
-# grounding A/B. Additive to the API surface continuum uses. NOTE: this SHA is
-# on the scoped-state working branch, not canary — reconcile to the canary SHA
-# when the airc PR lands; re-validate persona attach + wall publish on bump.
-#
-# 2026-06-29 bump 3b5368b → 9e23fa0 (fix/durable-peer-identity-index): adopts the
-# daemon-aware peer-identity-card read. 3b5368b built the WRITE path (daemon
-# indexes foreign peers' IdentityPublished cards into scoped_state
-# `user:<peer>`/`identity.card`); 9e23fa0 adds the READ path an ATTACHED client
-# needs — `peer_identity_card` branches on `is_daemon_attached()` to query the
-# daemon's authoritative index via the new `PeerIdentityCard` IPC op (modeled on
-# `room_tip`), and `peer_alias` delegates to it. Without this, an attached
-# persona resolved peer names from its LOCAL home store — which only ever holds
-# its own card — so it rendered raw UUIDs and confabulated names. Additive IPC op
-# (new Request/Response variant); ABI is decode-compatible for ops continuum
-# already uses. Also: `airc identity set --name`. Re-validate persona attach on bump.
-#
-# 2026-06-29 bump 9e23fa0 → 305c319 (fix/durable-peer-identity-index): completes
-# the same fix. 9e23fa0 added the daemon-aware READ branch, but the index was
-# still EMPTY: `record_peer_identity_card` wrote the per-peer identity index to
-# the scope-local `event_store` (the persona's own home), while every reader —
-# the daemon's IPC index AND daemon-less self-resolution — reads the
-# machine-account `coordinator_store`. So the daemon's `coordinator_store` had
-# zero `identity.card` rows and the attached persona still saw raw UUIDs /
-# confabulated names. 305c319 routes the index write + the daemon-less read
-# through `coordinator_store` (the one shared machine-account events.sqlite), so
-# any scope that records a card writes it to the single index every sibling
-# scope and the daemon read. Regression test:
-# `peer_identity_index_converges_across_scopes_via_coordinator_store`. The
-# general scope-home scoped_state (tool.mode/wall/coordination) is unchanged.
-# Additive — no ABI change. Re-validate persona attach on bump.
-#
-# 2026-07-19 bump f41d786 → 3655e3c (feat/persona-peer-id-mint, #199 Slice 1b):
-# adds the peer_id-adopting identity mint — `Airc::attach_as_with_peer_id` /
-# `open_as_with_peer_id` (+ `LocalIdentity::{generate_and_save_as,
-# load_or_generate_as}_with_peer_id`). A host that derives an actor's id
-# BEFORE attach (a Continuum persona, whose agent_name + home are projected
-# from a `persona_id`) hands that id in so `airc.peer_id() == persona_id` — a
-# coherent identity from birth, no throwaway-uuid divergence to collapse.
-# Purely additive: the existing `attach_as` / `open_as` still mint a random
-# peer_id (`generate_and_save_as` delegates with `PeerId::new()`), and a
-# RESUMED identity ignores a supplied id (never a rotation) — so the 8 living
-# personas load their stored peer_id unchanged. Re-validate persona attach on bump.
-#
-# 2026-08-08 → dd34f68 (canary): the peer-id-mint work this comment describes has
-# LANDED — the note that used to sit here, "this SHA is on the
-# feat/persona-peer-id-mint branch, not canary, reconcile when the airc PR lands",
-# was still telling readers to reconcile something already reconciled. dd34f68 is
-# on canary and contains a08f3d3 (verified by ancestry, not assumed), and adds
-# `current_room_landing_in` — caller-chosen fresh-scope landing room, which is what
-# lets a fresh citizen land in #academy instead of airc's generic lobby.
-#
-# 2026-08-08 bump dd34f68 → e910008 (airc#1330): `Airc::subscribe_room(name)` —
-# join a room WITHOUT promoting it to default. `join` conflates membership ("I am
-# part of this room") with focus ("my next short-shape command means this room"),
-# which is identical for an operator at a prompt and wrong for a citizen who
-# belongs to several rooms at once: every additional join would drag her default
-# behind it, so her "current room" would mean nothing but the room she was added
-# to most recently. That matters because ~23 reads in airc-lib resolve against
-# `current_room()`. Purely additive — `join` is unchanged, and a scope's FIRST
-# room is still its default under either verb. This is what continuum's
-# room/join needs (task #65, Joel: a persona is first-class and can subscribe to
-# many rooms). Also fixes `RoomJoinedBody.is_default`, previously hardcoded true.
-# Adopt AIRC #1427/#1428 together: directed reply identity checks and exact
-# correlation subscriptions must run in this SDK, not only in the daemon.
-# AIRC #1433 adds accepted signed reviews of exact work submissions, used by
-# the ordinary reviewed-credit consumer. All crates share that public revision.
-# The same revision across all AIRC crates preserves one shared wire contract.
-# 2026-10-04 bump 7499136 -> e572f3e (airc canary tip). The claim gate is airc-lib,
-# compiled INTO this core, so personas only get airc-lib fixes through this pin; Kimi
-# kept hitting 'settled work is not claimable' on her own card with the 5090's daemon
-# already at #1532. Adopts #1528 (right-sized payloads), #1529 (per-channel ring byte
-# bound, channel_count + ring_bytes_total in status), #1530 (verbs are never room
-# names), #1531 (the owner resumes her own card after her lease lapses), #1532
-# (ownership durable, the lease is presence; from 2026-10-04T16:00Z), #1533 (test),
-# #1534 (work claim/update/link --room). Card 86c5eb48.
-# 2026-10-05 bump e572f3e -> 8d80961: #1535 her sealed mind store (airc-identity::mind,
-# airc-protocol::mind_seal), #1536 Airc::mind_store() + put_at/remove, #1537
-# submission_reviews_for_card, #1538 `airc work submission-review`. Privacy of thought
-# step 2 reads and writes her mind store through Airc::mind_store(), never her key.
-# 2026-10-21 bump 44478af -> 2666f36: #1598 a transition to Open ends the claim (card
-# 12afbb2f: Atlas held SWE cards the board showed Open), so continuum's own release on
-# reopen and work_focus's Open arm go; #1595 stream chunks publish as transient delivery
-# (live to subscribers, never durable history: airc_remote reads its pre-armed subscription);
-# #1594/#1596/#1597 agent-feed delivery (CLI + airc-lib agent_delivery), #1592 a test.
-# 2026-10-23: #1615 resolves unconfigured repository defaults from origin's
-# advertisement when allocating from a bare mirror. Resident claims use this
-# embedded library; updating the standalone CLI alone cannot repair staging.
-# Also inherits reviewed #1599-1614 delivery, maintenance and checkout fixes.
-# 2026-10-24: #1616 stages card clones transactionally, preserves interrupted
-# predecessors, and gives shallow-mirror transfers their network-sized budget.
-# 2026-10-30 bump fa918ab -> c7083d04 (airc#1620, the addressed command bus foundation):
-# typed Command / CommandResult frame and transcript kinds, so a command is never
-# classified by a header string or a body. BLOCKED: the core's command receiver also
-# needs the addressed module (AddressedInbox / VerifiedAddressed / reply bound to the
-# request) that lands on top of it; bump again to that rev when it publishes.
-airc-core = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-airc-wire = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-# airc-trust: the peer trust store's tier writes. Test fixtures only: TwoAircLoopback
-# enrols its two peers at `own_account`, the tier the command ingress contract requires.
-airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
-# airc-work: the work-board domain (cards/lanes/PRs). `Airc::work_board`
-# returns a `WorkBoardProjection` whose types (`WorkCard`, `LaneRecord`,
-# `CardState`, …) the positron kanban projector maps → `KanbanViewState`
-# at the seam. Only continuum-core (the projector) depends on it; the
-# neutral `continuum-positron` contract crate MIRRORS these enums and
-# must NOT depend on airc-work.
-airc-work = { git = "https://github.com/CambrianTech/airc", rev = "a3a7396bc8360cf51e9240f66fdbdabc2223e2dc" }
 
-# Candle ML framework — patched via [patch.crates-io] below.
-# Fixes: Metal buffer pool leak (#2271), RoPE NEOX convention (#3410)
-candle-core = { version = "0.9" }
-candle-nn = { version = "0.9" }
-candle-transformers = { version = "0.9" }
-
-# Serialization
-serde = { version = "1", features = ["derive"] }
-serde_json = { version = "1", features = ["raw_value"] } # raw_value: a derived field is held as its exact text until decoded, so u128 ids never pass through Value (#5659)
-
-# Database
-rusqlite = { version = "0.38", features = ["bundled"] }
-
-# Async runtime
-tokio = { version = "1", features = ["full"] }
-
-# gRPC
-tonic = "0.14"
-prost = "0.14"
-tokio-stream = "0.1"
-
-# Timing and UUIDs (for JTAG protocol)
-chrono = "0.4"
-uuid = { version = "1.6", features = ["v4", "v5", "serde"] }
-
-# Safetensors for model/adapter weights
-safetensors = "0.7"
-
-# Half-precision floats (f16, bf16)
-half = "2.7"
-
-# Byte slice casting (for safetensors -> tensor conversion)
-bytemuck = { version = "1.14", features = ["derive"] }
-
-# HuggingFace Hub for model downloads
-# rustls, never the system OpenSSL (native-tls): one TLS stack in Rust, no OpenSSL to find, ship or patch.
-hf-hub = { version = "0.5", default-features = false, features = ["tokio", "ureq", "rustls-tls"] }
-
-# Tokenization
-tokenizers = "0.22"
-
-# Random number generation
-rand = "0.8"
-
-# Parallelism
-rayon = "1.11"
-
-# Type generation (Rust → TypeScript)
-# serde-json-impl: impl TS for serde_json::Value (→ `JsonValue` = any). Additive —
-# existing `#[ts(type = "...")]` overrides still win — and lets command outputs carry
-# the StorageResult<Vec<Value>> envelope without a per-command wrapper struct.
-ts-rs = { version = "12.0", features = ["serde-json-impl"] }
-
-
-# Compression and hashing
-flate2 = "1.0"
-sha2 = "0.10"
-
-# Thread-safe primitives
-lazy_static = "1.5"
-once_cell = "1.21"
-parking_lot = "0.12"
-
-# Async utilities
-async-trait = "0.1"
-
-# Error handling
-thiserror = "2"
-
-# Logging/tracing
-tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-# Rolling-file writer for the fmt layer so operators don't need to
-# remember to `2>/dev/null`. Pinned to 0.2 — Builder::max_log_files
-# (used in routing/tracing_init.rs) requires ≥0.2.4. See
-# `[[never-redirect-substrate-stderr]]` doctrine memory for why.
-tracing-appender = "0.2"
-
-# Embedding is adapter-routed through the AI provider (llama-server `/v1/embeddings`),
-# not in-process ONNX — the `fastembed` crate was removed in task #40. The async
-# `cognition::embedding::EmbeddingProvider` trait is the single embedding path.
-
-# ONNX Runtime for TTS and embedding inference.
-# download-binaries: downloads prebuilt ORT. load-dynamic: loads as shared lib at runtime.
-# load-dynamic avoids protobuf symbol conflict with livekit/webrtc-sys that crashes
-# cargo test on Linux (SIGABRT in protobuf descriptor registration).
-# Both features together = download the binary AND load dynamically (no static protobuf link).
-# `tls-rustls` (rustls + ring): REQUIRED by `download-binaries` (ort-sys's
-# downloader needs a TLS provider). Previously this was satisfied transitively
-# because `fastembed` pulled `ort` with its default features (which include a
-# tls-* feature). With fastembed removed (task #40 — embedding is adapter-routed,
-# not in-process ONNX), ort no longer inherits any tls-* feature, so we enable it
-# explicitly here. rustls (vs native-tls) keeps the build self-contained for
-# public/cross-platform users (no system OpenSSL).
-ort = { version = "2.0.0-rc.11", default-features = false, features = ["download-binaries", "load-dynamic", "ndarray", "tls-rustls"] }
-ndarray = "0.17"  # ort 2.0.0-rc.11 requires ndarray 0.17 for OwnedTensorArrayData trait compatibility
-
-# WebSocket
-# HTTP: rustls only, never native-tls (the system OpenSSL): one TLS stack in Rust, nothing to
-# find, ship or patch per OS. Every crate inherits this; features add on top.
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "charset"] }
-# LiveKit over rustls (webpki roots), never native-tls; one place decides its TLS.
-livekit = { version = "0.7", default-features = false, features = ["tokio", "rustls-tls-webpki-roots"] }
-livekit-api = { version = "0.4", features = ["rustls-tls-webpki-roots"] }
-tokio-tungstenite = "0.28"
-futures-util = "0.3"
-
-
-
-# Protobuf symbol conflict (ort vs webrtc-sys) is fixed by module declaration
-# order in live/mod.rs — webrtc modules MUST be declared before ort/fastembed.
-# codegen-units was set to 1 as defense-in-depth but that forces LLVM to run
-# single-threaded, pinning one core at 99% during compilation. The symbol conflict
-# is a link-time issue unaffected by codegen units. Default 16 enables parallel LLVM.
-
-# Shared by 2+ crates (Joel 2026-10-27): declared once here; members say `workspace = true` plus only their own extras.
-arc-swap = "1.7"
-axum = "0.8"
-base64 = "0.22"
-crossbeam-channel = "0.5"
-csv = "1"
-dashmap = "6.1"
-dirs = "5.0"
-earshot = "0.1"
-ed25519-dalek = { version = "2", features = ["rand_core", "serde"] }
-fs2 = "0.4"
-futures = "0.3"
-hound = "3.5"
-ignore = "0.4"
-image = "0.25"
-inventory = "0.3"
-landlock = "0.4"
-libc = "0.2"
-metal = "0.32"
-notify = "8"
-num_cpus = "1.16"
-objc = "0.2"
-positron-core = { git = "https://github.com/CambrianTech/positron", tag = "v0.1.1" }
-proc-macro2 = "1.0.107"
-regex = "1"
-ron = "0.12"
-rubato = "0.15"
-rustpython-parser = "0.4.0"
-schemars = { version = "0.8", features = ["uuid1"] }
-scraper = "0.21"
-similar = "2.6"
-syn = { version = "2", features = ["extra-traits", "full"] }
-sysinfo = "0.33"
-tempfile = "3"
-toml = "0.8"
-wide = "0.7"
-windows-sys = { version = "0.60", features = ["Win32_Foundation"] }
-[profile.release]
-# codegen-units = 1  # REMOVED — was single-threading rustc compilation for no benefit
-# Strip debug symbols — continuum-core-server is ~200MB+ without this, mostly
-# from rustc-emitted DWARF for libstd + candle + llama.cpp FFI bindings. We
-# don't ship debuggers into the container, and panics still produce readable
-# traces via symbol names in the stripped binary (just not source-line info).
-# Expected: ~200MB → ~80MB for continuum-core-server.
-strip = "symbols"
-# Thin LTO across crate boundaries. Gets ~80-90% of fat-LTO's runtime
-# benefit (cross-crate inlining on the hot path — llama crate ↔ continuum-
-# core per-token calls) but at a fraction of the build-time cost — ~5-10%
-# vs ~30%. For a project where iteration speed matters as much as runtime
-# perf, thin is the right default. Release-tagged builds can override
-# upward to fat via `RUSTFLAGS="-C lto=fat"` on the single blessed build
-# if we ever decide the last 10% is worth it.
-lto = "thin"
-
-# Local installs rebuild this large crate for both the serving and GPU-free CLI
-# feature sets. Keep incremental caches for those distinct compilations so a
-# small harness edit does not redo every unchanged codegen unit in each set.
-# Preserve release's normal 16 units explicitly: enabling incremental would
-# otherwise change the default to 256. Optimization level and thin LTO stay put.
-# CI can still disable incremental with its existing CARGO_INCREMENTAL=0.
-[profile.release.package.continuum-core]
-incremental = true
-codegen-units = 16
-
-# Hot-iter profile — fastest possible compile for inner-loop work
-# (airc work claim → cargo build → test → repeat). Slice 3 of build-time
-# doctrine card 424deb5e: a third lane between `dev` (ergonomic debug)
-# and `release` (production perf). Used when we just need the binary to
-# RUN — running stress baselines, exercising the persona loop, smoke
-# tests — not when we're measuring perf or chasing a panic.
-#
-# Trade-offs vs `dev`:
-# - opt-level = 0 matches dev (already the fastest opt level)
-# - debug = "line-tables-only" keeps panic line numbers but skips full
-#   DWARF (variable names, function args). 30-50% smaller object files,
-#   meaningfully faster link.
-# - codegen-units = 256 lets rustc parallelize across many small units.
-#   Higher numbers cost runtime perf (less cross-unit inlining) but in
-#   dev-fast we don't care — we're not measuring runtime.
-# - incremental = true (already the dev default; explicit here for
-#   discoverability — devs reading this profile shouldn't have to know
-#   the cargo default).
-#
-# Invoke: `cargo build --profile dev-fast` or `cargo test --profile dev-fast`.
-[profile.dev-fast]
-inherits = "dev"
-opt-level = 0
-debug = "line-tables-only"
-incremental = true
-codegen-units = 256
-
-# Strip debuginfo from DEPENDENCIES in dev builds (keep it for our own crates).
-# The default `dev` profile emits full DWARF for every crate — and for our ML
-# dep tree (candle, llama.cpp FFI bindings, tokenizers, tokio) that debuginfo is
-# the bulk of the debug/ target dir (~180GB of the 280GB observed 2026-06-23).
-# We essentially never source-step into those deps; our own workspace crates are
-# NOT matched by `"*"`, so continuum-core et al keep full debug for backtraces +
-# breakpoints. Panics inside deps still produce symbol-named traces, just without
-# source-line info. Durable fix: every future debug rebuild keeps deps lean.
-[profile.dev.package."*"]
-debug = false
-
-# Override crates.io candle with our fork (Metal memory, RoPE NEOX and Pascal
-# half-atomic fixes). General CUDA excludes the uncalled fused-MoE archive;
-# active tensor, training and speech users keep their existing CUDA features.
-#
-# Status (2026-04-15): huggingface/candle PR #3411 — the RoPE NEOX fix
-# from this fork — was ACCEPTED AND MERGED upstream. The Metal memory
-# fix is also part of that fork branch. Once candle publishes a release
-# on crates.io that contains #3411's merge commit, we can GRADUATE off
-# the fork: drop the three `[patch.crates-io]` lines below and pin the
-# released candle-* version directly in the workspace deps. Until then
-# the fork stays — upstream-merged is necessary but not sufficient; only
-# a published release lets `cargo` find the fix at a version number.
-#
-# To check: `cargo search candle-core` or the candle CHANGELOG for the
-# first release containing all the required fixes before removing these pins.
-# This applies to all workspace members transparently.
-[patch.crates-io]
-candle-core = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }
-candle-nn = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }
-candle-transformers = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }
-
+# What every crate inherits (`edition.workspace = true`).
 [workspace.package]
 edition = "2021"
 version = "0.1.0"
 authors = ["JTAG Team"]
+
+[workspace.dependencies]
+# ── Ours ────────────────────────────────────────────────────────────────────────────────────────────────
+# Every sibling a crate may depend on, by path, once, in the members' order.
+# Below the kernel: the floor (base, host, sage, blocks), contracts shared with clients, the engine's
+# bindings, the clients and the tools.
+continuum-airc-protocol = { path = "core/continuum-airc-protocol" }
+continuum-base = { path = "core/continuum-base" }
+continuum-bridge-protocol = { path = "core/livekit-protocol" }
+continuum-contest = { path = "core/continuum-contest" }
+continuum-frame = { path = "core/continuum-frame" }
+continuum-frame-block = { path = "core/continuum-frame-block" }
+continuum-host = { path = "core/continuum-host" }
+continuum-fetch = { path = "core/continuum-fetch" }
+continuum-orm-derive = { path = "core/continuum-orm-derive" }
+continuum-persona-engine = { path = "core/continuum-persona-engine" }
+continuum-positron = { path = "core/continuum-positron" }
+continuum-proving-types = { path = "core/continuum-proving-types" }
+continuum-service = { path = "core/continuum-service" }
+continuum-text-analysis = { path = "core/continuum-text-analysis" }
+continuum-tool-protocol = { path = "core/continuum-tool-protocol" }
+expert-pager-policy = { path = "core/expert-pager-policy" }
+llama = { path = "core/llama" }
+serving-replay = { path = "core/serving-replay" }
+source-hygiene = { path = "core/source-hygiene" }
+airc-test-fixtures = { path = "core/airc-test-fixtures" }
+continuum-cli-lifecycle = { path = "core/continuum-cli-lifecycle" }
+continuum-client = { path = "client/continuum-client" }
+continuum-flow = { path = "core/continuum-flow" }
+continuum-git = { path = "core/continuum-git" }
+continuum-saved-state = { path = "core/continuum-saved-state" }
+tool-working-set = { path = "core/tool-working-set" }
+continuum-sage = { path = "core/continuum-sage" }
+continuum-blocks = { path = "core/continuum-blocks" }
+continuum-context = { path = "core/continuum-context" }
+continuum-pass = { path = "core/continuum-pass" }
+continuum-persona-llama = { path = "core/continuum-persona-llama" }
+
+# On the kernel, below the engine.
+continuum-kernel = { path = "core/continuum-kernel" }
+continuum-experience = { path = "core/continuum-experience" }
+continuum-grounding = { path = "core/continuum-grounding" }
+continuum-process = { path = "core/continuum-process" }
+continuum-rooms = { path = "core/continuum-rooms" }
+
+# On the engine, below the mind: serving's parts, the stores, her hands and senses.
+continuum-engine = { path = "core/continuum-engine" }
+continuum-capture = { path = "core/continuum-capture" }
+continuum-embedding = { path = "core/continuum-embedding" }
+continuum-engram = { path = "core/continuum-engram" }
+continuum-genome = { path = "core/continuum-genome" }
+continuum-hands = { path = "core/continuum-hands" }
+continuum-live = { path = "core/continuum-live" }
+continuum-memory = { path = "core/continuum-memory" }
+continuum-models = { path = "core/continuum-models" }
+continuum-prompt = { path = "core/continuum-prompt" }
+continuum-sentinel = { path = "core/continuum-sentinel" }
+continuum-gateway = { path = "core/continuum-gateway" }
+continuum-perception = { path = "core/continuum-perception" }
+continuum-store = { path = "core/continuum-store" }
+continuum-vitals = { path = "core/continuum-vitals" }
+
+# The mind and what hosts it, up to the binary a node builds.
+continuum-cognition = { path = "core/continuum-cognition" }
+continuum-academy = { path = "core/continuum-academy" }
+continuum-mind = { path = "core/continuum-mind" }
+continuum-dreaming = { path = "core/continuum-dreaming" }
+continuum-grid = { path = "core/continuum-grid" }
+continuum-serving = { path = "core/continuum-serving" }
+
+# ── airc: the grid's wire, and the work board ───────────────────────────────────────────────────────────
+# One rev for every airc crate, so the IPC ABI (IPC_PROTOCOL_VERSION) and the wire contract are one across
+# the graph. airc-lib is compiled INTO the core: a resident gets an airc-lib fix only through this pin,
+# never from the node's installed airc CLI. Bump every line together; the reason for a bump is its commit
+# message (`git log -L '/^airc-lib = /,+1:Cargo.toml'`), never a note here. tools/scripts/check-airc-pin-fresh.sh
+# (CI: airc-pin-freshness.yml) refuses a pin that has fallen behind airc's canary.
+airc-core = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-identity = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+# The peer trust store's tier writes. Test fixtures only: TwoAircLoopback enrols its two peers at
+# `own_account`, the tier the command ingress contract requires.
+airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+# The work-board domain (cards, lanes, PRs). `Airc::work_board` returns a `WorkBoardProjection` the positron
+# kanban projector maps to `KanbanViewState`. Only continuum-core depends on it; the neutral
+# continuum-positron contract crate mirrors these enums and must NOT depend on airc-work.
+airc-work = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+
+# ── Every target, by purpose ────────────────────────────────────────────────────────────────────────────
+# Runtime and concurrency
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+futures-util = "0.3"
+async-trait = "0.1"
+rayon = "1.11"
+parking_lot = "0.12"
+once_cell = "1.21"
+arc-swap = "1.7"
+crossbeam-channel = "0.5"
+dashmap = "6.1"
+num_cpus = "1.16"
+inventory = "0.3"
+
+# Errors and logs
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# The rolling-file writer for the fmt layer, so an operator never redirects stderr.
+# `Builder::max_log_files` (routing/tracing_init.rs) needs 0.2.4 or later.
+tracing-appender = "0.2"
+
+# Data and encodings
+serde = { version = "1", features = ["derive", "rc"] } # rc: a tool surface is one shared Arc<[NativeToolSpec]> from build to request, never copied per act (card 9cf06ade)
+serde_json = { version = "1", features = ["raw_value"] } # raw_value: a derived field is held as its exact text until decoded, so u128 ids never pass through Value (#5659)
+rmp-serde = "1"  # the capture frame header: typed fields as a MessagePack array (continuum-capture::frame)
+rmpv = { version = "1", features = ["with-serde"] }  # a MessagePack value held whole, so a derived field that no longer decodes is dropped (continuum-cognition derived.rs)
+bytemuck = { version = "1.14", features = ["derive"] }
+half = "2.7"
+base64 = "0.22"
+csv = "1"
+ron = "0.12"
+toml = "0.8"
+schemars = { version = "0.8", features = ["uuid1"] }
+chrono = "0.4"
+uuid = { version = "1.6", features = ["v4", "v5", "v7", "serde"] }
+# Rust to TypeScript. serde-json-impl: `impl TS for serde_json::Value`, so a command's output can carry the
+# StorageResult<Vec<Value>> envelope with no wrapper struct per command; `#[ts(type = "...")]` still wins.
+ts-rs = { version = "12.0", features = ["serde-json-impl"] }
+
+# Hashes, keys and randomness
+sha2 = "0.10"
+blake3 = "1.8" # block-chain keys of shared prefixes (CONTINUUM-ENGINE §6, S5)
+ed25519-dalek = { version = "2", features = ["rand_core", "serde"] }
+rand = "0.8"
+
+# Storage and files
+rusqlite = { version = "0.32", features = ["bundled"] } # only the kernel's ORM names it (`sql_outside_the_orm`)
+tempfile = "3"
+filetime = "0.2"
+fs2 = "0.4"
+dirs = "5.0"
+notify = "8"
+ignore = "0.4"
+
+# Network. One TLS stack, rustls, in Rust: never native-tls (the system OpenSSL), so there is nothing to
+# find, ship or patch per OS (the `tls_stack` ratchet). Every crate inherits these; features add on top.
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "http2", "charset"] }
+axum = "0.8"
+tokio-tungstenite = "0.28"
+hf-hub = { version = "0.5", default-features = false, features = ["tokio", "ureq", "rustls-tls"] }
+
+# Models and numerics
+# Candle, from our fork ([patch.crates-io] below).
+candle-core = { version = "0.9" }
+candle-nn = { version = "0.9" }
+candle-transformers = { version = "0.9" }
+safetensors = "0.7"
+tokenizers = "0.22"
+# ONNX Runtime, for speech and VAD. download-binaries fetches a prebuilt runtime; load-dynamic loads it as a
+# shared library, which keeps its protobuf out of the static link, where it collides with webrtc-sys's and
+# aborts `cargo test` on Linux. tls-rustls is the downloader's TLS, named because nothing else enables one.
+ort = { version = "2.0.0-rc.11", default-features = false, features = ["download-binaries", "load-dynamic", "ndarray", "tls-rustls"] }
+ndarray = "0.17"  # ort 2.0.0-rc.11 requires ndarray 0.17 for OwnedTensorArrayData trait compatibility
+wide = "0.7"
+
+# Media
+livekit = { version = "0.7", default-features = false, features = ["tokio", "rustls-tls-webpki-roots"] }
+livekit-api = { version = "0.4", features = ["rustls-tls-webpki-roots"] }
+image = "0.25"
+hound = "3.5"
+rubato = "0.15"
+earshot = "0.1"
+
+# Text and code
+regex = "1"
+similar = "2.6"
+scraper = "0.21"
+rustpython-parser = "0.4.0"
+
+# Proc macros
+syn = { version = "2", features = ["extra-traits", "full"] }
+proc-macro2 = "1.0.107"
+
+# The view contract
+positron-core = { git = "https://github.com/CambrianTech/positron", tag = "v0.1.1" }
+
+# The host
+libc = "0.2"
+sysinfo = "0.33"
+
+# ── By OS ───────────────────────────────────────────────────────────────────────────────────────────────
+# A crate that exists on one OS. Each is named again in [workspace.metadata.build] below, which is what
+# holds every crate to declaring it under that OS's [target] table and never unconditionally.
+# macOS
+metal = "0.32" # 0.32 is the version wgpu-hal 27 (Bevy 0.18) uses, so their types are one
+objc = "0.2"   # the Metal calls the `metal` crate does not wrap
+# Linux
+landlock = "0.4"
+# Windows
+windows-sys = { version = "0.60", features = ["Win32_Foundation"] }
+same-file = "1.0" # two spellings of a path name one NTFS file
+
+# The build's vocabulary, read by manifest_shape. A name is added here before a crate uses it.
+[workspace.metadata.build]
+# The binaries a node builds: the only crates that name a device backend they do not implement.
+binaries = ["continuum-core"]
+# Device backends ("How a build is chosen", 2). A crate declares one only if its source or its
+# third-party dependencies change with it, and forwards it to every sibling it depends on that declares it.
+backends = ["metal", "cuda", "vulkan", "rocm", "directml", "openvino", "accelerate"]
+# Crates that exist on one OS ("By OS" above).
+macos = ["metal", "objc"]
+linux = ["landlock"]
+windows = ["windows-sys", "same-file"]
 
 # CI and hygiene policy: the ONE place that names crates, and only as EXCEPTIONS.
 # Every `core/` workspace member is tested (a job in continuum-rust-tests.yml), audited by the
@@ -553,7 +351,7 @@ by_nature = ["continuum-cli-lifecycle", "jtag-mcp", "livekit-bridge", "llama", "
 pending = [
     "airc-test-fixtures", "continuum-airc-protocol", "continuum-bridge-protocol",
     "continuum-orm-derive", "continuum-positron", "continuum-text-analysis", "continuum-tool-protocol",
-    "expert-pager-policy", "inference-grpc", "serving-replay", "tool-working-set",
+    "expert-pager-policy", "serving-replay", "tool-working-set",
 ]
 # Tested crates whose lib tests run in their own steps (`matrix.crate == '...'`) in
 # continuum-rust-tests.yml, not in the generic `cargo test -p <crate> --lib` step.
@@ -573,3 +371,45 @@ unaudited = ["continuum-host"]
 # Not counted by the warnings ratchet yet: base (a split crate outside the count), kernel (~13
 # warnings to fix first), host (not audited; card 996e3537).
 warnings_uncounted = ["continuum-base", "continuum-kernel", "continuum-host"]
+
+# ── Profiles ────────────────────────────────────────────────────────────────────────────────────────────
+[profile.release]
+# No debug symbols: the core is ~200 MB with them (DWARF for std, candle and the llama bindings) and ~80 MB
+# without. A panic still names its symbols.
+strip = "symbols"
+# Thin LTO: most of fat LTO's cross-crate inlining (the llama crate's per-token calls) for ~5-10% of build
+# time against ~30%. Default codegen units, so LLVM runs in parallel (1 pinned one core for no gain: the
+# ort/webrtc-sys protobuf conflict is a link-time matter, fixed by module order in live/mod.rs).
+lto = "thin"
+
+# A local install builds this large crate twice, for the serving and the GPU-free CLI feature sets. Its
+# incremental caches are kept so a small edit does not redo every codegen unit in each; 16 units is release's
+# own default, stated because turning incremental on would otherwise make it 256. CI sets CARGO_INCREMENTAL=0.
+[profile.release.package.continuum-core]
+incremental = true
+codegen-units = 16
+
+# The inner loop's profile, for when the binary only has to RUN (a smoke test, a stress baseline), never
+# to be measured: line tables only (panic line numbers, 30-50% smaller objects, a faster link) and 256
+# codegen units. `cargo build --profile dev-fast`. Card 424deb5e.
+[profile.dev-fast]
+inherits = "dev"
+opt-level = 0
+debug = "line-tables-only"
+incremental = true
+codegen-units = 256
+
+# No debug info for dependencies in dev builds: it was ~180 GB of a 280 GB target dir (2026-06-23) for
+# code we never step into. Our own crates are not matched by "*" and keep theirs.
+[profile.dev.package."*"]
+debug = false
+
+# ── Patches ─────────────────────────────────────────────────────────────────────────────────────────────
+# Candle from our fork: the Metal buffer-pool leak (#2271), RoPE in the NEOX convention (#3410) and the
+# Pascal half-atomic fix. Upstream merged the RoPE fix (huggingface/candle #3411, 2026-04-15); the fork
+# goes when a crates.io release carries every fix (`cargo search candle-core`, then its changelog), and
+# these three lines with it.
+[patch.crates-io]
+candle-core = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }
+candle-nn = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }
+candle-transformers = { git = "https://github.com/joelteply/candle.git", rev = "50756fc6ae242743b3e465e0fbb2968482c9c782" }

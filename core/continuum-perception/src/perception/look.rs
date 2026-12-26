@@ -101,6 +101,8 @@ pub struct LookParams {
 pub struct LookView {
     /// The participant this frame belongs to (the airc roster id).
     pub participant: String,
+    pub call: String,
+    pub track: String,
     /// Content address of the frame (sha256-hex) — a stable id for this exact image.
     pub content_hash: String,
     /// The rendered frame (the pixels to SEE), when it resolved.
@@ -162,49 +164,43 @@ impl LookView {
     /// mime + dimensions from the SAME bytes so the view never claims a size or type
     /// the pixels don't have. An `Err` look becomes a surfaced `error`, never an image.
     fn from_look_image(img: LookImage) -> Self {
-        match &*img.image {
-            Ok(bytes) => {
-                let (width, height, mime) = image_meta(bytes);
-                LookView {
-                    participant: img.participant,
-                    content_hash: img.content_hash,
-                    image: Some(ObservedImage {
-                        data_url: Some(to_data_url(&mime, bytes)),
-                        filepath: None,
-                        width,
-                        height,
-                    }),
-                    error: None,
-                }
-            }
-            Err(e) => LookView {
-                participant: img.participant,
-                content_hash: img.content_hash,
-                image: None,
-                error: Some(e.clone()),
+        let (image, error) = match img.bytes() {
+            Ok(bytes) => match observed_image(bytes) {
+                Ok(view) => (Some(view), None),
+                Err(why) => (None, Some(why.to_string())),
             },
+            Err(why) => (None, Some(why.to_string())),
+        };
+        LookView {
+            participant: img.source.participant.to_string(),
+            call: img.source.call.to_string(),
+            track: img.source.track.to_string(),
+            content_hash: img.content_hash,
+            image,
+            error,
         }
     }
 }
 
-/// Dimensions + mime of an encoded image, both read from the same bytes. The mime
-/// falls back to PNG only for our own scaled derivatives (always PNG); a `Full` pull
-/// carries the source frame's real encoding.
-fn image_meta(bytes: &[u8]) -> (u32, u32, String) {
-    let mime = image::guess_format(bytes)
-        .map(|f| f.to_mime_type().to_string())
-        .unwrap_or_else(|_| "image/png".to_string());
-    let (width, height) = image::load_from_memory(bytes)
-        .map(|img| (img.width(), img.height()))
-        .unwrap_or((0, 0));
-    (width, height, mime)
+/// Only read the encoded header for dimensions. Decoding the complete raster
+/// here would duplicate the native perception worker for every viewer.
+fn observed_image(bytes: &[u8]) -> image::ImageResult<ObservedImage> {
+    let format = image::guess_format(bytes)?;
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(bytes), format).into_dimensions()?;
+    Ok(ObservedImage {
+        data_url: Some(to_data_url(format.to_mime_type(), bytes)),
+        filepath: None,
+        width,
+        height,
+    })
 }
 
 /// Encode frame bytes as a `data:` URL — the inline pixels channel, exactly the
 /// shape a client-produced [`ObservedImage`] uses.
 fn to_data_url(mime: &str, bytes: &[u8]) -> String {
     use base64::Engine as _;
-    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let b64 = base64::engine::general_purpose::STANDARD.encode(bytes); // External Look command response requires an inline image data URL.
     format!("data:{mime};base64,{b64}")
 }
 
@@ -219,7 +215,8 @@ pub struct LookCommand;
 impl ActionCommand for LookCommand {
     const NAME: &'static str = "perception/look";
     const NATIVE: bool = true; // live-call eyes — offered natively beside perception/observe
-    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
+    const DISCLOSURE: continuum_base::tool_disclosure::Disclosure =
+        continuum_base::tool_disclosure::Disclosure::OnDemand;
     const DESCRIPTION: &'static str =
         "Look at the live video call you are in — get a current image of the people on \
          the call. Pass `participant` (an id) to see one person, or omit it to see \
@@ -263,25 +260,29 @@ impl ActionCommand for LookCommand {
         };
 
         let compute = crate::runtime::shared_compute::global();
-        let fidelity = match p.detail.unwrap_or_default() {
-            LookDetail::Thumbnail => LookFidelity::Thumbnail,
-            LookDetail::Full => LookFidelity::Full,
+        let fidelity = match p.detail {
+            None | Some(LookDetail::Thumbnail) => LookFidelity::Thumbnail,
+            Some(LookDetail::Full) => LookFidelity::Full,
         };
         let scope = match p.participant.as_deref() {
             Some(id) => LookScope::Source(id.to_string()),
             None => LookScope::Everyone,
         };
 
-        let images = buffer.look(scope, fidelity, &compute).await;
+        let Some(room) = ctx.context_id else {
+            return Ok(LookResult::cannot("A live look needs the current room."));
+        };
+        let images = buffer.look(persona_id, room, scope, fidelity, &compute).await;
 
         // A NAMED participant that yields nothing is an honest miss — teach who is
         // actually present (fail loud, never a fabricated look).
         if let Some(who) = p.participant.as_deref() {
             if images.is_empty() {
                 let present: Vec<String> = buffer
-                    .current_percepts(&compute)
+                    .current_percepts(room, &compute)
                     .into_iter()
-                    .map(|pc| pc.participant)
+                    .filter(|pc| pc.observation.as_ref().is_none_or(|view| view.visible_to(persona_id)))
+                    .map(|pc| pc.source.participant.to_string())
                     .collect();
                 let hint = if present.is_empty() {
                     "No video is flowing in this call yet.".to_string()
@@ -313,6 +314,21 @@ mod tests {
     use std::io::Cursor;
     use uuid::Uuid;
 
+    #[test]
+    fn the_wire_view_rejects_unmeasured_dimensions() {
+        assert!(matches!(
+            observed_image(b"invalid"),
+            Err(image::ImageError::Unsupported(_))
+        ));
+        assert!(observed_image(b"\x89PNG\r\n\x1a\n").is_err());
+        let view = observed_image(&png(23, 17)).expect("valid PNG");
+        assert_eq!((view.width, view.height), (23, 17));
+        assert!(view
+            .data_url
+            .as_deref()
+            .is_some_and(|s| s.starts_with("data:image/png;base64,")));
+    }
+
     fn png(w: u32, h: u32) -> Vec<u8> {
         let img = RgbaImage::from_fn(w, h, |x, _| {
             if x < w / 2 {
@@ -332,6 +348,7 @@ mod tests {
     fn persona_ctx(persona_id: Uuid) -> Ctx {
         Ctx {
             caller: Some(CallerIdentity::local_persona(PeerId::from_uuid(persona_id))),
+            context_id: Some(Uuid::from_u128(11)),
             ..Default::default()
         }
     }
@@ -361,7 +378,10 @@ mod tests {
             WireShape::Bare,
             "look is substrate-served off the in-process buffer, never a Provided eye-node"
         );
-        assert!(descriptor.native, "look must be offered natively beside perception/observe");
+        assert!(
+            descriptor.native,
+            "look must be offered natively beside perception/observe"
+        );
     }
 
     // what this catches: self-scope + fail-loud — a dispatch with NO caller identity
@@ -409,8 +429,24 @@ mod tests {
     async fn look_reads_the_callers_own_buffer_and_returns_current_frames() {
         let pid = Uuid::new_v4();
         let buffer = perception_registry().handle(pid);
-        buffer.seed_frame_for_test("alice", MediaFrame::from_bytes(png(120, 90)));
-        buffer.seed_frame_for_test("bob", MediaFrame::from_bytes(png(64, 48)));
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "alice".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(120, 90)),
+        );
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "bob".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(64, 48)),
+        );
 
         // Everyone-look: the gallery — one view per participant, each with an image.
         let r = LookCommand
@@ -470,7 +506,15 @@ mod tests {
     async fn look_at_an_absent_participant_lists_who_is_present() {
         let pid = Uuid::new_v4();
         let buffer = perception_registry().handle(pid);
-        buffer.seed_frame_for_test("alice", MediaFrame::from_bytes(png(50, 40)));
+        buffer.seed_frame_for_test(
+            crate::media::VideoSource {
+                room: uuid::Uuid::from_u128(11),
+                call: uuid::Uuid::from_u128(12),
+                participant: "alice".into(),
+                track: "camera".into(),
+            },
+            MediaFrame::from_bytes(png(50, 40)),
+        );
 
         let r = LookCommand
             .run(

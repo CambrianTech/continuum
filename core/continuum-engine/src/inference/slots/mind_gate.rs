@@ -69,6 +69,7 @@ impl MindTurn {
         W: std::future::Future<Output = Result<(), crate::capacity::mind_window::GrantsUnavailable>>,
         B: Fn() -> bool,
     {
+        let started = std::time::Instant::now();
         loop {
             // Subscribe before inspecting state, so publication between check and wait is seen.
             let next = subscribe();
@@ -76,6 +77,10 @@ impl MindTurn {
                 let read = custody(key.persona()).read_owned().await;
                 let permit = gate(key).acquire_owned().await.map_err(|_| format!("the act gate of {key} was closed"))?;
                 if !blocked() {
+                    // timed: her act gate (one act per mind, page custody) told apart from the
+                    // admission waits after it on the same act (Codex, BigMama R21)
+                    continuum_base::probe!(class = "inference.mind_gate.waited", page = %key, ms = started.elapsed().as_millis() as u64,
+                        "her act took her mind gate");
                     return Ok(MindTurn { _permit: permit, _custody: read });
                 }
                 drop(permit);
@@ -97,16 +102,6 @@ impl MindTurn {
         if crate::capacity::window_grant::is_grant_retiring(key.persona()) { return None; }
         gate(key).try_acquire_owned().ok().map(|permit| MindTurn { _permit: permit, _custody: read })
     }
-}
-
-/// Wait, holding nothing, until `persona` has no act running or queued ahead of this call. Her
-/// background work (a learning step) waits here before it takes any serving resource, so her act
-/// always comes first and a waiting step holds no lane, permit or slot. An act that begins after
-/// this returns is still first: admission refuses the step with `HER_ACT_FIRST`.
-pub async fn her_acts_done(persona: uuid::Uuid) -> Result<(), String> {
-    let key = PageKey::mind(persona).ok_or_else(|| "no resident identity".to_owned())?;
-    drop(MindTurn::begin(key).await?);
-    Ok(())
 }
 
 #[cfg(test)]

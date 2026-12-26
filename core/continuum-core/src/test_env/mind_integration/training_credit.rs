@@ -175,34 +175,24 @@ pub(super) fn settlement_acts(count: usize) -> Vec<(String, Vec<crate::ai::types
 /// `receipt`, with its call really captured under `persona` in the process home's capture
 /// directory, the way the turn driver leaves a served call: the cursor it carries reads back
 /// as the call she lived. Receipts that are not served, or already carry a cursor, pass as-is.
-pub(super) fn captured(
+pub(super) async fn captured(
     persona: Uuid,
     receipt: crate::ai::provenance::GenerationReceipt,
 ) -> crate::ai::provenance::GenerationReceipt {
-    use crate::cognition::prompt_capture::{CaptureLease, JsonlPromptCaptureSink, PromptCall, FIXTURE_DIR};
+    use crate::cognition::prompt_capture::{CaptureLease, FramePromptCaptureSink, PromptCall};
     let served = matches!(receipt.outcome, crate::ai::provenance::GenerationOutcome::Served { .. });
     if !served || receipt.capture.is_some() {
         return receipt;
     }
-    // One capture session per home and persona, as one turn driver keeps: every store open
-    // rotates (only the current and previous segments are kept), so a session per receipt
-    // would expire all but the last two captures before she staged them.
-    static SINKS: std::sync::LazyLock<
-        std::sync::Mutex<std::collections::HashMap<(std::path::PathBuf, Uuid), Arc<JsonlPromptCaptureSink>>>,
-    > = std::sync::LazyLock::new(Default::default);
-    let dir = crate::cognition::capture::fixture_dir(FIXTURE_DIR).expect("the test home resolves"); // JUSTIFIED: test fixture
-    let mut sinks = SINKS.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a panicked test leaves the map usable
-    // Home-pinned tests run one at a time (HomeGuard): a sink of another home belongs to a
-    // finished test, and its handles go with it so its temp home can be removed.
-    sinks.retain(|(home, _), _| *home == dir);
-    let sink = sinks
-        .entry((dir.clone(), persona))
-        .or_insert_with(|| Arc::new(JsonlPromptCaptureSink::open(&dir, persona).expect("capture sink"))) // JUSTIFIED: test fixture
-        .clone();
-    drop(sinks);
+    // Written inline into the prompt-captures class the readers resolve, so the turn's credit
+    // reads it back exactly as a live node's would.
+    crate::system_resources::disk_reporters::prepare_writer_fixture().await;
+    let class = crate::cognition::capture::prompt_class().expect("the test's disk registry holds the fixtures class"); // JUSTIFIED: test fixture
+    let sink: Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> =
+        Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
     let call = lived_call(&receipt);
     let prompt = PromptCall {
-        request_id: receipt.submitted_request_id.clone(),
+        request_id: receipt.submitted_request_id,
         persona_id: persona,
         room_id: Uuid::new_v4(),
         cycle_id: Some(1),
@@ -210,6 +200,8 @@ pub(super) fn captured(
         cause: "fixture",
         cause_root: None,
         replay_of: None,
+        thread: None,
+        terms: crate::cognition::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None },
     };
     let mut lease = CaptureLease::start(sink, &prompt, &call.request);
     let cursor = lease.finish(Some(&call.response), None).expect("a completed capture entry"); // JUSTIFIED: test fixture
@@ -224,11 +216,10 @@ pub(super) fn uncaptured(id: &str, model: &str) -> crate::ai::provenance::Genera
     }
 }
 
-/// Runs `staged` with the process home's capture directory moved aside, so every read
-/// back fails as an unfinished capture does, then puts it back: the capture lands late.
-pub(super) async fn captures_unreadable<T>(staged: impl std::future::Future<Output = T>) -> T {
-    let dir = crate::cognition::capture::fixture_dir(crate::cognition::prompt_capture::FIXTURE_DIR)
-        .expect("the test home resolves"); // JUSTIFIED: test fixture
+/// Runs `staged` with `persona`'s captures moved aside, so every read back fails as an
+/// unfinished capture does, then puts them back: the capture lands late.
+pub(super) async fn captures_unreadable<T>(persona: Uuid, staged: impl std::future::Future<Output = T>) -> T {
+    let dir = crate::cognition::capture::prompt_class().expect("the test's disk registry holds the fixtures class").owned_by(persona).dir(); // JUSTIFIED: test fixture
     let aside = dir.with_extension("aside");
     std::fs::rename(&dir, &aside).expect("move the captures aside"); // JUSTIFIED: test fixture
     let out = staged.await;
@@ -243,7 +234,11 @@ pub(super) async fn stage_settlement_fixture(
     card: Uuid,
     receipts: Vec<crate::ai::provenance::GenerationReceipt>,
 ) -> (TurnCreditCapture, StagedCredit) {
-    let receipts: Vec<_> = receipts.into_iter().map(|r| captured(persona, r)).collect();
+    let mut staged = Vec::with_capacity(receipts.len());
+    for receipt in receipts {
+        staged.push(captured(persona, receipt).await);
+    }
+    let receipts = staged;
     let mut capture = TurnCreditCapture::with_executor(
         executor.clone(),
         persona,
@@ -424,9 +419,13 @@ pub(super) async fn exact_review_staged(
     let card_id = airc_work::WorkCardId::new();
     let room = Uuid::new_v4();
     let name = "reviewed-project-work";
-    let receipts: Vec<_> = receipts(persona).into_iter().map(|r| captured(persona, r)).collect();
+    let mut staged = Vec::new();
+    for receipt in receipts(persona) {
+        staged.push(captured(persona, receipt).await);
+    }
+    let receipts = staged;
     let (capture, selected) = if unreadable_at_stage {
-        captures_unreadable(stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts)).await
+        captures_unreadable(persona, stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts)).await
     } else {
         stage_settlement_fixture(executor.clone(), persona, name, card_id.as_uuid(), receipts).await
     };
@@ -457,7 +456,7 @@ pub(super) async fn exact_review_staged(
                     base_sha: selection.base_sha.clone(),
                     artifact: selection.artifact.clone(),
                 },
-                issuing_generation: generation.into(),
+                issuing_generation: crate::persona::training_producer::test_support::id(generation),
             };
             if let Err(e) = reviewed::record_pending(&data, name, persona, pending).await {
                 panic!("the fixture records its pending binding: {e}");

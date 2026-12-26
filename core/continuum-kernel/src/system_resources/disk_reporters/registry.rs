@@ -130,6 +130,31 @@ impl Drop for RootLease {
     }
 }
 
+/// Why a stored root cannot be owned by this build.
+#[derive(Debug, thiserror::Error)]
+enum Unownable {
+    #[error("no cache class here has its name")]
+    Class,
+    #[error("its path does not decode")]
+    Path,
+    #[error("its path is not absolute")]
+    Relative,
+}
+
+async fn forget(store: &OrmStore<RootRecord>, record: &RootRecord) -> Result<(), String> {
+    let id = uuid::Uuid::parse_str(&record.base.id).map_err(|error| error.to_string())?;
+    store.delete(id).await.map(drop).map_err(|error| error.to_string())
+}
+
+/// The physical root `record` names.
+fn root_of(record: &RootRecord) -> Result<std::path::PathBuf, Unownable> {
+    if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
+        return Err(Unownable::Class);
+    }
+    let path = record.path.decode().map_err(|_undecodable| Unownable::Path)?;
+    if path.is_absolute() { Ok(path) } else { Err(Unownable::Relative) }
+}
+
 impl Registry {
     pub(super) async fn new(dirs: Vec<Arc<TrackedDir>>) -> Self {
         let registry = Self(
@@ -270,15 +295,21 @@ impl Registry {
                         .await
                         .map_err(|error| format!("Cargo root resolution worker failed: {error}"))?;
                         let (result, worked) = outcome;
-                        continuum_base::probe!(
-                            class = "disk.root.resolution",
-                            path = %probe_path.display(),
-                            kind = %kind,
-                            queue_ms = (queued.elapsed().saturating_sub(worked)).as_millis() as u64,
-                            work_ms = worked.as_millis() as u64,
-                            ok = result.is_ok(),
-                            "one filesystem resolution of a tracked root: how long it queued, how long it worked"
-                        );
+                        // Said when a root's outcome changes or a resolution was slow; an unchanged, quick
+                        // one is known (the M5, 2026-11-22: ~250 identical lines a minute for absent roots).
+                        let queue_ms = (queued.elapsed().saturating_sub(worked)).as_millis() as u64;
+                        let work_ms = worked.as_millis() as u64;
+                        if resolution_is_news(&probe_path, &kind.to_string(), result.is_ok(), queue_ms + work_ms) {
+                            continuum_base::probe!(
+                                class = "disk.root.resolution",
+                                path = %probe_path.display(),
+                                kind = %kind,
+                                queue_ms,
+                                work_ms,
+                                ok = result.is_ok(),
+                                "one filesystem resolution of a tracked root changed outcome or was slow"
+                            );
+                        }
                         result
                     }
                     .boxed()
@@ -338,6 +369,13 @@ impl Registry {
         self.register_resolved(physical, None)
     }
 
+    /// A tree found on disk joins its owner like any observed root: not permanent, so once it is gone
+    /// it retires.
+    async fn adopt(&self, path: &Path) -> Result<Arc<TrackedDir>, String> {
+        let physical = self.resolve_within(path, ADMISSION_BOUND).await?;
+        self.register_resolved(physical, None)
+    }
+
     fn register_resolved(&self, physical: std::path::PathBuf, citizen: Option<uuid::Uuid>) -> Result<Arc<TrackedDir>, String> {
         let mut state = self.0.lock();
         if let Some(dir) = state
@@ -383,11 +421,17 @@ impl Registry {
                     .retain(|entry| !Arc::ptr_eq(entry, &dir));
             }
         }
+        // A root already recorded keeps its recorded device (below): observing it again every
+        // tick walked the filesystem for a result nothing read (the M5, 2026-11-10: ~270
+        // resolutions a minute over 29 roots, 78% of the core's log lines).
+        let recorded: Option<std::collections::HashSet<std::path::PathBuf>> =
+            self.1.lock().await.as_ref().map(|records| records.saved.keys().cloned().collect());
         let mut observations = Vec::new();
         for dir in self
             .snapshot()
             .into_iter()
             .filter(|dir| CARGO_TARGET_CLASSES.contains(&dir.class()))
+            .filter(|dir| recorded.as_ref().is_none_or(|recorded| !recorded.contains(dir.path())))
         {
             let volume = self
                 .path_work(dir.path(), PathWork::Observe)
@@ -411,14 +455,19 @@ impl Registry {
             .await
             .map_err(|error| error.to_string())?;
         let mut saved = std::collections::HashMap::new();
-        for (_, record) in store.find_all().await.map_err(|error| error.to_string())? {
-            if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
-                return Err(format!("unknown tracked Cargo class {}", record.class));
-            }
-            let path = record.path.decode()?;
-            if !path.is_absolute() {
-                return Err("stored cache root is not absolute".into());
-            }
+        for (_, record) in store.find_all().await.map_err(|error| error.to_string())? { // bounded: one record per tracked cargo root, retired when it empties
+            let path = match root_of(&record) {
+                Ok(path) => path,
+                Err(why) => {
+                    // Refusing here refused every writer on the node, on every tick, for one row (IntelMac, 2026-12-20 to
+                    // 12-26: no resident had a shell), and so would refusing because the row will not go. What it recorded
+                    // is derived: a writer that uses the root is admitted and recorded again.
+                    let kept = forget(&store, &record).await.err();
+                    continuum_base::probe!(class = "disk.root_record.unusable", record_class = %record.class, path = ?record.path, why = %why, kept = ?kept,
+                        "a stored cache root nothing here can own was left out, and dropped unless `kept` says why not; the others are restored");
+                    continue;
+                }
+            };
             // Stored paths already name physical roots. Offline volumes do not
             // need a filesystem probe to recover their durable ownership.
             self.register_resolved(path.clone(), record.citizen)?;
@@ -493,12 +542,15 @@ impl Registry {
                 .collect::<Vec<_>>()
         };
         for (path, before) in candidates {
-            let Ok(observation) = self.path_work(&path, PathWork::Empty).await else {
-                continue;
+            // A root whose directory is gone owns nothing: no custody to take, no device to compare.
+            // It retires; a writer that recreates it is admitted again and discovery finds it again
+            // (the M5, 2026-12-16: ~60 vanished roots asked by every relief pass, each giving 0).
+            let _observation = match self.path_work(&path, PathWork::Empty).await {
+                Ok(observation) if observation.empty_custody.is_some() && observation.volume == before.volume_id => Some(observation),
+                Ok(_) => continue,
+                Err(_) if std::fs::symlink_metadata(&path).is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) => None,
+                Err(_) => continue,
             };
-            if observation.empty_custody.is_none() || observation.volume != before.volume_id {
-                continue;
-            }
             // The filesystem custody guards stay in observation through the
             // transaction. Admission takes this same durable lock before its hold.
             let mut durable = self.1.lock().await;
@@ -516,11 +568,7 @@ impl Registry {
                     continue;
                 }
             }
-            records
-                .store
-                .delete(uuid::Uuid::parse_str(&before.base.id).map_err(|error| error.to_string())?)
-                .await
-                .map_err(|error| error.to_string())?;
+            forget(&records.store, &before).await?;
             records.saved.remove(&path);
             let mut state = self.0.lock();
             if let Some(index) = state.dirs.iter().position(|dir| dir.path() == path) {
@@ -571,7 +619,7 @@ impl DurableRoots {
             .saved
             .get(&physical)
             .cloned()
-            .unwrap_or_else(|| RootRecord::new(class, &physical));
+            .unwrap_or_else(|| RootRecord::new(class, &physical)); // unwrap_or_else: a root with no saved record starts one
         record.volume_id = volume_id;
         if let Some(peer) = citizen {
             if record.citizen.is_some_and(|prior| prior != peer) {
@@ -650,7 +698,7 @@ pub async fn admit_cargo_target(
 fn register_pool(broker: &PressureBroker, dir: Arc<TrackedDir>) {
     let budget = DiskPressureMonitor::volume_for(dir.path())
         .map(|volume| super::super::cargo_target_budget_bytes(volume.total_bytes))
-        .unwrap_or(super::super::DEFAULT_CARGO_TARGET_BUDGET_BYTES);
+        .unwrap_or(super::super::DEFAULT_CARGO_TARGET_BUDGET_BYTES); // unwrap_or: a root whose volume does not read takes the default budget until it does
     broker.register(Arc::new(CargoTargetPool::new(dir, budget)));
 }
 
@@ -681,6 +729,8 @@ pub fn bind_cargo_owners(
         }
         if CARGO_TARGET_CLASSES.contains(&dir.class()) {
             register_pool(broker, dir.clone());
+        } else if dir.class() == "airc-worktrees" {
+            broker.register(Arc::new(super::super::airc_worktree_pool::AircWorktreePool::new(Arc::clone(dir))));
         }
     }
     state.consumers = Some(Consumers {
@@ -700,6 +750,49 @@ pub async fn register_cargo_target(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Build trees agents named for themselves under continuum's cache and airc's (`CARGO_TARGET_DIR` per
+/// session; airc's own cache held 38 GB in one unseen tree on the M5, 2026-12-16), found by
+/// what cargo wrote, never by name, and registered with the same owner so pressure can evict them. Run
+/// at boot AND on every scanner tick: a tree made after boot was never registered, so on the M5
+/// (2026-12-15) an 85 GB `cache/cargo-target-flash-volumes` filled the disk while relief asked only the
+/// trees boot had found, and the core's logs, saves and a resident's board cache failed for 2.5 h.
+/// Only trees the registry does not hold are resolved (a resolution per known root per tick was 78% of
+/// the core's log lines on 2026-11-10).
+pub async fn adopt_discovered_cargo_trees() {
+    let Some(registry) = TRACKED_DIRS.get() else {
+        return;
+    };
+    let roots = match super::build_tree_roots() {
+        Ok(roots) => roots,
+        Err(error) => {
+            continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "no home to discover build trees under; the registered trees stand");
+            return;
+        }
+    };
+    let found = match tokio::task::spawn_blocking(move || {
+        roots.iter().flat_map(|root| super::super::cargo_discovery::cargo_targets_under(root)).collect::<Vec<_>>()
+    })
+    .await
+    {
+        Ok(found) => found,
+        Err(error) => {
+            continuum_base::probe!(class = "disk.cargo.discovery_failed", %error, "build-tree discovery did not finish; the registered trees stand");
+            return;
+        }
+    };
+    let known: std::collections::HashSet<std::path::PathBuf> =
+        registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
+    for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
+        let refused = match registry.adopt(&tree).await {
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        let outcome = if refused.is_none() { "adopted" } else { "refused" };
+        continuum_base::probe!(class = "disk.cargo.adoption", path = %tree.display(), outcome, refused = ?refused,
+            "a discovered build tree joined the eviction owner, or was refused and is tried again by the next scan");
+    }
+}
+
 pub(super) async fn observe_citizen_target(path: &Path, peer: uuid::Uuid) -> Result<Arc<TrackedDir>, String> {
     writer_registry()?.observe_citizen_target(path, peer).await
 }
@@ -712,3 +805,19 @@ pub(crate) fn citizen_has_cargo_owner(peer: uuid::Uuid) -> Result<bool, String> 
 
 #[cfg(test)]
 mod tests;
+
+/// Whether one root's resolution is worth a probe: its outcome (kind, ok) differs from the last one
+/// said for that root, or it took long enough to be felt. The bound is the disk monitor's own poll
+/// cadence: a resolution that holds a poll back is news.
+fn resolution_is_news(path: &std::path::Path, kind: &str, ok: bool, elapsed_ms: u64) -> bool {
+    static SAID: std::sync::LazyLock<parking_lot::Mutex<std::collections::HashMap<std::path::PathBuf, (String, bool)>>> =
+        std::sync::LazyLock::new(Default::default);
+    let slow = elapsed_ms >= super::super::disk_pressure::POLL_INTERVAL.as_millis() as u64;
+    let outcome = (kind.to_owned(), ok);
+    let mut said = SAID.lock();
+    let changed = said.get(path) != Some(&outcome);
+    if changed {
+        said.insert(path.to_path_buf(), outcome);
+    }
+    changed || slow
+}

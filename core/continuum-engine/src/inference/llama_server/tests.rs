@@ -41,6 +41,7 @@ struct FakeControl {
     /// What an in-place genome change comes to. Defaults to `Unsupported`, the
     /// engine every pre-S1 test modelled: a genome change relaunches.
     in_place: GenomeInPlace,
+    in_place_error: Option<&'static str>,
     /// How many times the reconcile asked this lane to record its observed placement.
     placements_recorded: AtomicUsize,
     /// `serve` refuses to retire the incumbent and signals nothing (card 931cfd22).
@@ -65,6 +66,7 @@ impl FakeControl {
             served_lanes: 0,
             served_window: 32768,
             in_place: GenomeInPlace::Unsupported,
+            in_place_error: None,
             placements_recorded: AtomicUsize::new(0),
             retirement_refused: false,
             adapters_unreadable: false,
@@ -148,6 +150,12 @@ impl FakeControl {
 
 #[async_trait]
 impl LlamaServerControl for FakeControl {
+    fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
+
+    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
+        crate::inference::llama_server::StreamLayout::Roster
+    }
+
     fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
         self.verified_launch.clone()
     }
@@ -162,6 +170,10 @@ impl LlamaServerControl for FakeControl {
             Err(m) => Err(LlamaServerError::Unreachable(m.to_string())),
         }
     }
+    async fn set_prompt_cache_limit(&self, _limit_mib: std::num::NonZeroU64) -> Result<PromptCacheLimit, LlamaServerError> {
+        // The reconcile never resizes the cache: the fake is an engine without the route.
+        Err(LlamaServerError::PromptCacheRefused(PromptCacheRefusal::RouteMissing))
+    }
     async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
         if self.adapters_unreadable {
             return Err(LlamaServerError::Unreachable("adapter set unreadable".into()));
@@ -171,8 +183,12 @@ impl LlamaServerControl for FakeControl {
     async fn adopt_genome_in_place(
         &self,
         _target: &ServingTarget,
+        _operation: &crate::inference::serving_lifecycle::ServingOperation,
     ) -> Result<GenomeInPlace, LlamaServerError> {
-        Ok(self.in_place)
+        if let Some(reason) = self.in_place_error {
+            return Err(LlamaServerError::Unreachable(reason.into()));
+        }
+        Ok(self.in_place.clone())
     }
     async fn serve(&self, _target: &ServingTarget) -> Result<(), LlamaServerError> {
         self.serves.fetch_add(1, Ordering::SeqCst);
@@ -192,9 +208,15 @@ impl LlamaServerControl for FakeControl {
         // check is a no-op unless a test deliberately floors it.
         Ok(self.served_window)
     }
-    async fn served_pool_tokens(&self) -> Result<u32, LlamaServerError> {
-        // The fake's pool: its window over its lanes (at least one), as an engine reports it.
-        Ok(self.served_window.saturating_mul(self.served_lanes.max(1)))
+    async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
+        // The fake's geometry: fixed slots, each its window, as an engine reports it.
+        let lanes = self.served_lanes.max(1);
+        Ok(crate::inference::weight_residency::ContextGeometry {
+            allocated_tokens: u64::from(self.served_window.saturating_mul(lanes)),
+            max_tokens_per_sequence: u64::from(self.served_window),
+            sequence_capacity: u64::from(lanes),
+            holding: crate::inference::weight_residency::KvHolding::Shared,
+        })
     }
     async fn served_lanes(&self) -> Result<u32, LlamaServerError> {
         // The slot count the fake's /props reports (configurable via
@@ -244,6 +266,16 @@ fn target_with_adapters(id: &str, paths: &[&str]) -> ServingTarget {
     t
 }
 
+/// The tests below share the process-wide PAGE_DIR_GUARD: each retirement fixture keeps
+/// a live retiring child in it for its whole run (the reaper's entry carries
+/// reserved_dir=None), and the pages migration test reads that same guard through
+/// has_unknown_retiring_dir — one unknown dir closes the gate and turns its census into
+/// None. cargo runs one process's tests on parallel threads, so these three serialize on
+/// ONE lock for their entire duration instead of resetting shared state: a reset from any
+/// side can kill another test's child or clear its reservations mid-run. Defined here so
+/// both submodules reach it through `use super::*`.
+static PAGE_GUARD_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 mod progress;
 mod engine_install;
 mod genome;
@@ -255,10 +287,11 @@ mod readiness;
 mod configuration;
 mod reconcile;
 mod pages;
+mod native_checkpoints;
 
 use super::configuration::{DEFAULT_HOST, DEFAULT_PORT, chosen_port};
 
-use super::pages::{migrate_legacy_page_dir_guarded_in};
+use super::pages::migrate_legacy_page_dir_guarded_in;
 
 use super::process::{tail_or_hang_marker};
 

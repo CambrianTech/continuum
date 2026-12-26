@@ -2,7 +2,7 @@
 //!
 //! Cross-platform:
 //!   - macOS: GGML_METAL=ON (Metal framework available)
-//!   - Linux + `cuda` feature: GGML_CUDA=ON (requires CUDA toolkit)
+//!   - Linux and Windows MSVC + `cuda` feature: GGML_CUDA=ON (requires CUDA toolkit)
 //!   - Linux + `vulkan` feature: GGML_VULKAN=ON (routes to host Metal via
 //!     MoltenVK when run under krunkit+Podman on Apple Silicon; gets ~80% of
 //!     native Metal perf. Also viable on Nvidia/AMD Linux hosts with
@@ -12,10 +12,10 @@
 use std::env;
 use std::path::PathBuf;
 
-mod cpu_target;
-mod msvc_cache;
 #[path = "../continuum-cli-lifecycle/src/cargo_cache_custody.rs"]
 mod cargo_cache_custody;
+mod cpu_target;
+mod msvc_cache;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -41,8 +41,50 @@ fn main() {
         .flag_if_supported("/EHsc")
         .include(submodule.join("include"))
         .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
         .file(manifest_dir.join("decode_boundary.cpp"))
         .compile("continuum_decode_boundary");
+    // A projector's facts from its file alone (mtmd's no-alloc load).
+    println!("cargo:rerun-if-changed=projector_boundary.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
+        .file(manifest_dir.join("projector_boundary.cpp"))
+        .compile("continuum_projector_boundary");
+    // The model's own chat handling (common/chat): templates, tool calls, reasoning. Compiled
+    // here, before llama-common is linked below, so GNU ld resolves its references.
+    println!("cargo:rerun-if-changed=chat_boundary.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .flag_if_supported("/utf-8")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("common"))
+        .include(submodule.join("vendor"))
+        .file(manifest_dir.join("chat_boundary.cpp"))
+        .compile("continuum_chat_boundary");
+    // A fresh shadow for in-place learning (common's one adapter writer), before llama-common links.
+    println!("cargo:rerun-if-changed=learn_boundary.cpp");
+    println!("cargo:rerun-if-changed=learn_boundary.h");
+    println!("cargo:rerun-if-changed=learn_boundary_probe.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .flag_if_supported("/utf-8")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("common"))
+        .include(submodule.join("vendor"))
+        .file(manifest_dir.join("learn_boundary.cpp"))
+        .file(manifest_dir.join("learn_boundary_probe.cpp")) // tests only; unreferenced, so never linked into the core
+        .compile("continuum_learn_boundary");
     println!("cargo:rerun-if-changed={}", submodule.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=msvc_cache.rs");
@@ -58,6 +100,10 @@ fn main() {
         // LLAMA_BUILD_SERVER=OFF, so the install target dies at link. We consume the
         // LIBRARIES only; never build the app. (No-op on older trees: unknown -D is ignored.)
         .define("LLAMA_BUILD_APP", "OFF")
+        // The server's chat UI is a server asset we never build; its prebuilt fetch still ran at every
+        // configure and failed against the fork's releases ("-- UI: download dist.tar.gz.sha256 from
+        // b13838 failed" on each M5 deploy, 2026-12-12): a network call per build for nothing.
+        .define("LLAMA_USE_PREBUILT_UI", "OFF")
         // We want libmtmd (multimodal projector + image/audio encoder) so
         // the in-process LlamaCppAdapter can route ContentPart::Image to
         // the model natively instead of dropping it. mtmd lives under
@@ -103,7 +149,7 @@ fn main() {
     // GCC-world `stdc++`/`gomp`.
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let portable_cpu = env::var(cpu_target::PORTABLE_ENV).as_deref() == Ok("1");
-    for (name, value) in cpu_target::definitions(&target_arch, portable_cpu) {
+    for (name, value) in cpu_target::definitions(&target_os, &target_arch, portable_cpu) {
         cfg.define(name, value);
     }
 
@@ -184,8 +230,20 @@ fn main() {
         cfg.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
     }
 
-    // CUDA on Linux
-    if cfg!(feature = "cuda") && target_os == "linux" {
+    let cuda = cfg!(feature = "cuda") && (target_os == "linux" || target_env == "msvc");
+    println!("cargo:rustc-check-cfg=cfg(llama_cuda)");
+    if cuda {
+        println!("cargo:rustc-cfg=llama_cuda");
+        if target_env == "msvc" {
+            let toolkit = PathBuf::from(
+                env::var_os("CUDA_PATH").expect("CUDA_PATH must name the Windows CUDA toolkit"),
+            );
+            cfg.define("CUDAToolkit_ROOT", &toolkit);
+            println!(
+                "cargo:rustc-link-search=native={}",
+                toolkit.join("lib/x64").display()
+            );
+        }
         cfg.define("GGML_CUDA", "ON");
         println!("cargo:rerun-if-env-changed=CMAKE_CUDA_ARCHITECTURES");
         if let Ok(targets) = env::var("CMAKE_CUDA_ARCHITECTURES") {
@@ -194,6 +252,10 @@ fn main() {
         println!("cargo:rustc-link-lib=cuda");
         println!("cargo:rustc-link-lib=cudart");
         println!("cargo:rustc-link-lib=cublas");
+        // ggml-cuda's own CMake target links CUDA::cublasLt beside cublas; the synced fork calls it
+        // (fp8.cu, ggml-cuda.cu): 12 unresolved cublasLt symbols on Windows MSVC without it (Codex,
+        // 2026-11-25 at 9a37d05bed).
+        println!("cargo:rustc-link-lib=cublasLt");
     } else {
         cfg.define("GGML_CUDA", "OFF");
     }
@@ -346,7 +408,7 @@ fn main() {
     if cfg!(feature = "metal") && target_os == "macos" {
         link_static("ggml-metal", true);
     }
-    if cfg!(feature = "cuda") && target_os == "linux" {
+    if cuda {
         link_static("ggml-cuda", true);
     }
     if cfg!(feature = "vulkan") && target_os == "linux" {
@@ -433,7 +495,7 @@ fn main() {
         let metal_header = submodule.join("ggml").join("include").join("ggml-metal.h");
         builder = builder.header(metal_header.to_str().unwrap());
     }
-    if cfg!(feature = "cuda") && target_os == "linux" {
+    if cuda {
         let cuda_header = submodule.join("ggml").join("include").join("ggml-cuda.h");
         builder = builder.header(cuda_header.to_str().unwrap());
     }

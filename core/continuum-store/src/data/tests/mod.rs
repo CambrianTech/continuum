@@ -82,7 +82,7 @@ use crate::orm::types::CollectionSchema;
                     "collection": collection, "dbPath": "invalid-handle",
                     "id": "record", "data": {}, "embedding": [1.0],
                     "queryVector": [1.0], "textField": "need"
-                }), None).await.expect_err(name);
+                }), None).await.expect_err(name).message;
                 assert!(error.contains("protected collection"), "{name}: {error}");
             }
             for name in ["data/query", "data/query-open", "data/queryWithJoin"] {
@@ -686,3 +686,90 @@ use crate::orm::types::CollectionSchema;
 
 mod part_2;
 mod part_3;
+
+// what this catches (card e29b2b80): the store re-resolving an already-open handle mid-life — a
+// process-global home pin (a fixture's HomeGuard) moving `main` to another file, so its ensure ran
+// on one database and the next write landed on an empty other ("no such table: chat_arrivals"). The
+// first resolution binds; every later call keeps that file.
+#[tokio::test]
+async fn a_handle_keeps_the_file_it_first_resolved() {
+    use continuum_kernel::paths::test_home::HomeGuard;
+
+    let state = DataState::new();
+    let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
+    let guard_a = HomeGuard::set(home_a.path()).await;
+    let first = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle resolves under the pinned home")
+        .0;
+    assert!(
+        first.contains(home_a.path().to_string_lossy().as_ref()),
+        "the pin took effect at first resolution: {first}"
+    );
+    drop(guard_a); // restores the prior process home
+
+    let home_b = tempfile::tempdir().expect("fixture B"); // test: temp dir creation
+    let _guard_b = HomeGuard::set(home_b.path()).await; // a later fixture pins a different home mid-run
+    let second = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle still resolves")
+        .0;
+
+    assert_eq!(first, second, "an opened store keeps its file: the pin moved HOME, not this state's binding");
+}
+
+// what this catches (card 20b8245a, follow-up to b52c14ed/#6427): the two vector sites resolving
+// their scope fresh per call — a process-global home pin moving HOME mid-run would point a corpus
+// read or a cache invalidation at another file than the open store's. The pin lives in resolve_handle
+// itself, so both vector sites go through it: the corpus keeps serving the cell of the file the handle
+// first resolved, and invalidation removes that file's cell even under a moved home.
+#[tokio::test]
+async fn vector_sites_keep_the_file_the_handle_first_resolved() {
+    use continuum_kernel::paths::test_home::HomeGuard;
+
+    let state = DataState::new();
+    let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
+    let guard_a = HomeGuard::set(home_a.path()).await;
+    let scope_a = state.resolve_handle("main").expect("the handle resolves under the pinned home");
+    assert!(
+        scope_a.contains(home_a.path().to_string_lossy().as_ref()),
+        "the pin took effect at first resolution: {scope_a}"
+    );
+    // Seed both sites' cells under the bound scope, as a live store would have.
+    state
+        .vector_cache
+        .get_or_compute(
+            &scope_a,
+            "corpus_probe",
+            async { vec![super::vector_corpus::CachedVector { id: "sentinel".to_owned(), embedding: vec![0.5] }] },
+        )
+        .await
+        .expect("seed the corpus cell under the bound scope");
+
+    drop(guard_a); // restores the prior process home
+    let home_b = tempfile::tempdir().expect("fixture B"); // test: temp dir creation
+    let _guard_b = HomeGuard::set(home_b.path()).await; // a later fixture pins a different home mid-run
+
+    // The corpus reads through the binding: a cache hit on home A's cell. A fresh resolve would
+    // miss and query an empty database under B instead — the "no such table" class again.
+    let vectors = state
+        .vector_corpus("main", "corpus_probe")
+        .await
+        .expect("the corpus still reads the file the handle first resolved");
+    assert_eq!(vectors.len(), 1, "the seeded cell is served, not a re-resolved empty database");
+    assert_eq!(vectors[0].id, "sentinel");
+
+    // Invalidation removes the bound scope's cell even under the moved home.
+    state
+        .vector_cache
+        .get_or_compute(&scope_a, "probe_two", async { Vec::<super::vector_corpus::CachedVector>::new() })
+        .await
+        .expect("seed a second cell under the bound scope");
+    let invalidation = state
+        .invalidate_vector_cache("main", "probe_two")
+        .await
+        .expect("invalidation runs under the moved home");
+    assert!(invalidation.cache_invalidated, "the bound file's cell was removed despite HOME pointing at B");
+}

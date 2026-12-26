@@ -106,9 +106,10 @@ pub enum NativeProtocols {
     /// Cloud function-calling: native `tool_use`/`tool_calls` blocks + native
     /// JSON-Schema enforcement. (Anthropic, OpenAI-with-tools.)
     FunctionCalling,
-    /// llama.cpp family: prompt-driven tool JSON + GBNF grammar-constrained
-    /// structured output (the sampler refuses grammar-violating tokens).
-    GrammarConstrained,
+    /// The in-process llama.cpp engine: tools rendered through the model's OWN chat template and
+    /// read back as native tool calls by its own parser (llama.cpp common/chat, the contract
+    /// llama-server's `/v1` had), with GBNF grammar-constrained structured output.
+    ModelTemplate,
 }
 
 impl NativeProtocols {
@@ -118,7 +119,7 @@ impl NativeProtocols {
             Self::None => ToolProtocol::None,
             Self::PromptEmulated => ToolProtocol::None,
             Self::FunctionCalling => ToolProtocol::NativeFunctionCalling,
-            Self::GrammarConstrained => ToolProtocol::JsonInPrompt,
+            Self::ModelTemplate => ToolProtocol::NativeFunctionCalling,
         }
     }
 
@@ -128,7 +129,7 @@ impl NativeProtocols {
             Self::None => StructuredOutputProtocol::None,
             Self::PromptEmulated => StructuredOutputProtocol::PromptOnly,
             Self::FunctionCalling => StructuredOutputProtocol::JsonSchema,
-            Self::GrammarConstrained => StructuredOutputProtocol::GrammarConstrained,
+            Self::ModelTemplate => StructuredOutputProtocol::GrammarConstrained,
         }
     }
 }
@@ -180,9 +181,28 @@ pub struct AdapterCapabilities {
     /// Structured-output protocol the adapter NATIVELY speaks. Independent of
     /// tool calling. Default means schema validation + retry happen in cognition.
     pub structured_output_protocol: StructuredOutputProtocol,
+    /// It holds each mind's stream and appends an act after a generation of hers it holds
+    /// (`DispatchTerms::after`): only its tail is sent. An adapter without it refuses such an act, so a mind
+    /// follows her own turn only through one that holds her stream (the in-process engine).
+    pub following: Following,
+}
+
+/// Whether an adapter holds each mind's stream, so an act may follow a generation of hers.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Following {
+    /// It does not: an act that follows a generation is refused.
+    #[default]
+    Refused,
+    /// It does: only the act's tail is sent.
+    Held,
 }
 
 impl AdapterCapabilities {
+    /// Whether an act may follow a generation of hers ([`Following::Held`]).
+    pub fn follows_generation(&self) -> bool {
+        self.following == Following::Held
+    }
+
     /// Does the adapter's model declare this capability? The one accessor —
     /// modality routing, tool gating, embedding/image-gen all resolve here.
     pub fn has(&self, cap: Capability) -> bool {
@@ -283,6 +303,12 @@ impl AdapterCapabilitiesBuilder {
         self
     }
 
+    /// It holds each mind's stream: an act may follow a generation of hers ([`AdapterCapabilities::follows_generation`]).
+    pub fn follows_generation(mut self) -> Self {
+        self.inner.following = Following::Held;
+        self
+    }
+
     /// Finish building.
     pub fn build(self) -> AdapterCapabilities {
         self.inner
@@ -367,6 +393,17 @@ pub enum GenerationChunk {
 pub enum GenerationAdmissionOwner {
     SharedLocal,
     Adapter,
+}
+
+/// Where a request's prompt stays after it is served: what makes prefilling a prompt AHEAD of the
+/// request that needs it worth anything (prefill during the tool, card 377d4afa).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptCache {
+    /// Nothing is kept for the next request.
+    NotKept,
+    /// The prompt stays in its page's pinned slot (llama.cpp's prompt cache): a later request
+    /// that begins with it prefills only what follows.
+    PinnedSlot,
 }
 
 /// The universal AI provider adapter trait
@@ -454,6 +491,12 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     /// Default: no-op — cloud adapters and adapters without slot paging have
     /// nothing to warm.
     fn warm_ahead(&self, _page: crate::inference::slots::PageKey) {}
+
+    /// Whether a request's prompt stays where the next request that begins with it is served
+    /// ([`PromptCache`]). Default `NotKept`: a cloud or in-process adapter keeps no prompt for it.
+    fn prompt_cache(&self) -> PromptCache {
+        PromptCache::NotKept
+    }
 
     /// The LIVE served context window (tokens) of the lane THIS adapter serves on,
     /// or `None` when the adapter's own binding window is already authoritative.
@@ -614,17 +657,7 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
         dispatched: super::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         let response = self.generate_text(request, dispatched).await?;
-        if sink.is_closed() {
-            return Ok(response); // No observer: keep the result without cloning discarded chunks.
-        }
-        if let Some(reasoning) = response.reasoning.as_ref() {
-            if !reasoning.is_empty() {
-                crate::ai::stream_sinks::deliver(&sink, GenerationChunk::Reasoning(reasoning.clone())).await;
-            }
-        }
-        if !response.text.is_empty() {
-            crate::ai::stream_sinks::deliver(&sink, GenerationChunk::Token(response.text.clone())).await;
-        }
+        crate::ai::stream_sinks::deliver_whole(&sink, &response).await;
         Ok(response)
     }
 

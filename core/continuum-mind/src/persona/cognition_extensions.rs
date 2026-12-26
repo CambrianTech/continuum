@@ -16,7 +16,7 @@ pub fn install() {
     ext::install_card_carry(crate::persona::card_carry::request);
     ext::install_credit_sink(Arc::new(TrainingCredit));
     ext::install_cognition_pulse(crate::persona::cognition_pulse::touch);
-    ext::install_mark_perceived(crate::persona::perception_feed::mark_perceived);
+    ext::install_mark_perceived(crate::persona::senses::mark_perceived);
     ext::install_remote_binding(|root, name| {
         crate::persona::remote_lane_factory::is_remote_bound(root, name).map_err(|e| e.to_string())
     });
@@ -34,14 +34,15 @@ pub fn install() {
 }
 
 /// Her room voice is her airc citizen; no runtime on this node means nothing to speak through.
-fn room_voice(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>> {
+fn room_voice(receipt: ext::RoomReceipt) -> SlotFuture<Option<Result<(), ext::InRoomError>>> {
     Box::pin(async move {
-        let runtime = PersonaAircRuntimeRegistry::try_global()?.get(persona)?;
+        let runtime = PersonaAircRuntimeRegistry::try_global()?.get(receipt.persona)?;
         Some(
-            crate::persona::airc_citizen::publish_text_in_room(runtime.airc(), room, &text)
+            crate::persona::airc_citizen::publish_line_in_room(runtime.airc(), receipt.room, receipt.line, &receipt.text)
                 .await
                 .map(|_| ())
-                .map_err(|e| e.to_string()),
+                // The airc failure is typed and carried: the receipt probe fires with its cause.
+                .map_err(ext::InRoomError::Publish),
         )
     })
 }

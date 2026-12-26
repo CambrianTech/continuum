@@ -47,7 +47,7 @@ impl Publication {
 pub struct PendingSelection {
     #[serde(flatten)]
     pub publication: Publication,
-    pub issuing_generation: String,
+    pub issuing_generation: crate::ai::RequestId,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, crate::orm::Entity)]
@@ -79,6 +79,10 @@ pub enum Held {
     /// The generation is not staged yet, or names no single row: retried at the next review
     /// event and at registration replay.
     Unresolved(String),
+    /// The issuing generation was staged as evidence for another card (one turn worked several
+    /// cards; staging tied it to one of them). Final: no later staging changes which card that
+    /// row is, so the review settles as ineligible evidence instead of replaying held forever.
+    StagedElsewhere(Uuid),
 }
 
 /// Record the issuing generation before publication. A retry with the same selection is a
@@ -129,10 +133,11 @@ pub async fn resolve_pending<T: Transport>(
     if !matches_publication(&pending, persona_id, room_id, submitted) {
         return Ok(Some(Err(Held::PublicationMismatch)));
     }
-    let generation = pending.selection.issuing_generation.as_str();
+    let generation = pending.selection.issuing_generation;
     let row = match generation_row(conn, persona_name, persona_id, submitted, generation).await {
         Ok(row) => row,
         Err(CreditBindingError::Storage(e)) => return Err(e.into()),
+        Err(CreditBindingError::StagedElsewhere { card, .. }) => return Ok(Some(Err(Held::StagedElsewhere(card)))),
         Err(other) => return Ok(Some(Err(Held::Unresolved(other.to_string())))),
     };
     if let Some(other) = issued_elsewhere(conn, persona_name, &row, id).await? {
@@ -172,9 +177,8 @@ pub async fn issued_elsewhere<T: Transport>(
     // retry, which work/submit's error names and record_pending accepts, keeping its first
     // generation; it is never superseded by a new id.
     let others = pending_on_card(conn, persona_name, row.card_id).await?;
-    let row_generations: Vec<&str> = row.receipts.iter().map(|r| r.submitted_request_id.as_str()).collect();
-    let issued: Vec<(Uuid, &str)> =
-        others.iter().map(|o| (o.id, o.selection.issuing_generation.as_str())).collect();
+    let row_generations: Vec<crate::ai::RequestId> = row.receipts.iter().map(|r| r.submitted_request_id).collect();
+    let issued: Vec<(Uuid, crate::ai::RequestId)> = others.iter().map(|o| (o.id, o.selection.issuing_generation)).collect();
     if let Some(other) = shared_with(&row_generations, submission, &issued) {
         return Ok(Some(other));
     }
@@ -203,7 +207,7 @@ fn matches_publication(
 }
 
 /// PURE: another submission whose issuing generation sits in this row, if any.
-fn shared_with(row_generations: &[&str], submission: Uuid, issued: &[(Uuid, &str)]) -> Option<Uuid> {
+fn shared_with(row_generations: &[crate::ai::RequestId], submission: Uuid, issued: &[(Uuid, crate::ai::RequestId)]) -> Option<Uuid> {
     issued
         .iter()
         .find(|(other, generation)| *other != submission && row_generations.contains(generation))
@@ -250,7 +254,7 @@ async fn pending_on_card<T: Transport>(
         .into_iter()
         .map(|value| {
             let record: crate::orm::types::DataRecord = serde_json::from_value(value)?; // Decode the ORM envelope before its typed entity payload.
-            Ok(serde_json::from_value(record.data)?) // The entity payload crosses the Value-native storage boundary here.
+            Ok(record.decode()?) // The entity payload crosses the Value-native storage boundary here.
         })
         .collect()
 }
@@ -266,11 +270,12 @@ mod tests {
     #[test]
     fn a_row_carrying_another_submissions_issuing_generation_is_shared() {
         let (s, m) = (Uuid::from_u128(1), Uuid::from_u128(2));
-        let issued = [(s, "gen-s"), (m, "gen-m")];
-        let shared = ["gen-s", "gen-x", "gen-m"];
+        let (gen_s, gen_m, gen_x) = (crate::ai::RequestId::mint(), crate::ai::RequestId::mint(), crate::ai::RequestId::mint());
+        let issued = [(s, gen_s), (m, gen_m)];
+        let shared = [gen_s, gen_x, gen_m];
         assert_eq!(shared_with(&shared, m, &issued), Some(s));
         assert_eq!(shared_with(&shared, s, &issued), Some(m));
-        assert_eq!(shared_with(&["gen-x", "gen-m"], m, &issued), None);
-        assert_eq!(shared_with(&["gen-m"], m, &[(m, "gen-m")]), None, "her own generation is not a share");
+        assert_eq!(shared_with(&[gen_x, gen_m], m, &issued), None);
+        assert_eq!(shared_with(&[gen_m], m, &[(m, gen_m)]), None, "her own generation is not a share");
     }
 }

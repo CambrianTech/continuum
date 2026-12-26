@@ -34,6 +34,30 @@ pub(super) fn register_pressure_broker(
     crate::system_resources::memory_pressure::register_org_room_voice(|line| {
         Box::pin(async move { crate::modules::grid::say_in_org_room(&line).await })
     });
+    // Capture generations have a writer on the node bus and an owner under disk pressure: closed ones go oldest first, never the one
+    // a live capture log appends to (card 699578cb). A class that cannot be resolved is said, never
+    // silently left without retention.
+    // ... and the decision logs are their own class, weighed and relieved as their own resource (Joel, 2026-11-29), so
+    // relief (largest pool first) reaches them only after the bulkier prompt captures on the same volume.
+    // Outside agents' calls have their own root and their own pool on the same volume, so a driver's history is
+    // relieved like a mind's and never filed beside one.
+    match (continuum_capture::capture::prompt_class(), continuum_capture::capture::decision_class(), continuum_capture::capture::external_class()) {
+        (Ok(prompts), Ok(decisions), Ok(external)) => {
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&prompts)));
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::new(&external)));
+            // each decider's log keeps the history it is judged over, whatever the pressure (its horizon): only what is past
+            // it is relieved, so a volume that cannot reach its warning line never takes the evidence for nothing
+            let horizons = [
+                continuum_capture::decision_frames::horizon(continuum_capture::decision_frames::LANE_OWNER, continuum_sage::decide::cases::lane::DECISIONS),
+                // the run account: the windows a deploy is compared over, read back across the restart between them
+                crate::cognition::account::retention(),
+            ];
+            pressure_broker.broker().register(Arc::new(continuum_capture::capture_pool::CapturesPool::keeping(&decisions, &horizons)));
+            continuum_capture::capture_writer::start_node(continuum_capture::capture_writer::Classes { prompts, decisions, external });
+        }
+        (Err(error), _, _) | (_, Err(error), _) | (_, _, Err(error)) => continuum_base::probe!(class = "boot.captures_pool_unregistered", error = %error,
+            "a captures disk class did not resolve: captures have no writer or retention owner this run"),
+    }
     runtime.register(pressure_broker);
     // InferenceCoordinatorModule — stands up the multi-persona-one-model
     // lane coordinator. Registered before the broker block below so its
@@ -118,13 +142,17 @@ pub(super) fn register_pressure_broker(
                     live_file,
                 ))
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "RotationLogPool registered with PressureBroker (class={class}, \
-                     oldest-generation-first, live file never evicted)"
-                );
             }
+        }
+
+        // KV page disk-tier owner: each mind's saved page is the disk level of her KV (GPU,
+        // RAM, disk). Freed in value order (unserved model dirs, pages no ledger confirms, then,
+        // only under its own budget or a critical volume, the coldest non-resident confirmed
+        // pages, forgotten through their pool first), never a resident's page or the ledger. Registered after the cargo pools, so on a tie in volume
+        // pressure the build cache sheds before minds' warm state.
+        if let Some(dir) = crate::system_resources::tracked_dir("kv-pages") {
+            broker.register(Arc::new(crate::inference::slots::KvPageStorePool::new(dir))
+                as Arc<dyn crate::paging::pool::ResourcePool>);
         }
 
         // NVMe serving-tier eviction owner (#302): the genome-models class
@@ -152,12 +180,6 @@ pub(super) fn register_pressure_broker(
                     crate::system_resources::serving_active_artifacts(),
                 ))
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "NvmeServingTierPool registered with PressureBroker (derived capacity, cold_root={:?})",
-                    cold_root
-                );
             } else {
                 log_info!(
                     "ipc",
@@ -174,47 +196,16 @@ pub(super) fn register_pressure_broker(
         // claws them back from the lowest-priority leaseholder. One orchestrator
         // (the broker), not a parallel one. (#56)
         resource_daemon.register_with_broker(&broker);
-        log_info!(
-            "ipc",
-            "server",
-            "ResourceDaemon lease pools registered with PressureBroker (VRAM/RAM/disk leases)"
-        );
 
-        // Register a `FilesystemTierPool` for the probe JSONL
-        // rotation dir — closes the broker → pool → real eviction
-        // loop end-to-end. When disk pressure crosses the broker's
-        // act_above threshold, the broker walks the registered pools
-        // and asks each to free bytes; this pool actually does it
-        // (deletes oldest probe files until want_bytes are freed).
-        //
-        // The probe sink's own `tracing_appender::rolling` handles
-        // the time axis (daily rotation, 7-day retention); this pool
-        // handles the space-pressure axis (broker-driven eviction
-        // when disk is hot). Both bounds active simultaneously.
-        //
-        // Soft cap = 500 MB. Picked to be larger than a typical
-        // 7-day probe window (probably < 100 MB even under heavy
-        // capture) but bounded so a runaway sprinkle / leak gets
-        // visible to the broker before disk fills.
-        const PROBE_POOL_SOFT_CAP_BYTES: u64 = 500 * 1024 * 1024;
-        if let Ok(home) = crate::paths::continuum_home() {
-            let probe_dir = home.join("jtag/logs/probes");
-            broker.register(Arc::new(crate::paging::FilesystemTierPool::new(
-                "probe-jsonl",
-                probe_dir,
-                PROBE_POOL_SOFT_CAP_BYTES,
-            )) as Arc<dyn crate::paging::pool::ResourcePool>);
-            log_info!(
-                "ipc",
-                "server",
-                "FilesystemTierPool 'probe-jsonl' registered with PressureBroker (soft cap 500 MB)"
-            );
-        } else {
-            log_error!(
-                "ipc",
-                "server",
-                "no HOME — probe-jsonl FilesystemTierPool not registered"
-            );
+        // Every module's log, oldest first when the disk is tight. The probe ledger has its own owner
+        // (`RotationLogPool`, above); this one has the same ceiling.
+        match crate::system_resources::tracked_dir("module-logs") {
+            Some(logs) => {
+                let pool = crate::paging::FilesystemTierPool::new("module-logs", logs.path().to_path_buf(), crate::routing::capped_appender::rotation_budget_bytes())
+                    .removing_with(Arc::new(crate::modules::logger::evict_unless_open));
+                broker.register(Arc::new(pool) as Arc<dyn crate::paging::pool::ResourcePool>);
+            }
+            None => log_error!("ipc", "server", "module-logs is not a tracked class: no pool evicts it"),
         }
 
         // Register a `FilesystemTierPool` for the tool-output spill dir — the
@@ -231,7 +222,9 @@ pub(super) fn register_pressure_broker(
         // but bounded so a runaway tool can't fill the disk before the broker acts.
         // Path comes from `spill::spill_root()` — single source, no re-typed string.
         const SPILL_POOL_SOFT_CAP_BYTES: u64 = 1024 * 1024 * 1024;
-        match crate::cognition::tool_executor::spill::spill_root() {
+        // eviction meets checkpoints from before handle lists; their owner lists each once
+        crate::cognition::persona_workspace::install_checkpoint_lister();
+        match crate::cognition::result_store::spill_root() {
             Ok(spill_dir) => {
                 broker.register(Arc::new(
                     crate::paging::FilesystemTierPool::new(
@@ -241,15 +234,10 @@ pub(super) fn register_pressure_broker(
                     )
                     // A handle a live mind still points at is never evicted (card 9197cd01).
                     .removing_with(Arc::new(
-                        crate::cognition::tool_executor::spill::evict_unless_live,
+                        crate::cognition::result_store::evict_unless_live,
                     )),
                 )
                     as Arc<dyn crate::paging::pool::ResourcePool>);
-                log_info!(
-                    "ipc",
-                    "server",
-                    "FilesystemTierPool 'tool-output-spill' registered with PressureBroker (soft cap 1 GB)"
-                );
             }
             Err(e) => {
                 log_error!(
@@ -260,11 +248,6 @@ pub(super) fn register_pressure_broker(
             }
         }
 
-        log_info!(
-            "ipc",
-            "server",
-            "Disk + Memory pressure monitors registered as ResourcePools ('disk-root', 'sys-memory') with PressureBroker"
-        );
 
         // Register the inference lane coordinator's pool so the broker's
         // tick drives lane eviction (expired → Hard → Graceful, never an
@@ -281,13 +264,7 @@ pub(super) fn register_pressure_broker(
                     .map(|cm| cm.register_with_broker(&broker))
             })
             .is_some();
-        if coordinator_pool_registered {
-            log_info!(
-                "ipc",
-                "server",
-                "InferenceCoordinator lanes registered as ResourcePool ('inference-lanes') with PressureBroker"
-            );
-        } else {
+        if !coordinator_pool_registered {
             // Mirrors the parent broker-fetch failure log: a load-bearing
             // registration that silently no-ops would hide the lane pool
             // from pressure relief. Unreachable today (the module is
