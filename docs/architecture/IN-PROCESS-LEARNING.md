@@ -236,8 +236,16 @@ and recurrent copies in fifteen minutes (Codex). Two causes, and the note above 
 The form on streams follows what a stream already is, a page table over her storage (UNIFIED-PAGING.md, "Paged K/V
 below every model"):
 
+0. **The donor is the stream the turn was served on** (`Served.stream` of the capture), not the stream she is on
+   when the lesson is placed: a lesson of another activity of hers compared with her current stream shares nothing
+   and says so wrongly. A parked stream's pages are hers to read without binding it; a stream no longer held is
+   named.
 1. **Whole pages below the head are hers, read where they lie.** The lesson stream's table entries for those pages
-   point at her storage pages, read-only: no byte moves, and the backward reads her K/V only. The page the head lies
+   point at her storage pages, read-only: no byte moves. That is every paged tensor of hers, the sparse-attention
+   indexer's keys with K and V. The indexer writes: a pool's key is written into its last member's row, so a borrow
+   never starts with a regroup of hers pending below the head (she pools hers first, or the borrow is refused by
+   name); in a pool both may write a shared cell, on streams it would be a write into her page, so that case has
+   its own expected answer in the validator. The page the head lies
    in is the lesson's own copy of its rows up to the head (at most one page a layer), because her next act appends
    into that page and the lesson writes past the head in it. Her recurrent rows come from a checkpoint she took at or
    below the head (`driver/history.rs` already keeps them at her view ends, her settled front and a ladder of rungs,
@@ -250,7 +258,8 @@ below every model"):
    (`History::cut`) ends the walk where it is: nothing applied, the lesson offered again, the revocation counted.
    Copy on her write is built only if that count says lessons are lost often.
 4. **A discrete GPU is another adapter of the same verb.** Where device pages cannot be mapped twice the head is a
-   device-side row copy: bytes, so priced by the cache owner like any other, and still seconds against hours.
+   device-side row copy: bytes, so priced by the cache owner like any other (unmeasured: rows times row bytes over
+   the device's measured copy rate, against the prefill it replaces).
 
 A lesson with no checkpoint of hers at or below its head, or under other genes, prefills as today and says which.
 Acceptance, before any live node: `WALK_LIVE_SHARED`'s six cases on the streams layout (the head inside a page and
