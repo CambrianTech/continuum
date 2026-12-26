@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::{MindId, PersonaId};
 use continuum_persona_engine::residency::{LessonRows, Unit};
+use continuum_sage::decide::cases::lane_core::UnitRows;
 use llama::{Finished, Optimizer, Shadow};
 
 use super::learning::{Job, Optimized};
@@ -58,6 +59,16 @@ pub(super) struct Walk {
     units: u32,
     decoded: u64,
     trained: u64,
+    /// The rows a unit of it learns from, as the lane sized them when it opened, and the context they lie past.
+    unit: UnitRows,
+    context: u64,
+}
+
+/// A reply as it opened on the tier: the mind it learns as, its unit, and the context before it.
+pub(super) struct Opened {
+    pub(super) learns_as: MindId,
+    pub(super) unit: UnitRows,
+    pub(super) context: u64,
 }
 
 impl Walk {
@@ -66,8 +77,9 @@ impl Walk {
         self.beside += 1;
     }
 
-    pub(super) fn new(walker: Walker, step: StepId, learns_as: MindId) -> Self {
-        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0 }
+    pub(super) fn new(walker: Walker, step: StepId, opened: Opened) -> Self {
+        let Opened { learns_as, unit, context } = opened;
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, unit, context }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -132,7 +144,7 @@ impl Driver<'_, '_> {
         walk.compute += units;
         walk.moving += took.saturating_sub(units);
         walk.visits += 1;
-        self.learning.optimized(Optimized { took, compute: units, units: walk.units - before.0, decoded: walk.decoded - before.1, trained: walk.trained - before.2 });
+        self.learning.optimized(Optimized { took, compute: units, units: walk.units - before.0, decoded: walk.decoded - before.1, trained: walk.trained - before.2, at: walk.context });
         match visit {
             Visit::Open => self.learning.keep_walk(walk),
             Visit::Ended(outcome, quarantined) => self.end_walk(walk, outcome, quarantined),
@@ -157,7 +169,7 @@ impl Driver<'_, '_> {
             }
         };
         // a cancelled walk ran no unit in this job: its time is the cancel's own
-        self.learning.optimized(Optimized { took: cancelling.elapsed(), compute: Duration::ZERO, units: 0, decoded: 0, trained: 0 });
+        self.learning.optimized(Optimized { took: cancelling.elapsed(), compute: Duration::ZERO, units: 0, decoded: 0, trained: 0, at: walk.context });
         if let Visit::Ended(outcome, quarantined) = visit {
             self.end_walk(walk, outcome, quarantined);
         }
@@ -169,7 +181,12 @@ impl Driver<'_, '_> {
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained } = walk;
+        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, unit, context } = walk;
+        // a row that alone runs past the bound acts are held to is said, with what one takes
+        let row_past_ms = match unit {
+            UnitRows::Within(_) => None,
+            UnitRows::OneRowPast(row) => Some(row.as_millis() as u64),
+        };
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -180,6 +197,7 @@ impl Driver<'_, '_> {
         }
         continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0,
             units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
+            unit_rows = unit.rows().get(), context = context, row_past_ms = ?row_past_ms,
             compute_ms = compute.as_millis() as u64, moving_ms = moving.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;

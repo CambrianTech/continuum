@@ -344,6 +344,13 @@ impl ChunkFit {
         self.vy = keep * self.vy + v * y;
     }
 
+    /// Its samples' time a token, their fixed part in it: all that samples of one size can say. A cost sized by it
+    /// alone shrinks its chunks toward one token, each paying the fixed part, so it serves only until [`Self::fit`]
+    /// has a second size to read.
+    pub fn mean_per_token(&self) -> Measured<f64> {
+        if self.weight > 0.0 && self.u > 0.0 { Measured::Value(self.y / self.u) } else { Measured::Unmeasured }
+    }
+
     /// The cost once its samples vary in size, with every part positive (the fixed part not negative). The depth
     /// part is fitted once they also vary in depth independently of size; until then it is a cost not yet seen
     /// (zero) and the rest is the line through size alone. `Unmeasured` before either, never a guess.

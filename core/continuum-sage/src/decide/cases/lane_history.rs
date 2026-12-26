@@ -117,6 +117,10 @@ pub struct LaneHistory<K> {
     turns: Window,
     /// Every mind's prefill steps on this Core, the same line: a mind not yet measured is sized by it.
     chunks: ChunkFit,
+    /// The units of lessons' walks on this Core, the line prefill chunks are read by: a unit's fixed part, a trained
+    /// row's part, and what depth adds (the M5, 2026-12-26: 403 rows at 11.5k in 104 s, 258 ms a row, against 20.6 ms
+    /// a replayed one).
+    units: ChunkFit,
     /// Bytes the moves since the last step copied: what the next step, if it follows a switch, paid for.
     moved: u64,
     /// This Core's switch cost against the bytes a switch copies: what a switched step took beyond her plain steps,
@@ -143,6 +147,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             rate.save(into);
         }
         self.chunks.save(into);
+        self.units.save(into);
         self.leaving.save(into);
         let span = match self.switch_fit.forgetting() {
             Forgetting::Measured { span, .. } => span,
@@ -164,6 +169,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             rest = rate.load(rest).ok_or(refused)?;
         }
         rest = loaded.chunks.load(rest).ok_or(refused)?;
+        rest = loaded.units.load(rest).ok_or(refused)?;
         rest = loaded.leaving.load(rest).ok_or(refused)?;
         let (span, fit) = rest.split_at_checked(8).ok_or(refused)?;
         let span = span.try_into().map(f64::from_le_bytes).map_err(|_| refused)?;
@@ -177,7 +183,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     }
 
     pub fn new(views: Views) -> Self {
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), units: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
@@ -209,8 +215,40 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     /// What a prompt row costs on this Core, whoever's it is: a lesson's context is prefilled as any prompt is.
     pub(super) fn prefill_cost(&self) -> super::lane::StepCost {
-        let (step, overhead, depth) = self.step_cost(None, Phase::Prefill { remaining: 1, at: 0 });
+        self.row_cost(0)
+    }
+
+    /// What a prompt row landing at position `at` costs on this Core.
+    fn row_cost(&self, at: u64) -> super::lane::StepCost {
+        let (step, overhead, depth) = self.step_cost(None, Phase::Prefill { remaining: 1, at });
         super::lane::StepCost { step, overhead: overhead.value(), depth: depth.value() }
+    }
+
+    /// What a unit of a lesson's walk costs with its rows at position `at`. Fitted once units of two sizes ran here.
+    /// After one size, that size's time a row with its fixed part in it: the next unit comes out narrower, which is
+    /// the second size. Before any unit, a trained row is priced as a prompt row, so a lesson's first unit is as wide
+    /// as a visit of its replay.
+    pub(super) fn unit_cost(&self, at: u64) -> super::lane::StepCost {
+        let known = |seconds: f64| seconds.seconds().map(|row| Known::new(row, Basis::Core));
+        if let Measured::Value(cost) = self.units.fit() {
+            if let (Some(step), Some(fixed)) = (known(cost.per_token_at(at)), cost.fixed.seconds()) {
+                return super::lane::StepCost { step, overhead: fixed, depth: cost.depth };
+            }
+        }
+        match self.units.mean_per_token().value().and_then(known) {
+            Some(step) => super::lane::StepCost { step, overhead: Duration::ZERO, depth: 0.0 },
+            None => self.row_cost(at),
+        }
+    }
+
+    /// A walk's visit ran: `trained` rows learned at position `at` in `took`, after `replayed` rows decoded again to
+    /// reach them (priced as the prompt rows they are, and taken out). A visit that trained nothing measures no unit.
+    pub(super) fn units_ran(&mut self, ran: super::lane_core::UnitsRan) {
+        if ran.trained == 0 {
+            return;
+        }
+        let replay = self.row_cost(ran.at).step.measured().map_or(Duration::ZERO, |row| row.mul_f64(ran.replayed as f64)); // map_or: no prompt row measured here prices no replay
+        self.units.observe(Chunk { tokens: ran.trained, at: ran.at, took: ran.took.saturating_sub(replay) });
     }
 
     pub fn observe(&mut self, observation: Observation<K>) {
