@@ -12,7 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::{LessonRows, Price};
+use continuum_persona_engine::residency::{Begun, LessonRows, Price};
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
 use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
@@ -665,7 +665,12 @@ impl Driver<'_, '_> {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
         match self.engine.learn_begin(seated.shadow, &reply, admission) {
-            Ok(()) => Placed::Open { learns_as: mind },
+            Ok(Begun::Fresh | Begun::Resumed) => Placed::Open { learns_as: mind },
+            Ok(Begun::WrittenOff(other)) => {
+                continuum_base::probe!(class = "learning.walk.written_off", seat = %seated.seat.0, persona = %mind.persona.0, why = %other,
+                    "the walk a stop kept is not this reply's: it is written off and the lesson learns from its first unit");
+                Placed::Open { learns_as: mind }
+            }
             // refused before any native state changed: the shadow comes off again
             Err((refusal, _admission)) => match self.engine.detach_shadow(mind) {
                 Ok(()) => refused(refusal.to_string()), // cold: a refused learning step
@@ -734,7 +739,7 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
         })
         .collect();
     let restore = held[n_cached..].to_vec();
-    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile })
+    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile, resume: None })
 }
 
 #[cfg(test)]

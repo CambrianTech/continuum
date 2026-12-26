@@ -43,7 +43,7 @@ pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
-use crate::residency::{Completion, Direction, Execute, Learns, Native, TierRefusal, Unit};
+use crate::residency::{Begun, Completion, Direction, Execute, Learns, Native, TierRefusal, Unit};
 use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
@@ -454,7 +454,7 @@ where
 
     /// The active mind begins learning `reply` into `shadow`. Waits for her submitted step to land first, so the
     /// reply begins from what she decoded. The reply is then open: [`Self::learn_unit`] works it a unit at a time.
-    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission) -> Result<(), (DecodeError, T::Admission)> {
+    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission) -> Result<Begun, (DecodeError, T::Admission)> {
         // A reply learns only on a bound mind's stream: the tier refuses one naming a mind not bound.
         if let Err(none) = self.active_mind() {
             return Err((none, admission));
@@ -484,6 +484,11 @@ where
     /// End the open reply now, wherever its mind is (`Learns::learn_cancel`).
     pub fn learn_cancel(&mut self) -> Option<T::Learned> {
         self.tier.learn_cancel()
+    }
+
+    /// Keep what the open reply's reverse has trained (`Learns::learn_keep`): a stop's, before it cancels the reply.
+    pub fn learn_keep(&mut self) -> Result<Option<T::Kept>, DecodeError> {
+        Ok(self.tier.learn_keep()?)
     }
 
     /// The mind whose reply is open on the tier, if one is.

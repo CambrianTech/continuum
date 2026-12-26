@@ -54,6 +54,18 @@ pub struct Price<Row> {
     pub workspace: Vec<Row>,
 }
 
+/// How a reply began (IN-PROCESS-LEARNING.md, "Across a stop: what is kept, and the gates").
+#[derive(Debug, Clone, PartialEq)]
+pub enum Begun {
+    /// From its first unit.
+    Fresh,
+    /// Continuing a walk a stop kept: its forward is replayed to the kept frontier and its reverse goes on from there.
+    Resumed,
+    /// It named a kept walk the tier refused (another reply, tile plan, horizon or model): the walk is written off and
+    /// the reply learns from its first unit.
+    WrittenOff(TierRefusal),
+}
+
 /// A tier whose bound mind can learn a reply into a shadow.
 pub trait Learns: Execute {
     /// The shadow a reply learns into, and how.
@@ -67,6 +79,8 @@ pub trait Learns: Execute {
     type Admission;
     /// How a reply ended.
     type Learned;
+    /// What a stop keeps of an open reply: its reverse frontier and the gradient at it.
+    type Kept;
 
     /// One row of memory the backend measured.
     type Row;
@@ -107,7 +121,7 @@ pub trait Learns: Execute {
     /// Begin learning `reply` into `shadow` as the mind it names: the reply is open on this tier until a
     /// [`Self::learn_unit`] finishes it. Refused before any native state changed, with the admission handed back,
     /// when she is not bound here, a reply is already open, or the reply cannot begin.
-    fn learn_begin(&mut self, shadow: &Self::Shadow, reply: &Self::Reply, admission: Self::Admission) -> Result<(), (TierRefusal, Self::Admission)>;
+    fn learn_begin(&mut self, shadow: &Self::Shadow, reply: &Self::Reply, admission: Self::Admission) -> Result<Begun, (TierRefusal, Self::Admission)>;
 
     /// One unit of `mind`'s open reply, she bound here: a tile's forward, a tile's reverse, or the restoration of
     /// her served tail. [`Unit::More`] leaves it open: until the next unit the tier serves every other mind, and she
@@ -119,6 +133,11 @@ pub trait Learns: Execute {
     /// restored, what committed staying committed; saved out, it ends there with nothing applied and nothing
     /// restored. Either way the context learns its next reply. `None` when no reply is open.
     fn learn_cancel(&mut self) -> Option<Self::Learned>;
+
+    /// Keep what the open reply's reverse has trained, wherever its mind is: a stop's, before it ends the reply.
+    /// `Ok(None)` when no reply is open or it holds nothing a stop would lose. The reply stays open and unchanged:
+    /// its owner ends it with [`Self::learn_cancel`], and a reply begun again on the same rows continues what was kept.
+    fn learn_keep(&mut self) -> Result<Option<Self::Kept>, TierRefusal>;
 
     /// The mind whose reply is open here, if one is.
     fn learning(&self) -> Option<MindId>;
