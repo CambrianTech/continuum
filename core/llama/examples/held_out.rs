@@ -95,7 +95,7 @@ fn main() -> Result<(), Failure> {
     std::fs::create_dir_all(&scratch)?;
     let fresh = scratch.join("fresh.gguf");
     model.write_fresh_shadow(&fresh, &FreshGeometry { rank, alpha: (2 * rank) as f32, targets: &targets, seed, top_layers })?;
-    let blocks = adapted_blocks(&fresh)?;
+    let blocks = llama::adapted_blocks(&fresh, model.n_layer())?;
     println!("adapts {} blocks of {}, lowest {:?}: {blocks:?}", blocks.len(), model.n_layer(), blocks.first());
     let adapter = Arc::new(model.load_lora(&fresh)?);
     let params = || ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() };
@@ -197,17 +197,6 @@ fn main() -> Result<(), Failure> {
 /// What was saved is what was scored, or the run fails.
 fn same(what: &str, scored: f64, now: f64, within: f64) -> Result<(), Failure> {
     if (scored - now).abs() <= within { Ok(()) } else { Err(format!("the {what} adapter scores {now:.6}, it was saved at {scored:.6} (tolerance {within:.2e})").into()) }
-}
-
-/// The blocks the fresh adapter at `path` has a tensor on, read from the names in its file. A depth asks for the last N
-/// blocks and gets those of them that have a target: on a hybrid, the last four may hold one.
-fn adapted_blocks(path: &Path) -> Result<std::collections::BTreeSet<u32>, Failure> {
-    let file = std::fs::read(path)?;
-    let named = file.windows(4).enumerate().filter(|(_, at)| *at == b"blk.").filter_map(|(at, _)| {
-        let digits: String = file[at + 4..].iter().take_while(|byte| byte.is_ascii_digit()).map(|byte| char::from(*byte)).collect();
-        digits.parse().ok()
-    });
-    Ok(named.collect())
 }
 
 /// A question as these models are asked one with thinking off: their template closes an empty thought first. Without it
