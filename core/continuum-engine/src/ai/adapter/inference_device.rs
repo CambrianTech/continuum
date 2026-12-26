@@ -667,8 +667,8 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     async fn create_embedding(
         &self,
         _request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
-        Err(format!("{} does not support embeddings", self.name()))
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
+        Err(format!("{} does not support embeddings", self.name()).into())
     }
 
     // ─── Health & Metadata ──────────────────────────────────────────────────
