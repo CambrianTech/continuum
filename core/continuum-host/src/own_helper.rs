@@ -27,11 +27,11 @@ const SECRET: &str = "CONTINUUM_HELPER_SECRET";
 
 /// What a helper presents to its owner. Made anew for each launch from a source nobody can guess.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub struct Secret(pub [u8; 32]);
+pub struct Secret(pub [[u8; 16]; 2]);
 
 impl Secret {
     fn words(self) -> String {
-        self.0.iter().map(|byte| format!("{byte:02x}")).collect()
+        self.0.iter().flatten().map(|byte| format!("{byte:02x}")).collect()
     }
 }
 
@@ -134,8 +134,8 @@ mod os {
 
     impl Drop for Listener {
         fn drop(&mut self) {
-            if let Err(why) = std::fs::remove_file(&self.path) {
-                eprintln!("[own_helper] the socket {} stays on disk: {why}", self.path.display());
+            match std::fs::remove_file(&self.path) {
+                Ok(()) | Err(_) => {} // one left behind is a name nobody listens at, and the next `bind` of it removes it
             }
         }
     }
@@ -228,7 +228,7 @@ mod tests {
         Outputs::Files { stdout: sink(), stderr: sink() }
     }
 
-    const SECRET: Secret = Secret([7; 32]);
+    const SECRET: Secret = Secret([[7; 16]; 2]);
 
     // what this catches: a helper left running after its owner let its stream go (a call ended, a core died), or one whose
     // connection carries the secret into what the owner reads.

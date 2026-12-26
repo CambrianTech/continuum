@@ -33,7 +33,7 @@ mod server;
 mod voice;
 
 use std::env;
-use tracing::{info, Level};
+use tracing::Level;
 use tracing_subscriber::FmtSubscriber;
 
 #[tokio::main]
@@ -51,7 +51,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let livekit_url = env::var("LIVEKIT_URL").unwrap_or_else(|_| "ws://localhost:7880".to_string()); // unwrap_or_else: the address the local media server is started at
-    info!("🌉 LiveKit bridge starting; server {livekit_url}");
     let ended = server::run(&livekit_url).await;
     if let Err(why) = &ended {
         tracing::error!("🌉 {why}");

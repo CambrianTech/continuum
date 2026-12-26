@@ -24,7 +24,7 @@ pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| format!("frame names under {}: {e}", frames.display()))?;
     let stream = owner().await.ok_or("a core starts its own bridge and tells it where to connect: nothing told this one")??;
     info!(
-        "🌉 Connected to the core that started this bridge; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
+        "🌉 Connected to the core that started this bridge; server {livekit_url}; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
         frames.display(),
         gone.instances,
         gone.bytes,
@@ -59,10 +59,9 @@ pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     // which panics on a thread that has the runtime entered. The core this bridge belongs to is its only client.
     let (over, gone) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
-        let served = handle_client(stream, manager, handle, writer).map_err(|e| e.to_string());
-        let _ = over.send(served); // the wait below is this process's life
+        let _ = over.send(handle_client(stream, manager, handle, writer)); // the wait below is this process's life
     });
-    gone.await?.map_err(Into::into)
+    Ok(gone.await??)
 }
 
 /// Send what the bridge says and what its rooms hear, until the core is gone.
@@ -106,7 +105,7 @@ fn handle_client(
     manager: Arc<AgentManager>,
     rt: tokio::runtime::Handle,
     writer: Arc<parking_lot::Mutex<Stream>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buf = vec![0u8; 4 * 1024 * 1024]; // 4MB read buffer (video frames can be large)
     let mut pending = Vec::new();
     // Core-assigned OUTBOUND media channels (binary plane): channel →

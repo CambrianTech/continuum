@@ -14,7 +14,9 @@ use continuum_host::owned_launch::Outputs;
 /// Why there is no bridge to connect to.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum NoBridge {
-    #[error("this core's own place is unknown: {0}")]
+    #[error("where this core runs from is unknown: {0}")]
+    Placeless(#[source] std::io::Error),
+    #[error("{0}")]
     Homeless(String),
     #[error("no livekit-bridge beside this core: {} is not there", .0.display())]
     Absent(PathBuf),
@@ -34,19 +36,24 @@ fn beside(core: &Path) -> Result<PathBuf, NoBridge> {
     if program.is_file() { Ok(program) } else { Err(NoBridge::Absent(program)) }
 }
 
+/// This bridge's log. The one before it is kept beside it: it says why that bridge ended.
+fn log(logs: &Path) -> Result<std::fs::File, NoBridge> {
+    let (path, last) = (logs.join("livekit-bridge.log"), logs.join("livekit-bridge.last.log"));
+    let opened = std::fs::create_dir_all(logs).and_then(|()| match std::fs::rename(&path, last) {
+        Err(why) if why.kind() != std::io::ErrorKind::NotFound => Err(why), // there is none before the first
+        _ => std::fs::File::create(&path),
+    });
+    opened.map_err(|why| NoBridge::Log { path, why })
+}
+
 /// Start the bridge and wait until it has connected, or cannot. Blocks its caller for that long, as a bridge command
 /// does. The bridge's exit is heard on the thread that owns it, for as long as it runs.
 pub(super) fn start() -> Result<Stream, NoBridge> {
-    let core = std::env::current_exe().map_err(|why| NoBridge::Homeless(why.to_string()))?;
+    let core = std::env::current_exe().map_err(NoBridge::Placeless)?;
     let program = beside(&core)?;
     let home = continuum_base::home::continuum_home().map_err(NoBridge::Homeless)?;
-    let log = |name: &str| {
-        let path = home.join("logs").join(name);
-        std::fs::create_dir_all(home.join("logs"))
-            .and_then(|()| std::fs::File::options().create(true).append(true).open(&path))
-            .map_err(|why| NoBridge::Log { path, why })
-    };
-    let outputs = Outputs::Files { stdout: log("livekit-bridge.out.log")?, stderr: log("livekit-bridge.log")? };
+    let log = log(&home.join("logs"))?;
+    let outputs = Outputs::Files { stdout: log.try_clone().map_err(NoBridge::Owner)?, stderr: log };
     let (says, said) = mpsc::channel();
     std::thread::Builder::new()
         .name("livekit-bridge-owner".into())
@@ -62,10 +69,7 @@ fn own(program: &Path, outputs: Outputs, sockets: &Path, says: &mpsc::Sender<Res
         Ok(runtime) => runtime,
         Err(why) => return tell(says, Err(NoBridge::Owner(why))),
     };
-    let (one, two) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4()); // the OS's random source, 244 bits of it
-    let mut secret = Secret([0; 32]);
-    secret.0[..16].copy_from_slice(one.as_bytes());
-    secret.0[16..].copy_from_slice(two.as_bytes());
+    let secret = Secret([uuid::Uuid::new_v4().into_bytes(), uuid::Uuid::new_v4().into_bytes()]); // 244 bits from the OS
     runtime.block_on(async {
         match own_helper::start(&mut std::process::Command::new(program), outputs, sockets, secret).await {
             Ok(helper) => {
@@ -85,15 +89,26 @@ fn own(program: &Path, outputs: Outputs, sockets: &Path, says: &mpsc::Sender<Res
 }
 
 fn tell(says: &mpsc::Sender<Result<Stream, NoBridge>>, what: Result<Stream, NoBridge>) {
-    if says.send(what).is_err() {
-        // the caller waits on the other end until it is told, so it is gone only with the process
-        crate::clog_warn!("🌉 nobody waits for the bridge that was started");
+    match says.send(what) {
+        Ok(()) | Err(mpsc::SendError(_)) => {} // the caller waits until it is told, so it is gone only with the process
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a bridge that failed whose words are gone with the start of the next, or logs that only grow.
+    #[test]
+    fn the_log_before_is_kept_and_no_other() {
+        let logs = tempfile::tempdir().expect("test: a dir");
+        for said in ["one", "two", "three"] {
+            std::io::Write::write_all(&mut log(logs.path()).expect("test: opened"), said.as_bytes()).expect("test: written");
+        }
+        let read = |name: &str| std::fs::read_to_string(logs.path().join(name)).expect("test: read");
+        assert_eq!((read("livekit-bridge.log"), read("livekit-bridge.last.log")), ("three".into(), "two".into()));
+        assert_eq!(std::fs::read_dir(logs.path()).expect("test: read").count(), 2);
+    }
 
     // what this catches: a core that starts some other build's bridge, or says nothing of why it has none.
     #[test]
