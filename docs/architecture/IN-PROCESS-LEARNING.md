@@ -198,16 +198,65 @@ between a walk's units her turn would decode into rows the reply still owned, so
 yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
 refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
 stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
-checkpoint at the fork point and the pool has no prefix-copy verb of ours), and it is not preserved across a stop.
+checkpoint at the fork point, and the fork's share verb works only inside a pool while production runs streams: see
+"A lesson borrows her head" below), and it is not preserved across a stop.
 The fork's first customer is a hybrid mind's lesson of an older act: she holds its whole context and it still
 prefills on the stream. A stream resumes a yielded prefill only under the same genes and the same tokens.
 Measured on the M5 (91a4205922, 2026-12-11 03:57Z): the corrections refused before share 1 to 32 tokens with her
-cache and their contexts are 7.6k to 69k tokens, so for them a fork saves nothing; and seated lessons ran only in the
+cache and their contexts are 7.6k to 69k tokens (a measure of the re-rendered lesson, not of her cache: below); and seated lessons ran only in the
 first 32 s after boot (38 jobs, then none for 3 minutes with jobs waiting): the driver gives a job the Core only
 with no turn in flight or when the lane owes the background class between generations (`lane_core.rs` `decide`:
 owed only when the queue's room holds one job). Over the ten hours before, that was 3 to 41 owed steps and 17 to 63
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
+
+**A lesson borrows her head** (design, Fable with Codex and Cormac, 2026-12-26; nothing below is built except where
+marked). The law's first property is not met today: a lesson prefills its whole context on its stream. Measured on the
+M5 (1b091ba315, 16:50 to 17:30Z): Aiko's lesson, 11,520 context tokens for 915 reply rows, and Benchy's, 198,313 for
+8,237, prefilled at about 5 tokens a second between turns' steps, visits of 61 to 77 rows taking 3.3 to 3.8 s; the
+second would take about nine hours to reach its first trained row. On the 5090 the same prefill moved 2.19 TB of K/V
+and recurrent copies in fifteen minutes (Codex). Two causes, and the note above misread both:
+
+- *The lesson's tokens are rendered again from text* (`continuum-genome` `learner/example.rs` `learn_messages`, then
+  `persona_scheduler/lesson.rs` `render`), so they leave what she was sent early: her own earlier turns are spliced
+  into her view with their reasoning and rendered without it, the request's tail tools, tool choice and schema are
+  not carried, and images are dropped (Cormac, read at 56d1601440). The lessons above share 2,252 of 11,520 and
+  9,739 of 198,313 tokens with her stream. "Share 1 to 32 tokens" (2026-12-11) and "8.8%" (2026-12-25) measured
+  this mismatch, never her cache. A re-rendered reply is also a correctness fault: its targets may not be the tokens
+  she wrote. The fix is the capture's (card 28306011): a lived turn keeps the ids she was sent and wrote, by
+  reference, with the stream, generation, model, vocabulary and genes it was served under; a turn whose prompt
+  held a private block keeps identity and counts and withholds the ids. Old text rows are historical coursework,
+  never re-rendered as lived.
+- *Nothing shares her rows with the lesson's stream.* The fork's `llama_persona_share` takes a head by reference
+  only inside a pool, and production runs a stream a mind (`KvLayout::Streams`, `driver.rs`), so it refuses on every
+  node. Built for the pool: the sparse-attention memory (Qwen4's indexer cache) now shares a head too, and
+  `test-walk-exact` `WALK_LIVE_SHARED` holds a lesson on a borrowed head to the walk's exact step (sage #228: CPU,
+  two fixtures, six cases, cosine 1.0000, donor byte-identical). It removes no prefill in production.
+
+The form on streams follows what a stream already is, a page table over her storage (UNIFIED-PAGING.md, "Paged K/V
+below every model"):
+
+1. **Whole pages below the head are hers, read where they lie.** The lesson stream's table entries for those pages
+   point at her storage pages, read-only: no byte moves, and the backward reads her K/V only. The page the head lies
+   in is the lesson's own copy of its rows up to the head (at most one page a layer), because her next act appends
+   into that page and the lesson writes past the head in it. Her recurrent rows come from a checkpoint she took at or
+   below the head (`driver/history.rs` already keeps them at her view ends, her settled front and a ladder of rungs,
+   each with its end and genes); the lesson decodes forward only from that checkpoint to its first scored row, and
+   those rows are counted as replayed. The head ends before the first scored input: her prompt is `prompt_tokens`
+   long and the first scored input is `prompt_tokens - 1` (Codex).
+2. **The borrow is a lease on her pages**, held by the lesson through its walk under the one cache owner. The pager
+   never ends a borrowed page's residency under a walk, and her storage stays mapped while a lease stands.
+3. **Her cut below a borrowed head revokes the borrow, by name.** The owner that drops her checkpoints at a cut
+   (`History::cut`) ends the walk where it is: nothing applied, the lesson offered again, the revocation counted.
+   Copy on her write is built only if that count says lessons are lost often.
+4. **A discrete GPU is another adapter of the same verb.** Where device pages cannot be mapped twice the head is a
+   device-side row copy: bytes, so priced by the cache owner like any other, and still seconds against hours.
+
+A lesson with no checkpoint of hers at or below its head, or under other genes, prefills as today and says which.
+Acceptance, before any live node: `WALK_LIVE_SHARED`'s six cases on the streams layout (the head inside a page and
+inside an indexer pool, the donor moved on, cut below the head, a regroup pending, either release order), her served
+K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
+before and after, on the 35B.
 
 **One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
 so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
@@ -651,8 +700,8 @@ it (a smaller tile then only multiplies the total); and a shrink of its claim la
 walk now holds its workspace for as long as the lane spaces it. A seat's tenure counts its walk's compute
 (`Said::Walked`), never the wall time its lesson spanned. Measured on both journals, 2026-12-25: no lesson walked on
 a mind's live sequence (every one took its own stream), and the context a lesson shares with the one before it is
-8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters), so neither borrowing her prefix nor
-keeping a seat's lesson stream between lessons is built.
+8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters). That number compared re-rendered
+text, so it says nothing about her cache; borrowing her prefix is designed above ("A lesson borrows her head").
 
 ## Open questions
 
