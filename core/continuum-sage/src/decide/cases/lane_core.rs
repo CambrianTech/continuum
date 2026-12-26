@@ -320,10 +320,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let situation = &mut self.situation;
         let acts = situation.running.iter().chain(situation.ready.iter()).filter(|mind| mind.deadline.is_some()).count();
         let head = lane::background_head(situation);
-        // a turn more urgent than Want shares the Core with no learning job: a unit is seconds long and would land inside
-        // her answer (a mind in a live call), so beside her none waits, none is banked and none is owed
-        let urgent = situation.running.iter().chain(situation.ready.iter()).any(|mind| mind.urgency > crate::component::Urgency::Want);
-        let (dreaming, learning) = (head.is_some(), learning_waiting > 0 && !urgent);
+        // a learning job earns beside every act, whatever her urgency: `Urgent` is any addressed mind, and addressed
+        // minds answer back to back for minutes, so a job that earned nothing beside one never ran (the M5, 2026-12-26
+        // 02:21 to 02:36Z: one lesson, no unit in 15 minutes, an Urgent turn on the Core 87% of them)
+        let (dreaming, learning) = (head.is_some(), learning_waiting > 0);
         self.lessons.passes(learning, acts + usize::from(dreaming), passed);
         self.beside_learning = NonZeroU32::new((acts + usize::from(dreaming)) as u32); // usize to u32: minds on one node
         self.dreams.passes(dreaming, acts + usize::from(learning), head.map_or(passed, |(_, mind)| passed.min(mind.waited))); // map_or: nobody waits, so what passed only pays back what it overran
@@ -603,21 +603,34 @@ mod tests {
         assert!(!core.dreams.owed().is_zero(), "100 ms waiting beside her turn is owed: the idle hour was not the dream's step");
     }
 
-    // what this catches (Cormac on #6583 2463326290): a learning unit, seconds long, landing inside the answer of a mind
-    // more urgent than Want (a live call). Beside her no job waits: none is owed, and none is banked for afterwards.
+    // what this catches (the M5, 2026-12-26 02:21 to 02:36Z, build e9a0a89200): a class that can be starved. A lesson
+    // earned nothing while any turn more urgent than Want was on the Core, and addressed minds answered back to back,
+    // so it ran no unit in 15 minutes. Beside every class of company (a turn at Want, an Urgent one, a dream, and all
+    // three) a waiting job is owed its member's share of what passed, and pays for what it ran.
     #[test]
-    fn no_learning_job_is_owed_beside_a_turn_more_urgent_than_want() {
-        let mut core = serving_core();
+    fn a_learning_job_earns_its_share_beside_every_class_of_company() {
         let urgent = Seen { urgency: crate::component::Urgency::Urgent, ..want(2) };
-        stepped(&mut core, want(1), 0, 1);
-        stepped(&mut core, want(1), 100, 1);
-        assert!(core.learning_owed(), "owed beside a turn at Want");
-        stepped(&mut core, urgent, 200, 1);
-        assert!(!core.learning_owed(), "her turn is on the Core: the job does not wait beside it");
-        stepped(&mut core, urgent, 60_000, 1);
-        assert!(!core.learning_owed(), "a minute beside her banks nothing");
-        stepped(&mut core, want(1), 60_100, 1);
-        assert!(core.lessons.owed() <= Duration::from_millis(100), "her minute banked nothing: only the step since earns, {:?}", core.lessons.owed());
-        assert!(core.learning_owed(), "beside Want again, it earns again");
+        let dream = Seen { mind: 3, urgency: crate::component::Urgency::Content, waited: Duration::from_secs(9), deadline: None, phase: Phase::Prefill { remaining: 4_000, at: 1_000 }, held: Duration::ZERO };
+        let companies: [(&str, &[Seen<u8>], u32); 4] = [("want", &[want(1)], 2), ("urgent", &[urgent], 2), ("a dream beside an urgent turn", &[urgent, dream], 3), ("all", &[urgent, want(1), dream], 4)];
+        for (name, company, members) in companies {
+            let mut core = serving_core();
+            let decide = |core: &mut LaneCore<u8>, millis: u64| {
+                core.begin();
+                for (at, seen) in company.iter().enumerate() {
+                    core.offer(*seen, at == 0);
+                }
+                core.decide(Duration::from_millis(millis), 1);
+            };
+            decide(&mut core, 0);
+            decide(&mut core, 60_000);
+            let share = Duration::from_millis(60_000) / members;
+            let owed = core.lessons.owed();
+            assert!(owed.abs_diff(share) < Duration::from_millis(1), "beside {name}: a minute owes one member of {members} its share, {owed:?}");
+            // it runs a unit longer than it was owed, and earns that back before the next
+            core.learned(Learned { took: share * 2, prefill: None, optimizer: None });
+            assert!(!core.learning_owed(), "beside {name}: paid past its share, nothing is owed");
+            decide(&mut core, 60_000 + 60_000 * u64::from(members));
+            assert!(core.learning_owed(), "beside {name}: {members} more minutes earned the overrun back and more");
+        }
     }
 }
