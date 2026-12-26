@@ -562,7 +562,7 @@ the trainer told the same lesson again from zero (seats measured 22:29, 22:52, 2
 lesson was kept from 21:37Z until one ran with no restart under it (Learned 23:51:13Z). A node that deploys more
 often than a lesson lasts learns nothing.
 
-**What a stop keeps is the walk's reverse frontier, not its stream.** Between two units a walk owns: the gradient
+**What a stop keeps is the walk's reverse frontier, beside its stream.** Between two units a walk owns: the gradient
 of the loss in the K/V and recurrent state of the rows before its frontier (one host buffer, `llama_walk_acc`),
 the optimizer period's accumulated parameter gradient, the loss sums, and the cursor (run, next reverse tile).
 The fork keeps and resumes exactly that (sage #225: `llama_opt_learn_keepable`, `_keep`, `_resume`). A stop keeps
@@ -576,14 +576,18 @@ once, stopped twice, under a checkpoint stride, and in uneven windows; 7.96 MB k
 **The engine's part (not yet built).**
 
 - *Stop.* `Driver::suspend` enumerates saved decodes only; it also takes an open walk, parked or bound, with or
-  without a saved decode. The walk is kept, its seat's shadow pair is checkpointed as a normal generation with its
+  without a saved decode. The lesson's stream is preserved at its context like any mind's (today "it is not
+  preserved across a stop", and its ~9 min of prefill on the M5 comes back at every start), whether or not its
+  reverse has begun: a walk still in its forward keeps nothing of the walk and all of its stream. The walk is kept, its seat's shadow pair is checkpointed as a normal generation with its
   journal positions (a seat with a lesson in flight is otherwise skipped by `checkpoint_seats`, and a Fresh first
   seat's seed is its random id), and the preserve manifest carries ONE optional typed walk entry, published last
   under a FORMAT bump. Until the manifest is durable the walk's lease stays owned; a failure keeps ownership and
   says the seat, and never claims durability or destroys the preceding generation.
 - *Identity.* What the numbers depend on, and nothing else: the fork commit, the model digest, the backend and
-  device, the tile plan (tile or windows) and horizon, and the shadow's generation AND its committed step count
-  (a seat learns several lessons between checkpoints; same weights with another optimizer age is another walk).
+  device, the tile plan (tile or windows) and horizon, the shadow's generation AND its committed step count
+  (a seat learns several lessons between checkpoints; same weights with another optimizer age is another walk),
+  and the genes her context ran under: the basis of the lesson's stream, her in-work shadow and its committed
+  steps included, since the kept gradient is a gradient through those rows.
   Never the core's build SHA: a restart here is usually a new core build, and no walk would survive a deploy. A
   changed fork pin writes the walk off, said so.
 - *Key.* Bucket and lesson position (persona, trait, base, submission, learned) as `next_lesson` computes them,
@@ -592,10 +596,14 @@ once, stopped twice, under a checkpoint stride, and in uneven windows; 7.96 MB k
   from the new seat's price. A node that cannot hold that tile writes the walk off; a resume told another tile is
   refused (the fork refuses it too). A mismatch is a typed write-off, the lesson is told from zero, and the
   receipt names which part of the identity differed.
+- *Owner and drain.* The trainer owns a kept walk through its lesson's key, and a kept walk leaves the disk with
+  its lesson: when that position is committed, retired or moved to another bucket the walk and its stream are
+  deleted in the same act, and at a start a kept walk no pending lesson claims is deleted with a receipt. Nothing
+  kept outlives the lesson it belongs to.
 - *Replay.* Forward is replayed only after the context and her routing are proven identical; the kept frontier
   and accumulator stay the authority until the replay reaches them and one new reverse unit trains.
 
-**Gates (Codex and Cormac, 2026-12-25; each is a test before the slice merges).**
+**Gates (Codex and Cormac, 2026-12-25 and 12-26; each is a test before the slice merges).**
 
 1. Two lessons learned in a seat, a third suspended, restart, resume: the result is three lessons learned with no
    stop, and each journal position is committed once.
@@ -609,6 +617,9 @@ once, stopped twice, under a checkpoint stride, and in uneven windows; 7.96 MB k
 9. The update compared by maximum absolute error and norm as well as cosine (cosine misses a scale error); on
    Metal, CUDA and CPU.
 10. Cost before it goes live: what the kept walk adds to stop time and disk against the work it saves.
+11. A seat with an open walk and nothing learned yet (saved by neither path today): its shadow pair and its
+    lesson's stream are kept, and the start resumes the lesson at the context it had reached.
+12. A kept walk whose lesson was retired or moved is deleted at the next start, said so, and never resumed.
 
 **Not solved here.** A reverse unit is one tile and takes 17.5-30 s at 512 rows on the M5: the Core is held that
 long, and in a live call the gap between two utterances is an idle Core, so a unit begun there delays the START
