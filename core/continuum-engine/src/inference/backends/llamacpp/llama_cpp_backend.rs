@@ -619,16 +619,23 @@ impl LlamaCppBackend {
     /// The tokens of a turn a capture watches, as it leaves for the engine: `None` when none does, or when no stream of
     /// hers is continued (nothing of it is ever learned).
     fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, request: crate::ai::RequestId, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
-        use crate::inference::lived::{Keep, Living, Sent};
+        use crate::inference::lived::{Keep, Living, Sent, Served};
         let (Some(stream), Some(keep)) = (stream.resident(), crate::inference::wire_tap::keeps(request)) else { return Ok(None) };
         let sent = match (keep, prompt) {
             (Keep::WithoutPrompt, _) => Sent::Withheld,
             (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(tokens.as_slice().into()), // cold: once for a captured act, on its own thread; the engine takes the prompt
             (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: as above, the tail alone
         };
-        let vocabulary = self.turn_blocks()?.revision().0;
-        let genes = crate::inference::backends::persona_scheduler::genes_signature(worn);
-        Ok(Some(Living::new(stream.id(), request, self.config.model_path.display().to_string(), vocabulary, genes, sent)))
+        let served = Served {
+            stream: stream.id(),
+            generation: request,
+            model: self.config.model_path.display().to_string(), // cold: once for a captured act, on its own thread
+            vocabulary: self.turn_blocks()?.revision().0,
+            genes: crate::inference::backends::persona_scheduler::genes_signature(worn),
+            prompt_tokens: 0, // counted by the engine: `Living::ended`
+            held: 0,
+        };
+        Ok(Some(Living { served, sent }))
     }
 
     /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.

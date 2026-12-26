@@ -73,18 +73,14 @@ pub enum Keep {
     WithoutPrompt,
 }
 
-/// A turn being served whose tokens are kept: all but what is known only as it ends.
+/// A turn being served whose tokens are kept: its counts are the engine's to say, as it ends.
 #[derive(Debug)]
 pub struct Living {
-    served: Served,
-    sent: Sent,
+    pub(crate) served: Served,
+    pub(crate) sent: Sent,
 }
 
 impl Living {
-    pub(crate) fn new(stream: uuid::Uuid, generation: RequestId, model: String, vocabulary: u64, genes: String, sent: Sent) -> Self {
-        Self { served: Served { stream, generation, model, vocabulary, genes, prompt_tokens: 0, held: 0 }, sent }
-    }
-
     /// The turn ended: the engine counted `prompt_tokens`, her stream held `held`, and she wrote `ids`.
     pub(crate) fn ended(self, prompt_tokens: usize, held: usize, ids: &[i32]) -> Lived {
         Lived { served: Served { prompt_tokens: prompt_tokens as u64, held: held as u64, ..self.served }, sent: self.sent, wrote: ids.into() }
