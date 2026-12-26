@@ -287,6 +287,10 @@ mod tests {
     use super::*;
     use continuum_blocks::TierKind;
 
+    /// A writer's refusal, as the tier's is to the driver.
+    #[derive(Debug)]
+    struct Refused;
+
     fn keeping(bytes: usize) -> Arc<Keeping> {
         let memory = Region::host(TierKind::Ram, bytes, 4096).expect("test: host memory");
         Keeping::within(memory, Hold::of(TierKind::Ram, bytes, ()))
@@ -306,7 +310,7 @@ mod tests {
     fn filled(keeping: &Keeping, at: Frontier, with: u8) {
         let kept = keeping.fill(at, |block| {
             block.fill(with);
-            Ok::<(), ()>(())
+            Ok::<(), Refused>(())
         });
         assert!(matches!(kept, Filled::Kept), "{kept:?}");
     }
@@ -353,7 +357,7 @@ mod tests {
         let keeping = keeping(4096);
         filled(&keeping, frontier(4096, 1), 5);
         let reading = keeping.held.lock();
-        let busy = keeping.fill(frontier(4096, 2), |_| -> Result<(), ()> { panic!("the block a write reads was handed to a unit") });
+        let busy = keeping.fill(frontier(4096, 2), |_| -> Result<(), Refused> { panic!("the block a write reads was handed to a unit") });
         assert!(matches!(busy, Filled::Busy), "{busy:?}");
         assert_eq!(reading.at, Some(frontier(4096, 1)), "the frontier being read stays");
     }
@@ -364,11 +368,11 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: a dir");
         let keeping = keeping(4096);
         filled(&keeping, frontier(4096, 1), 5);
-        let small = keeping.fill(frontier(8192, 2), |_| Ok::<(), ()>(()));
+        let small = keeping.fill(frontier(8192, 2), |_| Ok::<(), Refused>(()));
         assert!(matches!(small, Filled::Small { held: 4096, .. }), "{small:?}");
         assert_eq!(keeping.held.lock().at, Some(frontier(4096, 1)));
-        let failed = keeping.fill(frontier(4096, 3), |_| Err("native refused"));
-        assert!(matches!(failed, Filled::Failed("native refused")));
+        let failed = keeping.fill(frontier(4096, 3), |_| Err(Refused));
+        assert!(matches!(failed, Filled::Failed(Refused)));
         assert_eq!(keeping.held.lock().at, None, "a fill that failed part-way holds nothing");
         filled(&keeping, frontier(4096, 4), 6);
         keeping.ended();
