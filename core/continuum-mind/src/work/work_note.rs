@@ -15,23 +15,21 @@ pub enum AfterNote {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 pub struct WorkNoteParams {
-    /// Choose yield to finish this turn after a successful save. Choose continue to keep working.
     pub after: AfterNote,
-    /// Card id (8-char short id accepted).
+    /// Full ID or 8-char prefix.
     pub card_id: String,
     // The newest note is the card's ledger, so a note that establishes nothing would erase the one before it (M5
     // 2026-11-17: a resident posted empty notes over her card's ledger). A plain comment: only `///` reaches the schema.
-    /// Established facts, at least one: `file:range → what it showed`, `test → assertion`.
+    /// Facts with file ranges or test results.
     #[schemars(schema_with = "known_facts_schema")]
     #[ts(type = "Array<string>")]
     pub known: continuum_base::non_empty_list::NonEmptyList<continuum_base::non_empty_text::NonEmptyText>,
-    /// Competing explanations, each with its settling test.
+    /// Competing explanations.
     #[serde(default)]
     pub hypotheses: Vec<HypothesisParam>,
-    /// The one unknown the answer turns on.
+    /// Key unknown.
     #[serde(default)]
     pub unknown: String,
-    /// The next test to run.
     #[serde(default)]
     pub next_test: String,
     /// Decided fix: `file:line` + intent.
@@ -71,7 +69,6 @@ pub struct HypothesisParam {
     pub evidence_for: Vec<String>,
     #[serde(default)]
     pub evidence_against: Vec<String>,
-    /// The test that settles it.
     #[serde(default)]
     pub test: String,
 }
@@ -108,7 +105,7 @@ impl ActionCommand for WorkNote {
     const NATIVE: bool = true;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
     const DESCRIPTION: &'static str =
-        "Save your card ledger with the facts, hypotheses, unknown and next test. Choose after=yield as your only call to finish this turn on success, or after=continue to keep working.";
+        "Save card evidence. To end this turn on success, call alone with after=yield.";
     type Params = WorkNoteParams;
     type Output = WorkNoteResult;
 
