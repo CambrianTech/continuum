@@ -229,7 +229,7 @@ pub fn providers() -> Vec<Provider> {
                 // (same failure DMR hit; the in-process path defaults 1.1).
                 llamacpp_sampling_extensions: true,
                 // Our fork's gateway, whose pinned build takes `tail_tools`
-                // (CambrianTech/llama.cpp#75). The adapter offers it only while the running
+                // (CambrianTech/sage#75). The adapter offers it only while the running
                 // lane reports that build (`llama_server::serving_engine_takes_tail_tools`).
                 tail_tools: true,
                 // Its served model ids match the registry rows (the forged
