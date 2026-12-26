@@ -123,17 +123,21 @@ mod whole_loop {
             assert_eq!(kept.kinds().last(), Some(&"learn"), "lesson {lesson} is told");
             let step = kept.last_step();
             state.on_said(&port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await;
+            // what this catches (card b8f8a963): the next lesson told before this one is saved, so a stop loses it
+            assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "lesson {lesson} landed: it is saved before anything else is told");
+            let into = kept.last_into();
+            state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into: into.clone(), steps: lesson + 1 } }).await;
+            assert!(into.join("manifest.json").is_file(), "the generation's manifest is written beside it");
+            let store = state.durable.require().expect("test: the journal");
+            let held = store.checkpoint_of(&key).await.expect("test: read").expect("test: committed");
+            assert_eq!(u64::from(held.learned()), lesson + 1, "each landed lesson is in the journal as it lands");
         }
-        assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "nothing waits: what she learned is saved");
-        let into = kept.last_into();
-        state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into: into.clone(), steps: 2 } }).await;
-        assert!(into.join("manifest.json").is_file(), "the generation's manifest is written beside it");
         assert_eq!(state.bucket_example_count(persona, "geography", "qwen").await, None, "the journal holds both learned");
         assert_eq!(kept.kinds().last(), Some(&"release"), "committed and nothing waits: the seat is let go");
         assert!(state.seated_on_engine(&key), "its leases stay held until the engine says Released");
         state.on_said(&port, say(SeatState::Released)).await;
         assert!(!state.seated_on_engine(&key), "released: nothing of the seat remains");
-        assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "learn", "checkpoint", "release"]);
+        assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "checkpoint", "learn", "checkpoint", "release"]);
     }
 
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its

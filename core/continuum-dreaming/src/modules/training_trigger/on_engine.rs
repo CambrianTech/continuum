@@ -473,12 +473,6 @@ impl TrainingTriggerState {
         let saved = matches!(heard, Heard::Saved { .. });
         let ended = matches!(heard, Heard::Released | Heard::NotSeated { .. });
         let acted = self.act(port, seat, &key, heard).await;
-        if matches!(said, Said::Generation { .. }) {
-            self.with_seat(seat, |held| {
-                held.names.pop_front(); // answered, and committed if it was saved
-                Ok(())
-            });
-        }
         self.on_engine.acted.notify_waiters();
         drop(gate); // the candidate sweep and a seat again take this bucket's gate themselves
         match acted {
@@ -574,13 +568,16 @@ impl TrainingTriggerState {
                 self.advance(port, seat, key).await
             }
             Heard::Saved { into, steps, positions } => {
-                self.commit(seat, key, Saved { into, steps, positions }).await?;
+                let committed = self.commit(seat, key, Saved { into, steps, positions }).await;
+                self.answered(seat);
+                committed?;
                 self.advance(port, seat, key).await
             }
             Heard::Unsaved { why, .. } => {
                 // nothing advances: the next seat learns again from the newest committed generation
                 continuum_base::probe!(class = "training.on_engine.unsaved", persona = %key.persona_id, reason = %why,
                     "a checkpoint was refused; the seat is let go and its lessons are learned again from the last committed generation");
+                self.answered(seat);
                 self.let_go(port, seat);
                 Ok(())
             }
@@ -607,8 +604,16 @@ impl TrainingTriggerState {
         }
     }
 
-    /// Tell the seat's next act: its next lesson, or (none waiting, or finishing) a checkpoint of
-    /// what it learned, or its release. A seat that learned a lesson since it was seated finishes when
+    /// The oldest checkpoint `seat` was told is answered, and committed if it was saved.
+    fn answered(&self, seat: SeatId) {
+        self.with_seat(seat, |held| {
+            held.names.pop_front();
+            Ok(())
+        });
+    }
+
+    /// Tell the seat's next act: a checkpoint of what it learned, or its next lesson, or (none waiting, or
+    /// finishing) its release. A seat that learned a lesson since it was seated finishes when
     /// another bucket waits for memory: learning is time-shared at lesson boundaries
     /// (IN-PROCESS-LEARNING.md, "The law"), and its lessons stay pending for its next seating.
     async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
@@ -626,6 +631,17 @@ impl TrainingTriggerState {
                             "past its tenure, with a waiting ask its release covers: this seat saves what it learned and lets go; its pending lessons wait for its next seating");
                     }
                 }
+            }
+        }
+        // What landed is saved before the next lesson is told: a stop finds nothing to save but the lesson in flight
+        // (the M5, 12-25: the next lesson told 2 s after each, so every stop found one in flight and one lesson was
+        // learned three times; its newest generation was four days old).
+        if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
+            if !held.run.ready() || !held.names.is_empty() {
+                return Ok(()); // its own answer brings it back here
+            }
+            if !held.run.progress().is_empty() {
+                return checkpoint(port.as_ref(), held);
             }
         }
         // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
@@ -663,10 +679,7 @@ impl TrainingTriggerState {
                 return Ok(());
             }
         }
-        if held.run.progress().is_empty() {
-            return Ok(held.run.release(port.as_ref())?);
-        }
-        checkpoint(port.as_ref(), held)
+        Ok(held.run.release(port.as_ref())?)
     }
 
     /// At save: checkpoint every ready seat that holds progress (its Saved commits it, as any other).
