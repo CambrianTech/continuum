@@ -112,8 +112,9 @@ impl TrainingTriggerState {
                 Some(held) if !held.host.is_empty() && !holds_host(held) => held.host.clone(),
                 _ => return Ok(Host::Held(None)), // it takes none, or the lesson told again still holds it
             };
-            let held_by = |other: &EngineSeat| if holds_host(other) { leased(&other.host, ResourceKind::Ram) } else { Some(0) };
-            (rows, seats.values().try_fold(0u64, |sum, other| sum.checked_add(held_by(other)?)))
+            // what the lessons in flight hold; `None` past a byte count
+            let in_flight = seats.values().filter(|other| holds_host(other));
+            (rows, in_flight.map(|other| leased(&other.host, ResourceKind::Ram)).sum::<Option<u64>>())
         };
         let consumer = format!("learning:{}:{}:workspace", key.persona_id, key.trait_kind);
         let lease = || self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows });
@@ -131,8 +132,11 @@ impl TrainingTriggerState {
             Err(refused) => refused,
         };
         // what a seated wait could be given: free now, and what the lessons in flight let go when they land
-        let free = free_now(&self.authority).kind(ResourceKind::Ram).map_or(0, |governed| governed.available); // map_or: a kind not governed leases nothing
-        let covered = leased(&rows, ResourceKind::Ram).zip(lessons_hold).is_some_and(|(need, held)| need <= free.saturating_add(held));
+        let free = free_now(&self.authority).kind(ResourceKind::Ram).map(|governed| governed.available);
+        let covered = match (leased(&rows, ResourceKind::Ram), lessons_hold, free) {
+            (Some(need), Some(held), Some(free)) => need <= free.saturating_add(held),
+            _ => false, // RAM not governed, or sizes past a byte count: nothing says a release would cover it
+        };
         let asked = matches!(self.on_engine.held_off.lock().get(key), Some(HeldOff::Asked { .. }));
         if short(&refused) && asked && covered {
             return Ok(Host::Waits);
