@@ -63,8 +63,7 @@ pub(super) async fn run_pass_team(
 ) -> PassOutcome {
     let mut pass = 0u32;
     let mut results = Vec::with_capacity(tasks.len());
-    let mut infra_faults = 0u32;
-    let mut infra_reason: Option<String> = None;
+    let mut infra = Faults::default();
     // Natural proctored exam, team edition: both teammates sit down ONCE (rewind to the
     // pre-eval frame at pass start) and then work the sheet CONTINUOUSLY — the writer carries
     // what she learned on earlier tasks; the reviewer builds a sense of the writer's habits.
@@ -109,10 +108,7 @@ pub(super) async fn run_pass_team(
             .clone()
             .or_else(|| w.inference_error.clone())
         {
-            infra_faults += 1;
-            if infra_reason.is_none() {
-                infra_reason = Some(format!("task '{}': {cause}", t.id));
-            }
+            infra.add(&format!("task '{}': {cause}", t.id));
             results.push(EvalTaskResult {
                 id: t.id.clone(),
                 ok: false,
@@ -203,8 +199,8 @@ pub(super) async fn run_pass_team(
     PassOutcome {
         pass,
         results,
-        infra_faults,
-        infra_reason,
+        infra_faults: infra.count,
+        infra_reason: infra.first,
     }
 }
 
