@@ -7,7 +7,8 @@
 //! claim is `continuum_kernel`'s `Topology`; this names the pair once so every holder of a frame says one type.
 
 use continuum_blocks::{Region, RegionRefusal, Regions, TierKind};
-use continuum_frame_block::luma::{AnnouncedLuma, LumaRingError};
+use continuum_frame_block::luma::AnnouncedLuma;
+use continuum_frame_block::RingError;
 use continuum_frame_block::{Announced, Release};
 use continuum_kernel::resources::topology::{NoNode, Topology};
 
@@ -40,7 +41,7 @@ pub enum Unheld {
     #[error("the announced file could not be mapped: {0}")]
     File(#[from] std::io::Error),
     #[error(transparent)]
-    Ring(#[from] LumaRingError),
+    Ring(#[from] RingError),
     #[error("the node's regions could not be reached: {0}")]
     Node(#[from] NoNode),
     #[error("the node refused the mapping's memory: {0}")]
