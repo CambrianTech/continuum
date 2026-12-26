@@ -43,7 +43,7 @@ pub use batch::BatchError;
 
 use crate::persona::{MindId, PersonaId};
 use crate::pipeline::{HandoffRefusal, Identified, Refused, RetireRefusal, Roles, StageRefusal};
-use crate::residency::{Begun, Completion, Direction, Execute, Learns, Native, TierRefusal, Unit};
+use crate::residency::{Begun, Completion, Direction, Execute, Learns, Native, Perceive, TierRefusal, Unit};
 use crate::persona::Carries;
 
 /// Why a mind was not staged. Either way she is handed back.
@@ -195,16 +195,33 @@ where
     /// Submit one step of the active mind's decode. Refused while her previous step is still on the
     /// device: one decode is in flight at a time.
     pub fn submit(&mut self, work: T::Work) -> Result<(), DecodeError> {
+        self.submit_unit(|tier, mind| Ok((tier.submit(mind, work)?, ())))
+    }
+
+    /// Advance the active mind's perceptual input by one native unit. The
+    /// caller cannot supply a different sequence or borrow the tier mutably.
+    pub fn perceive(&mut self, input: T::Input) -> Result<T::Progress, T::Failure>
+    where
+        T: Perceive,
+        T::Failure: From<DecodeError>,
+    {
+        self.submit_unit(|tier, mind| tier.perceive(mind, input))
+    }
+
+    fn submit_unit<R, E: From<DecodeError>>(
+        &mut self,
+        submit: impl FnOnce(&mut T, MindId) -> Result<(T::Done, R), E>,
+    ) -> Result<R, E> {
         let mind = self.active_mind()?;
         if !self.decode_landed() {
-            return Err(DecodeError::InFlight { active: mind.persona });
+            return Err(DecodeError::InFlight { active: mind.persona }.into());
         }
-        // her step's time starts before the tier is asked: a tier whose submit runs part of the step itself (the graph
-        // built and encoded on the CPU) is serving her while it does
+        // Start before submit. Building and encoding the graph on the CPU is service to this mind too.
         let began = std::time::Instant::now();
-        self.decoding = Some(self.tier.submit(mind, work)?);
+        let (done, progress) = submit(&mut self.tier, mind)?;
+        self.decoding = Some(done);
         self.submitted = Some(began);
-        Ok(())
+        Ok(progress)
     }
 
     /// Checkpoint the active mind where she stands (CONTINUUM-ENGINE 4.15); her last position it
