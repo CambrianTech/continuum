@@ -39,6 +39,9 @@ impl LearningMemory {
                 (bytes, Some((_, reserved, guard))) if *reserved == bytes => {
                     let view = guard.view().ok_or("learning grant retired")?;
                     // an elastic lease may hold less than measured: the tile was sized to what it holds
+                    if host && guard.bytes() < bytes {
+                        return Err("learning host grant fell below its measured rows");
+                    }
                     if view.kind() != resource {
                         return Err("learning grant covers another memory class");
                     }
@@ -67,6 +70,15 @@ impl LearningMemory {
 }
 
 impl ReplyAdmission for LearningMemory {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> {
+        let mut walks = self.rows.iter().filter(|(row, _)| row.role == MemoryRole::WalkHost);
+        let (row, _) = walks.next()?;
+        if !row.host || walks.next().is_some() {
+            return None;
+        }
+        std::num::NonZeroUsize::new(usize::try_from(row.bytes).ok()?)
+    }
+
     /// `held` is what the shared buffer already holds and `required` what the reply's graph needs in it. Learning is
     /// never walled here: the device's allocator is the physical bound (ggml_backend_sched_alloc_graph_admitted). Growth
     /// past what the seat leased is said, so the governor sees it and rebalances by priority (Joel 12-08: "Memory is

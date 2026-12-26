@@ -44,6 +44,9 @@ pub use super::held::BufferType;
 /// The memory owner's answer for one reply's shared workspace. Native code asks it before it
 /// allocates; it must not allocate itself.
 pub trait ReplyAdmission: Send {
+    /// Bytes held specifically for the walk's gradients and checkpoints. Native zero means unlimited.
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize>;
+
     /// Before the shared workspace grows: checks a lease already held (`held`) against the plan
     /// (`required`). It never takes or consumes a lease, so a repeated measurement is never charged
     /// twice.
@@ -462,6 +465,24 @@ pub struct LearnRun {
     _buffers: (Vec<i32>, Vec<i32>, Vec<i32>),
 }
 
+/// Quote and execution use the same checkpoint planner. Neither changes a later
+/// mind's budget on this shared context, including refusal and unwind paths.
+///
+/// # Safety
+/// The caller exclusively owns the live context for this entire operation.
+unsafe fn with_walk_host<T>(ctx: *mut sys::llama_context, budget: std::num::NonZeroUsize, operation: impl FnOnce() -> T) -> T {
+    struct Reset(*mut sys::llama_context);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            // SAFETY: the scope ends before the exclusive borrow of the context.
+            unsafe { sys::llama_opt_set_walk_host_budget(self.0, 0) }
+        }
+    }
+    // SAFETY: guaranteed by the caller. Zero means unlimited to the planner.
+    unsafe { sys::llama_opt_set_walk_host_budget(ctx, budget.get()) }
+    let _reset = Reset(ctx);
+    operation()
+}
 impl LearnRun {
     /// Her mind is bound to `seq` now: the sequence an uncertain end quarantines. The native reply follows her through
     /// every save and bind by itself; this is only its name here.
@@ -474,7 +495,15 @@ impl LearnRun {
     /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
     /// the first step.
     pub fn tile(&mut self, learner: &mut Learner<'_, '_>, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
-        if unsafe { sys::llama_opt_learn_tile(learner.ctx.as_ptr(), rows.get()) } {
+        let Some(limit) = learner.holder().admission.as_deref().and_then(|a| a.walk_host()) else {
+            return Err(LearnRefusal { step: "learn_tile", message: "no host grant for the exact walk".into() });
+        };
+        let ctx = learner.ctx.as_ptr();
+        // The walk stores its stride at planning time. Leave subsequent measurements on this shared context independent.
+        let accepted = unsafe {
+            with_walk_host(ctx, limit, || sys::llama_opt_learn_tile(ctx, rows.get()))
+        };
+        if accepted {
             Ok(())
         } else {
             Err(learner.refusal("learn_tile"))
@@ -642,6 +671,8 @@ impl RunState {
 struct Released;
 
 impl ReplyAdmission for Released {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { None }
+
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
         false
     }
@@ -877,6 +908,8 @@ mod tests {
     struct Open;
 
     impl ReplyAdmission for Open {
+        fn walk_host(&self) -> Option<std::num::NonZeroUsize> { Some(std::num::NonZeroUsize::MAX) }
+
         fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
             true
         }

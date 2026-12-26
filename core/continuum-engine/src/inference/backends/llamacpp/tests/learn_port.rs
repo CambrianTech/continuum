@@ -37,6 +37,8 @@ impl llama::OptimizerLease for Counted {
 
 struct Open;
 impl llama::ReplyAdmission for Open {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { Some(std::num::NonZeroUsize::MAX) }
+
     fn workspace(&self, _: llama::BufferType, _: u64, _: u64) -> bool {
         true
     }
