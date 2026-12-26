@@ -205,16 +205,33 @@ enum Part {
 
 /// The entry inside an element that writes `positions` before it.
 fn within<F: Format>(element: &F, positions: usize) -> io::Result<F> {
-    (0..positions).try_fold(element.clone(), |element, _position| element.items()?.pop().ok_or_else(|| invalid("an entry of her checkpoint is empty")))
+    let mut entry = element.clone();
+    for _position in 0..positions {
+        entry = entry.items()?.pop().ok_or_else(|| invalid("an entry of her checkpoint is empty"))?;
+    }
+    Ok(entry)
+}
+
+/// The parts of her checkpoint that hold others, and where what stands aside is written.
+const MEMORY: &str = "wm";
+const MIND: &str = "mind";
+const UNREAD: &str = "unread";
+
+/// What a part says of itself beside its lists.
+#[derive(Deserialize)]
+struct Header {
+    /// `None` in her private part: it is sealed in a checkpoint that says it.
+    build_sha: Option<String>,
+    /// What stood aside at an earlier load; `None` when nothing has.
+    unread: Option<Vec<Unread>>,
 }
 
 /// `whole` with every entry this build cannot read moved to its `unread`; `None` when each one reads, so whatever refused
 /// it is no entry's.
 fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<Option<F>> {
     let mut fields = whole.fields()?;
-    // Her private part carries no build of its own: it is sealed in a checkpoint that does, whose build the caller says.
-    let own: Option<String> = fields.get("build_sha").map(F::read).transpose()?;
-    let build = match &own {
+    let Header { build_sha, unread } = whole.read()?;
+    let build = match &build_sha {
         Some(own) => own.as_str(),
         None => build,
     };
@@ -237,7 +254,7 @@ fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<Option
             fields.insert(list.name().to_owned(), F::of_items(kept)?);
         }
     }
-    let mind = match fields.get("mind") {
+    let mind = match fields.get(MIND) {
         Some(mind) if part == Part::Private && mind.read::<Option<serde::de::IgnoredAny>>()?.is_some() => set_aside(mind, Part::Memory, build)?,
         _ => None,
     };
@@ -245,15 +262,11 @@ fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<Option
         return Ok(None);
     }
     if let Some(mind) = mind {
-        fields.insert("mind".to_owned(), mind);
+        fields.insert(MIND.to_owned(), mind);
     }
     if !aside.is_empty() {
-        let mut unread: Vec<Unread> = match fields.get("unread") {
-            Some(unread) => unread.read()?,
-            None => Vec::new(),
-        };
-        unread.extend(aside);
-        fields.insert("unread".to_owned(), F::of(&unread)?);
+        let unread: Vec<Unread> = unread.into_iter().flatten().chain(aside).collect();
+        fields.insert(UNREAD.to_owned(), F::of(&unread)?);
     }
     F::of_fields(fields).map(Some)
 }
@@ -266,9 +279,9 @@ pub(crate) fn read_checkpoint<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T
     };
     let whole: Box<RawValue> = serde_json::from_slice(bytes).map_err(invalid)?; // disk boundary: the same bytes, held as written
     let mut fields = whole.fields()?;
-    let Some(memory) = fields.get("wm") else { return Err(refused) };
+    let Some(memory) = fields.get(MEMORY) else { return Err(refused) };
     let Some(memory) = set_aside(memory, Part::Memory, "")? else { return Err(refused) };
-    fields.insert("wm".to_owned(), memory);
+    fields.insert(MEMORY.to_owned(), memory);
     Format::of_fields(fields).and_then(|whole: Box<RawValue>| whole.read())
 }
 

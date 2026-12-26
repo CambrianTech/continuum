@@ -190,22 +190,10 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
         persisted.mind = part.take_mind();
         persisted.wm.merge_private(part);
     }
-    // What stood aside at an earlier load returns once this build reads it; what still does not is said by its count
-    // alone, since a reason would quote her.
-    for (memory, wm) in [("live", Some(&mut persisted.wm)), ("mind", persisted.mind.as_mut())] {
-        let Some(wm) = wm else { continue };
-        let before = wm.unread.len();
-        wm.rejoin();
-        if before > 0 {
-            continuum_base::probe!(
-                class = "persona.volatile.unread",
-                persona = %persona_id,
-                memory = memory,
-                unread = wm.unread.len(),
-                returned = before - wm.unread.len(),
-                "entries of her checkpoint this build cannot read are kept as written, and the rest of her memory restored"
-            );
-        }
+    // What stood aside at an earlier load returns once this build reads it.
+    persisted.wm.rejoin();
+    if let Some(mind) = persisted.mind.as_mut() {
+        mind.rejoin();
     }
     Ok(Some(persisted))
 }

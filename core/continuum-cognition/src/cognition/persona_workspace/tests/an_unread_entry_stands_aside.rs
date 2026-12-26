@@ -3,6 +3,7 @@ use super::her_private_part_is_sealed_at_rest::XorSeal;
 use super::*;
 use crate::ai::types::ResultCustody;
 use crate::cognition::result_store::checkpoint_handles;
+use crate::cognition::working_memory::SealedPrivate;
 
 /// What a later build may write where this one has a kind of its own.
 const LATER: &str = "a_kind_of_a_later_build";
@@ -33,15 +34,13 @@ fn packed(value: &rmpv::Value) -> Vec<u8> {
 
 /// Her sealed part, opened and written back as `edit` leaves it.
 fn edited_private(persona: Uuid, path: &std::path::Path, edit: impl FnOnce(&mut rmpv::Value)) {
-    use base64::Engine;
-    let codec = base64::engine::general_purpose::STANDARD;
     edited(path, |wm| {
-        let sealed = codec.decode(wm["sealed_private"].as_str().expect("test: sealed")).expect("test: base64");
+        let SealedPrivate(sealed) = serde_json::from_value(wm["sealed_private"].take()).expect("test: sealed");
         let plain = crate::cognition::mind_seal::open(persona, PRIVATE_BINDING, &sealed).expect("test: opened");
         let mut part = rmpv::decode::read_value(&mut plain.as_slice()).expect("test: MessagePack");
         edit(&mut part);
         let sealed = crate::cognition::mind_seal::seal(persona, PRIVATE_BINDING, &packed(&part)).expect("test: sealed");
-        wm["sealed_private"] = codec.encode(sealed).into();
+        wm["sealed_private"] = serde_json::to_value(SealedPrivate(sealed)).expect("test: JSON");
     });
 }
 
@@ -53,13 +52,6 @@ fn lives(persona: Uuid, says: &str, room: Uuid) -> WorkingMemory {
     memory.record_action_statement(says, room);
     save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: saved again");
     memory
-}
-
-fn texts(memory: &WorkingMemory) -> Vec<String> {
-    let snapshot = memory.snapshot();
-    let mut ring: Vec<_> = snapshot.entries.into_iter().chain(snapshot.action_statements.into_iter().map(|(_, entry)| entry)).collect();
-    ring.sort_by_key(|entry| entry.occurrence);
-    ring.into_iter().map(|entry| entry.text).collect()
 }
 
 // what this catches (the 5090, 2026-12-26, and Codex on #6609): one entry of another build keeping every other from
@@ -81,7 +73,7 @@ fn an_entry_of_a_later_build_is_carried_as_written_until_a_build_reads_it() {
     memory.record_action_statement("the newest", her_room);
     save_volatile(persona, SaveReason::Seam, None, &memory, None).expect("test: saved");
     let path = volatile_path(persona).expect("test: path");
-    let whole = texts(&memory);
+    let whole = memory.recent();
 
     // a later build wrote one shared entry, its act, and the two newest private ones
     let mut entry_was = serde_json::Value::Null;
@@ -100,7 +92,7 @@ fn an_entry_of_a_later_build_is_carried_as_written_until_a_build_reads_it() {
 
     let aside = |path: &std::path::Path| {
         let mut rows = serde_json::Value::Null;
-        edited(path, |wm| rows = wm["unread"].clone());
+        edited(path, |wm| rows = wm["unread"].clone()); // cold: a test reads her file
         rows
     };
     let first = lives(persona, "the life after", room);
@@ -121,25 +113,25 @@ fn an_entry_of_a_later_build_is_carried_as_written_until_a_build_reads_it() {
         for row in wm["unread"].as_array_mut().expect("test: rows") {
             let mut entry: serde_json::Value = serde_json::from_str(row["written"]["Json"].as_str().expect("test: text")).expect("test: JSON");
             if entry.as_object_mut().expect("test: an entry").remove("verbs").is_none() {
-                entry["kind"] = entry_was.clone();
+                entry["kind"] = entry_was.take();
             }
-            row["written"]["Json"] = entry.to_string().into();
+            row["written"]["Json"] = entry.to_string().into(); // cold: a test
         }
     });
     edited_private(persona, &path, |part| {
-        for (row, was) in items(field(part, "unread")).iter_mut().zip(&kinds) {
+        for (row, was) in items(field(part, "unread")).iter_mut().zip(kinds) {
             let bytes = items(field(field(row, "written"), "MessagePack"));
-            let plain: Vec<u8> = bytes.iter().map(|byte| byte.as_u64().and_then(|byte| byte.try_into().ok()).expect("test: a byte")).collect();
+            let plain: Vec<u8> = bytes.iter().map(|byte| byte.as_u64().and_then(|byte| byte.try_into().ok()).expect("test: a byte")).collect(); // cold: a test
             let mut entry = rmpv::decode::read_value(&mut plain.as_slice()).expect("test: MessagePack");
-            *field(&mut entry, "kind") = was.clone();
-            *bytes = packed(&entry).into_iter().map(Into::into).collect();
+            *field(&mut entry, "kind") = was;
+            *bytes = packed(&entry).into_iter().map(Into::into).collect(); // cold: a test
         }
     });
     let last = lives(persona, "whole again", room);
-    let expected: Vec<String> = whole.into_iter().chain(["the life after", "and the next", "whole again"].map(str::to_owned)).collect();
-    assert_eq!(texts(&last), expected, "each in its place, none twice");
+    let expected: Vec<String> = whole.into_iter().chain(["the life after", "and the next", "whole again"].map(str::to_owned)).collect(); // cold: a test
+    assert_eq!(last.recent(), expected, "each in its place, none twice");
     assert!(last.snapshot().unread.is_empty() && aside(&path).is_null());
-    assert_eq!(last.snapshot().actions.iter().map(|act| act.handle.as_deref()).collect::<Vec<_>>(), [Some(SAVED)], "her act, once, with what it saved");
+    assert_eq!(last.snapshot().actions.iter().map(|act| act.handle.as_deref()).collect::<Vec<_>>(), [Some(SAVED)], "her act, once, with what it saved"); // cold: a test
 }
 
 // what this catches (Codex on card 3f63987a): an entry set aside whose own number cannot be read, so its place and what it

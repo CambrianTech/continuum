@@ -206,7 +206,7 @@ pub(crate) async fn prepare_cards(
         let reference = spec.eval_set.ok_or_else(|| {
             CommandError::Invalid(format!(
                 "benchmark '{}' has no runnable eval_set yet — it is catalogued but its \
-                 task collection hasn't been pulled/committed (see benchmark/list `runnable`)",
+                 task collection hasn't been pulled/committed",
                 spec.name
             ))
         })?;
