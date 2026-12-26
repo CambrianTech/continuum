@@ -48,6 +48,12 @@ impl Metal {
         let length = len as u64; // usize to u64: lossless on every target Metal runs on
         Ok(self.device.new_buffer_with_bytes_no_copy(at.as_ptr().cast(), length, MTLResourceOptions::StorageModeShared, None))
     }
+
+    /// `len` bytes of this device's own, as another owner (an engine) holds its buffers: what a range is lent from.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(crate) fn owned(&self, len: usize) -> Buffer {
+        self.device.new_buffer(len as u64, MTLResourceOptions::StorageModeShared) // usize to u64: lossless on every target Metal runs on
+    }
 }
 
 /// How a compiled function's reflection differs from what its kernel declares.
@@ -88,9 +94,36 @@ fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<Diff
     bind.or(past).map(Differs::Buffer)
 }
 
+/// A range of a buffer on this device that another owner holds, lent to one submission to write.
+pub struct Lent<'a> {
+    buffer: &'a metal::BufferRef,
+    offset: u64,
+    len: usize,
+}
+
+impl<'a> Lent<'a> {
+    /// `len` bytes at `offset` in `buffer`. Refused when the buffer does not hold them.
+    ///
+    /// # Safety
+    /// Nothing else reads or writes that range until the submission it is lent to has returned, and the buffer
+    /// is this adapter's device's.
+    pub unsafe fn new(buffer: &'a metal::BufferRef, offset: u64, len: usize) -> Result<Self, Refused> {
+        let within = u64::try_from(len).ok().and_then(|len| offset.checked_add(len)).is_some_and(|end| end <= buffer.length());
+        match within {
+            true => Ok(Self { buffer, offset, len }),
+            false => Err(Refused::NotAddressable(NotAddressable::PastItsBuffer)),
+        }
+    }
+}
+
 impl Device for Metal {
     type Source = &'static str;
     type Compiled = ComputePipelineState;
+    type Lent<'a> = Lent<'a>;
+
+    fn lent_len(lent: &Lent<'_>) -> usize {
+        lent.len
+    }
 
     fn compile<K: On<Self>>(&self) -> Result<ComputePipelineState, Refused> {
         let refused = |why: String| Refused::Compile { kernel: K::NAME, why };
@@ -106,7 +139,7 @@ impl Device for Metal {
         }
     }
 
-    fn run(&self, scope: &mut Scope<'_>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
+    fn run(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
         // the command buffer and encoder are autoreleased: without a pool they live as long as the thread
         objc::rc::autoreleasepool(|| {
             let began = Instant::now();
@@ -118,10 +151,12 @@ impl Device for Metal {
                     self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
                 })
                 .collect::<Result<Vec<_>, _>>()?;
+            // a region is its buffer from its first byte; a lent range is its owner's buffer at its offset
             let buffer = |slot: Slot| {
                 let found = match slot {
-                    Slot::Shared(at) => shared.get(at),
-                    Slot::Held(at) => held.get(at),
+                    Slot::Shared(at) => shared.get(at).map(|buffer| (&**buffer, 0)),
+                    Slot::Held(at) => held.get(at).map(|buffer| (&**buffer, 0)),
+                    Slot::Lent(at) => scope.lent.get(at).map(|lent| (lent.buffer, lent.offset)),
                 };
                 found.ok_or(Refused::NoSuchSlot { slot })
             };
@@ -130,7 +165,8 @@ impl Device for Metal {
             for step in steps {
                 encoder.set_compute_pipeline_state(step.compiled);
                 for (bind, slot) in step.slots.iter().enumerate() {
-                    encoder.set_buffer(bind as u64, Some(buffer(*slot)?), 0);
+                    let (bound, offset) = buffer(*slot)?;
+                    encoder.set_buffer(bind as u64, Some(bound), offset);
                 }
                 encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
                 let across = step.compiled.thread_execution_width();
