@@ -122,7 +122,7 @@ impl Driver<'_, '_> {
                     walk.decoded += u64::from(decoded);
                     walk.trained += u64::from(trained);
                     if trained == walk.unit.get() {
-                        whole.add(took, u64::from(decoded.saturating_sub(trained)));
+                        whole.add(took);
                     }
                     if turns_wait || !go_on() {
                         break Visit::Open;

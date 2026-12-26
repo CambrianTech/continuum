@@ -58,7 +58,7 @@ pub struct Situation {
 pub struct Ran {
     pub rows: u32,
     pub units: u64,
-    /// Their time together, the replay before them taken out.
+    /// Their time together, what each decoded again among it.
     pub took: Duration,
     /// What a prompt row took at their depth.
     pub row: Duration,
@@ -318,6 +318,25 @@ mod tests {
         let sizes: Vec<u32> = (0..14).map(|_| core.lesson(Situation { unmeasured: 2, ..situation(1, 1.0) }, m5)).collect();
         assert_eq!(sizes[0], 2);
         assert!(sizes.contains(&cheapest(1)), "{sizes:?}");
+    }
+
+    // what this catches (Codex on #6616): a size judged without what it makes a walk decode again. Held to a host budget a
+    // walk keeps a checkpoint every so many rows, and each unit decodes from the last one to its own: the same few hundred
+    // rows whatever its size, so narrow units pay it more often and the best size is wider.
+    #[test]
+    fn a_walk_that_decodes_again_to_each_unit_learns_in_wider_ones() {
+        let smooth = |rows: f64| 0.4 + 0.0235 * rows; // the M5 without its step at 53 rows, past which the search will not leap
+        let settled = |again: f64| {
+            let mut core = Core::new();
+            let sizes: Vec<u32> = (0..60).map(|_| core.lesson(situation(1, 1.0), |rows| smooth(rows) + again * ROW)).collect();
+            let takes = |rows: u32| cost(&situation(1, 1.0), rows, smooth(f64::from(rows)) + again * ROW);
+            let least = SIZES.into_iter().filter(|&rows| rows <= 512).map(takes).fold(f64::INFINITY, f64::min);
+            let near = sizes[40..].iter().filter(|&&rows| takes(rows) <= least * 1.1).count();
+            assert!(near >= 14, "{again} rows again: {near} of the last 20 within a tenth of the cheapest: {sizes:?}");
+            sizes[40..].iter().map(|&rows| f64::from(rows)).sum::<f64>() / 20.0
+        };
+        let (none, some) = (settled(0.0), settled(500.0));
+        assert!(some > none, "{some} rows a unit where each decodes 500 again, {none} where none does");
     }
 
     // what this catches: what was learned lost at another depth, where every row takes ten times as long; and a machine that

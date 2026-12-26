@@ -117,16 +117,16 @@ pub struct UnitsRan {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WholeUnits {
     pub units: u64,
+    /// Their time, the rows each decoded again to reach its own among it: the narrower the units, the more a walk held to
+    /// a host budget decodes again, so it is part of what a size costs (Codex on #6616: 3,504 rows in tiles of 68 want
+    /// 8,775 MB of checkpoints, in tiles of 2,048 want 930).
     pub took: Duration,
-    /// Rows they decoded again to reach the ones they learned.
-    pub replayed: u64,
 }
 
 impl WholeUnits {
-    pub fn add(&mut self, took: Duration, replayed: u64) {
+    pub fn add(&mut self, took: Duration) {
         self.units += 1;
         self.took += took;
-        self.replayed += replayed;
     }
 }
 
@@ -313,7 +313,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.learning_starts.observe(job.control().as_secs_f64());
         if let (Some(Lesson { ran, .. }), Some(UnitsRan { whole, .. })) = (&mut self.lesson, job.optimizer) {
             ran.units += whole.units;
-            ran.took += whole.took.saturating_sub(ran.row.mul_f64(whole.replayed as f64)); // rows decoded again are the prompt rows they are
+            ran.took += whole.took;
         }
     }
 
@@ -707,7 +707,7 @@ mod tests {
 
     // what this catches (the M5, 2026-12-26): a unit of 403 rows sized by bytes alone held the Core 104 s; then units of
     // one size a lesson, read as having no fixed part, sized the next lesson's at 2 rows, 4 rows a second against 28.
-    // Through the lane itself, with the odd rows and the replay a real lesson has: the first unit is as wide as a visit of
+    // Through the lane itself, with the odd rows a real lesson has: the first unit is as wide as a visit of
     // prompt rows, the size that costs least is found and kept, a restart keeps it, and no unit is ever near that long.
     #[test]
     fn a_lessons_units_find_the_size_that_costs_least_and_a_restart_keeps_it() {
@@ -723,14 +723,13 @@ mod tests {
             }
             core
         };
-        let replayed = 40u64; // rows each unit decodes again to reach its own
         let lesson = |core: &mut LaneCore<u8>| {
             let unit = core.learning_unit(context, held).get();
             let ran = |n: u32, whole: bool| {
-                let took = Duration::from_secs_f64(lesson_unit::m5(f64::from(n))) + prompt(replayed, context);
+                let took = Duration::from_secs_f64(lesson_unit::m5(f64::from(n)));
                 let mut units = WholeUnits::default();
                 if whole {
-                    units.add(took, replayed);
+                    units.add(took);
                 }
                 Learned { took, prefill: None, optimizer: Some(UnitsRan { took, whole: units }) }
             };
