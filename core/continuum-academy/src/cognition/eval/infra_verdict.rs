@@ -1,5 +1,11 @@
 use super::*;
 
+/// What she answered, and why nothing could grade it.
+pub(super) struct Ungraded {
+    pub(super) answer: String,
+    pub(super) reason: String,
+}
+
 /// The faults of a pass that were not hers, and why the first one was.
 #[derive(Default)]
 pub(super) struct Faults {
@@ -8,13 +14,14 @@ pub(super) struct Faults {
 }
 
 impl Faults {
-    pub(super) fn add(&mut self, why: String) {
+    pub(super) fn add(&mut self, why: &str) {
         self.count += 1;
-        self.first.get_or_insert(why);
+        self.first.get_or_insert_with(|| why.to_owned());
     }
 
     /// `task`'s grader could not run: its row says so, and no lesson is taught of it.
-    pub(super) fn void(&mut self, task: &EvalTask, settled: &crate::cognition::act_observe::SettleOutcome, answer: String, reason: String) -> EvalTaskResult {
+    pub(super) fn void(&mut self, task: &EvalTask, settled: &crate::cognition::act_observe::SettleOutcome, ungraded: Ungraded) -> EvalTaskResult {
+        let Ungraded { answer, reason } = ungraded;
         continuum_base::probe!(
             class = "eval.task.infra_fault",
             task = %task.id,
@@ -23,7 +30,7 @@ impl Faults {
         );
         let m = &settled.metrics;
         let grade = format!("infra (the grader could not run, NOT a wrong answer): {reason}");
-        self.add(reason);
+        self.add(&reason);
         EvalTaskResult {
             id: task.id.clone(),
             ok: false,
@@ -47,11 +54,9 @@ impl Faults {
 /// fault-injection test pins it directly, and ONE place decides void-ness for every render
 /// site. [[proctored-exam-session-dependable-benchmark]]
 pub(super) fn infra_verdict(outcome: &PassOutcome) -> Option<InfraUnavailable> {
-    (outcome.infra_faults > 0).then(|| InfraUnavailable {
-        reason: outcome
-            .infra_reason
-            .clone()
-            .unwrap_or_else(|| "serving lane never recovered".to_string()),
+    // a fault is always counted with its reason (`Faults::add`), so the first one's reason is what says there was one
+    outcome.infra_reason.as_ref().map(|reason| InfraUnavailable {
+        reason: reason.clone(),
         tasks_attempted: outcome.results.len() as u32,
         infra_faults: outcome.infra_faults,
     })

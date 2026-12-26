@@ -341,7 +341,7 @@ pub(super) async fn run_pass(
         // run void, and ABORT — every remaining task would only accrue more phantom zeros on
         // a dead lane. The caller reports InfraUnavailable, NEVER a fake pass_rate.
         if let Some(cause) = &settled.inference_error {
-            infra.add(format!("task '{}': {cause}", t.id));
+            infra.add(&format!("task '{}': {cause}", t.id));
             results.push(EvalTaskResult {
                 id: t.id.clone(),
                 ok: false,
@@ -558,7 +558,7 @@ Fix the workspace and finish —                              the grade reads th
         // gold gate gives, applied to the DoD's own execution — for every dod-graded
         // activity, benchmarks and real projects alike.
         if let Some(reason) = dod_infra {
-            results.push(infra.void(t, &settled, answer, reason));
+            results.push(infra.void(t, &settled, Ungraded { answer, reason }));
             continue; // no grade, NO lesson — a harness fault teaches nothing
         }
         // `settled.inference_error` is None here — the abort above consumed every infra
@@ -574,7 +574,7 @@ Fix the workspace and finish —                              the grade reads th
             let threshold = t.ui_pass_threshold.unwrap_or(1.0); // JUSTIFIED: the task schema's documented default threshold, 1.0 = it works (comment above)
             match perception_grade(cycle, target, &t.ui_checks, threshold, task_root, &answer).await {
                 DodVerdict::InfraError(reason) => {
-                    results.push(infra.void(t, &settled, answer, reason));
+                    results.push(infra.void(t, &settled, Ungraded { answer, reason }));
                     continue; // nobody could look: no grade, no lesson
                 }
                 seen => (seen.passed(), seen.message().to_string()),
@@ -720,8 +720,25 @@ fn task_budget(
 /// An exam's declared resource policy: part of what it measures, so declared by the exam or
 /// its caller and never defaulted, and recorded on every ledger row it produces.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "PolicyRow")]
 pub(crate) struct ExamPolicy {
     pub(crate) budget: crate::cognition::act_observe::TurnBudget,
     pub(crate) max_retries: u32,
+}
+
+/// The policy as a ledger row keeps it: with the tools an exam's hands could call, since a score under other ones is
+/// another measurement.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyRow {
+    budget: crate::cognition::act_observe::TurnBudget,
+    max_retries: u32,
+    tools: Vec<String>,
+}
+
+impl From<ExamPolicy> for PolicyRow {
+    fn from(policy: ExamPolicy) -> Self {
+        let ExamPolicy { budget, max_retries } = policy;
+        Self { budget, max_retries, tools: crate::cognition::persona_tools::exam_tools() }
+    }
 }

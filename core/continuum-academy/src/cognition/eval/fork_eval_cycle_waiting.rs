@@ -267,23 +267,38 @@ pub(super) fn html_artifact_from_answer(answer: &str) -> Option<String> {
     None
 }
 
+/// Why a page could not be looked at: the grader's trouble, never hers.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum NotSeen {
+    #[error("there is no command executor to look through")]
+    NoExecutor,
+    /// Nothing holds an eye, or the one that does answered with an error: what it said.
+    #[error("{0}")]
+    Refused(String),
+    #[error("what was seen did not read: {0}")]
+    Unreadable(#[from] serde_json::Error),
+    /// The eye looked and failed, for this reason when it gave one.
+    #[error("the eye failed: {0:?}")]
+    EyeFailed(Option<String>),
+}
+
 /// The page at `url`, as the evaluator sees it: on `core`'s own authority, never through the hands of the mind it grades,
 /// which an exam confines (#6607).
-pub(super) async fn observe_page(core: Option<&crate::runtime::CommandExecutor>, url: &str) -> Result<crate::perception::ObserveResult, String> {
-    let core = core.ok_or("no command executor to look through")?;
+pub(super) async fn observe_page(core: Option<&crate::runtime::CommandExecutor>, url: &str) -> Result<crate::perception::ObserveResult, NotSeen> {
+    let core = core.ok_or(NotSeen::NoExecutor)?;
     let params = crate::perception::ObserveParams { target: url.to_owned(), viewport: None, selector: None };
-    let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
-    let seen = core.execute_json("perception/observe", params).await?;
-    let seen: crate::perception::ObserveResult = serde_json::from_value(seen).map_err(|error| format!("what was seen did not read: {error}"))?;
+    let params = serde_json::to_value(params)?; // wire boundary: the eye is another process, which answers this command
+    let seen = core.execute_json("perception/observe", params).await.map_err(NotSeen::Refused)?;
+    let seen: crate::perception::ObserveResult = serde_json::from_value(seen)?; // wire boundary: its answer
     match seen {
-        crate::perception::ObserveResult { success: false, error, .. } => Err(format!("the eye failed: {}", error.as_deref().unwrap_or("it gave no reason"))), // unwrap_or: what a reader is told when it gave none
+        crate::perception::ObserveResult { success: false, error, .. } => Err(NotSeen::EyeFailed(error)),
         seen => Ok(seen),
     }
 }
 
 /// Grade what was seen. A page nobody could look at is not a wrong answer: it voids the sitting, as a definition of done
 /// that could not run does (Codex on card 077200b6).
-pub(super) fn grade_seen(seen: Result<crate::perception::ObserveResult, String>, url: &str, checks: &[crate::perception::scoring::UiCheck], threshold: f32) -> DodVerdict {
+pub(super) fn grade_seen(seen: Result<crate::perception::ObserveResult, NotSeen>, url: &str, checks: &[crate::perception::scoring::UiCheck], threshold: f32) -> DodVerdict {
     match seen {
         Ok(seen) => {
             let grade = crate::perception::scoring::grade_ui(&seen, checks, threshold);

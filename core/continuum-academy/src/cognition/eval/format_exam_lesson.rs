@@ -620,8 +620,6 @@ pub(super) fn append_progress_ledger(
         "evalSet": eval_set,
         // The declared policy this score was measured under.
         "policy": policy,
-        // The tools it could call: scores under other ones are another measurement.
-        "tools": crate::cognition::persona_tools::exam_tools(),
         "cleanLane": clean_lane,
         "score": result.score,
         "total": result.total,

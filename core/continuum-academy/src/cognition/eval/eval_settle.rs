@@ -108,7 +108,7 @@ pub(super) async fn run_pass_team(
             .clone()
             .or_else(|| w.inference_error.clone())
         {
-            infra.add(format!("task '{}': {cause}", t.id));
+            infra.add(&format!("task '{}': {cause}", t.id));
             results.push(EvalTaskResult {
                 id: t.id.clone(),
                 ok: false,

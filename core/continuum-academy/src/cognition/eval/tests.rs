@@ -565,8 +565,8 @@
         }
         assert!(matches!(grade_seen(observe_page(None, url).await, url, &checks, 1.0), DodVerdict::InfraError(_)));
         let mut faults = Faults::default();
-        faults.add("the first".into());
-        faults.add("the second".into());
+        faults.add("the first");
+        faults.add("the second");
         assert_eq!((faults.count, faults.first.as_deref()), (2, Some("the first")));
     }
 
@@ -577,6 +577,8 @@
         let tools = crate::cognition::persona_tools::exam_tools();
         assert!(tools.iter().any(|tool| tool.contains("write")), "a workspace of her own to write in: {tools:?}");
         assert!(!tools.iter().any(|tool| tool.contains("shell") || tool.starts_with("work")), "{tools:?}");
+        let row = serde_json::to_value(ExamPolicy { budget: crate::cognition::act_observe::TurnBudget::Steps(1), max_retries: 0 }).expect("test: a row");
+        assert_eq!(row["tools"], serde_json::json!(tools), "the ledger's row names them");
         assert!(tools.windows(2).all(|pair| pair[0] < pair[1]), "in one order, so two receipts compare: {tools:?}");
     }
 
