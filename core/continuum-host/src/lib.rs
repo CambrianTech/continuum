@@ -29,6 +29,7 @@ pub mod no_window;
 pub mod output_handoff;
 pub mod open_url;
 pub mod own_group;
+pub mod own_helper;
 pub mod owned_launch;
 pub mod page;
 pub mod positioned;
