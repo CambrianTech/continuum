@@ -209,7 +209,12 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
 
     /// What a prompt row costs on this Core, whoever's it is: a lesson's context is prefilled as any prompt is.
     pub(super) fn prefill_cost(&self) -> super::lane::StepCost {
-        let (step, overhead, depth) = self.step_cost(None, Phase::Prefill { remaining: 1, at: 0 });
+        self.row_cost(0)
+    }
+
+    /// What a prompt row landing at position `at` costs on this Core.
+    pub(super) fn row_cost(&self, at: u64) -> super::lane::StepCost {
+        let (step, overhead, depth) = self.step_cost(None, Phase::Prefill { remaining: 1, at });
         super::lane::StepCost { step, overhead: overhead.value(), depth: depth.value() }
     }
 

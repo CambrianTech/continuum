@@ -71,10 +71,12 @@ const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    /// 3: the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a contract
-    /// that names the stream count; the chunk race and its calibration are gone (a prefill step is the whole batch).
-    /// 2 held those two parts too, 1 the algorithm's bytes only: both refused, and the lane learns again.
-    const FORMAT: u32 = 3;
+    /// 5: what each size of a lesson's unit measured (`lesson_unit::Climb`), a part of its own; 4 kept a line for them in the
+    /// history.
+    /// 3 was the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a
+    /// contract that names the stream count; 2 held the chunk race and its calibration too, 1 the algorithm's bytes
+    /// only: all refused, and the lane learns again.
+    const FORMAT: u32 = 5;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
@@ -148,7 +150,7 @@ impl Lanes {
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
-            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history)];
+            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history), ("lesson-unit", &loaded.unit)];
             for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
                 continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
             }
@@ -191,6 +193,11 @@ impl Lanes {
     /// The context rows a lesson's visit carries while turns wait.
     pub(super) fn learning_rows(&self) -> std::num::NonZeroU32 {
         self.core.learning_rows()
+    }
+
+    /// The reply rows each unit of the lesson that begins now learns from ([`LaneCore::learning_unit`]).
+    pub(super) fn learning_unit(&mut self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
+        self.core.learning_unit(context, most)
     }
 
     /// No turn is left on the Core: the lane closes its last decision, and nobody owes anybody until the next.

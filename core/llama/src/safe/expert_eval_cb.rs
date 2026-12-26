@@ -202,6 +202,19 @@ impl<'m> Context<'m> {
         u64::try_from(unsafe { sys::llama_perf_context(self.ptr.as_ptr()) }.n_reused).unwrap_or(0) // unwrap_or: libllama's counter starts at 0 and only counts up; a negative reads as none reused
     }
 
+    /// How many graphs this context has submitted to the device: each reads the model's weights once, so a step for
+    /// several minds costs one where one compute serves them all.
+    pub fn graphs_submitted(&self) -> u64 {
+        // SAFETY: `self.ptr` is a live context; the call only reads its counter.
+        unsafe { sys::llama_get_graphs_submitted(self.ptr.as_ptr()) }
+    }
+
+    /// What the step view did: steps read through it, slots pointed, and waits for the device before pointing.
+    pub fn step_view_stats(&self) -> sys::llama_step_view_stats {
+        // SAFETY: `self.ptr` is a live context; the call only reads its counters.
+        unsafe { sys::llama_get_step_view_stats(self.ptr.as_ptr()) }
+    }
+
     /// Context window size.
     pub fn n_ctx(&self) -> u32 {
         unsafe { sys::llama_n_ctx(self.ptr.as_ptr()) }

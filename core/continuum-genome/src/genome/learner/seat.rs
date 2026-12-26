@@ -83,11 +83,14 @@ impl Authority {
     /// isolated custody.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn isolated(vram: u64) -> Self {
-        let resources = crate::resources::ResourceDaemon::start(
-            vec![std::sync::Arc::new(crate::resources::MockCapacitySource::new(crate::resources::ResourceKind::Vram, vram))],
-            vec![],
-            crate::resources::DaemonConfig::default(),
-        );
+        Self::governing(&[(crate::resources::ResourceKind::Vram, vram)])
+    }
+
+    /// [`Self::isolated`], governing each kind at its bytes: a fixture whose lessons take host memory governs RAM too.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn governing(kinds: &[(crate::resources::ResourceKind, u64)]) -> Self {
+        let sources = kinds.iter().map(|(kind, bytes)| std::sync::Arc::new(crate::resources::MockCapacitySource::new(*kind, *bytes)) as _).collect();
+        let resources = crate::resources::ResourceDaemon::start(sources, vec![], crate::resources::DaemonConfig::default());
         Self { resources, serving: crate::inference::serving_lifecycle::LifecycleGate::unowned(true), custody: Custody::isolated() }
     }
 }

@@ -204,6 +204,8 @@ pub struct UnifiedTier<'c, 'm> {
     last_rebind: Option<Rebind>,
     /// The mind bound last and how many of her steps since were timed (the first two are: `InFlight::timed`).
     after_bind: Option<(MindId, u8)>,
+    /// The steps that served several minds, since the context began.
+    shared_steps: u64,
     /// The last submitted decode, until the device is known to have finished it.
     in_flight: Option<InFlight>,
     /// The genes each stream's sequence wears, as the tier named them (fork #172): named when the mind bound there
@@ -257,6 +259,27 @@ struct Timed {
     profiled: bool,
 }
 
+/// One graph run a kernel at a time, as its probe names it: whose, a turn's step or a learning unit, and its rows.
+pub(super) struct Profiled {
+    pub(super) mind: MindId,
+    pub(super) work: &'static str,
+    pub(super) nth_after_bind: u8,
+    /// A turn's step: its tokens and where they start. A learning unit: the rows it decoded and, of them, trained.
+    pub(super) tokens: u64,
+    pub(super) from: u64,
+}
+
+impl Profiled {
+    /// Say the device time of each kind of op in the graph `synced` last computed.
+    pub(super) fn say(&self, synced: &Context<'_>) {
+        for op in synced.last_graph_ops() {
+            continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, work = self.work, nth_after_bind = u64::from(self.nth_after_bind),
+                tokens = self.tokens, from = self.from, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = u64::from(op.kernels),
+                "a profiled graph's device time for one kind of op");
+        }
+    }
+}
+
 /// The engine's part name for SAGE's observe switch (`sage/observe`): `Kernels` profiles its timed steps per op.
 pub const ENGINE_PART: &str = "persona.engine";
 
@@ -271,24 +294,18 @@ impl InFlight {
         if let Some(t) = &self.timed {
             let device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64;
             if t.profiled {
-                for op in synced.map(Context::last_graph_ops).unwrap_or_default() { // a failed step measured no ops
-                    continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
-                        tokens = t.tokens as u64, from = t.from as u64, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = op.kernels as u64,
-                        "a profiled step's device time for one kind of op");
+                if let Some(synced) = synced { // a failed step measured no ops
+                    Profiled { mind: self.mind, work: "turn", nth_after_bind: t.nth_after_bind, tokens: t.tokens as u64, from: u64::from(t.from) }.say(synced);
                 }
                 return;
             }
-            match synced.and_then(Context::last_graph_gpu) {
-                Some(g) => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
-                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
-                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
-                    gpu_busy_us = g.busy.as_micros() as u64, gpu_span_us = g.span.as_micros() as u64, gpu_gap_us = g.gap.as_micros() as u64,
-                    "a step just after her bind, split: the CPU's submit and the device's run"),
-                None => continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
-                    tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
-                    submit_us = t.submit.as_micros() as u64, device_us = device_us,
-                    "a step just after her bind, split: the CPU's submit and the device's run"),
-            }
+            // a device that keeps no account of its graph says only how long it took
+            let gpu = synced.and_then(Context::last_graph_gpu);
+            continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+                tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
+                submit_us = t.submit.as_micros() as u64, device_us = device_us,
+                gpu_busy_us = gpu.as_ref().map(|g| g.busy.as_micros() as u64), gpu_span_us = gpu.as_ref().map(|g| g.span.as_micros() as u64), gpu_gap_us = gpu.as_ref().map(|g| g.gap.as_micros() as u64),
+                "a step just after her bind, split: the CPU's submit and the device's run");
         }
     }
 }
@@ -309,7 +326,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let views = PersonaBlocks::storage_viewable(ctx);
         let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
         let page_rows = PersonaBlocks::page_rows(ctx);
-        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
+        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -360,6 +377,16 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
     /// How many decodes on this context reused a built graph (libllama's counter).
     pub fn graphs_reused(&self) -> u64 {
         self.ctx.graphs_reused()
+    }
+
+    /// How many computes this context submitted (the fork's counter): one a step, wherever its minds' streams are.
+    pub fn graphs_submitted(&self) -> u64 {
+        self.ctx.graphs_submitted()
+    }
+
+    /// What reading steps through the fork's step view cost: steps, slots pointed, waits.
+    pub fn step_view_stats(&self) -> llama::sys::llama_step_view_stats {
+        self.ctx.step_view_stats()
     }
 
     /// Sample her next token from output `i` of the last decode with her turn's sampler. Like
@@ -475,6 +502,11 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         self.graphs.bind(self.ctx, stream.seq(), owner_of(mind).persona);
         self.streams[slot] = Some(mind);
         self.after_bind = Some((mind, 0));
+        // counted since the context began and said here because a bind is rare and a step is not: over any window, how
+        // many steps served several minds, how many of those had their streams apart, and the computes they all took
+        let view = self.step_view_stats();
+        continuum_base::probe!(class = "persona.engine.computes", persona = %mind.persona.0, computes = self.graphs_submitted(), shared_steps = self.shared_steps,
+            viewed_steps = view.steps as u64, slots_pointed = view.pointed as u64, view_waits = view.waited as u64, "the engine's computes and shared steps as a mind binds");
         Ok(())
     }
 

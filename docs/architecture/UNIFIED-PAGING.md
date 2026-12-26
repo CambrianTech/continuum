@@ -897,6 +897,14 @@ same block through the staging ring. Consumers (driver, turn, step) hold a handl
   before its texts embed) and two of a mind's memories on every recall pass, each as 1024 NaN of 1024 values (card
   796dc7ff). Gate: `test-persona-blocks`, "an unbound stream after blocks of NaN were freed", which fails on the
   commit before the fix.
+- **The step view: one compute reads a step's minds wherever their streams are (2026-12-25, sage #219).** A paged root
+  is address space, so each root has as many streams again that are never memory. Slot `j` of this view is pointed at the
+  pages member `j`'s stream reads, and the step's graph views slots `0..k-1`: a table entry a page, no row moved, no mind
+  renamed. Her rows are still written at her stream's own cells. A slot is pointed only where its stream or that
+  stream's entries changed (a version per stream), after the last work that read the view, which the device fences own
+  as they own every other wait. A recurrent step also rewrites the cells between its members', so those minds are named
+  to the fences and a park of theirs waits. An indexer is stepped at its attention's slots, so both view a step or
+  neither does. Gate: `test-step-view`, logits and saved state byte for byte those of the same steps read in place.
 - **The fork's cut (Fable, 2026-12-12 05:40Z): stream slots are registers, each pointed at a mind.** The pointer
   swap already exists (`llama_kv_cache::persona_view`: the layer tensors repointed at her storage, zero bytes), but only
   at one stream (`persona_by_pointer`: `n_stream == 1 && !pool`). The Core left one stream for batching: decode 62 tok/s
