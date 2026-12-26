@@ -24,6 +24,7 @@ bindgen = "0.70"
 sha2 = { workspace = true } # streamed producer-output identity shared with cache reclamation
 
 [dev-dependencies]
+tempfile = { workspace = true } # learn/adapted.rs tests write adapter files
 sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content
 tracing-subscriber.workspace = true # shadow.rs tests read the throw's log line through a node log they install
 

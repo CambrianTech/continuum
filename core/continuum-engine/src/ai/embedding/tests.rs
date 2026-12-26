@@ -278,7 +278,7 @@
         async fn create_embedding(
             &self,
             _request: crate::ai::types::EmbeddingRequest,
-        ) -> Result<crate::ai::types::EmbeddingResponse, String> {
+        ) -> Result<crate::ai::types::EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
             Ok(crate::ai::types::EmbeddingResponse {
                 embeddings: vec![self.embeds.clone()],
                 model: "fake-model".into(),

@@ -261,6 +261,7 @@ impl RecallFaculty {
 /// none were judged, or for these candidates). Counts and the cause's kind only, never a memory's text.
 fn recall_unjudged(persona_id: Uuid, memories: usize, why: &crate::ai::embedding::EmbedUnavailable, no_query: bool) {
     let cause = match why {
+        crate::ai::embedding::EmbedUnavailable::Refused { .. } => "embedder_capacity_refused",
         crate::ai::embedding::EmbedUnavailable::Failed(_) => "embedder_failed",
         crate::ai::embedding::EmbedUnavailable::Miscounted { .. } => "embedder_miscounted",
         crate::ai::embedding::EmbedUnavailable::Degenerate => "embedder_degenerate",

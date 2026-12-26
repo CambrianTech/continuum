@@ -176,7 +176,7 @@ pub async fn advance_card_state_effective(
                         "done refused: {} has no change since it was staged (clean tree, no new \
                          commit) — there is nothing for a reviewer to review. Write the fix \
                          (code/edit) and mark done again; or, when no change is needed (already \
-                         fixed, premise gone), record what you established (work/note with known) \
+                         fixed, premise gone), record what you established (work/note with known and after=continue) \
                          and close it (work/state closed); or release it (work/release).",
                         root.display()
                     ));

@@ -54,6 +54,16 @@ impl TrainingTriggerState {
         T: Send + 'static,
         Fut: std::future::Future<Output = T> + Send + 'static,
     {
+        self.begin_operation(kind, persona, operation)?.await.map_err(|_| OperationRefused::Lost)
+    }
+
+    /// Admit `operation` as [`Self::run_operation`] does and leave it running: its answer comes on the receiver, and one
+    /// nobody waits for still ends under its owner.
+    pub(crate) fn begin_operation<T, Fut>(self: &Arc<Self>, kind: super::super::OwnedKind, persona: Option<Uuid>, operation: Fut) -> Result<tokio::sync::oneshot::Receiver<T>, OperationRefused>
+    where
+        T: Send + 'static,
+        Fut: std::future::Future<Output = T> + Send + 'static,
+    {
         let (send, receive) = tokio::sync::oneshot::channel();
         {
             let mut operations = self.operations.lock();
@@ -83,7 +93,7 @@ impl TrainingTriggerState {
                 cancel.push(handle);
             }
         }
-        receive.await.map_err(|_| OperationRefused::Lost)
+        Ok(receive)
     }
 
     /// Admit no new owned operation, and count the ones still running.

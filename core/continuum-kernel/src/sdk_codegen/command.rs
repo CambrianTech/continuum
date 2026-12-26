@@ -162,6 +162,8 @@ pub enum ToolVerdict {
     Succeeded,
     Failed,
     Running,
+    /// The actor explicitly chose to end the turn on successful completion.
+    SucceededAndYielded,
 }
 
 impl ToolVerdict {
@@ -206,7 +208,7 @@ impl ActVerdict {
     /// that must not render a tick for work that has not finished or for a result
     /// nobody could read.
     pub fn succeeded(self) -> bool {
-        matches!(self, ActVerdict::Declared(ToolVerdict::Succeeded))
+        matches!(self, ActVerdict::Declared(ToolVerdict::Succeeded | ToolVerdict::SucceededAndYielded))
     }
     /// Accepted-but-unfinished: a handle came back and the work is still running.
     pub fn running(self) -> bool {
@@ -217,6 +219,7 @@ impl ActVerdict {
         match self {
             ActVerdict::Unprojected => "unprojected",
             ActVerdict::Declared(ToolVerdict::Succeeded) => "succeeded",
+            ActVerdict::Declared(ToolVerdict::SucceededAndYielded) => "succeeded_and_yielded",
             ActVerdict::Declared(ToolVerdict::Failed) => "failed",
             ActVerdict::Declared(ToolVerdict::Running) => "running",
             ActVerdict::Undecodable => "undecodable",

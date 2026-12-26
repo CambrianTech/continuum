@@ -309,6 +309,7 @@ pub(super) fn submit_refused(cause: SubmitRefusal, card_id: Uuid) -> CommandErro
             NextCall::new(
                 WORK_NOTE,
                 &super::super::WorkNoteParams {
+                    after: super::super::AfterNote::Continue,
                     card_id: card.clone(),
                     known: continuum_base::non_empty_list::NonEmptyList::of(fact),
                     hypotheses: Vec::new(),

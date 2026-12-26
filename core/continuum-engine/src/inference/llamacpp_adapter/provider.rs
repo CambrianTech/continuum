@@ -666,7 +666,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn create_embedding(
         &self,
         request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
         let backend = self.ensure_loaded()?;
         let model_id = backend.model_id().to_string();
         let texts: Vec<String> = match request.input {
@@ -700,12 +700,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // the governor's back and, under pressure, decoded to an all-zero vector that silently broke
         // recall; a fixed 1,792 MiB bound refused 91% of short texts on the M5 (26960c09d, 758 of 834
         // in 3 h).
-        let residency = backend.embed_residency()?;
+        let residency = backend.embed_residency().map_err(String::from)?;
         let batch = embedding.tokenize(&texts)?;
         let lease = residency
-            .lease(backend.pooled_bytes(batch.width())?, texts.len())
-            .await
-            .map_err(|e| e.to_string())?; // cold: refusal path
+            .lease(backend.pooled_bytes(batch.width()).map_err(String::from)?, texts.len())
+            .await?;
         let embeddings = embedding.run(batch, lease).await?;
         Ok(EmbeddingResponse {
             embeddings,
