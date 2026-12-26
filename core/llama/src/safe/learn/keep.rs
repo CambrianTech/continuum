@@ -3,7 +3,7 @@
 //!
 //! Between two units a tiled reply owns only its reverse frontier: the gradient in the K/V and recurrent state of the
 //! rows before it, the optimizer period's accumulated gradient, the loss sums and the cursor. Native code writes that
-//! as one block of bytes ([`LearnRun::keep`]); the reply is then ended by its ordinary finish. A reply begun again on
+//! as one block of bytes into memory its caller gives ([`LearnRun::keep`]); the reply is then ended by its ordinary finish. A reply begun again on
 //! the same rows with the same tile adopts the block ([`LearnRun::resume`]): its forward is replayed only up to the
 //! frontier and its reverse goes on, to the update the unstopped reply makes (the fork's `WALK_LIVE_STOP`: the same
 //! adapter to the bit, stopped once, twice, under a checkpoint stride and in uneven windows).
@@ -26,29 +26,6 @@ pub enum Keepable {
     New { bytes: NonZeroUsize },
 }
 
-/// A reply's reverse frontier and gradient, as native code wrote them.
-#[derive(PartialEq, Eq)]
-pub struct KeptWalk(Box<[u8]>);
-
-/// Its size only: the block is megabytes of gradient.
-impl std::fmt::Debug for KeptWalk {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("KeptWalk").field("bytes", &self.0.len()).finish()
-    }
-}
-
-impl KeptWalk {
-    /// A block read back from where its holder kept it.
-    pub fn read(bytes: Box<[u8]>) -> Self {
-        Self(bytes)
-    }
-
-    /// The block, for its holder to keep.
-    pub fn bytes(&self) -> &[u8] {
-        &self.0
-    }
-}
-
 impl LearnRun {
     /// What this reply holds that a stop would keep. Her sequence may be saved out: nothing kept is on it.
     pub fn keepable(&self, learner: &mut Learner<'_, '_>) -> Keepable {
@@ -64,22 +41,22 @@ impl LearnRun {
         }
     }
 
-    /// Keep what its reverse has trained. `Ok(None)` when there is nothing new to keep ([`Keepable::Nothing`] or
-    /// [`Keepable::Stands`]). The reply is unchanged and still open: its owner ends it with [`LearnRun::finish`].
-    pub fn keep(&self, learner: &mut Learner<'_, '_>) -> Result<Option<KeptWalk>, LearnRefusal> {
-        let Keepable::New { bytes } = self.keepable(learner) else { return Ok(None) };
-        let mut block = vec![0_u8; bytes.get()].into_boxed_slice();
+    /// Keep what its reverse has trained into `block`, the caller's memory of exactly the size [`LearnRun::keepable`]
+    /// gave (a mapped file's region: the block is megabytes to a gigabyte of gradient, never copied through the heap).
+    /// The reply is unchanged and still open: its owner ends it with [`LearnRun::finish`].
+    pub fn keep(&self, learner: &mut Learner<'_, '_>, block: &mut [u8]) -> Result<(), LearnRefusal> {
         if unsafe { sys::llama_opt_learn_keep(learner.ctx.as_ptr(), block.as_mut_ptr().cast(), block.len()) } {
-            Ok(Some(KeptWalk(block)))
+            Ok(())
         } else {
             Err(learner.refusal("learn_keep"))
         }
     }
 
-    /// Continue `kept` in this reply, begun on the same rows with the same tile ([`LearnRun::tile`]) and not yet
-    /// stepped. A refusal leaves the reply as it was begun: stepped, it learns from zero.
-    pub fn resume(&mut self, learner: &mut Learner<'_, '_>, kept: &KeptWalk) -> Result<(), LearnRefusal> {
-        if unsafe { sys::llama_opt_learn_resume(learner.ctx.as_ptr(), kept.0.as_ptr().cast(), kept.0.len()) } {
+    /// Continue the walk kept in `block` in this reply, begun on the same rows with the same tile
+    /// ([`LearnRun::tile`]) and not yet stepped. A refusal leaves the reply as it was begun: stepped, it learns from
+    /// zero.
+    pub fn resume(&mut self, learner: &mut Learner<'_, '_>, block: &[u8]) -> Result<(), LearnRefusal> {
+        if unsafe { sys::llama_opt_learn_resume(learner.ctx.as_ptr(), block.as_ptr().cast(), block.len()) } {
             Ok(())
         } else {
             Err(learner.refusal("learn_resume"))

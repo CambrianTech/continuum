@@ -14,7 +14,7 @@ use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{Begun, Execute, Learns, LessonRows, Native, Price, TierRefusal, Unit};
-use llama::{Demoted, Finished, KeptWalk, Label, LearnRun, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
+use llama::{Demoted, Finished, Keepable, Label, LearnRun, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
 
 use super::{refused, UnifiedTier, TIER};
 
@@ -31,9 +31,6 @@ pub struct LearnReply {
     pub restore: Vec<i32>,
     /// The rows one tile of the reply learns at once: its workspace is one tile's (`LearnRun::tile`).
     pub tile: NonZeroU32,
-    /// A walk a stop kept of this same reply at this same tile: continued, never learned again. One the tier
-    /// refuses is written off ([`Begun::WrittenOff`]) and the reply learns from its first unit.
-    pub resume: Option<Arc<KeptWalk>>,
 }
 
 fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display) -> TierRefusal {
@@ -46,7 +43,6 @@ impl Learns for UnifiedTier<'_, '_> {
     type Reply = LearnReply;
     type Admission = Box<dyn ReplyAdmission>;
     type Learned = Finished;
-    type Kept = KeptWalk;
     type Row = MemoryRow;
     type Demoted = Demoted;
 
@@ -105,7 +101,7 @@ impl Learns for UnifiedTier<'_, '_> {
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 
-    fn learn_begin(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>) -> Result<Begun, (TierRefusal, Box<dyn ReplyAdmission>)> {
+    fn learn_begin(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, resume: Option<&[u8]>) -> Result<Begun, (TierRefusal, Box<dyn ReplyAdmission>)> {
         let mind = reply.mind;
         if self.learning.is_some() {
             return Err((refused(mind, "a reply is already open on this context"), admission));
@@ -120,7 +116,7 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
-        let begun = match (run.tile(&mut learner, reply.tile), reply.resume.as_deref()) {
+        let begun = match (run.tile(&mut learner, reply.tile), resume) {
             (Err(untiled), _) => {
                 run.drain(&mut learner);
                 Begun::Untiled(reported(mind, "native code refused the reply's tiles", untiled))
@@ -166,11 +162,21 @@ impl Learns for UnifiedTier<'_, '_> {
         Some(open.run.finish(&mut Learner::new(self.ctx)))
     }
 
-    fn learn_keep(&mut self) -> Result<Option<KeptWalk>, TierRefusal> {
-        let Some(mind) = self.learning() else { return Ok(None) };
-        self.settle()?; // the gradient is read from the device: no step is on it
-        let Some(open) = self.learning.as_ref() else { return Ok(None) };
-        open.run.keep(&mut Learner::new(self.ctx)).map_err(|unread| reported(mind, "the open reply's walk was not kept", unread))
+    fn learn_keepable(&mut self) -> Option<std::num::NonZeroUsize> {
+        match self.learning.as_ref()?.run.keepable(&mut Learner::new(self.ctx)) {
+            Keepable::New { bytes } => Some(bytes),
+            Keepable::Nothing | Keepable::Stands => None,
+        }
+    }
+
+    fn learn_keep(&mut self, block: &mut [u8]) -> Option<Result<(), TierRefusal>> {
+        let mind = self.learning()?;
+        // the gradient is read from the device: no step, decode or perception, is on it
+        if let Err(unsettled) = self.settle() {
+            return Some(Err(unsettled));
+        }
+        let open = self.learning.as_ref()?;
+        Some(open.run.keep(&mut Learner::new(self.ctx), block).map_err(|unread| reported(mind, "the open reply's walk was not kept", unread)))
     }
 
     fn learning(&self) -> Option<MindId> {

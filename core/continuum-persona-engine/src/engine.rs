@@ -454,7 +454,7 @@ where
 
     /// The active mind begins learning `reply` into `shadow`. Waits for her submitted step to land first, so the
     /// reply begins from what she decoded. The reply is then open: [`Self::learn_unit`] works it a unit at a time.
-    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission) -> Result<Begun, (DecodeError, T::Admission)> {
+    pub fn learn_begin(&mut self, shadow: &T::Shadow, reply: &T::Reply, admission: T::Admission, resume: Option<&[u8]>) -> Result<Begun, (DecodeError, T::Admission)> {
         // A reply learns only on a bound mind's stream: the tier refuses one naming a mind not bound.
         if let Err(none) = self.active_mind() {
             return Err((none, admission));
@@ -464,7 +464,7 @@ where
         }
         self.served();
         self.decoding = None;
-        self.tier.learn_begin(shadow, reply, admission).map_err(|(refused, admission)| (refused.into(), admission))
+        self.tier.learn_begin(shadow, reply, admission, resume).map_err(|(refused, admission)| (refused.into(), admission))
     }
 
     /// One unit of the active mind's open reply, and the Core time it took.
@@ -486,9 +486,14 @@ where
         self.tier.learn_cancel()
     }
 
-    /// Keep what the open reply's reverse has trained (`Learns::learn_keep`): a stop's, before it cancels the reply.
-    pub fn learn_keep(&mut self) -> Result<Option<T::Kept>, DecodeError> {
-        Ok(self.tier.learn_keep()?)
+    /// The bytes that keep the open reply where it is now (`Learns::learn_keepable`).
+    pub fn learn_keepable(&mut self) -> Option<std::num::NonZeroUsize> {
+        self.tier.learn_keepable()
+    }
+
+    /// Keep it into `block` (`Learns::learn_keep`); `None` when no reply is open.
+    pub fn learn_keep(&mut self, block: &mut [u8]) -> Option<Result<(), DecodeError>> {
+        self.tier.learn_keep(block).map(|kept| kept.map_err(DecodeError::from))
     }
 
     /// The mind whose reply is open on the tier, if one is.

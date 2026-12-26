@@ -664,7 +664,7 @@ impl Driver<'_, '_> {
         if let Err(refusal) = self.engine.attach_shadow(mind, seated.shadow) {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
-        match self.engine.learn_begin(seated.shadow, &reply, admission) {
+        match self.engine.learn_begin(seated.shadow, &reply, admission, None) {
             Ok(Begun::Fresh | Begun::Resumed) => Placed::Open { learns_as: mind },
             // open either way, and said once here by the reply's owner: untiled it only restores her tail; with its
             // kept walk written off it learns from its first unit
@@ -741,7 +741,7 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
         })
         .collect();
     let restore = held[n_cached..].to_vec();
-    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile, resume: None })
+    Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile })
 }
 
 #[cfg(test)]
