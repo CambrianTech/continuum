@@ -70,7 +70,7 @@ struct Reply {
 }
 
 /// A sentence as it was voiced and sent.
-struct Sent {
+pub(crate) struct Sent {
     utterance: Utterance,
     chars: usize,
     synthesis: Duration,
