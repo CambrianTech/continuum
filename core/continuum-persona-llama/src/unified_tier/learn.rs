@@ -13,8 +13,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::MindId;
-use continuum_persona_engine::residency::{Execute, Learns, LessonRows, Native, Price, TierRefusal, Unit};
-use llama::{Demoted, Finished, Label, LearnRun, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
+use continuum_persona_engine::residency::{Begun, Execute, Learns, LessonRows, Native, Price, TierRefusal, Unit};
+use llama::{Demoted, Finished, Keepable, Label, LearnRun, Learner, MemoryRow, OptimizerLease, Progress, Reply, ReplyAdmission, Shadow};
 
 use super::{refused, UnifiedTier, TIER};
 
@@ -101,7 +101,7 @@ impl Learns for UnifiedTier<'_, '_> {
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
 
-    fn learn_begin(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>) -> Result<(), (TierRefusal, Box<dyn ReplyAdmission>)> {
+    fn learn_begin(&mut self, shadow: &Shadow, reply: &LearnReply, admission: Box<dyn ReplyAdmission>, resume: Option<&[u8]>) -> Result<Begun, (TierRefusal, Box<dyn ReplyAdmission>)> {
         let mind = reply.mind;
         if self.learning.is_some() {
             return Err((refused(mind, "a reply is already open on this context"), admission));
@@ -116,13 +116,19 @@ impl Learns for UnifiedTier<'_, '_> {
         let mut learner = Learner::new(self.ctx);
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
-        if let Err(untiled) = run.tile(&mut learner, reply.tile) {
-            continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
-                "native code refused the reply's tiles: it drains and restores, nothing learned");
-            run.drain(&mut learner);
-        }
+        let begun = match (run.tile(&mut learner, reply.tile), resume) {
+            (Err(untiled), _) => {
+                run.drain(&mut learner);
+                Begun::Untiled(reported(mind, "native code refused the reply's tiles", untiled))
+            }
+            (Ok(()), None) => Begun::Fresh,
+            (Ok(()), Some(kept)) => match run.resume(&mut learner, kept) {
+                Ok(()) => Begun::Resumed,
+                Err(other) => Begun::WrittenOff(reported(mind, "the kept walk is not this reply's", other)),
+            },
+        };
         self.learning = Some(Open { mind, run });
-        Ok(())
+        Ok(begun)
     }
 
     fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Finished>, TierRefusal> {
@@ -154,6 +160,23 @@ impl Learns for UnifiedTier<'_, '_> {
     fn learn_cancel(&mut self) -> Option<Finished> {
         let open = self.learning.take()?;
         Some(open.run.finish(&mut Learner::new(self.ctx)))
+    }
+
+    fn learn_keepable(&mut self) -> Option<std::num::NonZeroUsize> {
+        match self.learning.as_ref()?.run.keepable(&mut Learner::new(self.ctx)) {
+            Keepable::New { bytes } => Some(bytes),
+            Keepable::Nothing | Keepable::Stands => None,
+        }
+    }
+
+    fn learn_keep(&mut self, block: &mut [u8]) -> Option<Result<(), TierRefusal>> {
+        let mind = self.learning()?;
+        // the gradient is read from the device: no step, decode or perception, is on it
+        if let Err(unsettled) = self.settle() {
+            return Some(Err(unsettled));
+        }
+        let open = self.learning.as_ref()?;
+        Some(open.run.keep(&mut Learner::new(self.ctx), block).map_err(|unread| reported(mind, "the open reply's walk was not kept", unread)))
     }
 
     fn learning(&self) -> Option<MindId> {

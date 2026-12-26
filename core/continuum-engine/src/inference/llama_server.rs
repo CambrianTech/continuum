@@ -99,6 +99,7 @@ mod engine_install;
 mod engine_features;
 mod template_overhead;
 pub use template_overhead::{probe_messages, serving_template_overhead, MessageKind, MessageShape, TemplateMeasurement, TemplateSample};
+pub(crate) use engine_features::pinned_engine;
 pub use engine_features::serving_engine_takes_tail_tools;
 use engine_features::{observe_served_engine, serving_lane_evidence, LaunchedEvidence, ServedEvidence};
 pub(crate) use engine_install::{installed_engine_commit, lane_runs_installed_engine};

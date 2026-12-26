@@ -553,6 +553,107 @@ Learning switches on and off the way a mind switches in and out:
   custody by rename as her K/V (`preserve.rs`), and the lesson resumes after the restart. Only an engine relaunch
   without the fence's evidence writes off the uncommitted part of a lesson, with a typed receipt.
 
+### Across a stop: what is kept, and the gates (card 667eda27)
+
+**Measured, the M5, 2026-12-25 (build 87ce41e844).** One lesson (30,056 rows of context, a 4,179-row reply, tiles
+of 512) is open 979.6 s beside four residents for 205.9 s of its own work: ~128 context slices, forward tiles
+under 2 s, then reverse units of 17.5-30.0 s spaced by the lane's share. Every stop cancelled the open walk and
+the trainer told the same lesson again from zero (seats measured 22:29, 22:52, 22:57, 23:03, 23:18, 23:25Z); no
+lesson was kept from 21:37Z until one ran with no restart under it (Learned 23:51:13Z). A node that deploys more
+often than a lesson lasts learns nothing.
+
+**What a stop keeps is the walk's reverse frontier, beside its stream.** Between two units a walk owns: the gradient
+of the loss in the K/V and recurrent state of the rows before its frontier (one host buffer, `llama_walk_acc`),
+the optimizer period's accumulated parameter gradient, the loss sums, and the cursor (run, next reverse tile).
+The fork keeps and resumes exactly that (sage #225: `llama_opt_learn_keepable`, `_keep`, `_resume`). A stop keeps
+the bytes and then ends the reply by the ordinary cancel, so her served prefix is restored as on any cancel; a
+start begins the same reply with the same tile plan and resumes: the forward is replayed only up to the frontier,
+the accumulator adopts the kept gradient, the reverse goes on. A kept walk stands until one new reverse tile
+trains, so a second stop during the replay keeps nothing new and loses nothing. Measured on Metal
+(`test-walk-exact`, f18cd58782): the adapter after the lesson is the unstopped walk's to the bit when stopped
+once, stopped twice, under a checkpoint stride, and in uneven windows; 7.96 MB kept for a 220-row reply.
+
+**What the code and the node said next (2026-12-26), which changed the design twice.**
+
+- *A learned lesson is not kept either.* The M5 learned Aiko's lesson (30,056 rows, reply 4,179) at 23:51:13Z and
+  the same lesson again at 00:44:29Z. The trainer tells the next lesson within 2 s of `learned`, so at the stops
+  that followed its seat had a lesson in flight, `training.on_engine.saved` said `told=0`, and nothing was
+  checkpointed; the newest generation on the node was 2026-12-22. A walk that survives a stop is worth nothing
+  until a landed lesson is saved when it lands (card b8f8a963, Cormac), and until a stop commits what it saves
+  (#6597).
+- *A stop cannot wait for the walk.* The trainer stops before the engine and has 2 s. The engine works learning
+  jobs between units; a reverse unit is 17.5-30 s and cannot be interrupted; while a walk is open every other
+  learning job waits behind it, and native code refuses a checkpoint under an open reply. So nothing a stop asks
+  of the engine thread is answered in time when a lesson is open.
+- *The block is large and dense.* It is the gradient over every reply row before the frontier (context rows are
+  forward-only and carry none): ~199 KB a row by the seat's price (832,757,792 host bytes for 4,179 reply rows; to
+  be measured), up to ~0.8 GB. Every reverse tile writes into every row before its frontier, so there are no dirty
+  extents; rows at and past the frontier are dead, so it only shrinks. Written to the drive at every unit it would
+  be ~2.3 TB a day of continuous learning (Cormac), so it is not.
+
+**The design (agreed with Codex and Cormac, 2026-12-26; not yet built).**
+
+- *The last complete frontier is held in memory.* After a reverse unit ends the engine thread keeps the walk
+  (`Learns::learn_keep`: the fork writes the accumulator's rows before the frontier, the period gradient, the sums
+  and the cursor) into a second region from the block layer. It is materialized only when the placer grants it and
+  the replay it saves is priced above its cost (Codex): a claim on the one authority, part of the seat's price,
+  never an unconditional doubling of host memory. The region is immutable until the next unit ends; the unit in
+  flight mutates only the live accumulator. No drive bytes.
+- *A stop writes it, off the Core.* A worker reads the immutable region into a mapped file in a directory the
+  trainer owns for that lesson's position: block, then a self-describing header (plan, binding parts, length,
+  blake3 of the block), fsync, rename. The region is pinned until the write completes and is not reused under it
+  even if another unit ends. The unit in flight is lost, at most one; the walk is not. The write is measured
+  against the trainer's 2 s phase on the M5 before anything relies on it.
+- *A kill or crash* loses the open lesson, as today. Durability against that is a priced rule on the same worker,
+  later: write the snapshot when the replay avoided (compute since the last durable keep times the node's measured
+  stop rate) exceeds the write, coalescing to the newest. `Walked` reports bytes written, keeping time and the
+  most a restart would replay.
+- *Start.* The trainer's `next_lesson` finds the kept walk by a pure read of the position's directory
+  (`WalkKept::read`); Measure prices exactly its plan or says it does not fit; the Learn carries
+  `Plan::Resume { from }` instead of `Plan::Priced { tile, within }`, so a mismatched plan cannot be told. The
+  tier answers `Begun::Resumed` or `Begun::WrittenOff` naming the part of the binding that differed, and a
+  written-off walk's directory is deleted by the trainer.
+- *Binding* (never a bucket-only match): the fork commit, the model, the backend and device, the fitted tokens and
+  targets as rendered within the seat's rows, the shadow's generation and committed steps, the basis of the
+  lesson's stream (her in-work shadow and its steps included), and the block's own length and digest. Never the
+  core's build SHA.
+- *Key.* The seat's durable identity (persona, trait, base) plus the lesson's position (submission, learned). The
+  lesson's stream takes its id from the same key, is preserved by the engine's own stop like any mind, and a
+  missing stream never advances a lesson or touches another seat: it is prefilled again, or the walk is written
+  off.
+- *The trainer's parts (Cormac).* A generation at Seated when the bucket has none (a Fresh first seat's seed is
+  its random id, so a restart would re-seed it and no shadow binding could match); the position's directory, deleted
+  when the position commits, retires or moves; the save when a lesson lands.
+- *The tier's verbs (built, #6595).* `LearnRun::keepable / keep / resume` over the fork's verbs (sage #225);
+  `Learns::learn_keepable`, `learn_keep` into the caller's region, `learn_begin(.., resume)`, and `Begun`.
+
+**Gates (Codex and Cormac, 2026-12-25 and 12-26; each is a test before the slice merges).**
+
+1. Two lessons learned in a seat, a third suspended, restart, resume: the result is three lessons learned with no
+   stop, and each journal position is committed once.
+2. A Fresh first seat suspended and resumed.
+3. A resume told another tile is refused.
+4. A crash before the manifest is published: the preceding generation is whole and nothing is claimed.
+5. Repeated restarts: no update applied twice.
+6. Same weights, another optimizer age: refused.
+7. A stop during the replay itself: resumes from the same frontier; recomputed rows are counted apart.
+8. Live K/V of every resident untouched by the keep and by the resume.
+9. The update compared by maximum absolute error and norm as well as cosine (cosine misses a scale error); on
+   Metal, CUDA and CPU.
+10. Cost before it goes live: what the kept walk adds to stop time and disk against the work it saves.
+11. A seat with an open walk and nothing learned yet (saved by neither path today): its shadow pair and its
+    lesson's stream are kept, and the start resumes the lesson at the context it had reached.
+12. A kept walk whose lesson was retired or moved is deleted at the next start, said so, and never resumed.
+13. The last tile landing as a stop's write begins: the lesson commits once or its walk is kept, never both, and
+    the worker never publishes a frontier older than a commit.
+14. A torn block (the write cut anywhere) and a kill during the write: the digest refuses it and the lesson is told
+    from zero; nothing else is touched.
+15. A lesson that lands is on disk before the next is told: a stop one second after `learned` keeps it (b8f8a963).
+
+**Not solved here.** A reverse unit is one tile and takes 17.5-30 s at 512 rows on the M5: the Core is held that
+long, and in a live call the gap between two utterances is an idle Core, so a unit begun there delays the START
+of her answer. Only a unit sized by time fixes that (the unit card).
+
 ## Checked against the engine
 
 Each principle of the engine (CONTINUUM-ENGINE.md §1, SAGE.md, object model 0.2-0.5) and how this design meets it:

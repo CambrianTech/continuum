@@ -33,6 +33,16 @@ impl Basis {
         }
         Self(truncated(&hasher))
     }
+
+    /// Its bytes, for a file our own code writes and reads back (a kept walk's header).
+    pub fn to_bytes(self) -> [u8; 16] {
+        self.0
+    }
+
+    /// The basis a file named by its bytes.
+    pub fn from_bytes(bytes: [u8; 16]) -> Self {
+        Self(bytes)
+    }
 }
 
 /// One block's key in a chain.

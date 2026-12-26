@@ -19,8 +19,10 @@
 //! No engine is a typed [`Unavailable`] that returns the command to the trainer, which still owns its
 //! guards; never a fallback to another path.
 
+mod kept;
 mod memory;
 mod tile_line;
+pub use kept::{Filled, Frontier, Keeping, KeptRefusal, KeptWalk, WalkBinding, Written, WrittenOff};
 pub use memory::LearningMemory;
 pub use tile_line::TileLine;
 
@@ -29,7 +31,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use continuum_persona_engine::persona::PersonaId;
-pub use continuum_persona_engine::residency::Price;
+pub use continuum_persona_engine::residency::{Basis, Price};
 use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
@@ -162,19 +164,57 @@ pub enum ShadowSource {
     Generation(PathBuf),
 }
 
+/// How a lesson's walk runs: at the plan its seat is priced at, or resuming the walk a stop kept, whose own plan it
+/// then is. A kept walk can never be told under another plan than the one it was walked under.
+pub enum Plan {
+    Priced {
+        /// The reply rows one tile learns at once: sized by the trainer from the bytes her elastic workspace lease
+        /// holds now, so it grows when the governor offers room and shrinks when it asks some back.
+        tile: std::num::NonZeroU32,
+        /// The lesson rows the seat was loaded within ([`SeatState::Loaded`]'s `lesson_rows`): the port renders
+        /// the lesson within them, so it learns exactly what the seat was measured for.
+        within: std::num::NonZeroU32,
+    },
+    /// The walk kept at this lesson's position ([`KeptWalk::read`]), and the seat's shadow as the trainer knows it
+    /// now. The trainer tells it only once Measure priced its tile and rows; the engine resumes it where every part
+    /// of its binding is the same, and otherwise learns the lesson from its first unit under the same plan.
+    Resume { from: KeptWalk, shadow: Basis },
+}
+
+/// Where a walk's last complete frontier is kept: memory the node granted, and the one part of a walk's binding the
+/// engine cannot say ([`WalkBinding::shadow`]: the seat's generation and committed steps, as the trainer knows them).
+/// The trainer writes the memory at a stop ([`Keeping::write`]).
+pub struct Keeps {
+    pub memory: Arc<Keeping>,
+    pub shadow: Basis,
+}
+
+impl Plan {
+    pub fn tile(&self) -> std::num::NonZeroU32 {
+        match self {
+            Plan::Priced { tile, .. } => *tile,
+            Plan::Resume { from, .. } => from.frontier().tile,
+        }
+    }
+
+    pub fn within(&self) -> std::num::NonZeroU32 {
+        match self {
+            Plan::Priced { within, .. } => *within,
+            Plan::Resume { from, .. } => from.frontier().within,
+        }
+    }
+}
+
 /// One lesson for a seated shadow, admitted by its workspace admission.
 pub struct Learn {
     pub seat: SeatId,
     pub step: StepId,
     pub lesson: Lesson,
-    /// The lesson rows the seat was loaded within ([`SeatState::Loaded`]'s `lesson_rows`): the port
-    /// renders the lesson within them, so it learns exactly what the seat was measured for.
-    pub within: std::num::NonZeroU32,
-    /// The reply rows one tile learns at once: sized by the trainer from the bytes her elastic workspace lease holds
-    /// now, so it grows when the governor offers room and shrinks when it asks some back.
-    pub tile: std::num::NonZeroU32,
+    pub plan: Plan,
     /// A non-owning view of this step's workspace lease: native code asks it before the workspace grows.
     pub admission: Box<dyn ReplyAdmission>,
+    /// Where the walk's frontier is kept, when the node granted the memory; without it the walk is not kept.
+    pub keeps: Option<Keeps>,
 }
 
 /// One lesson as the engine learns it: the conversation she was served and the reply to learn. The

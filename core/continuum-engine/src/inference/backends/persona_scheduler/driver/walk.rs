@@ -30,6 +30,7 @@ use continuum_persona_engine::residency::{LessonRows, Unit};
 use llama::{Finished, Optimizer, Shadow};
 
 use super::learning::Job;
+use super::walk_kept::Kept;
 use super::Driver;
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
 
@@ -55,9 +56,11 @@ pub(super) struct Walk {
     moving: Duration,
     visits: u32,
     beside: u32,
-    units: u32,
+    pub(super) units: u32,
     decoded: u64,
     trained: u64,
+    /// What of it crosses a stop.
+    pub(super) kept: Kept,
 }
 
 impl Walk {
@@ -66,8 +69,8 @@ impl Walk {
         self.beside += 1;
     }
 
-    pub(super) fn new(walker: Walker, step: StepId, learns_as: MindId) -> Self {
-        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0 }
+    pub(super) fn new(walker: Walker, step: StepId, learns_as: MindId, kept: Kept) -> Self {
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, kept }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -107,6 +110,7 @@ impl Driver<'_, '_> {
                     walk.units += 1;
                     walk.decoded += u64::from(decoded);
                     walk.trained += u64::from(trained);
+                    self.keep_frontier(&mut walk);
                     if turns_wait || !go_on() {
                         break Visit::Open;
                     }
@@ -167,7 +171,8 @@ impl Driver<'_, '_> {
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained } = walk;
+        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, kept } = walk;
+        kept.ended();
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -179,6 +184,7 @@ impl Driver<'_, '_> {
         continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0,
             units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
             compute_ms = compute.as_millis() as u64, moving_ms = moving.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
+            began = ?kept.began, kept_fills = kept.filled, kept_skips = kept.unfilled, kept_ms = kept.took.as_millis() as u64, kept_bytes = kept.bytes,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;
         self.learning.seated_again(walker, quarantined.is_some());

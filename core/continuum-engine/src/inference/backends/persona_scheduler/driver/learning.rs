@@ -12,13 +12,15 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::{LessonRows, Price};
+use continuum_persona_engine::residency::{Begun, LessonRows, Price};
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
 use continuum_sage::decide::cases::lane_core::{Learned, Prefilled};
 use llama::{FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk as Planned};
 
 use super::walk::{Walk, Walker};
+use super::walk_kept::Kept;
+pub(crate) use super::walk_kept::Across;
 use super::{Driver, Tenure};
 
 use crate::inference::backends::persona_scheduler::lesson::Rendered;
@@ -55,6 +57,8 @@ pub(crate) struct Lesson {
     pub(crate) rendered: Rendered,
     pub(crate) tile: std::num::NonZeroU32,
     pub(crate) admission: Box<dyn ReplyAdmission>,
+    /// What of its walk crosses a stop: the walk kept before, and where this one's frontier is kept.
+    pub(crate) across: Across,
 }
 
 impl Job {
@@ -572,7 +576,7 @@ impl Driver<'_, '_> {
     }
 
     fn lesson(&mut self, lesson: Lesson, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
-        let Lesson { seat, step, rendered, tile, admission } = lesson;
+        let Lesson { seat, step, rendered, tile, admission, across } = lesson;
         let refused = |why: String| say(Said::Step { seat, step, outcome: StepOutcome::Refused { why: why.into() } });
         let Some(entry) = self.learning.seats.remove(&seat) else {
             return refused("a lesson for a seat never seated".into());
@@ -586,9 +590,9 @@ impl Driver<'_, '_> {
             }
         };
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        match self.learn_placed(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait) {
+        match self.learn_placed(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered, across: &across }, admission, go_on, turns_wait) {
             // her reply is open: the seat is the walk's until it ends
-            Placed::Open { learns_as } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, learns_as), go_on, turns_wait),
+            Placed::Open { learns_as, kept } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, learns_as, kept), go_on, turns_wait),
             Placed::Ended(outcome) => {
                 // a lesson told again (Unchanged) finds what its stream prefilled; any other end is done with it
                 if !matches!(outcome, StepOutcome::Unchanged) {
@@ -664,8 +668,24 @@ impl Driver<'_, '_> {
         if let Err(refusal) = self.engine.attach_shadow(mind, seated.shadow) {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
-        match self.engine.learn_begin(seated.shadow, &reply, admission) {
-            Ok(()) => Placed::Open { learns_as: mind },
+        // what the walk is bound to, read only for a lesson that crosses a stop
+        let bound = seated.across.crosses().then(|| self.walk_bound(seated.rendered, reply.tile, &basis.genes));
+        let resume = bound.as_ref().and_then(|bound| seated.across.resumes(bound));
+        let block = match &resume {
+            Some(Ok(kept)) => Some(kept.block()),
+            Some(Err(_)) | None => None,
+        };
+        let began = self.engine.learn_begin(seated.shadow, &reply, admission, block);
+        let kept = |began: &Begun| seated.across.kept(bound.as_ref(), reply.tile, &resume, began);
+        match began {
+            Ok(begun @ (Begun::Fresh | Begun::Resumed)) => Placed::Open { learns_as: mind, kept: kept(&begun) },
+            // open either way, and said once here by the reply's owner: untiled it only restores her tail; with its
+            // kept walk written off it learns from its first unit
+            Ok(begun @ (Begun::Untiled(_) | Begun::WrittenOff(_))) => {
+                continuum_base::probe!(class = "learning.reply.not_as_asked", seat = %seated.seat.0, persona = %mind.persona.0,
+                    tile = reply.tile.get(), began = ?begun, "the tier began the reply otherwise than it was asked");
+                Placed::Open { learns_as: mind, kept: kept(&begun) }
+            }
             // refused before any native state changed: the shadow comes off again
             Err((refusal, _admission)) => match self.engine.detach_shadow(mind) {
                 Ok(()) => refused(refusal.to_string()), // cold: a refused learning step
@@ -678,7 +698,7 @@ impl Driver<'_, '_> {
 /// Where a lesson was brought to.
 enum Placed {
     /// Her reply is begun and open on the tier: the walk works it.
-    Open { learns_as: MindId },
+    Open { learns_as: MindId, kept: Kept },
     /// The lesson ended before its reply began.
     Ended(StepOutcome),
 }
@@ -718,6 +738,7 @@ struct Seated<'a> {
     tile: std::num::NonZeroU32,
     shadow: &'a Shadow,
     rendered: &'a Rendered,
+    across: &'a Across,
 }
 
 /// Her reply on the sequence it learns on: from the longest prefix that sequence holds of the lesson (never past the

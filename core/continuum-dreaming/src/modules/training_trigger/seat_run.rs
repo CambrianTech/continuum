@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::durable::Position;
 use crate::inference::learning::{
-    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
+    Basis, Fit, GenerationOutcome, Keeps, KeptWalk, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, Plan, ReplyAdmission, Said,
     Seat, SeatId, SeatState, StepId, StepOutcome, TileLine, Unavailable,
 };
 
@@ -116,6 +116,14 @@ impl From<Unavailable> for NotTold {
     fn from(_returned: Unavailable) -> Self {
         NotTold::NoEngine // the returned command, and every guard in it, drops here
     }
+}
+
+/// What of a lesson crosses a stop: the walk an earlier stop kept for it, with the shadow it is told on, and the memory
+/// its own frontier is kept in.
+#[derive(Default)]
+pub(crate) struct Across {
+    pub(crate) kept: Option<(KeptWalk, Basis)>,
+    pub(crate) keeps: Option<Keeps>,
 }
 
 /// One seat the trainer drives.
@@ -221,7 +229,7 @@ impl<G: Send> SeatRun<G> {
     /// Learn the lesson at `position` (the example `position.learned` of its submission).
     /// `held` is what her elastic workspace holds now, which the lesson's tile is sized from; `None` when no lease of
     /// hers varies, and the tile is the one she was priced at.
-    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, held: Option<u64>, admission: Box<dyn ReplyAdmission>) -> Result<StepId, NotTold> {
+    pub(crate) fn learn(&mut self, port: &dyn LearnPort, position: Position, lesson: Lesson, held: Option<u64>, admission: Box<dyn ReplyAdmission>, across: Across) -> Result<StepId, NotTold> {
         if !self.ready() {
             return Err(NotTold::OutOfOrder("a lesson while not seated or another is in flight"));
         }
@@ -231,7 +239,13 @@ impl<G: Send> SeatRun<G> {
             Some(held) => workspace.rows_within(held),
             None => tile,
         };
-        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile, admission }))?;
+        let Across { kept, keeps } = across;
+        // a kept walk runs under its own plan, which this seat must hold: the rows it was loaded within, and no larger tile
+        let plan = match kept.filter(|(walk, _)| walk.frontier().within == within && walk.frontier().tile <= tile) {
+            Some((from, shadow)) => Plan::Resume { from, shadow },
+            None => Plan::Priced { tile, within },
+        };
+        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, plan, admission, keeps }))?;
         self.in_flight = Some((step, position));
         Ok(step)
     }

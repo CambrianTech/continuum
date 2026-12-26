@@ -40,7 +40,7 @@ pub use handoff::LastEnginePanicked;
 mod turn_stream;
 pub use turn_stream::TurnStream;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
-pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
+pub(crate) use driver::{Across, LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested, ENGINE_STATE};
 

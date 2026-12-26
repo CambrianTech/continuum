@@ -151,6 +151,7 @@ mod lane;
 mod learning;
 mod lesson_stream;
 mod walk;
+mod walk_kept;
 mod in_work;
 mod basis;
 mod divergence;
@@ -170,7 +171,7 @@ mod residency;
 pub(in crate::inference::backends) use residency::limit_parked_room;
 mod recover;
 use turn::{Advanced, Phase, Spent, Turn};
-pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
+pub(crate) use learning::{Across, Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
 use ending::{Ending, Stop, Suspension};
 pub(super) use ending::finish;

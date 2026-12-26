@@ -8,6 +8,6 @@ mod tier;
 
 pub use execute::{Completion, Execute, Perceive, Recovered};
 pub use fence::{By, DeviceTime, Direction, Fence, FenceTag, Landed, Traffic, LANDED_PER_MOVE};
-pub use learn::{Learns, LessonRows, Price, Unit};
+pub use learn::{Begun, Learns, LessonRows, Price, Unit};
 pub use shared_blocks::{Attached, Basis, BlockKey, Chain, SharedBlocks};
 pub use tier::{Native, OsFailure, OsStep, Tier, TierRefusal};

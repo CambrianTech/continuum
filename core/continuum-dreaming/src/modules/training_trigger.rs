@@ -391,8 +391,10 @@ impl ServiceModule for TrainingTriggerModule {
         let told = shutdown_step("save.checkpoint_seats", async { self.state.checkpoint_seats() }).await;
         match told {
             Ok(told) => {
-                continuum_base::probe!(class = "training.on_engine.saved", told = told, "at save, every ready seat holding progress was told to checkpoint");
-                shutdown_step("save.committed", self.state.checkpoints_settled()).await;
+                // beside each other: a checkpoint can wait for the open lesson, and what is kept of that lesson does not
+                let settled = shutdown_step("save.committed", self.state.checkpoints_settled());
+                let (kept, ()) = tokio::join!(shutdown_step("save.keep_walks", self.state.keep_walks()), settled);
+                continuum_base::probe!(class = "training.on_engine.saved", told = told, kept = kept as u64, "at save, every ready seat holding progress was told to checkpoint, and every lesson still open was kept");
                 Ok(())
             }
             Err(why) => {
@@ -405,6 +407,12 @@ impl ServiceModule for TrainingTriggerModule {
     async fn shutdown(&self) -> Result<(), String> {
         self.state.drain_operations().await
     }
+}
+
+/// `work` that blocks (a file read or written whole), run off the runtime's threads and answered. The one place the
+/// trainer leaves its own worker.
+pub(crate) async fn off_runtime<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(work).await
 }
 
 /// One step of the trainer's shutdown, between a `begin` and an `end` probe. The runtime bounds each
