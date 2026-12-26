@@ -38,6 +38,7 @@ use crate::flex::{flex_allocate, floors, AllocationState, FlexAllocation, FlexCl
 pub use crate::ladder::{Choice, Consumer, Leveled, Rungs};
 pub mod need;
 pub mod newest;
+mod reading;
 pub mod priced;
 pub mod search;
 pub use need::{ActNeed, BeyondTrained, NeedWindow, TrainedContext};
@@ -142,6 +143,9 @@ pub struct ActClaims {
     /// Her newest result: whole, or (a saved one, past what the window holds beside every other
     /// hard limit) its first page cut to the room left ([`Newest`]).
     pub newest: Newest,
+    /// How many tokens new to her engine she can read this act ([`reading`]); `None` while its reading rate is
+    /// unmeasured, and then only the window sizes her newest result.
+    pub reads: Option<u32>,
     /// Her hands: each verb whole, at its summary, or at its pointer (its name, expanded by
     /// `commands/help`).
     pub tools: Head,
@@ -342,7 +346,8 @@ fn hold_arrived(window: u32, claims: &mut ActClaims) {
 fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     hold_arrived(window, &mut claims);
     let hard = hard_limits(&claims);
-    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, view_held: _, price, trained: _ } = claims;
+    let time_left = reading::left_for_newest(&claims);
+    let ActClaims { framing, required, newest, reads: _, tools, grounding, last_move, history, reply, view, view_held: _, price, trained: _ } = claims;
     // Her newest result is irreducible at its WHOLE: chosen before the search, against every other
     // part at its HARD LIMIT (the reply's measured need included), so the detail above any part's
     // hard limit and every optional part collapse before it (goal 7; Cormac on #5779). Only past
@@ -350,9 +355,10 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     // (`newest.rs`): content, never a summary or a bare handle.
     // A page leaves her reply its whole want: a page that took the reply's growth too would
     // trade her answer for more of what she already has a handle to.
-    let left = window.saturating_sub(hard.saturating_add(reply.floor_tokens));
+    // Room is the window's and her time's: the lesser of what the window holds beside them and what she can read.
+    let left = time_left.within(window.saturating_sub(hard.saturating_add(reply.floor_tokens)));
     // Her grounding keeps its handles beside a page: enrichment at its least, never her result's room.
-    let page_room = window.saturating_sub(hard.saturating_add(reply.max_tokens.max(reply.floor_tokens)).saturating_add(grounding.hard_limit()));
+    let page_room = time_left.within(window.saturating_sub(hard.saturating_add(reply.max_tokens.max(reply.floor_tokens)).saturating_add(grounding.hard_limit())));
     let (mut newest_shown, mut newest_cost) = newest.shown(left, page_room);
     let paged = matches!(newest_shown, NewestShown::Page { .. });
     // A page needs no particular size, but a head level that changes re-prefills her whole prompt

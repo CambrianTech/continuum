@@ -22,23 +22,31 @@ impl GenerationAdmission {
     }
 }
 
+/// A turn asking to be admitted.
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub(super) ws: &'a Workspace,
+    pub(super) request: &'a TextGenerationRequest,
+    /// What it is expected to take (`expected_occupancy`).
+    pub(super) expected: Option<std::time::Duration>,
+}
+
 impl LlmDeliberationFaculty {
     pub(super) async fn admit_generation(
         &self,
-        ws: &Workspace,
-        request: &TextGenerationRequest,
+        asked: Asked<'_>,
         owner: GenerationAdmissionOwner,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
-        admit_target(owner, self.admit_local_generation(ws, request, capture)).await
+        admit_target(owner, self.admit_local_generation(asked, capture)).await
     }
 
     async fn admit_local_generation(
         &self,
-        ws: &Workspace,
-        request: &TextGenerationRequest,
+        asked: Asked<'_>,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
+        let Asked { ws, request, expected: expected_turn } = asked;
         // MEASURED-HOLD DEFER, ABOVE the admission gates (2026-08-29). The adapter's
         // own defer sits BELOW acquire_serving_lane + the prefill slot, so a
         // Background generation (dream-belief-review, glass-boxed live) would take
@@ -84,7 +92,6 @@ impl LlmDeliberationFaculty {
         let lane_bound_derived = lane_bound.is_some();
         let lane_bound =
             lane_bound.unwrap_or(crate::inference::resource_admission::LANE_WAIT_CEILING); // unwrap_or: unmeasured lanes use the existing diagnostic ceiling
-        let expected_turn = self.expected_occupancy();
         let turn_bound = crate::inference::turn_bound::from_expectation(expected_turn);
         let (lane_bound, lane_bound_source) =
             crate::inference::turn_bound::effective_bound_with_source(lane_bound, turn_bound);

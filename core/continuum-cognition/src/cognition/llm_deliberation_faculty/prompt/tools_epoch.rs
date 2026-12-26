@@ -518,7 +518,7 @@ mod review_growth_tests {
         let floor = framing.leveled.at_limit();
         assert!(floor.cost < framing.leveled.want(), "fixture: menu can rise");
         let window = (framing.leveled.want() + offer.head().leveled.want()) * 2;
-        let act = allocate(window, ActClaims {
+        let act = allocate(window, ActClaims { reads: None,
             framing: Head { held: Some(floor.rungs), ..Head::free(framing.leveled.clone()) },
             tools: offer.head(), required: Leveled::default(), newest: continuum_context::allocation::Newest::Absent,
             grounding: Leveled::default(), last_move: Leveled::default(), history: Span::default(),
