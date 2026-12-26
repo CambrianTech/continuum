@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use crate::media::{
     frame_block::open_luma,
     luma_ring::{LumaAsk, LumaRefused, LumaRings, LumaWindow, OpenedRing, Publication},
@@ -23,13 +25,13 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     let (call, fast, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     audience::enters(call, fast);
     audience::enters(call, slow);
-    let of = Publication {
+    let publication = || Publication {
         call,
         track: "door".into(),
     };
     let ask = |viewer| LumaAsk {
         viewer,
-        of: of.clone(),
+        of: publication(),
     };
     let geometry = LumaGeometry {
         width: NonZeroU16::new(4).unwrap(),
@@ -62,13 +64,14 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     let opening = camera.opening();
     let rings = LumaRings::default();
     rings.open(
-        of.clone(),
+        publication(),
         OpenedRing {
             reader,
             per_second: 5,
             opened_by: opening,
         },
     );
+    let of = publication();
     let mut send = |seq| {
         let entry = LumaEntry {
             seq: CaptureSeq(seq),
