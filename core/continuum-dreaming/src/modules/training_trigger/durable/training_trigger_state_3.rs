@@ -160,7 +160,7 @@ impl TrainingTriggerState {
             .map_err(|e| format!("retirement {retirement_id}: the withdrawn examples' demand could not be cleared ({e}); rerun the same retirement to finish"))?;
         for Withdrawn { id, examples: count, .. } in eligible {
             // the bucket's gate is held since it was described: the row is as it was
-            let mut row = store.submissions.find_by_id(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("submission {id} left the journal after receipt {retirement_id} was written"))?;
+            let mut row = store.submission(id).await.map_err(|e| e.to_string())?;
             row.is_pending = false;
             row.retirement_id = Some(retirement_id);
             store
