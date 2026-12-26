@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::num::{NonZeroU16, NonZeroU32};
 
 use continuum_frame::{LumaEntry, LumaGeometry};
@@ -8,7 +10,6 @@ use super::super::luma_ring::OpenedRing;
 use super::*;
 
 const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
-const SLOTS: u16 = 8;
 
 /// A camera of 16 by 16 luma, two cells a side, writing into `rings` as the bridge's reader does.
 struct Camera {
@@ -23,7 +24,7 @@ impl Camera {
     fn open(rings: &LumaRings, track: &str, source: u32) -> Self {
         let dir = tempfile::tempdir().expect("test: a dir");
         let side = NonZeroU16::new(16).expect("test: 16");
-        let geometry = LumaGeometry { width: side, height: side, slots: NonZeroU16::new(SLOTS).expect("test: slots") };
+        let geometry = LumaGeometry { width: side, height: side, slots: NonZeroU16::new(8).expect("test: slots") };
         let (path, source, generation) = (dir.path().join("luma"), SourceId(source), Generation(1));
         let writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).expect("test: a ring");
         let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).expect("test: read");

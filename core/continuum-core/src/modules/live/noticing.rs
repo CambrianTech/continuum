@@ -26,6 +26,12 @@ pub(super) enum ConnectError {
     Hearer(#[from] HearerTaken),
 }
 
+impl From<ConnectError> for String {
+    fn from(error: ConnectError) -> Self {
+        error.to_string()
+    }
+}
+
 /// Say on the node's bus that a luma ring named an entry.
 pub(super) fn connect() -> Result<(), ConnectError> {
     let named = Mutex::new(Source::<Named>::on(node(), NAMED, Key::ONE, "live-luma-rings").map_err(|_| ConnectError::WriterTaken)?);
