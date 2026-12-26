@@ -413,7 +413,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
         window,
-        ActClaims {
+        ActClaims { reads: None,
             framing: Head { held: framing.held.clone(), ..Head::free(framing.leveled.clone()) },
             required: Leveled::default(),
             newest: continuum_context::allocation::Newest::Absent,

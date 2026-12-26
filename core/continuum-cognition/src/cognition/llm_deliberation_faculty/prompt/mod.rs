@@ -10,6 +10,7 @@ mod template;
 #[cfg(test)]
 pub(in super) use epoch::SHORT_GRANTS;
 mod budget;
+mod reading_room;
 mod required_tail;
 pub(super) use self::budget::BudgetLedger;
 pub(super) mod fit;
