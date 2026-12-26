@@ -25,7 +25,30 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 - **Minds outnumber the Core.** A node serves a society (three to six residents is normal) on one engine; the
   steady state is many minds and one Core, so sharing it is the design, never an exception.
 - **No ready mind waits past her bound.** `Urgency::act_bound`: one second for `Want` and `Urgent`. `Content` work
-  (learning, dreaming) has no per-item bound; its guarantee is its queue kept in check.
+  has no per-item bound, and is never starved. The two background parties, the dreams and the seats' learning jobs, are
+  each guaranteed an equal member's share of the Core while others want it: every moment that passes while a party waits
+  pays it `1 / (others + 1)` of that time, and it is charged the time its own work really took (`Debt`, one object for
+  both). Nothing is banked while a party has nothing waiting, and an overrun is still paid back.
+  - A dream leads once its pay buys a step worth taking (`visit`, the rule that sizes every stay), ahead of any bound,
+    with only the rows it has been paid. Ranked under the bounds it had no guarantee, because a crowd is always at its
+    bound (the M5, 2026-12-25: a dream review waited 15,423 s while 573 turns finished).
+  - A learning job runs at the next step boundary once it is owed anything. Beside turns (stepping, waiting, or
+    asleep for room) it takes one unit of its lesson's walk a visit: the walk stays open between visits and loses
+    nothing, so holding the Core buys nothing (`walk::Beside::takes`). A request not yet read is read before any unit:
+    it may be more urgent than anything admitted. On a Core nobody waits on, it takes units until a request arrives.
+    Run to its end beside minds, one paid lesson held the Core 210 s while a one-off admitted 17 minutes earlier waited
+    for room (the M5, 2026-12-25 22:04Z). A decoding mind's next token is on her turn, so any boundary between two
+    steps is safe.
+  - **Beside a turn more urgent than `Want`, no learning job waits**: a unit is seconds long and would land inside
+    her answer (a mind in a live call). Nothing is owed while she is on the Core and nothing is banked for afterwards
+    (`LaneCore::decide`).
+  - **An empty Core is nobody's debt.** When the last turn leaves, the lane closes its last decision with what it
+    measured and both accounts return to zero (`LaneCore::rest`); what runs until the next decision is charged to
+    nobody. Only a decision used to close the one before, and decisions need a turn: an hour of learning on an idle
+    Core was paid back over the next two hours of turns, and a dream's last step was charged the idle hour after it.
+    The rule it replaces waited for a moment when nobody was generating, which batched minds never leave (the M5,
+    2026-12-25: a seat's 53 ms load waited 17 minutes). Learning inside a mind's own work rides her own turn and is
+    never charged to the seats' share.
 - **Quality never yields to latency.** The served model serves every class; a slower class waits its turn, never a
   smaller model.
 - **Callers carry no policy.** `ai/inference/*` names what to run, never slots, batching, quality or paging.
