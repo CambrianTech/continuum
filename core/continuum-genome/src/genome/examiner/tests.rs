@@ -10,7 +10,7 @@ fn a(passed: u32, settled: u32) -> ArmTally {
 }
 
 fn arms(with: ArmTally, without: ArmTally) -> ArmsEvidence {
-    ArmsEvidence { tasks: vec!["t".into(); with.settled as usize], excluded: 0, with_gene: with, without_gene: without }
+    ArmsEvidence { tasks: vec!["t".into(); with.settled as usize], excluded: 0, tools: Vec::new(), with_gene: with, without_gene: without }
 }
 
 fn sitting(unseen: (ArmTally, ArmTally), unrelated: (ArmTally, ArmTally), nll: NllEvidence) -> ExamSitting {

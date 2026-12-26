@@ -19,8 +19,7 @@ pub(super) async fn run_pass(
 ) -> PassOutcome {
     let mut pass = 0u32;
     let mut results = Vec::with_capacity(tasks.len());
-    let mut infra_faults = 0u32;
-    let mut infra_reason: Option<String> = None;
+    let mut infra = Faults::default();
     // THE NATURAL PROCTORED EXAM (Joel: "we use our own persona as naturally as possible, as
     // if these are proctored exams... natural personas even in tests, with memories intact").
     // She sits down ONCE: rewind to the pre-eval frame at PASS start (each A/B arm still
@@ -342,10 +341,7 @@ pub(super) async fn run_pass(
         // run void, and ABORT — every remaining task would only accrue more phantom zeros on
         // a dead lane. The caller reports InfraUnavailable, NEVER a fake pass_rate.
         if let Some(cause) = &settled.inference_error {
-            infra_faults += 1;
-            if infra_reason.is_none() {
-                infra_reason = Some(format!("task '{}': {cause}", t.id));
-            }
+            infra.add(format!("task '{}': {cause}", t.id));
             results.push(EvalTaskResult {
                 id: t.id.clone(),
                 ok: false,
@@ -562,30 +558,7 @@ Fix the workspace and finish —                              the grade reads th
         // gold gate gives, applied to the DoD's own execution — for every dod-graded
         // activity, benchmarks and real projects alike.
         if let Some(reason) = dod_infra {
-            infra_faults += 1;
-            if infra_reason.is_none() {
-                infra_reason = Some(reason.clone());
-            }
-            continuum_base::probe!(
-                class = "eval.task.infra_fault",
-                task = %t.id,
-                cause = %reason,
-                "definition-of-done could not run — task marked infra, not a scored miss, not taught"
-            );
-            results.push(EvalTaskResult {
-                id: t.id.clone(),
-                ok: false,
-                grade: format!("infra (DoD could not run, NOT a wrong answer): {reason}"),
-                acts: settled.acts as u32,
-                answer,
-                latency_ms: settled.metrics.latency_ms,
-                output_tokens: settled.metrics.output_tokens,
-                tokens_per_second: settled.metrics.tokens_per_second(),
-                decode_tokens_per_second: settled.metrics.decode_tokens_per_second(),
-                cache_hit_rate: settled.metrics.cache_hit_rate(),
-                prefill_ms: settled.metrics.prefill_ms,
-                decode_ms: settled.metrics.decode_ms,
-            });
+            results.push(infra.void(t, &settled, answer, reason));
             continue; // no grade, NO lesson — a harness fault teaches nothing
         }
         // `settled.inference_error` is None here — the abort above consumed every infra
@@ -599,7 +572,13 @@ Fix the workspace and finish —                              the grade reads th
             // reads too. Default target `index.html`; default threshold 1.0 ("it works").
             let target = t.target.as_deref().unwrap_or("index.html"); // JUSTIFIED: the task schema's documented default target (comment above)
             let threshold = t.ui_pass_threshold.unwrap_or(1.0); // JUSTIFIED: the task schema's documented default threshold, 1.0 = it works (comment above)
-            perception_grade(cycle, target, &t.ui_checks, threshold, task_root, &answer).await
+            match perception_grade(cycle, target, &t.ui_checks, threshold, task_root, &answer).await {
+                DodVerdict::InfraError(reason) => {
+                    results.push(infra.void(t, &settled, answer, reason));
+                    continue; // nobody could look: no grade, no lesson
+                }
+                seen => (seen.passed(), seen.message().to_string()),
+            }
         } else if let (Some(file), Some(test)) = (&t.solution_file, &t.test) {
             // ARTIFACT-graded: she was told to WRITE her solution to `file` and verify it with her
             // own tools. Grade her HANDS (the file she wrote + compiled), not her MOUTH (spoken
@@ -724,8 +703,8 @@ Fix the workspace and finish —                              the grade reads th
     PassOutcome {
         pass,
         results,
-        infra_faults,
-        infra_reason,
+        infra_faults: infra.count,
+        infra_reason: infra.first,
     }
 }
 

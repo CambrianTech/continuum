@@ -524,6 +524,62 @@
         );
     }
 
+    // what this catches (card 077200b6, found reviewing #6607): a page the grader could not look at scored as her failure.
+    // Its look went through the hands of the mind it graded, which an exam confines. It is the evaluator's own; and with no
+    // eye, one that fails, or an answer that does not read, the sitting is void. A page that lacks what was asked is a miss.
+    #[tokio::test]
+    async fn a_page_nobody_could_look_at_is_void_and_one_that_lacks_what_was_asked_is_a_miss() {
+        use crate::runtime::{CommandExecutor, ModuleRegistry, ProvidedCommandInterceptor, ProvidedCommandProvider, ProviderRegistry};
+        use std::sync::Arc;
+
+        struct Eye(serde_json::Value);
+        #[async_trait]
+        impl ProvidedCommandProvider for Eye {
+            async fn fulfill(&self, _command: &str, _params: serde_json::Value) -> Result<serde_json::Value, String> {
+                Ok(self.0.clone())
+            }
+            fn label(&self) -> &str {
+                "test-eye"
+            }
+        }
+        let button = |name: &str| serde_json::from_value(serde_json::json!({ "description": name, "tag": "button", "textContains": name })).expect("test: a check");
+        let checks: Vec<crate::perception::scoring::UiCheck> = vec![button("Send")];
+        let page = crate::perception::static_html::observe_html("<html><body><button>Send</button></body></html>", None);
+        let bare = crate::perception::static_html::observe_html("<html><body><p>Send</p></body></html>", None);
+        let whole = |seen| serde_json::to_value(seen).expect("test: JSON");
+        let url = "https://her.page";
+        let graded = |eye: Option<serde_json::Value>| {
+            let eyes = Arc::new(ProviderRegistry::new());
+            if let Some(seen) = eye {
+                eyes.register(&["perception/observe"], Arc::new(Eye(seen)));
+            }
+            let core = CommandExecutor::new(Arc::new(ModuleRegistry::new())).with_interceptor(Arc::new(ProvidedCommandInterceptor::new(eyes)));
+            let checks = &checks;
+            async move { grade_seen(observe_page(Some(&core), url).await, url, checks, 1.0) }
+        };
+        assert!(matches!(graded(Some(whole(page))).await, DodVerdict::Pass(_)));
+        assert!(matches!(graded(Some(whole(bare))).await, DodVerdict::Fail(_)), "a page without the button is hers to fix");
+        for unseen in [None, Some(serde_json::json!({ "success": false, "error": "the tab crashed" })), Some(serde_json::json!("not a page"))] {
+            let verdict = graded(unseen).await;
+            assert!(matches!(&verdict, DodVerdict::InfraError(why) if why.contains(url)), "void, not wrong: {verdict:?}");
+        }
+        assert!(matches!(grade_seen(observe_page(None, url).await, url, &checks, 1.0), DodVerdict::InfraError(_)));
+        let mut faults = Faults::default();
+        faults.add("the first".into());
+        faults.add("the second".into());
+        assert_eq!((faults.count, faults.first.as_deref()), (2, Some("the first")));
+    }
+
+    // what this catches: an exam's receipt that does not say what she could call, so a score from when she had a shell is
+    // compared with one from when she had none.
+    #[test]
+    fn an_exams_tools_are_the_ones_its_hands_are_offered() {
+        let tools = crate::cognition::persona_tools::exam_tools();
+        assert!(tools.iter().any(|tool| tool.contains("write")), "a workspace of her own to write in: {tools:?}");
+        assert!(!tools.iter().any(|tool| tool.contains("shell") || tool.starts_with("work")), "{tools:?}");
+        assert!(tools.windows(2).all(|pair| pair[0] < pair[1]), "in one order, so two receipts compare: {tools:?}");
+    }
+
     // what this catches: LEARN mode's lesson keeps the EXPERIENCE (what she was
     // asked + how she did) while the redaction policy scrubs the held-out answer
     // key — so the exam teaches her without ever letting her memorize the crib

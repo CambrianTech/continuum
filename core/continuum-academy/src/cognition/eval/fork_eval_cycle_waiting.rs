@@ -223,8 +223,8 @@ pub async fn run_workspace_grade(root: Option<&std::path::Path>, t: &EvalTask, d
 /// engine — NOT a separate grader-only command path. The persona sees her work via the same
 /// eye-node the benchmark scores it with; there is one path, so the first-class citizen stays one
 /// ([[dispatch-path-purity-and-load-harness]]). The core is headless and cannot render, so a
-/// perception task requires a connected eye-node adapter; with none, the observe call fails LOUD
-/// and the task grades an honest infra-fail, never a fabricated pass ([[fallbacks-are-illegal-fail-loud]]).
+/// perception task requires a connected eye-node adapter; with none, the look fails LOUD
+/// and the sitting is void, never a fabricated pass or a miss of hers ([[fallbacks-are-illegal-fail-loud]]).
 /// Extract an HTML artifact the persona SPOKE — the last ```html (or doctype/`<html`)
 /// fenced block, or a bare page answer — for the mouth-or-hands web-dev capture below.
 /// Returns the inner HTML, or `None` when her answer carries no page.
@@ -267,6 +267,32 @@ pub(super) fn html_artifact_from_answer(answer: &str) -> Option<String> {
     None
 }
 
+/// The page at `url`, as the evaluator sees it: on `core`'s own authority, never through the hands of the mind it grades,
+/// which an exam confines (#6607).
+pub(super) async fn observe_page(core: Option<&crate::runtime::CommandExecutor>, url: &str) -> Result<crate::perception::ObserveResult, String> {
+    let core = core.ok_or("no command executor to look through")?;
+    let params = crate::perception::ObserveParams { target: url.to_owned(), viewport: None, selector: None };
+    let params = serde_json::to_value(params).map_err(|error| error.to_string())?;
+    let seen = core.execute_json("perception/observe", params).await?;
+    let seen: crate::perception::ObserveResult = serde_json::from_value(seen).map_err(|error| format!("what was seen did not read: {error}"))?;
+    match seen {
+        crate::perception::ObserveResult { success: false, error, .. } => Err(format!("the eye failed: {}", error.as_deref().unwrap_or("it gave no reason"))), // unwrap_or: what a reader is told when it gave none
+        seen => Ok(seen),
+    }
+}
+
+/// Grade what was seen. A page nobody could look at is not a wrong answer: it voids the sitting, as a definition of done
+/// that could not run does (Codex on card 077200b6).
+pub(super) fn grade_seen(seen: Result<crate::perception::ObserveResult, String>, url: &str, checks: &[crate::perception::scoring::UiCheck], threshold: f32) -> DodVerdict {
+    match seen {
+        Ok(seen) => {
+            let grade = crate::perception::scoring::grade_ui(&seen, checks, threshold);
+            if grade.passed { DodVerdict::Pass(grade.summary) } else { DodVerdict::Fail(grade.summary) }
+        }
+        Err(why) => DodVerdict::InfraError(format!("the page at '{url}' could not be looked at (grader/infra fault, not a wrong answer): {why}")),
+    }
+}
+
 pub(super) async fn perception_grade(
     cycle: &crate::cognition::workspace_cycle::WorkspaceCycle,
     target: &str,
@@ -274,18 +300,7 @@ pub(super) async fn perception_grade(
     threshold: f32,
     workspace_root: Option<&str>,
     answer: &str,
-) -> (bool, String) {
-    let acting = match cycle.acting() {
-        Some(a) => a,
-        None => {
-            return (
-                false,
-                "web-dev grade needs hands (no acting body) to route perception/observe — \
-                 cannot observe a pure-cognition persona's UI"
-                    .to_string(),
-            )
-        }
-    };
+) -> DodVerdict {
     // Absolutize a workspace-relative target to a `file://` URL. She wrote her UI through
     // `code/write`, whose hands were rooted at `workspace_root` when the caller pinned one
     // (the from-scratch build path: a clean per-benchmark dir) — so grade the file THERE,
@@ -300,10 +315,7 @@ pub(super) async fn perception_grade(
             None => match std::env::current_dir() {
                 Ok(cwd) => cwd,
                 Err(e) => {
-                    return (
-                        false,
-                        format!("could not resolve workspace cwd for target '{target}': {e}"),
-                    )
+                    return DodVerdict::InfraError(format!("could not resolve workspace cwd for target '{target}': {e}"));
                 }
             },
         };
@@ -351,8 +363,7 @@ pub(super) async fn perception_grade(
             .unwrap_or(false); // JUSTIFIED: an absent or unreadable file is exactly what did not get written with her hands
         if !wrote_with_hands {
             let spoke_one = html_artifact_from_answer(answer).is_some();
-            return (
-                false,
+            return DodVerdict::Fail(
                 if spoke_one {
                     format!(
                         "web-dev grade: FAIL — she SPOKE a complete HTML artifact but never \
@@ -369,76 +380,11 @@ pub(super) async fn perception_grade(
                 },
             );
         }
-        let obs = crate::perception::static_html::observe_file(p);
-        let grade = crate::perception::scoring::grade_ui(&obs, checks, threshold);
-        return (grade.passed, grade.summary);
+        return grade_seen(Ok(crate::perception::static_html::observe_file(p)), &target_url, checks, threshold);
     }
 
-    let params = crate::perception::ObserveParams {
-        target: target_url.clone(),
-        viewport: None,
-        selector: None,
-    };
-    let ws_ctx = crate::cognition::tool_executor::ToolExecutionContext {
-        persona_id: acting.persona_id,
-        persona_name: acting.persona_name.clone(),
-        session_id: Uuid::new_v4(),
-        context_id: Uuid::new_v4(),
-        caller_context: serde_json::Value::Null,
-        persona_config: crate::cognition::tool_executor::PersonaMediaConfigLite {
-            auto_load_media: false,
-            supported_media_types: vec![],
-        },
-    };
-    let observe_call = crate::ai::types::ToolCall {
-        id: "eval-perception-observe".to_string(),
-        name: "perception/observe".to_string(),
-        input: serde_json::json!(params),
-    };
-    // Grading needs the WHOLE JSON (structure tree + inline PNG); results come back whole.
-    let out = match acting
-        .executor
-        // The eval composed this observation itself: no generation cut it.
-        .execute_native_batch(&crate::ai::types::CallBatch::classify([observe_call], crate::ai::types::CallOrigin::Substrate), &ws_ctx)
-        .await
-    {
-        Ok(o) => o,
-        Err(e) => {
-            return (
-                false,
-                format!("perception/observe could not run for '{target_url}' (no eye-node adapter connected?): {e}"),
-            )
-        }
-    };
-    let content = match out.results.first() {
-        Some(r) if r.is_error.is_none() => &r.content,
-        Some(r) => {
-            return (
-                false,
-                format!(
-                    "perception/observe failed for '{target_url}': {}",
-                    r.content
-                ),
-            )
-        }
-        None => {
-            return (
-                false,
-                format!("perception/observe returned no result for '{target_url}'"),
-            )
-        }
-    };
-    let obs: crate::perception::ObserveResult = match serde_json::from_str(content) {
-        Ok(o) => o,
-        Err(e) => {
-            return (
-                false,
-                format!("could not parse observation for '{target_url}': {e} — got: {content}"),
-            );
-        }
-    };
-    let grade = crate::perception::scoring::grade_ui(&obs, checks, threshold);
-    (grade.passed, grade.summary)
+    let core = cycle.acting().and_then(|acting| acting.executor.command_executor());
+    grade_seen(observe_page(core.as_deref(), &target_url).await, &target_url, checks, threshold)
 }
 
 // ── Live eval progress (#123/#141, Joel: "widgets and others like yourself should
