@@ -365,33 +365,6 @@ pub fn acts_and_refused_of(persona: uuid::Uuid) -> (u64, u64) {
     MINDS.get(&persona).map_or((0, 0), |m| (m.acts, m.refused)) // map_or: no row this hour = no act and no refusal, the truth
 }
 
-/// THE SLOW CLIP (card ef25bf6c; Joel: dormant is not off, every mind gets a slow clip at
-/// any grid size). With every seat on the grid taken, a mind outside the draw waited
-/// forever: 8 of 18 on the IntelMac, the oldest 533 minutes, with no resting record for
-/// any wake to reach. Each hourly pass, while a dormant mind waits and no seat was already
-/// freed this pass, ONE resident yields: the least served of those whose hour held no act
-/// and no write, and who has held her seat at least a full window. Ordered least lane
-/// grants first. Pure; the caller also skips anyone holding a live claim.
-pub fn rotation_candidates(
-    dormant_waiting: bool,
-    residents: &[(uuid::Uuid, MindHour)],
-    seated_since: impl Fn(&str) -> Option<u64>,
-    now_ms: u64,
-) -> Vec<(uuid::Uuid, MindHour)> {
-    if !dormant_waiting {
-        return Vec::new();
-    }
-    let window = HEALTH_WINDOW.as_millis() as u64;
-    let mut out: Vec<(uuid::Uuid, MindHour)> = residents
-        .iter()
-        .filter(|(_, m)| m.acts == 0 && m.writes == 0)
-        .filter(|(_, m)| seated_since(&m.agent_name).is_some_and(|at| now_ms.saturating_sub(at) >= window))
-        .cloned()
-        .collect();
-    out.sort_by_key(|(_, m)| (m.lane_grants, m.verdicts));
-    out
-}
-
 /// A review decided `outcome` for `persona`'s credit (`learning`), on the node's hour and on hers.
 /// The caller counts each (review, outcome) once (continuum-mind's `count_outcome_once`).
 pub fn note_credit_outcome_of(persona: uuid::Uuid, outcome: CreditOutcome) {

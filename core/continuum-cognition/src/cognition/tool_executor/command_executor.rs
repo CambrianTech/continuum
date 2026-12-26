@@ -143,6 +143,19 @@ impl Drop for ContextRelease {
 }
 
 impl CommandToolExecutor {
+    fn workspace_setup(&self, origin: crate::ai::types::CallOrigin) -> Option<Connection<InProcessTransport>> {
+        if !matches!(origin, crate::ai::types::CallOrigin::Substrate) {
+            return None;
+        }
+        let id = self.identity.as_ref()?;
+        if id.issuing_generation.is_some() || !id.hands?.is_exam() {
+            return None;
+        }
+        let core = Arc::clone(self.core.as_ref()?);
+        let caller = id.clone().rooting_hands();
+        Some(Connection::new(InProcessTransport::new(core, Some(caller))))
+    }
+
     pub fn new(conn: Connection<InProcessTransport>) -> Self {
         Self { conn, core: None, hands: None, _release: None, identity: None }
     }
@@ -431,13 +444,19 @@ impl ToolExecutor for CommandToolExecutor {
         self.hands
     }
 
-    fn in_fresh_hands(&self, persona: Uuid) -> Option<Arc<dyn ToolExecutor>> {
+    fn open_hands(&self, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
-        Some(Arc::new(Self::for_persona_in(core, persona, Some(crate::identity::hands_context::HandsContext::fresh()))))
+        if self.hands.is_some_and(|own| own.is_exam()) {
+            return None;
+        }
+        Some(Arc::new(Self::for_persona_in(core, persona, Some(context))))
     }
 
     fn in_hands(&self, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
+        if self.hands.is_some_and(|own| own.is_exam() && own != context) {
+            return None;
+        }
         Some(Arc::new(Self::for_persona_bound(core, persona, context)))
     }
 
@@ -474,7 +493,10 @@ impl ToolExecutor for CommandToolExecutor {
         // Scope the persona's connection to THIS turn's room (the third ID tier);
         // identity is already the persona's, baked into the connection. The
         // scoped view is a cheap clone over the same transport.
-        let scoped = self.conn.scoped(ctx.context_id);
+        // Keep the classifier's positive provenance through to the dispatch gate.
+        // Unstamped model calls still use the ordinary connection.
+        let setup = self.workspace_setup(batch.origin());
+        let scoped = setup.as_ref().unwrap_or(&self.conn).scoped(ctx.context_id); // unwrap_or: only workspace setup receives a distinct identity
 
         // Every committed call runs on her hands (MIND-PARTS §8b): each a SAGE call with a handle and a lifecycle her
         // parts hear on `mind/task`, all of them at once, and the same act already running joins that call instead of

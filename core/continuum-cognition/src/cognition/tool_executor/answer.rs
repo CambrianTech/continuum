@@ -57,7 +57,7 @@ impl Status {
     pub fn of(verdict: crate::sdk_codegen::ActVerdict) -> Self {
         use crate::sdk_codegen::{ActVerdict, ToolVerdict};
         match verdict {
-            ActVerdict::Declared(ToolVerdict::Succeeded) => Status::Ok,
+            ActVerdict::Declared(ToolVerdict::Succeeded | ToolVerdict::SucceededAndYielded) => Status::Ok,
             ActVerdict::Declared(ToolVerdict::Failed) => Status::Failed,
             ActVerdict::Declared(ToolVerdict::Running) => Status::Running,
             ActVerdict::Undecodable => Status::Unreadable,

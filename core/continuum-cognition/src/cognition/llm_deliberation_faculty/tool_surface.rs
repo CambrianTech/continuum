@@ -14,8 +14,12 @@ impl LlmDeliberationFaculty {
             self.surface = ToolSurface::default();
             return;
         }
-        self.surface =
-            ToolSurface::build(persona_tools::native_offers(), self.tools.clone(), crate::ai::tool_dialect::to_wire_spec);
+        let scoped = (self.page_owner == PageOwner::Fork).then_some(self.tools.as_slice());
+        self.surface = ToolSurface::build(
+            persona_tools::native_offers_within(scoped),
+            self.tools.clone(),
+            crate::ai::tool_dialect::to_wire_spec,
+        );
         self.share_vocabulary();
     }
 

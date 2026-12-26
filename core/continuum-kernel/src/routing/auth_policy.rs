@@ -195,18 +195,30 @@ pub struct CallerIdentity {
     /// ([`Self::in_hands`]), never from params: a caller can't name another context's
     /// hands. `None` is the caller's default context. See [`crate::code::hands`].
     pub hands: Option<crate::identity::hands_context::HandsContext>,
-    /// This call RELEASES `hands` rather than acting in them: the one operation the dispatcher
-    /// does not admit to them, because it closes them to every other (card fc9e9fd7, Astra on
-    /// #5026). Set only by the kernel's release path ([`Self::releasing_hands`]), never from
-    /// params.
-    pub releases_hands: bool,
+    /// Set by the workspace owner. An ordinary act cannot be a setup or release.
+    hands_operation: HandsOperation,
     /// Provenance: the generation whose tool call this dispatch is (its request id). Bound
     /// in-process by the code that executes the call ([`Self::issued_by`]), never from params,
     /// so a call cannot name another generation. `None` for every caller that is not an act.
     pub issuing_generation: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HandsOperation {
+    Act,
+    Root,
+    Release,
+}
+
 impl CallerIdentity {
+    pub fn releases_hands(&self) -> bool {
+        self.hands_operation == HandsOperation::Release
+    }
+
+    pub(crate) fn roots_hands(&self) -> bool {
+        self.hands_operation == HandsOperation::Root
+    }
+
     /// This identity, acting in `context`: same caller, same trust, its own hands.
     pub fn in_hands(mut self, context: crate::identity::hands_context::HandsContext) -> Self {
         self.hands = Some(context);
@@ -219,9 +231,14 @@ impl CallerIdentity {
         self
     }
 
+    pub fn rooting_hands(mut self) -> Self {
+        self.hands_operation = HandsOperation::Root;
+        self
+    }
+
     /// This identity, releasing the hands it is bound to (`code/release-hands`).
     pub fn releasing_hands(mut self) -> Self {
-        self.releases_hands = true;
+        self.hands_operation = HandsOperation::Release;
         self
     }
 
@@ -234,7 +251,7 @@ impl CallerIdentity {
             source: CallerSource::Airc,
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
@@ -248,7 +265,7 @@ impl CallerIdentity {
             source: CallerSource::Local,
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
@@ -264,7 +281,7 @@ impl CallerIdentity {
             source: CallerSource::LocalPersona,
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
@@ -278,7 +295,7 @@ impl CallerIdentity {
             source: CallerSource::Tcp,
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
@@ -294,7 +311,7 @@ impl CallerIdentity {
             source: CallerSource::Ws,
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
@@ -325,7 +342,7 @@ impl CallerIdentity {
             source: CallerSource::PositronObserver { observer_id },
             granted_capabilities: Vec::new(),
             hands: None,
-            releases_hands: false,
+            hands_operation: HandsOperation::Act,
             issuing_generation: None,
         }
     }
