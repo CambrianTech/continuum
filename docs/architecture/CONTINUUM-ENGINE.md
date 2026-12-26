@@ -1647,7 +1647,10 @@ She can ask for a crop, defer the inspection, or propose another way to work.
    declares the capabilities it needs from its children. Children respond
    concurrently through their existing workers. A response names the same
    revision, the capabilities offered, resource cost and dependencies.
-   Unknown cost stays unknown. A missing reply leaves the proposal pending.
+   Unknown cost stays unknown. The placer supplies a decision deadline from
+   the waiting work's service needs, including time to switch or park. Every
+   child inherits this bound. A retry cannot extend it or hold resources
+   for a reply.
 2. Each parent checks the combined offer against its own needs. It can accept,
    offer a smaller or larger form, or explain what prevents it from proceeding.
    Optional capabilities may go idle by explicit agreement. A changed offer
@@ -1684,11 +1687,30 @@ changes. If no feasible combination remains, return that result up the tree
 and let the persona decide whether to change the activity. A resource
 request alone cannot lower her quality requirements.
 
+The persona's component checks the declared thresholds on its worker, with
+no generation needed. Only a change to the activity itself may call for
+deliberation. The existing scheduler owns the deadline event. At that event
+an unanswered child keeps its current form if its prior acceptance still
+applies. Charge its full current cost. Otherwise the combination fails.
+Close the revision, discard late offers and release unused preparations.
+
+Under critical pressure the placer skips negotiation. Use a still valid,
+previously accepted combination immediately, or park a whole recoverable
+mind at the next safe boundary. Preserve active readers and uncommitted
+learning. Count only memory actually released. If no safe action fits,
+return a typed refusal to the waiting owner. The driver revisits parked
+demand on the placer's room callback (RoomChanged) or a changed request
+(NeedsChanged). Compare the current revision before parking so a change
+that arrived while deciding cannot be lost. The existing lane resumes
+the activity after the accepted state has been restored.
+
 The genome budgets active adapters as retrieval budgets active context.
 The persona retains her learned state across changes in residency. Her
 genome component identifies the required basis and can propose fewer
 specialists. A missing selection, an unreadable adapter and a deliberately
-reduced set are distinct outcomes. A cold autonomous turn needs a decision
+reduced set are distinct outcomes. A gene awaiting a required exam
+still belongs to the persona. It contributes neither capability nor savings
+from reducing the active set until eligible. A cold autonomous turn needs a decision
 even when nobody has spoken. A warm turn may reuse a compatible decision.
 An empty cache cannot authorize removing a required gene.
 
@@ -1702,7 +1724,11 @@ active. Delay one child, reorder replies, invalidate a dependency after
 approval and fail a transfer. Prove that no turn sees mixed revisions, the
 other resident continues to progress and the same learned identity survives
 restart. Compare the selected and actually applied genome on a cold wake,
-a warm continuation and a change of activity.
+a warm continuation and a change of activity. Withhold one child reply
+entirely while another resident waits. Verify service within the declared
+bound when a feasible move exists, or a timely explicit refusal otherwise.
+Inject critical pressure mid-sentence, measure the audible gap and prove
+resumption even when the room change races the decision.
 
 ## 8. Engine configuration
 
