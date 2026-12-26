@@ -32,11 +32,17 @@ pub(crate) struct PausedWrite {
 pub(crate) struct GatedAdapter {
     inner: Arc<dyn StorageAdapter>,
     next: Mutex<Option<PausedWrite>>,
+    keeps_rows: bool,
 }
 
 impl GatedAdapter {
     pub(crate) fn new(inner: Arc<dyn StorageAdapter>) -> Self {
-        Self { inner, next: Mutex::new(None) }
+        Self { inner, next: Mutex::new(None), keeps_rows: false }
+    }
+
+    /// One that refuses every delete, as a full or read-only disk does.
+    pub(crate) fn keeping_rows(inner: Arc<dyn StorageAdapter>) -> Self {
+        Self { inner, next: Mutex::new(None), keeps_rows: true }
     }
 
     /// Hold the next write at a gate. Only that one write is held.
@@ -108,6 +114,9 @@ impl StorageAdapter for GatedAdapter {
             .await
     }
     async fn delete(&self, collection: &str, id: &UUID) -> StorageResult<bool> {
+        if self.keeps_rows {
+            return StorageResult::err("this fixture keeps its rows");
+        }
         let (collection, id) = (collection.to_string(), id.clone());
         self.write(move |a| Box::pin(async move { a.delete(&collection, &id).await })).await
     }
