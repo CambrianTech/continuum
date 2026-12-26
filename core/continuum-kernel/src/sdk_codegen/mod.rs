@@ -277,6 +277,7 @@ macro_rules! action_command {
         $(native: $native:tt,)?
         $(aliases: $aliases:expr,)?
         $(effect: $effect:ident,)?
+        $(exam: $exam:ident,)?
         $(disclosure: $disclosure:ident,)?
         $(withheld: $why:expr => $instead:expr,)?
         params: $params:ty,
@@ -286,7 +287,7 @@ macro_rules! action_command {
         $(#[doc = $doc])*
         #[derive(::std::default::Default)]
         $vis struct $cmd;
-        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
+        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($exam)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
         $($crate::action_command!(@outcome $cmd, $native);)?
         $crate::register_stateless_command!($cmd);
     };
@@ -301,6 +302,7 @@ macro_rules! action_command {
         $(native: $native:tt,)?
         $(aliases: $aliases:expr,)?
         $(effect: $effect:ident,)?
+        $(exam: $exam:ident,)?
         $(disclosure: $disclosure:ident,)?
         $(withheld: $why:expr => $instead:expr,)?
         params: $params:ty,
@@ -309,7 +311,7 @@ macro_rules! action_command {
     ) => {
         $(#[doc = $doc])*
         $vis struct $cmd { $($(#[$field_meta])* pub $field: $fty),+ }
-        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
+        $crate::action_command!(@impl $cmd, $name, $access, [$($doc)*], [$($native)?], [$($aliases)?], [$($effect)?], [$($exam)?], [$($disclosure)?], [$($why => $instead)?], $params, $output, $this, $ctx, $p, $body);
         $($crate::action_command!(@outcome $cmd, $native);)?
         // Register the DESCRIPTOR (type-only — no instance needed) so the command
         // appears in `command_registry()`, the persona tool surface, the ACL, and
@@ -326,7 +328,7 @@ macro_rules! action_command {
     (@outcome $cmd:ident, false) => {};
 
     // ── Internal: the shared `ActionCommand` impl both forms expand to. ──
-    (@impl $cmd:ident, $name:expr, $access:ident, [$($doc:literal)*], [$($native:tt)?], [$($aliases:expr)?], [$($effect:ident)?], [$($disclosure:ident)?], [$($why:expr => $instead:expr)?], $params:ty, $output:ty, $this:ident, $ctx:ident, $p:ident, $body:block) => {
+    (@impl $cmd:ident, $name:expr, $access:ident, [$($doc:literal)*], [$($native:tt)?], [$($aliases:expr)?], [$($effect:ident)?], [$($exam:ident)?], [$($disclosure:ident)?], [$($why:expr => $instead:expr)?], $params:ty, $output:ty, $this:ident, $ctx:ident, $p:ident, $body:block) => {
         #[::async_trait::async_trait]
         impl $crate::sdk_codegen::ActionCommand for $cmd {
             const NAME: &'static str = $name;
@@ -346,6 +348,7 @@ macro_rules! action_command {
             // only a command that declares it `Observes` can have an unchanged result render as a
             // repeat). Absent ⇒ the trait default, `Undeclared`, which authorizes nothing.
             $(const EFFECT: $crate::sdk_codegen::ToolEffect = $crate::sdk_codegen::ToolEffect::$effect;)?
+            $(const EXAM: $crate::sdk_codegen::ExamAccess = $crate::sdk_codegen::ExamAccess::$exam;)?
             // Optional `disclosure: <Disclosure variant>,` clause ⟹ DISCLOSURE (where the verb sits
             // in her hands: `Core`, `OnDemand` or `Withheld`). Absent ⇒ the trait default, `Core`.
             $(const DISCLOSURE: $crate::sdk_codegen::Disclosure = $crate::sdk_codegen::Disclosure::$disclosure;)?

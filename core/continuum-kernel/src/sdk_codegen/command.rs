@@ -162,6 +162,8 @@ pub enum ToolVerdict {
     Succeeded,
     Failed,
     Running,
+    /// The actor explicitly chose to end the turn on successful completion.
+    SucceededAndYielded,
 }
 
 impl ToolVerdict {
@@ -206,7 +208,7 @@ impl ActVerdict {
     /// that must not render a tick for work that has not finished or for a result
     /// nobody could read.
     pub fn succeeded(self) -> bool {
-        matches!(self, ActVerdict::Declared(ToolVerdict::Succeeded))
+        matches!(self, ActVerdict::Declared(ToolVerdict::Succeeded | ToolVerdict::SucceededAndYielded))
     }
     /// Accepted-but-unfinished: a handle came back and the work is still running.
     pub fn running(self) -> bool {
@@ -217,6 +219,7 @@ impl ActVerdict {
         match self {
             ActVerdict::Unprojected => "unprojected",
             ActVerdict::Declared(ToolVerdict::Succeeded) => "succeeded",
+            ActVerdict::Declared(ToolVerdict::SucceededAndYielded) => "succeeded_and_yielded",
             ActVerdict::Declared(ToolVerdict::Failed) => "failed",
             ActVerdict::Declared(ToolVerdict::Running) => "running",
             ActVerdict::Undecodable => "undecodable",
@@ -394,6 +397,8 @@ pub trait ActionCommand: Send + Sync + Sized + 'static {
     /// What this command's calls do to the world. See [`CommandSpec::EFFECT`]; defaults to
     /// `Undeclared`.
     const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
+    /// Reach of this command when a measurement acts beside the live resident.
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::LiveOnly;
     /// Where this verb sits in a mind's hands. See [`CommandSpec::DISCLOSURE`]; defaults to `Core`.
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Core;
     /// For a `Withheld` verb: why, and what to use instead. See [`CommandSpec::WITHHELD`].
@@ -419,6 +424,7 @@ impl<T: ActionCommand> CommandSpec for T {
     const NATIVE: bool = <T as ActionCommand>::NATIVE;
     const ALIASES: &'static [&'static str] = <T as ActionCommand>::ALIASES;
     const EFFECT: continuum_base::tool_effect::ToolEffect = <T as ActionCommand>::EFFECT;
+    const EXAM: crate::sdk_codegen::ExamAccess = <T as ActionCommand>::EXAM;
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = <T as ActionCommand>::DISCLOSURE;
     const WITHHELD: Option<continuum_base::tool_disclosure::WithheldGuidance> = <T as ActionCommand>::WITHHELD;
     const WIRE: WireShape = WireShape::Bare;

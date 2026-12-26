@@ -76,9 +76,13 @@ impl Disposed {
 
 /// A batch of calls, each disposed by the one classifier.
 #[derive(Debug, Clone, PartialEq)]
-pub struct CallBatch(Vec<Disposed>);
+pub struct CallBatch(Vec<Disposed>, CallOrigin);
 
 impl CallBatch {
+    pub fn origin(&self) -> CallOrigin {
+        self.1
+    }
+
     /// Dispose every call by where the batch came from.
     pub fn classify(calls: impl IntoIterator<Item = ToolCall>, origin: CallOrigin) -> Self {
         CallBatch(
@@ -92,6 +96,7 @@ impl CallBatch {
                     },
                 })
                 .collect(),
+            origin,
         )
     }
 
@@ -125,7 +130,7 @@ impl CallBatch {
     /// The batch without the committed calls `taken` claims (the act seam's background
     /// dispatch), in order; held calls always stay.
     pub fn without_committed(self, mut taken: impl FnMut(&CommittedCall) -> bool) -> Self {
-        CallBatch(self.0.into_iter().filter(|entry| !matches!(entry, Disposed::Committed(c) if taken(c))).collect())
+        CallBatch(self.0.into_iter().filter(|entry| !matches!(entry, Disposed::Committed(c) if taken(c))).collect(), self.1)
     }
 
     /// Each committed call's input augmented by the substrate; held calls untouched.
@@ -138,6 +143,7 @@ impl CallBatch {
                     held => held,
                 })
                 .collect(),
+            self.1,
         )
     }
 }

@@ -28,6 +28,7 @@ crate::action_command! {
     pub struct AiModelsList { registry: Arc<RwLock<AdapterRegistry>> }
     name: "ai/models/list",
     access: Privileged,
+    effect: Observes,
     params: AiRegistryQueryParams,
     output: AiModelsListResult,
     run(this, _ctx, _p) => {

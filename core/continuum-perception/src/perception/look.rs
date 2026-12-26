@@ -164,12 +164,12 @@ impl LookView {
     /// mime + dimensions from the SAME bytes so the view never claims a size or type
     /// the pixels don't have. An `Err` look becomes a surfaced `error`, never an image.
     fn from_look_image(img: LookImage) -> Self {
-        let (image, error) = match &*img.image {
+        let (image, error) = match img.bytes() {
             Ok(bytes) => match observed_image(bytes) {
                 Ok(view) => (Some(view), None),
                 Err(why) => (None, Some(why.to_string())),
             },
-            Err(why) => (None, Some(why.clone())),
+            Err(why) => (None, Some(why.to_string())),
         };
         LookView {
             participant: img.source.participant.to_string(),

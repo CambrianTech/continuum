@@ -11,6 +11,8 @@ name = "bench"
 path = "src/bin/bench.rs"
 
 [dependencies]
+continuum-blocks = { workspace = true }
+continuum-frame = { workspace = true }
 thiserror.workspace = true
 parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
 tracing.workspace = true # a native throw's text goes to the node's own (non-blocking) log, never the engine thread's stderr
@@ -22,6 +24,7 @@ bindgen = "0.70"
 sha2 = { workspace = true } # streamed producer-output identity shared with cache reclamation
 
 [dev-dependencies]
+tempfile = { workspace = true } # learn/adapted.rs tests write adapter files
 sha2 = { workspace = true } # examples/held_out.rs names the base it scored by content
 tracing-subscriber.workspace = true # shadow.rs tests read the throw's log line through a node log they install
 

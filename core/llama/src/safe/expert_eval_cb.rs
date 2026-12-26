@@ -159,6 +159,9 @@ impl Default for ContextParams {
 
 /// An inference context for a model. Single-threaded.
 pub struct Context<'m> {
+    /// A submitted image keeps its charge until this context settles or is
+    /// destroyed. A cancelled walk cannot free the device's live input.
+    pub(crate) visual_rows: Option<crate::mtmd::Rows>,
     pub(super) ptr: NonNull<sys::llama_context>,
     pub(super) _model: PhantomData<&'m Model>,
     /// The model this context was created from: what its optimizer trains against (`learn.rs`),
@@ -188,6 +191,7 @@ impl<'m> Context<'m> {
     /// result retrieval, and this is the explicit form.
     pub fn synchronize(&mut self) {
         unsafe { sys::llama_synchronize(self.ptr.as_ptr()) }
+        crate::mtmd::retire(self.ptr, &mut self.visual_rows);
     }
 
     /// How many times this context has reused a built compute graph instead of rebuilding it
@@ -262,12 +266,7 @@ impl<'m> Context<'m> {
     /// <-1 — fatal
     /// A refusal is typed ([`DecodeRefusal`](super::DecodeRefusal)): every code is named.
     pub fn decode(&mut self, batch: &Batch) -> Result<(), super::DecodeRefusal> {
-        let rc = unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }.map_err(super::DecodeRefusal::Threw)?;
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(super::DecodeRefusal::from_code(rc))
-        }
+        unsafe { crate::decode_boundary::decode(self.ptr.as_ptr(), batch.inner) }
     }
 
     /// Compute a pooled, L2-normalized embedding for `tokens`. Requires the

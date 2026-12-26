@@ -42,7 +42,7 @@ pub(crate) enum Decision {
 pub(crate) struct Pending<'a> {
     pub(crate) row: &'a Arrival,
     pub(crate) examples: usize,
-    pub(crate) signature: Option<crate::genome::signature::GeneSignature>,
+    pub(crate) signature: crate::genome::signature::GeneSignature,
 }
 
 /// Decide whether bucket `key` learns now and with what. `in_flight` holds her other competences
@@ -57,25 +57,23 @@ pub(crate) async fn decide(
     let Pending { row, examples, mut signature } = pending;
     // WHICH gene this competence trains, by the one rule (competence::decide): the bucket's pending
     // examples are the competence; nothing of hers learns it yet (no learner is seated for it).
-    if let Some(sig) = signature.as_mut() {
-        let asking = super::competence::Asking { persona_id: key.persona_id, persona_name: &row.persona_name, trait_kind: &key.trait_kind, base_model: &key.base_model, examples };
-        let adoption = crate::genome::gene_trial::Adoption::default_paths();
-        match super::competence::decide(&asking, sig, &adoption, in_flight).await {
-            Ok(crate::genome::competence::Decision::Mint) => {}
-            Ok(crate::genome::competence::Decision::Fork { parent, .. }) => sig.parent = Some(parent), // learned from the base with its lineage, as the trainer it replaces did
-            Ok(crate::genome::competence::Decision::Reuse { gene, similarity }) => {
-                super::competence::reuse(&asking, &gene, similarity, &adoption).await; // probed either way; the examples wait for its trial
-                return Ok(Decision::NotNow);
-            }
-            Ok(other) => {
-                continuum_base::probe!(class = "training.in_place.not_learning", persona = %key.persona_id, decision = ?other,
-                    "the competence decision does not learn now (another of her learners has it, a trial awaits, or memories suffice); the examples stay pending");
-                return Ok(Decision::NotNow);
-            }
-            Err(why) => {
-                continuum_base::probe!(class = "training.in_place.undecided", persona = %key.persona_id, reason = %why, "the competence could not be decided; nothing learns blind");
-                return Ok(Decision::NotNow);
-            }
+    let asking = super::competence::Asking { persona_id: key.persona_id, persona_name: &row.persona_name, trait_kind: &key.trait_kind, base_model: &key.base_model, examples };
+    let adoption = crate::genome::gene_trial::Adoption::default_paths();
+    match super::competence::decide(&asking, &signature, &adoption, in_flight).await {
+        Ok(crate::genome::competence::Decision::Mint) => {}
+        Ok(crate::genome::competence::Decision::Fork { parent, .. }) => signature.parent = Some(parent), // learned from the base with its lineage, as the trainer it replaces did
+        Ok(crate::genome::competence::Decision::Reuse { gene, similarity }) => {
+            super::competence::reuse(&asking, &gene, similarity, &adoption).await; // probed either way; the examples wait for its trial
+            return Ok(Decision::NotNow);
+        }
+        Ok(other) => {
+            continuum_base::probe!(class = "training.in_place.not_learning", persona = %key.persona_id, decision = ?other,
+                "the competence decision does not learn now (another of her learners has it, a trial awaits, or memories suffice); the examples stay pending");
+            return Ok(Decision::NotNow);
+        }
+        Err(why) => {
+            continuum_base::probe!(class = "training.in_place.undecided", persona = %key.persona_id, reason = %why, "the competence could not be decided; nothing learns blind");
+            return Ok(Decision::NotNow);
         }
     }
     let policy = match learn_policy(row.lora.as_ref(), row.schedule.as_ref()) {
@@ -91,7 +89,7 @@ pub(crate) async fn decide(
     if let Some(generation) = &generation {
         store.project(generation).await?; // a crash between a commit and its projection is repaired here
     }
-    Ok(Decision::Learn(Decided { policy, signature, generation }))
+    Ok(Decision::Learn(Decided { policy, signature: Some(signature), generation }))
 }
 
 

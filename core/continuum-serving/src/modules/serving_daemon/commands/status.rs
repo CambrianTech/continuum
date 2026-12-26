@@ -28,6 +28,7 @@ crate::action_command! {
     pub struct ServingStatus { serving: watch::Receiver<ServingSnapshot> }
     name: "serving/status",
     access: Privileged,
+    effect: Observes,
     params: ServingStatusParams,
     output: ServingSnapshot,
     run(this, _ctx, _p) => {

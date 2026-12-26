@@ -1,0 +1,75 @@
+# Shared media for independent activities
+
+[System map](SAGE-SYSTEM-MAP.md) · [Native frame transport](NATIVE-FRAME-TRANSPORT.md)
+
+The native frame transport contract governs physical frames, leases, memory and derivatives wherever the documents overlap. This proposal governs activity subscriptions, independent attention and cross-channel timing.
+
+**Source scope.** Canary 23334f2855 exposes LumaRings::edge and since for tracking every available sample. Cormac owns silent change events on those interfaces (8b4c86eb). The source checks below describe the 5090 integration tree, build 2349 with local changes. LumaWatch, CameraSelection::select and Burst::with_camera are integration-only here. LumaWatch may skip samples for a slower viewer. The detector needs its own continuous cursor.
+
+Codex owns per-speaker sample identity and timing through HumanAudioChunk on AIRC card 4574798b-4d26-4be3-8872-306e5f945be5. Test overlapping speakers, dropped intervals and a reconnect while another stream continues.
+
+A camera sees a part fall from a conveyor. Kimi is watching the line and attending a meeting. Aiko asks for the last frame before the fall. A detector wants luminance only. The meeting loses permission while a crop is still on the GPU. Kimi must still hear the next sentence, the line can keep watching, and the late crop must never enter the meeting.
+
+## Two decisions and one lifetime
+
+**The persona decides what is useful.** Each activity lists channels it may use. A mind part subscribes to some of them and states what it needs. The persona combines the acceptable choices across activities. Only she can authorize a lower fidelity answer to a need. An exact observation and a live glance mean different things.
+
+**SAGE decides how to provide it.** The existing placer compares feasible ways of meeting those choices. The lane prices uninterrupted work against the earliest service needed by another consumer. Count the real cost of a shared view, including how much longer it must stay resident, transfer time, scratch, projector rows and a possible context rebuild. A prediction can warm a form. It cannot grant access, force a mind to look or displace required identity.
+
+**The cache owns the bytes until completion.** A subscription is a small description. Only a live read acquires a lease. Withdrawal immediately ends permission to deliver. Releasing memory waits for the last reader and the last device operation. A slow reader may lose its own opportunity without blocking capture or the other readers.
+
+## Compose the existing owners
+
+| Owner | Responsibility | What a new consumer supplies |
+|---|---|---|
+| Activity and audience | Resolve permitted sources, advance permission revisions, publish changes | Which activities it serves |
+| Component and MindPart | Independent intake, provenance, worker, presence and rest | Events of interest, choice of view and behavior on a gap |
+| Publication and Opening | Track a source across reconnects and identify each capture | Native plane or sample layout and producer completion signal |
+| Block and placement | Charge an allocation once, share in-flight work, reclaim unused forms | Derivation identity, inputs, supported devices and fidelity constraints |
+| Device pass | Apply the common fit plan on the chosen device | Kernel and device memory binding |
+| Lane and completion | Price bounded units, retire completed work and publish actual cost | Where an operation can yield safely |
+| Workspace and genome | Bind accepted evidence to its original activity and actual applied genes | Which evidence informed a decision and which outcome followed |
+
+Do not use an activity ID as a physical allocation key. Do not use a shared allocation as proof of authority. Two offers can refer to the same camera only when they resolve to the same trusted publication and both pass their own access checks. A redacted output cannot satisfy an unredacted request or vice versa.
+
+## What travels on the bus
+
+* Publication identity, opening generation, capture sequence, source clock and timestamp, with the engine frame and local arrival time. Identity survives timestamp collisions. Cross-device synchronization carries uncertainty.
+* A separate subscriber identity including persona, activity, permission revision, request and originating stimulus. Recheck the grant at delivery, including downstream captions, detections, model inputs and cached projections.
+* A view description including time window, cadence, normalized region in display orientation, size, planes and any required transform. Only compatible sources, pixel geometry, color and model preprocessing may share a derived result. Optical flow names both frames. Projected rows also name encoder and projector revisions.
+* A handle to an immutable form. Events never carry expanded pixels, audio arrays or tensor rows. A network boundary can encode a form if necessary. A local consumer uses the native representation supported by its device.
+
+## One subscription mechanism, different delivery rules
+
+| Request | If the reader falls behind |
+|---|---|
+| Peripheral vision | Go directly to the newest permissible capture at the current cadence. |
+| Exact evidence | Bind the requested capture. If it expired, say which interval is unavailable. Never use a newer frame silently. |
+| Speech | Deliver ordered sample spans per speaker. Surface a lost interval before resuming so recognition cannot join unrelated words. |
+| Motion or segmentation | Preserve frame identities and spatial transforms. Invalidate temporal results after a discontinuity. |
+| Multimodal reasoning | Join selected observations by event and bounded time alignment. A slow modality cannot freeze the others. |
+
+The continuous path can produce motion events and low-resolution views without consuming LLM context. A mind can request a sharper crop from history. Only its selected evidence enters the fitted request. Reusing the same tensor does not share memory of the conversation, tools or judgments.
+
+## Source checks before implementation
+
+* continuum-live/src/media/perception_buffer.rs already bypasses derivative warming for native planes. Observation carries a publication opening. In luma_ring.rs, LumaWatch::next takes a new cadence per read and skips stale frames. Only tests calling watch_luma were found in this checkout.
+* CameraSelection::select and Burst::with_camera need a production caller. The current stimulus_camera check binds a view to the last non-self speech turn. A detector event without speech needs its own typed originating event and fitted placement. Do not synthesize a user utterance.
+* continuum-live/src/live/transport/bridge_client/reader_loop.rs forwards HumanAudioChunk with call, user and samples. It loses sequence and timing at this boundary. continuum-core/src/ipc/start_server/live_call.rs has one receiver awaiting each dispatch. A saturated try_send drops the incoming chunk. Measure per-speaker queue age and gaps before attributing a live delay.
+* The shared fitting plan and CUDA texture path differ in when color is clipped. Validate the eleven existing reference cases and saturated chroma before sharing normalized outputs.
+
+## First whole-system test
+
+One real source, two independently authorized activities, two minds. Subscribe at different cadences, request the same crop twice, then request an exact earlier frame. Delay one consumer. Revoke just the meeting during device work, reopen the track with the same name, and inject speech while a lesson runs. Repeat with the detector as the only stimulus. Compare against a single-viewer run and against the workload without learning.
+
+Pass only with one production of each compatible requested form, no delivery after revocation, no cross-generation substitution, no unreported audio gap, continued independent service, correct frame-dependent answers with unchanged text, intact genomes and eventual reclamation. Record per-stage time, peak simultaneous bytes, physical copies, missed deadlines, quality, abstentions and committed learning in matched 15-minute windows. Use the frozen post-restart arm separately to test transfer.
+
+## The call grid is a view
+
+A resident in a call and a simulation can have two body cameras, remote feeds, a shared screen, several audio tracks and independent pose, expression, voice and video outputs. Each activity publishes changes to its authorized inputs and outputs. A source arriving, leaving, changing format or reopening creates a timestamped revision. Identity includes the activity binding and source generation. Keep the physical cache key separate so authorized consumers can share work.
+
+A composite stores the layout revision, tile transforms, z order and the actual source sample each tile presented. A gaze point on an old grid resolves against that revision. Map normalized coordinates through the visible tile and its crop, excluding letterboxing. Split a region spanning tiles by visible coverage. Request the original samples directly, increasing resolution only where asked. Never substitute the new occupant of the same square. Render a composite only for a consumer that needs its pixels.
+
+Audio spans carry sample ranges and clock mappings. A mix retains track contributions. A mouth pose and its audio share presentation time even when they finish out of order. An animation target or microphone can disappear without invalidating unrelated channels. Synchronization is local to the consumer that needs a pair. The detector, speaker, listener and avatar never wait for every tile to be ready. A predictor may propose a gaze, zoom or warm request. The persona chooses, and SAGE prices the incremental resources once.
+
+Validate a nine-tile call while two people trade positions, one leaves and returns, a detector fires in silence and a second activity uses the same physical camera. Delay one projector, revoke one viewer, and verify the original tile source, continued audio, pose timing, independent authorization and one production per compatible form. Include a silent mind that never speaks.

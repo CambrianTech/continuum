@@ -24,6 +24,37 @@
 //! The `<__media__>` marker (or whatever `mtmd_default_marker()` returns)
 //! tells the tokenizer where in the text to splice the image tokens.
 
+/// A single mutable evaluation capability. The encoder reuses its output buffer.
+/// Only preparation can fan out across workers.
+pub struct VisualProjector(std::sync::Arc<Projection>);
+
+/// Cloneable input capability for SAGE workers. No access to encoder output.
+#[derive(Clone)]
+pub struct VisualPreparer(std::sync::Arc<Projection>);
+
+struct Projection {
+    ctx: MtmdContext,
+    // Native context borrows the model. Drop it first even if the last
+    // preparation task outlives the evaluation owner.
+    _model: std::sync::Arc<Model>,
+}
+
+impl VisualProjector {
+    pub fn load(path: impl AsRef<Path>, model: std::sync::Arc<Model>) -> Result<Self, String> {
+        let ctx = MtmdContext::from_file(path, &model)?;
+        if !ctx.supports_vision() {
+            return Err(MediaError::NoVision.to_string());
+        }
+        Ok(Self(std::sync::Arc::new(Projection { ctx, _model: model })))
+    }
+
+    pub fn preparer(&self) -> VisualPreparer {
+        VisualPreparer(self.0.clone())
+    }
+}
+mod chunks;
+pub(crate) use chunks::{retire, Rows};
+pub use chunks::{FrameCost, FrameView, FrameWriter, MediaError, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 use crate::sys;
 use crate::{Context, Model};
 use std::ffi::CString;
@@ -68,6 +99,8 @@ pub struct MtmdEvalParams {
 /// reused across many image evaluations.
 pub struct MtmdContext {
     ptr: NonNull<sys::mtmd_context>,
+    model: NonNull<sys::llama_model>,
+    identity: std::sync::Arc<()>,
 }
 
 unsafe impl Send for MtmdContext {}
@@ -90,7 +123,7 @@ impl MtmdContext {
                 path.display()
             )
         })?;
-        Ok(Self { ptr })
+        Ok(Self { ptr, model: NonNull::new(model.as_ptr()).ok_or("missing model")?, identity: std::sync::Arc::new(()) })
     }
 
     /// `true` if the projector accepts image input. Some mmproj files are
@@ -172,125 +205,52 @@ impl MtmdContext {
     /// caller asked for; the underlying mtmd code path is identical.
     fn eval_media(&self, lctx: &mut Context, media: Media<'_>, params: &MtmdEvalParams) -> Result<crate::Pos, String> {
         let Media { text, bytes: media_bytes, kind } = media;
-        // Step 1: load bitmap from raw bytes — the helper auto-detects
-        // image vs audio from magic bytes (per mtmd-helper.h: stb_image
-        // formats for images, miniaudio formats wav/mp3/flac for audio).
-        // Upstream 2026-07: gained `placeholder` (false = real media bytes) and returns a
-        // wrapper { bitmap, video_ctx }. video_ctx is only populated for VIDEO inputs —
-        // unsupported here (images/audio only), where it is null; the bitmap is ours to free.
-        let wrapper = unsafe {
-            sys::mtmd_helper_bitmap_init_from_buf(
-                self.ptr.as_ptr(),
-                media_bytes.as_ptr(),
-                media_bytes.len(),
-                false,
-                // Upstream's defaults: the options carry only video decoding, unused for images/audio.
-                sys::mtmd_helper_init_opt_default(),
-            )
-        };
-        let bitmap = NonNull::new(wrapper.bitmap).ok_or_else(|| {
-            format!(
-                "mtmd_helper_bitmap_init_from_buf failed — bytes not a valid {} format",
-                match kind {
-                    MediaKind::Image => "image (JPEG/PNG/BMP/etc)",
-                    MediaKind::Audio => "audio (WAV/MP3/FLAC)",
-                }
-            )
-        })?;
-
-        // RAII: free bitmap + chunks even if we early-return on error.
-        struct BitmapGuard(NonNull<sys::mtmd_bitmap>);
-        impl Drop for BitmapGuard {
-            fn drop(&mut self) {
-                unsafe { sys::mtmd_bitmap_free(self.0.as_ptr()) }
-            }
-        }
-        let _bitmap_guard = BitmapGuard(bitmap);
-
-        // Step 2: allocate the chunks output container.
-        let chunks = unsafe { sys::mtmd_input_chunks_init() };
-        let chunks = NonNull::new(chunks)
-            .ok_or_else(|| "mtmd_input_chunks_init returned null".to_string())?;
-
-        struct ChunksGuard(NonNull<sys::mtmd_input_chunks>);
-        impl Drop for ChunksGuard {
-            fn drop(&mut self) {
-                unsafe { sys::mtmd_input_chunks_free(self.0.as_ptr()) }
-            }
-        }
-        let _chunks_guard = ChunksGuard(chunks);
-
-        // Step 3: tokenize text + image into mixed chunks.
-        let c_text = CString::new(text).map_err(|e| format!("invalid text (NUL byte?): {e}"))?;
-        let input_text = sys::mtmd_input_text {
-            text: c_text.as_ptr(),
-            // Upstream 2026-07: explicit byte length alongside the pointer (excl. NUL).
-            text_len: c_text.as_bytes().len(),
-            add_special: true,
-            parse_special: true,
-        };
-        let mut bitmap_ptrs: [*const sys::mtmd_bitmap; 1] = [bitmap.as_ptr() as *const _];
-        let tok_rc = unsafe {
-            sys::mtmd_tokenize(
-                self.ptr.as_ptr(),
-                chunks.as_ptr(),
-                &input_text,
-                bitmap_ptrs.as_mut_ptr(),
-                bitmap_ptrs.len(),
-            )
-        };
-        if tok_rc != 0 {
-            return Err(format!(
-                "mtmd_tokenize returned {tok_rc} — likely text is missing the media marker (`{}`) or model+mmproj mismatch",
-                Self::default_marker()
-            ));
-        }
-
-        // Diagnostic: print chunk structure to stderr so we can compare
-        // against brew's verbose output (which shows add_text / image
-        // insertions in eval order). Silenced via env to avoid test noise.
-        if std::env::var_os("MTMD_DEBUG_CHUNKS").is_some() {
-            let n_chunks = unsafe { sys::mtmd_input_chunks_size(chunks.as_ptr()) };
-            eprintln!("[mtmd-dbg] mtmd_tokenize produced {} chunks", n_chunks);
-            for i in 0..n_chunks {
-                let chunk = unsafe { sys::mtmd_input_chunks_get(chunks.as_ptr(), i) };
-                let ctype = unsafe { sys::mtmd_input_chunk_get_type(chunk) };
-                let n_pos = unsafe { sys::mtmd_input_chunk_get_n_pos(chunk) };
-                eprintln!("[mtmd-dbg]   chunk[{}] type={} n_pos={}", i, ctype, n_pos);
-                if ctype == sys::mtmd_input_chunk_type_MTMD_INPUT_CHUNK_TYPE_TEXT {
-                    let mut n_tokens: usize = 0;
-                    let toks_ptr = unsafe {
-                        sys::mtmd_input_chunk_get_tokens_text(chunk, &mut n_tokens)
-                    };
-                    if !toks_ptr.is_null() && n_tokens > 0 {
-                        let toks = unsafe { std::slice::from_raw_parts(toks_ptr, n_tokens) };
-                        eprintln!("[mtmd-dbg]     tokens ({} total): {:?}", n_tokens, toks);
+        let bitmap = self.decode_bitmap(media_bytes)
+            .map_err(|error| format!("invalid {kind:?}: {error}"))?;
+        self.with_chunks(bitmap, text, true, |chunks| {
+            // Diagnostic: print chunk structure to stderr so we can compare
+            // against brew's verbose output (which shows add_text / image
+            // insertions in eval order). Silenced via env to avoid test noise.
+            if std::env::var_os("MTMD_DEBUG_CHUNKS").is_some() {
+                let n_chunks = unsafe { sys::mtmd_input_chunks_size(chunks.as_ptr()) };
+                eprintln!("[mtmd-dbg] mtmd_tokenize produced {} chunks", n_chunks);
+                for i in 0..n_chunks {
+                    let chunk = unsafe { sys::mtmd_input_chunks_get(chunks.as_ptr(), i) };
+                    let ctype = unsafe { sys::mtmd_input_chunk_get_type(chunk) };
+                    let n_pos = unsafe { sys::mtmd_input_chunk_get_n_pos(chunk) };
+                    eprintln!("[mtmd-dbg]   chunk[{}] type={} n_pos={}", i, ctype, n_pos);
+                    if ctype == sys::mtmd_input_chunk_type_MTMD_INPUT_CHUNK_TYPE_TEXT {
+                        let mut n_tokens: usize = 0;
+                        let toks_ptr = unsafe {
+                            sys::mtmd_input_chunk_get_tokens_text(chunk, &mut n_tokens)
+                        };
+                        if !toks_ptr.is_null() && n_tokens > 0 {
+                            let toks = unsafe { std::slice::from_raw_parts(toks_ptr, n_tokens) };
+                            eprintln!("[mtmd-dbg]     tokens ({} total): {:?}", n_tokens, toks);
+                        }
                     }
                 }
             }
-        }
 
-        // Step 4: evaluate the chunks through llama_context, advancing n_past.
-        let mut new_n_past = params.n_past.native();
-        let eval_rc = unsafe {
-            sys::mtmd_helper_eval_chunks(
-                self.ptr.as_ptr(),
-                lctx.as_ptr(),
-                chunks.as_ptr(),
-                params.n_past.native(),
-                params.seq_id,
-                params.n_batch,
-                params.logits_last,
-                &mut new_n_past,
-            )
-        };
-        if eval_rc != 0 {
-            return Err(format!(
-                "mtmd_helper_eval_chunks returned {eval_rc} — KV exhausted, decode error, or n_batch too small for image tokens"
-            ));
-        }
-
-        crate::Pos::from_native(new_n_past).ok_or_else(|| format!("mtmd_helper_eval_chunks succeeded but reported position {new_n_past}"))
+            // Step 4: evaluate the chunks through llama_context, advancing n_past.
+            let mut new_n_past = params.n_past.native();
+            let eval_rc = unsafe {
+                sys::mtmd_helper_eval_chunks(
+                    self.ptr.as_ptr(),
+                    lctx.as_ptr(),
+                    chunks.as_ptr(),
+                    params.n_past.native(),
+                    params.seq_id,
+                    params.n_batch,
+                    params.logits_last,
+                    &mut new_n_past,
+                )
+            };
+            if eval_rc != 0 {
+                return Err(MediaError::Evaluate(eval_rc));
+            }
+            crate::Pos::from_native(new_n_past).ok_or(MediaError::InvalidPositions)
+        }).map_err(|error| error.to_string())
     }
 }
 

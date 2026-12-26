@@ -30,6 +30,7 @@ use crate::sdk_codegen::{CommandError, DynCommand};
 pub mod branch_pull_request;
 pub mod card_verdict;
 pub mod issue_create;
+pub mod merge_fact;
 pub mod merge_gate;
 pub mod pr_checks;
 mod failed_log;
