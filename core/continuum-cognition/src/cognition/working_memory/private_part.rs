@@ -35,8 +35,8 @@ pub struct PrivatePart {
     /// 16:55Z: Aiko's, Aris's and Benchy's mind rooms, 39k-98k tokens each after a divergence ~9.7k in).
     #[serde(default)]
     mind: Option<Box<VolatileSnapshot>>,
-    /// Her private entries no build has read since they were written ([`super::unread`]).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Her private entries this build cannot read ([`super::unread`]), written back in their own lists.
+    #[serde(skip)]
     unread: Vec<Unread>,
 }
 
@@ -172,8 +172,21 @@ impl<'de> serde::Deserialize<'de> for SealedPrivate {
 
 impl PrivatePart {
     /// Her private part as bytes to seal: MessagePack, named fields (so skipped fields stay skipped).
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-        rmp_serde::to_vec_named(self)
+    pub(crate) fn encode(&self) -> std::io::Result<Vec<u8>> {
+        super::unread::write_private(self)
+    }
+
+    /// What of this part, and of her mind cycle's memory in it, this build could not read.
+    pub(super) fn stand_aside(&mut self, unread: Vec<Unread>, mind: Vec<Unread>) {
+        self.unread = unread;
+        if let Some(memory) = self.mind.as_mut() {
+            memory.unread = mind;
+        }
+    }
+
+    /// What stands aside from this part, and from the memory in it.
+    pub(super) fn aside(&self) -> (&[Unread], &[Unread]) {
+        (&self.unread, self.mind.as_ref().map_or(&[], |mind| &mind.unread))
     }
 
     /// Her private part from its opened bytes, sealed in a checkpoint `build` wrote.

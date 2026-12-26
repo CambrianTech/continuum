@@ -113,7 +113,7 @@ pub(super) fn save_volatile(
         (part, None) => part,
     };
     if let Some(part) = part {
-        let plain = part.encode().map_err(std::io::Error::other)?; // sealed at once: never on disk plain
+        let plain = part.encode()?; // sealed at once: never on disk plain
         let sealed = crate::cognition::mind_seal::seal(persona_id, PRIVATE_BINDING, &plain)?;
         snapshot.sealed_private = Some(crate::cognition::working_memory::SealedPrivate(sealed));
     }
@@ -190,11 +190,6 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
         persisted.mind = part.take_mind();
         persisted.wm.merge_private(part);
     }
-    // What stood aside at an earlier load returns once this build reads it.
-    persisted.wm.rejoin();
-    if let Some(mind) = persisted.mind.as_mut() {
-        mind.rejoin();
-    }
     Ok(Some(persisted))
 }
 
@@ -237,7 +232,7 @@ struct Stamp {
 
 /// Her checkpoint's bytes: the one encoder, so every writer (tests included) stamps the format.
 pub(super) fn encode_checkpoint(checkpoint: &PersistedVolatile) -> std::io::Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&Stamped { format: FORMAT, checkpoint })?) // file on disk: her checkpoint, read back at her next spawn
+    crate::cognition::working_memory::write_checkpoint(&Stamped { format: FORMAT, checkpoint }, &checkpoint.wm.unread)
 }
 
 /// The persona whose directory holds `checkpoint` (`personas/<id>/volatile.json`).
@@ -287,5 +282,7 @@ pub(super) fn decode_checkpoint(bytes: &[u8]) -> std::io::Result<Decoded> {
     if stamp.format != Some(FORMAT) {
         return Ok(Decoded::Other(stamp.format));
     }
-    crate::cognition::working_memory::read_checkpoint(bytes).map(Decoded::Current)
+    let (mut persisted, unread): (PersistedVolatile, _) = crate::cognition::working_memory::read_checkpoint(bytes)?;
+    persisted.wm.unread = unread;
+    Ok(Decoded::Current(persisted))
 }

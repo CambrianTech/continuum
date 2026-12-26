@@ -1,11 +1,12 @@
 //! A checkpointed entry this build cannot read stands aside, and the rest of her memory restores. One act saved with a
 //! verdict another build added kept all twelve of a resident's entries from restoring, on every retry (the 5090,
-//! 2026-12-26). It stands aside whole: its own bytes, which list it was in, its number, the build that wrote it and what it
-//! keeps reachable, written back by every later save until a build that reads it puts it in its place again. It is never
-//! shown as something else and never acted on.
+//! 2026-12-26). It stands aside in memory only: every save writes its own bytes back INTO ITS LIST, where it was. So the
+//! build that knows it reads it with no help, and one that neither knows it nor stands entries aside refuses the restore
+//! with her file untouched, never calling the rest complete (Codex on #6610). It is never shown as something else and
+//! never acted on.
 //!
 //! Her identity and her dependencies are read, not guessed: each list names the fields that carry them
-//! ([`List::envelope`]), and an entry whose own do not read refuses the restore as before, her checkpoint untouched.
+//! ([`List::envelope`]), and an entry whose own do not read refuses the restore as before.
 
 use std::collections::BTreeMap;
 use std::io;
@@ -15,29 +16,40 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 
 use super::action_log::ActionRecord;
-use super::{ThoughtRecord, VolatileSnapshot, WmEntry};
+use super::{PrivatePart, ThoughtRecord, VolatileSnapshot, WmEntry};
 use crate::cognition::open_views::OpenView;
 
 /// An entry this build could not read, as it was written.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unread {
-    /// The list it stands aside from ([`List::name`]). Text, so a list another build has does not refuse this one.
-    list: String,
+    /// The list it stands aside from.
+    list: List,
     /// Its number in that list's own sequence.
     id: u64,
+    /// How many of its list with its number came before it: every file one receipt opened has that receipt's.
+    tie: usize,
     /// The saved results it keeps reachable, as her receipts are keyed.
     keeps: Vec<String>,
-    /// The build whose save it was read from.
+    /// The build whose save it was first missed in.
     build: String,
     written: Written,
 }
 
 /// An entry's own bytes, in the codec of the part it came from: her sealed part is MessagePack, so a row of it is never
 /// written outside the seal.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Written {
     Json(String),
     MessagePack(Vec<u8>),
+}
+
+/// Where a row that stands aside was first missed, written beside the lists of its part. The row itself is in its list.
+#[derive(Serialize, Deserialize)]
+struct FirstMissed {
+    list: String,
+    id: u64,
+    tie: usize,
+    build: String,
 }
 
 /// A list of her checkpoint whose entries stand alone.
@@ -133,6 +145,8 @@ trait Format: Clone {
     fn items(&self) -> io::Result<Vec<Self>>;
     fn of_items(items: Vec<Self>) -> io::Result<Self>;
     fn written(&self) -> io::Result<Written>;
+    /// An entry as [`Self::written`] kept it; the other codec's is refused, so a private row never leaves the seal.
+    fn of_written(written: &Written) -> io::Result<Self>;
 }
 
 fn invalid(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> io::Error {
@@ -160,6 +174,12 @@ impl Format for Box<RawValue> {
     }
     fn written(&self) -> io::Result<Written> {
         Ok(Written::Json(self.get().to_owned()))
+    }
+    fn of_written(written: &Written) -> io::Result<Self> {
+        match written {
+            Written::Json(text) => RawValue::from_string(text.clone()).map_err(invalid),
+            Written::MessagePack(_) => Err(invalid("a private entry was offered to her shared checkpoint")),
+        }
     }
 }
 
@@ -192,6 +212,12 @@ impl Format for rmpv::Value {
     fn written(&self) -> io::Result<Written> {
         packed(self).map(Written::MessagePack)
     }
+    fn of_written(written: &Written) -> io::Result<Self> {
+        match written {
+            Written::MessagePack(bytes) => rmpv::decode::read_value(&mut bytes.as_slice()).map_err(invalid),
+            Written::Json(_) => Err(invalid("a shared entry was offered to her sealed part")),
+        }
+    }
 }
 
 /// How a part of her checkpoint holds its lists.
@@ -212,25 +238,31 @@ fn within<F: Format>(element: &F, positions: usize) -> io::Result<F> {
     Ok(entry)
 }
 
-/// The parts of her checkpoint that hold others, and where what stands aside is written.
+/// The parts of her checkpoint that hold others, and where first misses are written.
 const MEMORY: &str = "wm";
 const MIND: &str = "mind";
-const UNREAD: &str = "unread";
+const FIRST_MISSED: &str = "first_missed";
 
 /// What a part says of itself beside its lists.
 #[derive(Deserialize)]
 struct Header {
     /// `None` in her private part: it is sealed in a checkpoint that says it.
     build_sha: Option<String>,
-    /// What stood aside at an earlier load; `None` when nothing has.
-    unread: Option<Vec<Unread>>,
+    /// `None` when nothing stood aside at its save.
+    first_missed: Option<Vec<FirstMissed>>,
 }
 
-/// `whole` with every entry this build cannot read moved to its `unread`; `None` when each one reads, so whatever refused
-/// it is no entry's.
-fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<Option<F>> {
+impl Part {
+    /// How many positions an element of `list` writes before its entry.
+    fn positions(self, list: List) -> usize {
+        usize::from(list.is_positioned()) + usize::from(self == Self::Private)
+    }
+}
+
+/// `whole` without the entries this build cannot read, and those entries.
+fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<(F, Vec<Unread>)> {
     let mut fields = whole.fields()?;
-    let Header { build_sha, unread } = whole.read()?;
+    let Header { build_sha, first_missed } = whole.read()?;
     let build = match &build_sha {
         Some(own) => own.as_str(),
         None => build,
@@ -238,64 +270,126 @@ fn set_aside<F: Format>(whole: &F, part: Part, build: &str) -> io::Result<Option
     let mut aside: Vec<Unread> = Vec::new();
     for list in List::ALL {
         let Some(field) = fields.get(list.name()) else { continue };
-        let positions = usize::from(list.is_positioned()) + usize::from(part == Part::Private);
-        let mut kept = Vec::new();
-        let before = aside.len();
+        let (mut kept, mut numbers) = (Vec::new(), Vec::new());
         for element in field.items()? {
-            let entry = within(&element, positions)?;
+            let entry = within(&element, part.positions(list))?;
+            let (id, keeps) = list.envelope(&entry)?;
+            let tie = numbers.iter().filter(|number| **number == id).count();
+            numbers.push(id);
             if list.reads(&entry) {
                 kept.push(element);
-            } else {
-                let (id, keeps) = list.envelope(&entry)?;
-                aside.push(Unread { list: list.name().to_owned(), id, keeps, build: build.to_owned(), written: entry.written()? });
+                continue;
             }
+            let missed = first_missed.iter().flatten().find(|missed| (missed.list.as_str(), missed.id, missed.tie) == (list.name(), id, tie));
+            let build = missed.map_or(build, |missed| missed.build.as_str()).to_owned();
+            aside.push(Unread { list, id, tie, keeps, build, written: entry.written()? });
         }
-        if aside.len() > before {
-            fields.insert(list.name().to_owned(), F::of_items(kept)?);
-        }
+        fields.insert(list.name().to_owned(), F::of_items(kept)?);
     }
-    let mind = match fields.get(MIND) {
-        Some(mind) if part == Part::Private && mind.read::<Option<serde::de::IgnoredAny>>()?.is_some() => set_aside(mind, Part::Memory, build)?,
-        _ => None,
-    };
-    if aside.is_empty() && mind.is_none() {
-        return Ok(None);
-    }
-    if let Some(mind) = mind {
-        fields.insert(MIND.to_owned(), mind);
-    }
-    if !aside.is_empty() {
-        let unread: Vec<Unread> = unread.into_iter().flatten().chain(aside).collect();
-        fields.insert(UNREAD.to_owned(), F::of(&unread)?);
-    }
-    F::of_fields(fields).map(Some)
+    Ok((F::of_fields(fields)?, aside))
 }
 
-/// Her checkpoint's shared part from its file's bytes: `whole` strictly, and with what it cannot read set aside.
-pub(crate) fn read_checkpoint<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<T> {
+/// `whole` with each of `unread` in its list again, by its number.
+fn put_back<F: Format>(whole: &F, part: Part, unread: &[Unread]) -> io::Result<F> {
+    let mut fields = whole.fields()?;
+    for list in List::ALL {
+        let rows = unread.iter().filter(|row| row.list == list);
+        let mut elements = match fields.get(list.name()) {
+            Some(field) => field.items()?,
+            None => Vec::new(),
+        };
+        let mut numbers = elements.iter().map(|element| Ok(list.envelope(&within(element, part.positions(list))?)?.0)).collect::<io::Result<Vec<u64>>>()?;
+        for row in rows {
+            let first = numbers.partition_point(|number| *number < row.id);
+            let alike = numbers.iter().skip(first).take_while(|number| **number == row.id).count();
+            let at = first + row.tie.min(alike);
+            let mut element = F::of_written(&row.written)?;
+            for _position in 0..part.positions(list) {
+                element = F::of_items(vec![F::of(&at)?, element])?;
+            }
+            elements.insert(at, element);
+            numbers.insert(at, row.id);
+        }
+        if !elements.is_empty() {
+            fields.insert(list.name().to_owned(), F::of_items(elements)?);
+        }
+    }
+    let missed: Vec<FirstMissed> = unread.iter().map(|row| FirstMissed { list: row.list.name().to_owned(), id: row.id, tie: row.tie, build: row.build.clone() }).collect();
+    fields.insert(FIRST_MISSED.to_owned(), F::of(&missed)?);
+    F::of_fields(fields)
+}
+
+/// Her checkpoint's shared part from its file's bytes, and the entries of it this build cannot read. When none is the cause
+/// of a refusal, the refusal stands.
+pub(crate) fn read_checkpoint<T: DeserializeOwned>(bytes: &[u8]) -> io::Result<(T, Vec<Unread>)> {
     let refused = match serde_json::from_slice(bytes) { // disk boundary: her checkpoint
-        Ok(whole) => return Ok(whole),
+        Ok(whole) => return Ok((whole, Vec::new())),
         Err(refused) => invalid(refused),
     };
     let whole: Box<RawValue> = serde_json::from_slice(bytes).map_err(invalid)?; // disk boundary: the same bytes, held as written
     let mut fields = whole.fields()?;
     let Some(memory) = fields.get(MEMORY) else { return Err(refused) };
-    let Some(memory) = set_aside(memory, Part::Memory, "")? else { return Err(refused) };
+    let (memory, unread) = set_aside(memory, Part::Memory, "")?;
+    if unread.is_empty() {
+        return Err(refused);
+    }
     fields.insert(MEMORY.to_owned(), memory);
-    Format::of_fields(fields).and_then(|whole: Box<RawValue>| whole.read())
+    let whole: Box<RawValue> = Format::of_fields(fields)?;
+    Ok((whole.read()?, unread))
+}
+
+/// `checkpoint`'s bytes with each of `unread` in its list again.
+pub(crate) fn write_checkpoint<T: Serialize>(checkpoint: &T, unread: &[Unread]) -> io::Result<Vec<u8>> {
+    if unread.is_empty() {
+        return serde_json::to_vec(checkpoint).map_err(invalid); // file on disk: her checkpoint, read back at her next spawn
+    }
+    let whole: Box<RawValue> = Format::of(checkpoint)?;
+    let mut fields = whole.fields()?;
+    let memory = fields.get(MEMORY).ok_or_else(|| invalid("a checkpoint with no memory"))?;
+    let memory = put_back(memory, Part::Memory, unread)?;
+    fields.insert(MEMORY.to_owned(), memory);
+    let whole: Box<RawValue> = Format::of_fields(fields)?;
+    Ok(whole.get().as_bytes().to_vec())
 }
 
 /// Her private part from its opened bytes, sealed in a checkpoint `build` wrote.
-pub(super) fn read_private<T: DeserializeOwned>(bytes: &[u8], build: &str) -> io::Result<T> {
+pub(super) fn read_private(bytes: &[u8], build: &str) -> io::Result<PrivatePart> {
     let refused = match rmp_serde::from_slice(bytes) {
         Ok(part) => return Ok(part),
         Err(refused) => invalid(refused),
     };
     let whole = rmpv::decode::read_value(&mut &*bytes).map_err(invalid)?;
-    match set_aside(&whole, Part::Private, build)? {
-        Some(whole) => whole.read(),
-        None => Err(refused),
+    let (whole, unread) = set_aside(&whole, Part::Private, build)?;
+    let mut fields = whole.fields()?;
+    let mind = match fields.get(MIND) {
+        Some(mind) if !mind.is_nil() => {
+            let (mind, unread) = set_aside(mind, Part::Memory, build)?;
+            fields.insert(MIND.to_owned(), mind);
+            unread
+        }
+        _ => Vec::new(),
+    };
+    if unread.is_empty() && mind.is_empty() {
+        return Err(refused);
     }
+    let mut part: PrivatePart = rmpv::Value::of_fields(fields)?.read()?;
+    part.stand_aside(unread, mind);
+    Ok(part)
+}
+
+/// `part`'s bytes to seal, with each entry that stands aside from it, or from the memory in it, in its list again.
+pub(super) fn write_private(part: &PrivatePart) -> io::Result<Vec<u8>> {
+    let (unread, mind) = part.aside();
+    if unread.is_empty() && mind.is_empty() {
+        return rmp_serde::to_vec_named(part).map_err(invalid);
+    }
+    let whole = put_back(&rmpv::Value::of(part)?, Part::Private, unread)?;
+    let mut fields = whole.fields()?;
+    if let Some(memory) = fields.get(MIND).filter(|_| !mind.is_empty()) {
+        let memory = put_back(memory, Part::Memory, mind)?;
+        fields.insert(MIND.to_owned(), memory);
+    }
+    packed(&rmpv::Value::of_fields(fields)?)
 }
 
 impl Unread {
@@ -311,66 +405,26 @@ impl Unread {
 
     /// Its number, when it is one of the sequence her thoughts and her entries share.
     pub(super) fn occurrence(&self) -> Option<u64> {
-        [List::Entries, List::ActionStatements, List::Thoughts].iter().any(|list| list.name() == self.list).then_some(self.id)
+        matches!(self.list, List::Entries | List::ActionStatements | List::Thoughts).then_some(self.id)
     }
 
     /// It is an act.
     pub(super) fn is_act(&self) -> bool {
-        self.list == List::Actions.name()
-    }
-
-    /// The entry, when this build reads it.
-    fn entry<T: DeserializeOwned>(&self) -> Option<T> {
-        match &self.written {
-            Written::Json(text) => serde_json::from_str(text).ok(), // disk boundary: an entry of her checkpoint, as it was written
-            Written::MessagePack(bytes) => rmp_serde::from_slice(bytes).ok(),
-        }
-    }
-
-    /// Back in `list` when this build reads it and the list does not hold it already.
-    fn rejoins<T: DeserializeOwned>(&self, list: &mut Vec<T>, id: impl Fn(&T) -> u64) -> bool {
-        match self.entry::<T>() {
-            Some(entry) if !list.iter().any(|held| id(held) == id(&entry)) => {
-                list.push(entry);
-                true
-            }
-            _ => false,
-        }
+        self.list == List::Actions
     }
 }
 
 impl VolatileSnapshot {
-    /// Put back every entry that stood aside and that this build reads, each in its place by its number; the others stay
-    /// aside. The lists are then in order of what each entry is numbered, never of a position a missing one has shifted.
-    pub(crate) fn rejoin(&mut self) {
-        if self.unread.is_empty() {
-            return;
-        }
-        self.one_ring();
-        for unread in std::mem::take(&mut self.unread) {
-            let back = match List::ALL.into_iter().find(|list| list.name() == unread.list) {
-                Some(List::Entries | List::ActionStatements) => unread.rejoins(&mut self.entries, |entry| entry.occurrence),
-                Some(List::Actions) => unread.rejoins(&mut self.actions, |act| act.seq),
-                Some(List::Thoughts) => unread.rejoins(&mut self.thoughts, |thought| thought.occurrence),
-                Some(List::OpenViews) => unread.rejoins(&mut self.open_views, |view| view.touched_seq),
-                None => false,
-            };
-            if !back {
-                self.unread.push(unread);
-            }
-        }
-        self.entries.sort_by_key(|entry| entry.occurrence);
-        self.actions.sort_by_key(|act| act.seq);
-        self.thoughts.sort_by_key(|thought| thought.occurrence);
-        self.open_views.sort_by_key(|view| view.touched_seq);
-    }
-
-    /// Her authored entries back among the others, where each stood.
+    /// Her authored entries back among the others, all in the order they were made. Their numbers say it: a row put back
+    /// beside them moves every position written before it.
     pub(super) fn one_ring(&mut self) {
         for (index, entry) in std::mem::take(&mut self.action_statements) {
             if matches!(entry.kind, super::WmKind::ActionStatement { .. }) {
                 self.entries.insert(index.min(self.entries.len()), entry);
             }
+        }
+        if self.entries.iter().all(|entry| entry.occurrence > 0) {
+            self.entries.sort_by_key(|entry| entry.occurrence);
         }
     }
 }

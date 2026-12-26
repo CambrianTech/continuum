@@ -465,8 +465,9 @@ pub struct VolatileSnapshot {
     /// her first act then keeps what it renders.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
     pub sent_head: Option<held_tools::SentHead>,
-    /// Her entries no build has read since they were written ([`unread`]), as they were written.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Her entries this build cannot read ([`unread`]): the checkpoint's writer puts each back in its own list, so they are
+    /// no field of it.
+    #[serde(skip)]
     pub(crate) unread: Vec<Unread>,
     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
     /// same file. `None` when she held nothing private.
@@ -654,7 +655,7 @@ pub struct WmEntry {
 
 mod derived;
 mod unread;
-pub(crate) use unread::{read_checkpoint, Unread};
+pub(crate) use unread::{read_checkpoint, write_checkpoint, Unread};
 mod action_log;
 mod before_action_log;
 mod archive;
