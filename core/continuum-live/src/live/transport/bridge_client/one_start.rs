@@ -11,10 +11,11 @@ use std::sync::{Arc, Weak};
 use parking_lot::Mutex;
 use tokio::sync::{oneshot, watch};
 
+use super::bridge_process::NoBridge;
 use super::Connection;
 
-/// What came of a start: the connection, or why there is none.
-pub(super) type Came = Result<Arc<Connection>, String>;
+/// What came of a start: the connection, or why there is none. Everyone who waited is told the same one.
+pub(super) type Came = Result<Arc<Connection>, Arc<NoBridge>>;
 
 /// A start under way.
 struct Start {
@@ -23,10 +24,14 @@ struct Start {
     _wanted: oneshot::Sender<()>,
 }
 
+/// What this core has of a bridge.
 #[derive(Default)]
-struct State {
-    connection: Option<Arc<Connection>>,
-    starting: Option<Start>,
+enum State {
+    #[default]
+    Nothing,
+    Starting(Start),
+    /// The connection made last, which may have ended since.
+    Connected(Arc<Connection>),
 }
 
 /// The owner's side of a start: hears that it is given up, and says once what came of it.
@@ -39,34 +44,34 @@ pub(super) struct Owned {
 impl Owned {
     /// Tell everyone waiting. A connection nobody wants any more is ended here, and its bridge with it. Whether the
     /// connection was kept.
-    pub(super) fn tell(self, came: Came) -> bool {
-        let came = match (came, self.link.upgrade()) {
-            (Ok(opened), Some(link)) => {
+    pub(super) fn tell(self, came: Result<Arc<Connection>, NoBridge>) -> bool {
+        // still this start's to end: not given up, nor another's since
+        let ours = |state: &State| matches!(state, State::Starting(start) if self.says.subscribe().same_channel(&start.came));
+        let kept = match self.link.upgrade() {
+            Some(link) => {
                 let mut state = link.lock();
-                if state.starting.as_ref().is_some_and(|start| self.says.subscribe().same_channel(&start.came)) {
-                    *state = State { connection: Some(Arc::clone(&opened)), starting: None };
-                    Ok(opened)
-                } else {
-                    drop(state);
-                    opened.end();
-                    Err("the start was given up as the bridge connected".to_string())
-                }
-            }
-            (Ok(opened), None) => {
-                opened.end();
-                Err("nothing wants a bridge any more".to_string())
-            }
-            (Err(why), link) => {
-                if let Some(link) = link {
-                    let mut state = link.lock();
-                    if state.starting.as_ref().is_some_and(|start| self.says.subscribe().same_channel(&start.came)) {
-                        state.starting = None;
+                match (ours(&state), &came) {
+                    (true, Ok(opened)) => {
+                        *state = State::Connected(Arc::clone(opened));
+                        true
                     }
+                    (true, Err(_)) => {
+                        *state = State::Nothing;
+                        false
+                    }
+                    (false, _) => false,
                 }
-                Err(why)
             }
+            None => false,
         };
-        let kept = came.is_ok();
+        let came = match came {
+            Ok(opened) if kept => Ok(opened),
+            Ok(opened) => {
+                opened.end();
+                Err(Arc::new(NoBridge::GivenUp))
+            }
+            Err(why) => Err(Arc::new(why)),
+        };
         self.says.send_replace(Some(came));
         kept
     }
@@ -78,27 +83,28 @@ pub(super) struct Link(Arc<Mutex<State>>);
 impl Link {
     /// The live connection, or none.
     pub(super) fn live(&self) -> Option<Arc<Connection>> {
-        self.0.lock().connection.as_ref().filter(|connection| connection.alive()).map(Arc::clone)
+        match &*self.0.lock() {
+            State::Connected(last) if last.alive() => Some(Arc::clone(last)),
+            State::Connected(_) | State::Starting(_) | State::Nothing => None,
+        }
     }
 
     /// The live connection, or what comes of the start under way, or of the one `begin` makes.
     ///
     /// A bridge that ended before it answered any command would end so again, and its end is itself what asks for it
     /// next (`Changed`): it is not started again until a call's session begins or ends ([`Self::forget_ended`]).
-    pub(super) async fn connected(&self, begin: impl FnOnce(Owned) -> Result<(), String>) -> Came {
+    pub(super) async fn connected(&self, begin: impl FnOnce(Owned) -> Result<(), NoBridge>) -> Came {
         let mut came = {
             let mut state = self.0.lock();
-            match (&state.connection, &state.starting) {
-                (Some(live), _) if live.alive() => return Ok(Arc::clone(live)),
-                (_, Some(start)) => start.came.clone(),
-                (Some(last), None) if !last.answered.load(Ordering::Acquire) => {
-                    return Err("the bridge ended before it answered anything: it is started again when a call begins or ends".to_string());
-                }
-                (_, None) => {
+            match &*state {
+                State::Connected(live) if live.alive() => return Ok(Arc::clone(live)),
+                State::Connected(last) if !last.answered.load(Ordering::Acquire) => return Err(Arc::new(NoBridge::Unanswering)),
+                State::Starting(start) => start.came.clone(),
+                State::Connected(_) | State::Nothing => {
                     let (says, came) = watch::channel(None);
                     let (wanted, given_up) = oneshot::channel();
-                    begin(Owned { given_up, says, link: Arc::downgrade(&self.0) })?;
-                    state.starting = Some(Start { came: came.clone(), _wanted: wanted });
+                    begin(Owned { given_up, says, link: Arc::downgrade(&self.0) }).map_err(Arc::new)?;
+                    *state = State::Starting(Start { came: came.clone(), _wanted: wanted });
                     came
                 }
             }
@@ -106,21 +112,26 @@ impl Link {
         let told = came.wait_for(Option::is_some).await;
         match told.as_deref() {
             Ok(Some(came)) => came.clone(),
-            Ok(None) | Err(_) => Err("the bridge's owner ended before it said what came of the start".to_string()),
+            Ok(None) | Err(_) => Err(Arc::new(NoBridge::OwnerGone)),
         }
     }
 
     /// Give up the start under way, if there is one.
     pub(super) fn give_up(&self) {
-        let start = self.0.lock().starting.take();
-        drop(start); // dropped outside the lock: what it wakes may take it
+        let mut state = self.0.lock();
+        let given = match &*state {
+            State::Starting(_) => std::mem::take(&mut *state),
+            State::Connected(_) | State::Nothing => return,
+        };
+        drop(state);
+        drop(given); // outside the lock: what it wakes may take it
     }
 
     /// Hold nothing of a connection that ended against the next one.
     pub(super) fn forget_ended(&self) {
         let mut state = self.0.lock();
-        if state.connection.as_ref().is_some_and(|last| !last.alive()) {
-            state.connection = None;
+        if matches!(&*state, State::Connected(last) if !last.alive()) {
+            *state = State::Nothing;
         }
     }
 }
@@ -130,11 +141,11 @@ mod tests {
     use super::*;
 
     /// A start whose bridge stays up and never connects: its owner waits to be told it is given up.
-    fn never_connects(owned: Owned) -> Result<(), String> {
+    fn never_connects(owned: Owned) -> Result<(), NoBridge> {
         std::thread::spawn(move || {
             let Owned { mut given_up, says, link } = owned;
             let _ = futures::executor::block_on(&mut given_up);
-            Owned { given_up, says, link }.tell(Err("given up".to_string()))
+            Owned { given_up, says, link }.tell(Err(NoBridge::GivenUp))
         });
         Ok(())
     }
@@ -158,7 +169,7 @@ mod tests {
         tokio::pin!(waiting);
         assert!(futures::poll!(&mut waiting).is_pending(), "nothing has connected");
         link.give_up();
-        assert!(waiting.await.iter().all(|came| matches!(came, Err(why) if why == "given up")));
+        assert!(waiting.await.iter().all(|came| matches!(came, Err(why) if matches!(**why, NoBridge::GivenUp))));
         assert_eq!(begun.load(Ordering::SeqCst), 1, "eight commands, one start");
 
         let next = ask();
@@ -176,7 +187,7 @@ mod tests {
         let manager = super::super::LiveKitAgentManager::new();
         let mut waiting = Box::pin(manager.link.connected(never_connects));
         assert!(futures::poll!(&mut waiting).is_pending());
-        let shared = || manager.link.0.lock().starting.is_some();
+        let shared = || matches!(&*manager.link.0.lock(), State::Starting(_));
         manager.session_ended("a", &std::collections::HashSet::from(["b".to_string()]));
         assert!(shared() && futures::poll!(&mut waiting).is_pending(), "the other call still wants it");
         manager.session_ended("b", &std::collections::HashSet::new());

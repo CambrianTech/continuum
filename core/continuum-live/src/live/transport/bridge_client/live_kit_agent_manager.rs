@@ -15,9 +15,9 @@ impl LiveKitAgentManager {
 
     /// The live connection, starting this core's bridge if there is none. Callers that come together share one start,
     /// and wait for it without holding a thread.
-    async fn connected(&self) -> Result<Arc<Connection>, String> {
+    async fn connected(&self) -> super::one_start::Came {
         let changed = Arc::clone(&self.changed);
-        self.link.connected(move |owned| bridge_process::start(owned, changed).map_err(|why| format!("no bridge: {why}"))).await
+        self.link.connected(move |owned| bridge_process::start(owned, changed)).await
     }
 
     /// Fire-and-forget media-plane send to `(call, user)`: bind the stream's outbound channel on the live
@@ -91,7 +91,7 @@ impl LiveKitAgentManager {
         command: BridgeCommand,
         binary: Option<&[u8]>,
     ) -> Result<BridgeResponse, String> {
-        self.connected().await?.command(command, binary)
+        self.connected().await.map_err(|why| why.to_string())?.command(command, binary)
     }
 
     // =========================================================================
@@ -137,7 +137,7 @@ impl LiveKitAgentManager {
     /// reader writes what a bridge says in the order it came, so a room that ends as it is joined is not left
     /// marked as held, and a room joined as its last one closes is not taken for closed.
     pub fn settle(&self, step: &Step) -> Result<(), Refused> {
-        let connection = futures::executor::block_on(self.connected()).map_err(Refused::NoBridge)?; // the rooms' asker calls this off its worker
+        let connection = futures::executor::block_on(self.connected()).map_err(|why| Refused::NoBridge(why.to_string()))?; // the rooms' asker calls this off its worker
         let command = match step {
             Step::Join(call) => BridgeCommand::StartListener { call_id: call.clone() },
             Step::Leave(call) => BridgeCommand::StopListener { call_id: call.clone() },

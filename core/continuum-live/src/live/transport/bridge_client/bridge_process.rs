@@ -29,6 +29,12 @@ pub(super) enum NoBridge {
     Owner(#[source] std::io::Error),
     #[error("the last call ended before the bridge connected, so its start was given up")]
     GivenUp,
+    #[error("the bridge ended before it answered anything: it is started again when a call begins or ends")]
+    Unanswering,
+    #[error("the bridge's owner ended before it said what came of the start")]
+    OwnerGone,
+    #[error("the bridge's stream: {0}")]
+    Stream(#[source] std::io::Error),
 }
 
 /// The bridge's program: beside this one, as every install and build places it.
@@ -54,11 +60,10 @@ pub(super) fn start(owned: Owned, changed: Arc<Changed>) -> Result<(), NoBridge>
 /// output goes.
 fn own(program: &Path, sockets: &Path, mut owned: Owned, changed: Arc<Changed>) {
     let began = std::time::Instant::now();
-    let none = |why: NoBridge| Err(format!("no bridge: {why}"));
     let runtime = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(runtime) => runtime,
         Err(why) => {
-            owned.tell(none(NoBridge::Owner(why)));
+            owned.tell(Err(NoBridge::Owner(why)));
             return;
         }
     };
@@ -71,7 +76,7 @@ fn own(program: &Path, sockets: &Path, mut owned: Owned, changed: Arc<Changed>) 
         let connect_ms = began.elapsed().as_millis() as u64;
         match started {
             Ok(helper) => {
-                let opened = Connection::open(helper.stream, Arc::clone(&changed)).map_err(|why| format!("the bridge's stream: {why}"));
+                let opened = Connection::open(helper.stream, Arc::clone(&changed)).map_err(NoBridge::Stream);
                 if owned.tell(opened) {
                     changed.say(); // the bridge behind a new connection is in no room: every wanted one is owed on it
                 }
@@ -80,8 +85,7 @@ fn own(program: &Path, sockets: &Path, mut owned: Owned, changed: Arc<Changed>) 
                     "this core's bridge has ended; the next command that needs one starts another");
             }
             Err(why) => {
-                continuum_base::probe!(class = "live.bridge.unstarted", why = %why, waited_ms = connect_ms, "no bridge came of this start; every command waiting for it is told");
-                owned.tell(none(why));
+                owned.tell(Err(why)); // whoever asked for it says why there is none
             }
         }
     });

@@ -32,8 +32,7 @@ impl Drop for Tree {
             return; // it ended by itself
         }
         match self.0.kill().and_then(|()| self.0.wait()) {
-            Ok(_) => {}
-            Err(why) => eprintln!("a launched process ({}) could not be ended with its owner: {why}", self.0.id()),
+            Ok(_) | Err(_) => {} // it has ended and is reaped; the one refusal left is a child already waited for
         }
     }
 }
