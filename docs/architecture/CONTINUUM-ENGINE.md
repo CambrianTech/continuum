@@ -1660,6 +1660,30 @@ She can ask for a crop, defer the inspection, or propose another way to work.
    If the previous generation cannot continue, preserve it and pause the
    affected work. Other activities keep running.
 
+**Negotiating a tighter fit.** A parent asks for a resource target and names
+the capabilities and quality thresholds the activity must retain. Each
+consumer owns its reduction method and its test for fitness. It can change
+its own representation, divide the request among its children, or do both.
+It checks the combined result before answering. A forecast helps choose
+what to try. Only the consumer can attest that the result works.
+
+Suppose the view must use half the memory and the speaker's diagram must
+remain legible. The camera component can ask its children for a smaller
+background and a full-detail crop. It checks the crop against the required
+region and detail, and reports the actual cost including shared surfaces.
+Halving both dimensions of every image would meet the byte target while
+possibly losing the detail that made the view useful.
+
+If the offer still costs too much, the parent can ask again with a tighter
+target, or ask another child to contribute more of the saving. A consumer
+at its limit returns its least costly verified option and the constraint
+that prevents further reduction. A consumer without evidence reports what
+is still unknown. Neither answer counts as agreement. Reuse valid offers
+from unchanged children. Retry only when a target, offer or relevant fact
+changes. If no feasible combination remains, return that result up the tree
+and let the persona decide whether to change the activity. A resource
+request alone cannot lower her quality requirements.
+
 The genome budgets active adapters as retrieval budgets active context.
 The persona retains her learned state across changes in residency. Her
 genome component identifies the required basis and can propose fewer
