@@ -10,6 +10,7 @@ pub mod stt;
 pub mod stt_service;
 pub mod tts;
 pub mod tts_service;
+pub mod utterances;
 pub mod vad;
 pub mod pcm;
 

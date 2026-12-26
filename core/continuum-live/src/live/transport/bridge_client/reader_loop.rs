@@ -176,6 +176,7 @@ pub(super) fn reader_loop(
             }
         }
     }
+    super::playout::say(VoiceHeard::BridgeGone);
 }
 
 /// One human speaker's PCM chunk (16k mono i16, the core-wide audio contract),
@@ -591,27 +592,7 @@ fn handle_bridge_event(
                 tracks.owed.changed.say();
             }
         }
-        BridgeEvent::AgentConnected {
-            call_id, user_id, ..
-        } => {
-            clog_info!(
-                "🔊 Bridge: agent connected in call {}: {}",
-                continuum_base::shown_text::shown_text(&call_id),
-                continuum_base::shown_text::shown_text(&user_id)
-            );
-        }
-        BridgeEvent::AgentDisconnected {
-            call_id,
-            user_id,
-            reason,
-        } => {
-            clog_info!(
-                "🔊 Bridge: agent disconnected from call {}: {} ({})",
-                continuum_base::shown_text::shown_text(&call_id),
-                continuum_base::shown_text::shown_text(&user_id),
-                reason
-            );
-        }
+        BridgeEvent::AgentPlayout { call_id, user_id, playout } => super::playout::say(VoiceHeard::Played { by: Speaking { call: call_id, user: user_id }, playout }),
         _ => {}
     }
 }

@@ -30,6 +30,7 @@ mod publication;
 mod room_end;
 mod frame_probe;
 mod server;
+mod voice;
 
 use std::env;
 use tracing::{info, Level};
