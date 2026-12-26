@@ -522,6 +522,21 @@ impl PersonaWorkspaceRegistry {
         workspace_root: Option<&str>,
         suppress_recall: bool,
     ) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, with_tools.then(crate::identity::hands_context::HandsContext::exam), workspace_root, suppress_recall)
+    }
+
+    /// Replay reads the original checkout. Only a separate exam workspace may be edited.
+    pub(crate) fn fork_replay_cycle(&self, persona_id: &Uuid) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, Some(crate::identity::hands_context::HandsContext::replay()), None, false)
+    }
+
+    fn fork_measurement(
+        &self,
+        persona_id: &Uuid,
+        hands: Option<crate::identity::hands_context::HandsContext>,
+        workspace_root: Option<&str>,
+        suppress_recall: bool,
+    ) -> Option<WorkspaceCycle> {
         let mut cfg = self.templates.lock().get(persona_id)?.clone();
         cfg.admission = Arc::new(cfg.admission.fork_detached());
         cfg.suppress_recall = suppress_recall;
@@ -541,15 +556,15 @@ impl PersonaWorkspaceRegistry {
         // fumble; grade her hands (`solution_file`/`dod_shell`/`workspace_root`) → keep
         // them. This is exam hygiene, the same family as the greedy/directed controls —
         // [[adaptive-tool-surface-meets-you-in-the-middle]], [[eval-is-an-exam-not-a-life]].
-        if !with_tools {
+        if let Some(context) = hands {
+            give_fork_its_own_hands(&mut cfg, *persona_id, context);
+        } else {
             cfg.tool_executor = None;
             // Capability consistency: grounding that DESCRIBES her hands
             // (workspace-map's tool paths + "drill in with code/list…") must not
             // be delivered into a hands-stripped cycle — a perception surface
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
-        } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
         }
         Some(build_workspace_cycle(cfg))
     }
@@ -608,7 +623,7 @@ impl PersonaWorkspaceRegistry {
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
         } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
+            give_fork_its_own_hands(&mut cfg, *persona_id, crate::identity::hands_context::HandsContext::exam());
         }
         Some(build_workspace_cycle(cfg))
     }
