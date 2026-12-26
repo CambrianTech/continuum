@@ -5,8 +5,11 @@
 //! training context's own decode stays at the baseline by design: the fork serves the stable weights and applies
 //! the shadow only to labelled rows (llama-graph-train.cpp `lora_on`), so "after" is the negative control.
 //! One line per number, so two bases compare by diff.
-//! Run: cargo run -p llama --release [--features metal] --example held_out -- <model.gguf> <n_gpu_layers> <seed> <rank> <targets,comma> <rounds> <learning_rate>
-//! e.g. ... -- base.gguf 0 42 8 attn_q,attn_v 4 1e-3
+//! Each round says the engine seconds its lessons took so far and the held-out loss of the adapter as it then is, so
+//! two depths compare at equal engine time: a shallower one takes less for a step and so has more of them. Beside it, the
+//! loss on what the base already knew: what the lesson cost.
+//! Run: cargo run -p llama --release [--features metal] --example held_out -- <model.gguf> <n_gpu_layers> <seed> <rank> <targets,comma> <rounds> <learning_rate> <top_layers, 0 = every block>
+//! e.g. ... -- base.gguf 0 42 8 attn_q,attn_v 4 1e-3 0
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -33,6 +36,17 @@ const HELD_OUT: &[(&str, &str)] = &[
     ("Plimmeth stands on the banks of which river?", "The Quenda."),
     ("Zorvia's money is known as what?", "The tarn."),
     ("The founder of Plimmeth was who?", "Idra Voss."),
+];
+/// What a base knows already, and no lesson here is about: a lesson that raises this loss cost her something. Each asks
+/// for the bare answer, so the loss before any lesson is what she knows and not how briefly she would say it (without
+/// it Qwen3.5-0.8B began at 5.16 nats a token and every lesson "improved" it by teaching short answers).
+const KNOWN: &[(&str, &str)] = &[
+    ("What is the capital of France? Answer with the name only.", "Paris"),
+    ("Which river runs through London? Answer with the name only.", "Thames"),
+    ("What is the currency of Japan? Answer with the name only.", "Yen"),
+    ("Who wrote Hamlet? Answer with the name only.", "William Shakespeare"),
+    ("Which planet is closest to the Sun? Answer with the name only.", "Mercury"),
+    ("What is the largest ocean? Answer with the name only.", "Pacific Ocean"),
 ];
 
 struct Admits;
@@ -65,23 +79,24 @@ fn main() -> Result<(), Failure> {
     let targets: Vec<String> = next("targets")?.split(',').map(str::to_owned).collect();
     let rounds: u32 = next("rounds")?.parse()?;
     let learning_rate: f32 = next("learning rate")?.parse()?;
+    let top_layers: u32 = next("top_layers")?.parse()?;
 
     for shard in shards(&path)? {
         println!("base {} bytes {} sha256 {}", shard.display(), std::fs::metadata(&shard)?.len(), sha256(&shard)?);
     }
-    println!("geometry rank {rank} alpha {} targets {} top_layers 0 seed {seed} rounds {rounds} lr {learning_rate} n_gpu_layers {n_gpu_layers}", 2 * rank, targets.join(","));
+    println!("geometry rank {rank} alpha {} targets {} top_layers {top_layers} seed {seed} rounds {rounds} lr {learning_rate} n_gpu_layers {n_gpu_layers}", 2 * rank, targets.join(","));
 
     let model = Model::load(&path, ModelParams { n_gpu_layers, load: WeightLoad::ByDevice, purpose: Purpose::Learns })?;
     let scratch = std::env::temp_dir().join(format!("held-out-{}", std::process::id()));
     std::fs::create_dir_all(&scratch)?;
     let fresh = scratch.join("fresh.gguf");
-    model.write_fresh_shadow(&fresh, &FreshGeometry { rank, alpha: (2 * rank) as f32, targets: &targets, seed, top_layers: 0 })?;
+    model.write_fresh_shadow(&fresh, &FreshGeometry { rank, alpha: (2 * rank) as f32, targets: &targets, seed, top_layers })?;
     let adapter = Arc::new(model.load_lora(&fresh)?);
     let params = || ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() };
     let mut ctx = model.new_context(params())?;
     ctx.set_loras(&[(&adapter, 1.0)])?;
 
-    println!("held_out before {:.6}", held_out(&model, &mut ctx)?);
+    println!("held_out before {:.6} known {:.6}", held_out(&model, &mut ctx)?, nll(&model, &mut ctx, KNOWN)?);
     // the first lesson's forward runs before any step, on an adapter whose B is zero: its loss is serving's loss
     // of the same reply, or the lesson trains against another forward than she is served
     println!("lesson 0 served {:.6}", nll(&model, &mut ctx, &LESSONS[..1])?);
@@ -96,6 +111,7 @@ fn main() -> Result<(), Failure> {
     if Learner::new(&mut ctx).retain_shadow(&adapter, Box::new(Admits)).is_err() {
         return Err("the shadow was not retained".into());
     }
+    let mut learned_for = std::time::Duration::ZERO; // the engine's time in lessons alone, not in scoring them
     for round in 0..rounds {
         let mut lesson_loss = 0.0;
         for (question, answer) in LESSONS {
@@ -104,10 +120,13 @@ fn main() -> Result<(), Failure> {
             let tokens: Vec<i32> = std::iter::once(last).chain(model.tokenize(&format!("{answer}<|im_end|>"), false, true)?).collect();
             let labels: Vec<Label> = (0..tokens.len()).map(|i| tokens.get(i + 1).map_or(Label::Unlabelled, |&next| Label::Target(next))).collect();
             let reply = Reply { seq: 0, n_cached: prompt.len() as i32 - 1, tokens: &tokens, labels: &labels, restore: &[last] };
+            let began = std::time::Instant::now();
             let mut learner = Learner::new(&mut ctx);
             let mut run = learner.begin(&shadow, Box::new(Admits), &reply).map_err(|refused| refused.refusal)?;
             while let Progress::More = run.step(&mut learner)? {}
-            match run.finish(&mut learner) {
+            let finished = run.finish(&mut learner);
+            learned_for += began.elapsed();
+            match finished {
                 Finished::Learned { loss, .. } => {
                     let loss = loss.ok_or("a learned reply reported no loss")?;
                     if round == 0 && lesson_loss == 0.0 {
@@ -121,7 +140,16 @@ fn main() -> Result<(), Failure> {
                 Finished::Away { .. } => return Err(format!("round {round}: ended away, and she was never saved out").into()),
             }
         }
-        println!("round {round} lesson {:.6}", lesson_loss / LESSONS.len() as f64);
+        // the training context serves her stable weights, so the adapter as it is now is read by a context that loads it
+        let so_far = scratch.join(format!("round-{round}"));
+        Learner::new(&mut ctx).save_generation(&adapter, &so_far, "held-out-fixture")?;
+        let taught: LoraAdapter = model.load_lora(so_far.join("adapter.gguf"))?;
+        let mut reader = model.new_context(params())?;
+        reader.set_loras(&[(&taught, 1.0)])?;
+        println!(
+            "round {round} engine_s {:.3} lesson {:.6} held_out {:.6} known {:.6}",
+            learned_for.as_secs_f64(), lesson_loss / LESSONS.len() as f64, held_out(&model, &mut reader)?, nll(&model, &mut reader, KNOWN)?
+        );
     }
     println!("held_out after {:.6}", held_out(&model, &mut ctx)?);
 
@@ -147,8 +175,10 @@ fn main() -> Result<(), Failure> {
     Ok(())
 }
 
+/// A question as these models are asked one with thinking off: their template closes an empty thought first. Without it
+/// the first answer token is scored where a thought was due, and what a base knows reads as unknown.
 fn chat(question: &str) -> String {
-    format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n")
+    format!("<|im_start|>user\n{question}<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
 }
 
 /// The prompt, with all but its last token decoded into sequence 0: the served prefix a reply's lesson starts
