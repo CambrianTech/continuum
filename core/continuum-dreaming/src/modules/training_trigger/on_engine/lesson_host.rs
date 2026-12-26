@@ -6,9 +6,11 @@
 //! What a lesson takes of the host is its walk's gradient accumulator (the fork's `llama_walk_acc`, priced by her
 //! context): allocated when her reply opens and freed with the walk, so a seat with no lesson in flight holds none
 //! of it. Leased at Seat it stayed leased until Released, one accumulator a seat though one lesson walks at a time.
-//! Here it is leased as a lesson is told and let go when the engine says that lesson settled (learned, unchanged,
-//! too long, refused): each is said after its walk ended. A lesson whose effects are uncertain keeps it with the
-//! seat's other guards until the engine proves its memory released (Codex on #6254).
+//! Here it is leased as a lesson is told and let go when the engine says that lesson is done with (learned, too
+//! long, refused): each is said after its walk ended. A lesson told again (unchanged: it yielded to a turn) is the
+//! same lesson and keeps its lease: let go at each yield, two seats short of memory traded it at every pause (the
+//! M5, 2026-12-26 21:08Z: 7 asks in 45 s between lessons of 508k and 206k rows). A lesson whose effects are
+//! uncertain keeps it with the seat's other guards until the engine proves its memory released (Codex on #6254).
 //!
 //! Short of host memory the seat stays seated and its bucket asks the authority for it (`reserve::hold_off`); the
 //! grant tells the lesson ([`OnEngine::lessons_freed`]), never a timer. The device rows stay leased with the seat and
@@ -38,9 +40,15 @@ pub(super) fn apart(workspace: &[MemoryRow]) -> (Vec<MemoryRow>, Vec<MemoryRow>)
     workspace.iter().cloned().partition(|row| !with_lesson(row))
 }
 
-/// Whether `heard` says the lesson in flight settled, its walk ended: its host memory is let go.
+/// Whether `heard` says the lesson in flight is done with, its walk ended: its host memory is let go. One told again
+/// ([`Heard::Again`]) is not: it goes on under the lease it has.
 pub(super) fn settles(heard: &Heard) -> bool {
-    matches!(heard, Heard::Learned { .. } | Heard::Again { .. } | Heard::TooLong { .. } | Heard::StepRefused { .. })
+    matches!(heard, Heard::Learned { .. } | Heard::TooLong { .. } | Heard::StepRefused { .. })
+}
+
+/// Whether `held`'s workspace holds a lesson's host memory now: a lesson told again goes on under it.
+fn holds_host(held: &EngineSeat) -> bool {
+    held.run.workspace().is_some_and(|workspace| workspace.leases.iter().any(|(_, _, guard)| guard.kind() == Some(ResourceKind::Ram)))
 }
 
 /// `host` joins `workspace` for the lesson about to be told: its admission views both.
@@ -94,8 +102,8 @@ impl TrainingTriggerState {
     /// (`Self::lease`): granted at once it leases from that grant, otherwise it waits for it.
     pub(super) fn lesson_host(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<Host, OnEngineError> {
         let rows = match self.on_engine.seats.lock().get(&seat) {
-            Some(held) if !held.host.is_empty() => held.host.clone(),
-            _ => return Ok(Host::Held(None)),
+            Some(held) if !held.host.is_empty() && !holds_host(held) => held.host.clone(),
+            _ => return Ok(Host::Held(None)), // it takes none, or the lesson told again still holds it
         };
         let consumer = format!("learning:{}:{}:workspace", key.persona_id, key.trait_kind);
         let lease = || self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows });

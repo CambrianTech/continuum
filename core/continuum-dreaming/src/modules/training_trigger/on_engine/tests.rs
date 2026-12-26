@@ -712,9 +712,10 @@ mod held_off {
 
         // what this catches (the 5090, 2026-12-26 20:45Z: 23.71 GB of RAM pinned for two seats against a 13.59 GB
         // ceiling, one of them walking): a seat's host memory leased at Seat and held until Released. Seated with no
-        // lesson told it holds none; it is held while a lesson is in flight and let go when the lesson lands; and a
-        // second seat whose lesson does not fit beside the first is told its lesson by the release alone, staying
-        // seated, with no pass and no clock.
+        // lesson told it holds none; it is held while a lesson is in flight, through a yield (the M5, 12-26 21:08Z:
+        // let go at each yield, two seats traded it 7 times in 45 s), and let go when the lesson lands; and a second
+        // seat whose lesson does not fit beside the first is told its lesson by the release alone, staying seated,
+        // with no pass and no clock.
         #[tokio::test]
         async fn two_seats_hold_host_memory_only_for_the_lesson_in_flight_and_a_release_tells_the_one_that_waited() {
             let hosted = Hosted::new().await;
@@ -727,6 +728,12 @@ mod held_off {
             hosted.state.on_free(&hosted.port, "qwen").await;
             assert_eq!(hosted.lesson().0, first, "nothing was freed: the wake tells nothing");
 
+            // her lesson yields to a turn and is told again: the same lesson, under the lease it has
+            let yielded = hosted.lesson().1;
+            hosted.answer(first, StepOutcome::Unchanged).await;
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert!(hosted.lesson().0 == first && hosted.lesson().1 != yielded, "told again; her yield tells the seat that waits nothing");
+
             hosted.answer(first, learned()).await;
             assert!(matches!(hosted.kept.0.lock().last(), Some(Learning::Checkpoint { .. })), "the first saves what landed");
             hosted.state.on_free(&hosted.port, "qwen").await;
@@ -736,8 +743,9 @@ mod held_off {
         }
 
         // what this catches (Codex on #6254 and on this change): host memory let go while native code may still hold
-        // the walk. A lesson told again (Unchanged) lets go and leases again; a refused one lets go; one whose
-        // effects are uncertain keeps it, through its Release, until the engine says Released.
+        // the walk, or traded between two seats at every yield (the M5, 12-26 21:08Z). A lesson told again
+        // (Unchanged) goes on under the lease it has, one and never two; one whose effects are uncertain keeps it,
+        // through its Release, until the engine says Released.
         #[tokio::test]
         async fn a_settled_lesson_lets_its_host_memory_go_and_an_uncertain_one_keeps_it_until_released() {
             let hosted = Hosted::new().await;
