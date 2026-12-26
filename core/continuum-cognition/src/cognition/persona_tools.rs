@@ -44,9 +44,14 @@ use std::fmt::Write as _;
 /// the two can't drift, and opening a command to a trust level auto-adds it here.
 /// Dynamic from the live [`command_registry`]; nothing hardcoded.
 pub fn authorized_tool_specs(trust: TrustLevel) -> Vec<NativeToolSpec> {
+    specs_for_hands(trust, None)
+}
+
+pub(super) fn specs_for_hands(trust: TrustLevel, hands: Option<crate::identity::hands_context::HandsContext>) -> Vec<NativeToolSpec> {
     command_registry_live()
         .iter()
         .filter(|d| is_command_authorized(d.name, trust))
+        .filter(|d| d.exam.offered(hands))
         .filter_map(offerable)
         .collect()
 }
@@ -383,6 +388,13 @@ pub fn native_tool_specs() -> Vec<NativeToolSpec> {
 /// permissions, never a name list (Joel, 2026-11-04). The verdict verbs have no command and are
 /// her core hands.
 pub fn native_offers() -> Vec<super::tool_surface::OfferedTool> {
+    native_offers_within(None)
+}
+
+/// The surface builder unions native verbs into its menu. For a scoped set of
+/// hands intersect commands before that union. Verdicts belong to the mind.
+pub fn native_offers_within(authorized: Option<&[NativeToolSpec]>) -> Vec<super::tool_surface::OfferedTool> {
+    let allowed = authorized.map(|specs| specs.iter().map(|spec| spec.name.as_str()).collect::<std::collections::HashSet<_>>());
     // DERIVED, not a hand-kept list: the native surface is every command that DECLARES
     // itself native (`CommandSpec::NATIVE = true`, in its OWN file) — so adding a command
     // and marking it native offers it here AUTOMATICALLY, no central array to edit. This
@@ -398,7 +410,7 @@ pub fn native_offers() -> Vec<super::tool_surface::OfferedTool> {
     // [[adaptive-tool-surface-meets-you-in-the-middle]] [[local-first-tool-call-robustness-is-the-differentiator]]
     command_registry_live()
         .iter()
-        .filter(|d| d.native)
+        .filter(|d| d.native && allowed.as_ref().is_none_or(|names| names.contains(d.name)))
         .filter_map(|d| offerable(d).map(|spec| super::tool_surface::OfferedTool { spec, disclosure: d.disclosure }))
         .chain(verdict_tool_specs().into_iter().map(super::tool_surface::OfferedTool::always))
         .collect()

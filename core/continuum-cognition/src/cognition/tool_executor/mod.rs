@@ -113,12 +113,12 @@ pub trait ToolExecutor: Send + Sync {
     /// fork of a citizen acts with, so it can never move her live hands. `None` when these
     /// hands can't open a context (the default: an executor must opt in). The fork then runs
     /// without hands; it never borrows hers (docs/architecture/HER-HANDS.md).
-    fn in_fresh_hands(&self, _persona: uuid::Uuid) -> Option<std::sync::Arc<dyn ToolExecutor>> {
+    fn open_hands(&self, _persona: uuid::Uuid, _context: crate::identity::hands_context::HandsContext) -> Option<std::sync::Arc<dyn ToolExecutor>> {
         None
     }
 
     /// The same caller's hands in an EXISTING acting context it does not own: the context of
-    /// the card claim a turn works in (card fc9e9fd7). Unlike [`Self::in_fresh_hands`], the
+    /// the card claim a turn works in (card fc9e9fd7). Unlike [`Self::open_hands`], the
     /// executor never releases the context when dropped, because the context lives as long
     /// as the claim, not as long as one act's executor. `None` when these hands can't act in
     /// a context; the turn then runs without hands and never borrows hers.
