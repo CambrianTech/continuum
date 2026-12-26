@@ -75,7 +75,7 @@ pub enum RunOutcome<O> {
 ```
 
 The class of a stage's work is its component's `Need`: `Want` and `Urgent` are held to `Urgency::act_bound`;
-`Content` (learning, dreaming) has no per-item bound, and its guarantee is its queue kept in check.
+`Content` (learning, dreaming) has no per-item bound; its guarantee is a share of the Core (THE-LANE-ON-SAGE.md, The contract).
 
 The context carries the authority's typed capability for the admitted execution, residency and unit, never a
 guard whose lifetime ends silently when `run` returns.
