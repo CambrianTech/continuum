@@ -1,6 +1,12 @@
 # Shared media for independent activities
 
-Design proposal • 5090 integration tree • December 26
+[System map](SAGE-SYSTEM-MAP.md) · [Native frame transport](NATIVE-FRAME-TRANSPORT.md)
+
+The native frame transport contract governs physical frames, leases, memory and derivatives wherever the documents overlap. This proposal governs activity subscriptions, independent attention and cross-channel timing.
+
+**Source scope.** Canary 23334f2855 exposes LumaRings::edge and since for tracking every available sample. Cormac owns silent change events on those interfaces (8b4c86eb). The source checks below describe the 5090 integration tree, build 2349 with local changes. LumaWatch, CameraSelection::select and Burst::with_camera are integration-only here. LumaWatch may skip samples for a slower viewer. The detector needs its own continuous cursor.
+
+Codex owns per-speaker sample identity and timing through HumanAudioChunk on AIRC card 4574798b-4d26-4be3-8872-306e5f945be5. Test overlapping speakers, dropped intervals and a reconnect while another stream continues.
 
 A camera sees a part fall from a conveyor. Kimi is watching the line and attending a meeting. Aiko asks for the last frame before the fall. A detector wants luminance only. The meeting loses permission while a crop is still on the GPU. Kimi must still hear the next sentence, the line can keep watching, and the late crop must never enter the meeting.
 

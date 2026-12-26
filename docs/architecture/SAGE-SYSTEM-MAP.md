@@ -1,6 +1,6 @@
 # SAGE as one system
 
-First source and measurement map, December 26. The lines represent dependencies and feedback. Independent subscribers can run concurrently. Dotted edges are the work to validate. Names below the diagram refer to the 5090 integration tree under core.
+Integration snapshot, December 26. The 5090 runs build 2349 from 91163f5942 plus local integration changes. See [media scope](SAGE-MEDIA.md) for differences from canary 23334f2855. The lines represent dependencies and feedback. Independent subscribers can run concurrently. Dotted edges are the work to validate. Names below the diagram refer to the 5090 integration tree under core.
 
 ```mermaid
 flowchart TD
@@ -75,4 +75,4 @@ Two activities requesting the same frame are the test of this division. Hold a s
 
 The first migration test should delay a review-page read for one mind while another receives a credit. Check that the other mind progresses, the first mind never double-applies its decision after interruption, and the memory owner records each release once. Keep the existing per-decision settlement and per-mind dream rules. Do not make them a common retry policy.
 
-[Shared media for independent activities](sage-media-1226.md) covers the proposed subscription and lifetime rules, audited call sites and first mixed-workload test.
+[Shared media for independent activities](SAGE-MEDIA.md) covers the proposed subscription and lifetime rules, audited call sites and first mixed-workload test.
