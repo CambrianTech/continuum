@@ -146,6 +146,8 @@ pub enum NotAddressable {
     PageUnknown,
     /// A lent range reaches past the buffer it was lent from.
     PastItsBuffer,
+    /// A lent range starts or ends inside one of the words a kernel addresses it by.
+    SplitsAWord,
 }
 
 /// The regions one submission works on: those only read, which other submissions may read meanwhile, and those

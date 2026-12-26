@@ -102,16 +102,22 @@ pub struct Lent<'a> {
 }
 
 impl<'a> Lent<'a> {
-    /// `len` bytes at `offset` in `buffer`. Refused when the buffer does not hold them.
+    /// `len` bytes at `offset` in `buffer`. Refused when the buffer does not hold them, or when the range starts
+    /// or ends inside a word: a kernel addresses its binds as 4-byte words (`device float *`), and Metal leaves
+    /// a bind off that alignment undefined.
     ///
     /// # Safety
     /// Nothing else reads or writes that range until the submission it is lent to has returned, and the buffer
     /// is this adapter's device's.
     pub unsafe fn new(buffer: &'a metal::BufferRef, offset: u64, len: usize) -> Result<Self, Refused> {
-        let within = u64::try_from(len).ok().and_then(|len| offset.checked_add(len)).is_some_and(|end| end <= buffer.length());
-        match within {
-            true => Ok(Self { buffer, offset, len }),
-            false => Err(Refused::NotAddressable(NotAddressable::PastItsBuffer)),
+        let word = std::mem::size_of::<u32>();
+        let end = u64::try_from(len).ok().and_then(|len| offset.checked_add(len));
+        match end {
+            Some(end) if end <= buffer.length() => match offset.is_multiple_of(word as u64) && len.is_multiple_of(word) {
+                true => Ok(Self { buffer, offset, len }),
+                false => Err(Refused::NotAddressable(NotAddressable::SplitsAWord)),
+            },
+            _ => Err(Refused::NotAddressable(NotAddressable::PastItsBuffer)),
         }
     }
 }
@@ -242,6 +248,25 @@ mod tests {
         assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
         assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
         assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
+    }
+
+    // what this catches: a range lent at an offset a kernel's float pointer cannot address, or reaching past its
+    // owner's buffer, getting as far as a device.
+    #[test]
+    fn a_lent_range_lies_on_whole_words_inside_its_buffer() {
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let owner = metal.owned(64);
+        // SAFETY: the buffer is this test's alone and no submission is made over any of these ranges
+        let lent = |offset: u64, len: usize| unsafe { Lent::new(&owner, offset, len) }.map(|lent| (lent.offset, lent.len));
+        let refused = |why| Err(Refused::NotAddressable(why));
+        assert_eq!(lent(8, 48), Ok((8, 48)), "a whole-word range off the buffer's first byte");
+        assert_eq!(lent(1, 48), refused(NotAddressable::SplitsAWord), "it starts inside a word");
+        assert_eq!(lent(8, 46), refused(NotAddressable::SplitsAWord), "it ends inside a word");
+        assert_eq!(lent(32, 36), refused(NotAddressable::PastItsBuffer), "four bytes more than the buffer holds");
+        assert_eq!(lent(u64::MAX - 3, 8), refused(NotAddressable::PastItsBuffer), "an end past what an offset can say");
     }
 
     // what this catches: reflection read without asking what each argument is. A texture's index 0 belongs to the
