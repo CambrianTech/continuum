@@ -19,12 +19,12 @@
 ///   no chat gene's set is diluted with silence; and the bucket's gene is adoptable
 ///   only through its gym (`docs/genome/speech-discipline.jsonl`), which measures
 ///   BOTH halves — a quiet burst that must end in silence and a real ask that must
-///   be answered — so a gene that learned to pass everything fails the gym and is
-///   never paged in ([[fallbacks-are-illegal-fail-loud]]);
+///   be answered — so a gene that learned to pass everything fails the gym; until that
+///   verdict it does not run (`genome::may_run`);
 /// - `quality = 1.0`: a curated domain with its own floor — a 4-char completion
 ///   scores below `TRAINING_QUALITY_BAR` by construction, and the chat score was
 ///   built for a different shape.
-pub const SPEECH_DISCIPLINE_TRAIT: &str = "speech-discipline";
+pub use crate::genome::may_run::SPEECH_DISCIPLINE_TRAIT;
 
 /// The `source` an example carries when no card produced it: a received lesson or a gated
 /// echo. ONE list, written by persona's training producers and read by the held-out judge

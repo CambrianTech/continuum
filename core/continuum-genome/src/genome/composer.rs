@@ -37,6 +37,7 @@ use uuid::Uuid;
 
 use crate::ai::types::ActiveAdapterRequest;
 use crate::genome::gene_trial::Standing;
+use crate::genome::may_run::runnable;
 use crate::genome::signature::{GeneSignature, SignatureStore};
 
 /// How many σ above the space's unrelated null a region edge must sit: the same 2σ
@@ -253,10 +254,10 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
 pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let persona = blocks.owner();
     let all = her_pool(persona)?;
-    let holds = held_phenotype(blocks, all.iter().map(|(gene, _)| gene));
+    // one her blocks hold but may not run counts as gone from her pool: it is not carried on, and her proposal applies
+    let holds = held_phenotype(blocks, runnable(&all));
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
-    let genes: Vec<ActiveAdapterRequest> =
-        all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
+    let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
         return Some(Composed { proposed: Phenotype::default(), held: holds });
     }
@@ -299,7 +300,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
 /// she holds no blocks there, or a held gene left her pool.
 pub async fn held(blocks: Stream) -> Option<Phenotype> {
     let all = her_pool(blocks.owner())?;
-    held_phenotype(blocks, all.iter().map(|(gene, _)| gene))
+    held_phenotype(blocks, runnable(&all))
 }
 
 /// Every gene of `persona`'s on the serving base with its standing, or `None` when her genome cannot be read (no
