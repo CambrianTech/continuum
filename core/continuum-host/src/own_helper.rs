@@ -213,12 +213,14 @@ mod tests {
         if part == "ends first" {
             std::process::exit(7);
         }
-        if let Some(come) = std::env::var_os("OWN_HELPER_WAITS_FOR") {
-            let come = Path::new(&come);
-            // the test that would say so is gone with its directory
-            while !come.exists() && come.parent().is_some_and(Path::exists) {
-                std::thread::yield_now();
-            }
+        let mut strangers = Vec::new(); // held to the end
+        if part == "comes third" {
+            let address = std::env::var(OWNER).expect("helper: told where");
+            strangers.push(os::dial(&address).await.expect("helper: a stranger that says nothing"));
+            let mut wrong = os::dial(&address).await.expect("helper: a stranger with something to say");
+            wrong.write_all(&[b'0'; 64]).await.expect("helper: said");
+            wrong.shutdown().await.expect("helper: no more"); // taken for the helper it reads as ended, and the test fails
+            strangers.push(wrong);
         }
         let mut stream = owner().await.expect("helper: launched by an owner").expect("helper: the owner listens");
         stream.write_all(b"here").expect("helper: heard");
@@ -261,35 +263,13 @@ mod tests {
     }
 
     // what this catches (Codex on 4f5d3eb3): an unexpected connection taken for the helper, or one that says nothing holding
-    // the helper out. The helper is launched to wait for the strangers, so both are in before it.
-    #[cfg(unix)] // the address is read from the directory, which only a socket file has
+    // the helper out. The helper brings both, and connects after them.
     #[tokio::test]
     async fn a_stranger_is_neither_taken_for_the_helper_nor_waited_for() {
-        let (dir, met) = (tempfile::tempdir().expect("test: a dir"), tempfile::tempdir().expect("test: a dir"));
-        let come = met.path().join("strangers-are-in");
-        let listening = dir.path().to_path_buf();
-        let signal = come.clone();
-        let strangers = async move {
-            let address = loop {
-                match std::fs::read_dir(&listening).expect("test: read").next() {
-                    Some(socket) => break socket.expect("test: read").path(),
-                    None => tokio::task::yield_now().await, // not listening yet
-                }
-            };
-            let address = address.to_str().expect("test: a plain path");
-            let silent = os::dial(address).await.expect("test: in");
-            let mut wrong = os::dial(address).await.expect("test: in");
-            wrong.write_all(&[b'0'; 64]).await.expect("test: said");
-            wrong.shutdown().await.expect("test: it says no more"); // taken for the helper, it reads as ended, and the test fails
-            std::fs::write(&signal, b"").expect("test: signalled");
-            (silent, wrong)
-        };
-        let mut command = as_helper("waits");
-        command.env("OWN_HELPER_WAITS_FOR", &come);
-        let (helper, _strangers) = tokio::join!(start_as(&mut command, outputs(), dir.path(), SECRET), strangers);
-        assert!(come.exists(), "both strangers were in first");
+        let dir = tempfile::tempdir().expect("test: a dir");
+        let mut helper = start_as(&mut as_helper("comes third"), outputs(), dir.path(), SECRET).await.expect("test: the helper is taken");
         let mut said = [0; 4];
-        helper.expect("test: the helper is taken").stream.read_exact(&mut said).expect("test: it speaks");
+        helper.stream.read_exact(&mut said).expect("test: it speaks");
         assert_eq!(&said, b"here");
     }
 }
