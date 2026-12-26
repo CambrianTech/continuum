@@ -460,11 +460,11 @@ impl Registry {
                 Ok(path) => path,
                 Err(why) => {
                     // Refusing here refused every writer on the node, on every tick, for one row (IntelMac, 2026-12-20 to
-                    // 12-26: no resident had a shell). What it recorded is derived: a writer that uses the root is admitted
-                    // and recorded again.
-                    continuum_base::probe!(class = "disk.root_record.dropped", record_class = %record.class, path = ?record.path, why = %why,
-                        "a stored cache root nothing here can own was dropped; the others are restored");
-                    forget(&store, &record).await?;
+                    // 12-26: no resident had a shell), and so would refusing because the row will not go. What it recorded
+                    // is derived: a writer that uses the root is admitted and recorded again.
+                    let kept = forget(&store, &record).await.err();
+                    continuum_base::probe!(class = "disk.root_record.unusable", record_class = %record.class, path = ?record.path, why = %why, kept = ?kept,
+                        "a stored cache root nothing here can own was left out, and dropped unless `kept` says why not; the others are restored");
                     continue;
                 }
             };
@@ -787,8 +787,9 @@ pub async fn adopt_discovered_cargo_trees() {
             Ok(_) => None,
             Err(error) => Some(error),
         };
-        continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), refused = ?refused,
-            "a build tree cargo wrote joined the eviction owner, or was refused and is tried again by the next scan");
+        let outcome = if refused.is_none() { "adopted" } else { "refused" };
+        continuum_base::probe!(class = "disk.cargo.adoption", path = %tree.display(), outcome, refused = ?refused,
+            "a discovered build tree joined the eviction owner, or was refused and is tried again by the next scan");
     }
 }
 

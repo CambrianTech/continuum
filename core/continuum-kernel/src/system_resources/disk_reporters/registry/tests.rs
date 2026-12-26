@@ -111,7 +111,7 @@
         let (adapter, _database) = crate::orm::store::fresh_adapter().await;
         let (known, stranger, wanted) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let first = Registry::new(Vec::new()).await;
-        let (before, beside) = (adapter.clone(), adapter.clone());
+        let (before, beside, beside_kept) = (adapter.clone(), adapter.clone(), adapter.clone());
         first.open_records(before).await.unwrap();
         drop(first.admit(known.path()).await.unwrap());
         let store = OrmStore::<RootRecord>::new(beside).await.unwrap();
@@ -119,11 +119,17 @@
             let record = RootRecord::new(class, path);
             store.save(uuid::Uuid::parse_str(&record.base.id).unwrap(), &record).await.unwrap();
         }
-        let restarted = Registry::new(Vec::new()).await;
-        restarted.open_records(adapter).await.expect("the readable roots are restored");
-        assert_eq!(restarted.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect::<Vec<_>>(), vec![known.path().canonicalize().unwrap()]);
-        restarted.admit(wanted.path()).await.expect("a writer is admitted");
-        assert_eq!(store.find_all().await.unwrap().len(), 2, "the two unusable rows are gone; the known root and the writer's remain");
+        let known = known.path().canonicalize().unwrap();
+        // rows that will not go either are left out all the same (Codex on #6605); then the same rows, dropped
+        let (kept, dropped): (Arc<dyn StorageAdapter>, _) = (Arc::new(crate::orm::gated_adapter::GatedAdapter::keeping_rows(beside_kept)), adapter);
+        for (adapter, left) in [(kept, 4), (dropped, 2)] {
+            let restarted = Registry::new(Vec::new()).await;
+            restarted.open_records(adapter).await.expect("the readable roots are restored");
+            assert!(restarted.snapshot().iter().any(|dir| dir.path() == known));
+            assert!(restarted.snapshot().iter().all(|dir| dir.path() != stranger.path()), "what nothing can own is not tracked");
+            drop(restarted.admit(wanted.path()).await.expect("a writer is admitted"));
+            assert_eq!(store.find_all().await.unwrap().len(), left, "the known root, the writer's, and the two unusable rows while they will not go");
+        }
     }
 
     // 5058: retirement must coordinate persistent ownership and the live pool,
