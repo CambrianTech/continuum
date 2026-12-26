@@ -156,7 +156,8 @@ impl Driver<'_, '_> {
                 Visit::Ended(StepOutcome::Refused { why: Arc::clone(&why) }, Some(why))
             }
         };
-        self.learning.optimized(cancelling.elapsed());
+        // a cancelled walk ran no unit in this job: its time is the cancel's own
+        self.learning.optimized(Optimized { took: cancelling.elapsed(), compute: Duration::ZERO, units: 0, decoded: 0, trained: 0 });
         if let Visit::Ended(outcome, quarantined) = visit {
             self.end_walk(walk, outcome, quarantined);
         }
