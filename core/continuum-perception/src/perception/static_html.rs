@@ -149,21 +149,17 @@ fn implicit_role(tag: &str, attrs: &HashMap<String, String>) -> Option<String> {
         "table" => "table",
         "ul" | "ol" => "list",
         "li" => "listitem",
-        "input" => match attrs
-            .get("type")
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref()
-            .unwrap_or("text")
-        {
-            "button" | "submit" | "reset" | "image" => "button",
-            "checkbox" => "checkbox",
-            "radio" => "radio",
-            "range" => "slider",
-            "search" => "searchbox",
-            "email" | "tel" | "text" | "url" => "textbox",
+        "input" => match attrs.get("type").map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("button" | "submit" | "reset" | "image") => "button",
+            Some("checkbox") => "checkbox",
+            Some("radio") => "radio",
+            Some("range") => "slider",
+            Some("search") => "searchbox",
+            // HTML: an input that names no type is a text input
+            None | Some("email" | "tel" | "text" | "url") => "textbox",
             // `password` intentionally has NO ARIA role in the spec; leave it roleless
             // (it still matches on `tag: input`, which is how such checks are written).
-            _ => return None,
+            Some(_) => return None,
         },
         _ => return None,
     };
