@@ -8,7 +8,8 @@
 use std::sync::{Arc, Weak};
 
 use super::super::BucketKey;
-use super::{OnEngine, RowsSeen};
+use super::super::{OwnedKind, TrainingTriggerState};
+use super::{free_now, OnEngine, RowsSeen};
 use crate::inference::learning::LearnPort;
 use crate::resources::{Free, ResourceKind};
 
@@ -37,6 +38,30 @@ pub(super) struct Unsigned {
     engine: Weak<dyn LearnPort>,
     /// `None`: refused for something other than memory, which no release answers.
     wanted: Option<Wanted>,
+}
+
+impl TrainingTriggerState {
+    /// Hold `key`, refused at `read`. What a release freed between the refusal and this was said before anything waited
+    /// for it, so the board is read once more here; what it says from now on wakes the bucket (`on_free`).
+    pub(super) fn hold_unsigned(self: &Arc<Self>, key: &BucketKey, read: Reading<'_>, wanted: Option<Wanted>) {
+        let port = read.port;
+        self.on_engine.unsigned(key, read, wanted);
+        if self.on_engine.may_be_signed(&free_now(&self.authority)).contains(key) {
+            self.read_apart(port, key);
+        }
+    }
+
+    /// Seat `key` again as an operation of its own: a mint may embed for minutes, and neither another bucket nor the
+    /// engine's answers wait for it (Codex on #6608). Its gate keeps two of them off one bucket.
+    pub(super) fn read_apart(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey) {
+        let (state, port, key) = (Arc::clone(self), Arc::clone(port), key.clone());
+        let persona = Some(key.persona_id);
+        match self.begin_operation(OwnedKind::Replan, persona, async move { state.seat_again(&port, &key).await }) {
+            Ok(_answer) => {} // seat_again says what came of it
+            Err(refused) => continuum_base::probe!(class = "training.on_engine.refused", persona = ?persona, refused = %refused,
+                "a bucket could read its competence again as the trigger stopped; it stays pending for the next start"),
+        }
+    }
 }
 
 impl OnEngine {

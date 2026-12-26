@@ -353,6 +353,51 @@ mod held_off {
         kept.measured();
     }
 
+    /// The seat an operation of its own measures, once it has.
+    async fn measured_apart(kept: &Kept, told: usize) {
+        let measured = async {
+            while kept.told() == told {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), measured).await.expect("test: the held bucket was seated");
+        assert_eq!(kept.told(), told + 1, "once");
+    }
+
+    // what this catches (Codex on #6608): one bucket whose mint embeds for minutes holding back every other bucket a
+    // release woke, and the trainer with them. The first bucket's gate is held, as a long mint holds it.
+    #[tokio::test]
+    async fn a_slow_mint_holds_back_no_other_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let slow = BucketKey { persona_id: Uuid::new_v4(), ..key.clone() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let wanted = Some(Wanted { kind: ResourceKind::Vram, requested: 1 << 20, available: 0 });
+        for held in [&slow, &key] {
+            state.on_engine.unsigned(held, Reading { rows: RowsSeen(Vec::new()), port: &port }, wanted);
+        }
+        let _minting = state.submit_gates.acquire(&slow).await;
+        let told = kept.told();
+        state.on_free(&port, "qwen").await; // returns while the slow one still mints
+        measured_apart(&kept, told).await;
+    }
+
+    // what this catches (Codex on #6608): memory freed between a mint's refusal and its bucket being held is said before
+    // anything waits for it, and the bucket then waits for the next release, which may be never.
+    #[tokio::test]
+    async fn memory_freed_before_the_hold_is_recorded_still_wakes_the_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let refused = |requested| Some(Wanted { kind: ResourceKind::Vram, requested, available: 0 });
+        let read = || Reading { rows: RowsSeen(Vec::new()), port: &port };
+        let told = kept.told();
+        state.hold_unsigned(&key, read(), refused(2 << 30)); // more than the 1 GiB there is
+        assert_eq!(kept.told(), told, "what it asked for is not free: it waits");
+        state.hold_unsigned(&key, read(), refused(1 << 20)); // freed meanwhile; no release is said after this
+        measured_apart(&kept, told).await;
+    }
+
     // what this catches (the 5090 12-08 15:10-15:25Z: 13 Loaded on one seat, nothing learned; Joel: "Rigid is
     // failure"): a seat whose optimizer does not fit what is free, already at one row, was released to wait for its
     // whole seat. It seats now, unreserved: what it takes is charged and said, the device's allocator is the bound.

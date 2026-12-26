@@ -411,7 +411,7 @@ impl TrainingTriggerState {
                 let wanted = wanted_by(&why);
                 continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
                     "her competence could not be read, so this bucket waits and her newest gene stays as it is");
-                self.on_engine.unsigned(key, Reading { rows: RowsSeen::of(rows), port }, wanted);
+                self.hold_unsigned(key, Reading { rows: RowsSeen::of(rows), port }, wanted);
                 return Ok(());
             }
             Err(why) => return Err(why),
@@ -522,10 +522,14 @@ impl TrainingTriggerState {
     /// The authority's board changed: seat each bucket held for memory whose ask it granted, on `port`
     /// while it serves `served_model`. Only held buckets are read; with none held this is nothing.
     pub(crate) async fn on_free(self: &Arc<Self>, port: &Arc<dyn LearnPort>, served_model: &str) {
-        let signable = self.on_engine.may_be_signed(&free_now(&self.authority));
-        for key in self.on_engine.freed().into_iter().chain(signable) {
+        for key in self.on_engine.freed() {
             if key.base_model == served_model {
                 self.seat_again(port, &key).await;
+            }
+        }
+        for key in self.on_engine.may_be_signed(&free_now(&self.authority)) {
+            if key.base_model == served_model {
+                self.read_apart(port, &key);
             }
         }
     }
