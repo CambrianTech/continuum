@@ -34,6 +34,16 @@ pub(super) struct BatchActEvidence {
     verdict: crate::sdk_codegen::ActVerdict,
 }
 
+/// Only a sole completed act can yield. A sibling's result may need attention.
+pub(super) fn chose_to_yield(batch: Option<&[BatchActEvidence]>) -> bool {
+    use crate::sdk_codegen::{ActVerdict, ToolVerdict};
+    matches!(batch, Some([BatchActEvidence {
+        verdict: ActVerdict::Declared(ToolVerdict::SucceededAndYielded),
+        error: None | Some(false),
+        ..
+    }]))
+}
+
 pub(super) fn batch_evidence(
     calls: &[ToolCall],
     recent: &[super::observation::Observation],

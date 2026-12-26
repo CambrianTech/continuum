@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct ResolveEventChannel;
     name: "events/resolve-channel",
     access: AiSafe,
+    effect: Observes,
     params: ResolveEventChannelParams,
     output: ResolveEventChannelResult,
     run(_this, _ctx, p) => {

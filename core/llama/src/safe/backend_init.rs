@@ -551,6 +551,7 @@ impl Model {
             model: self.ptr,
             _observer: observer_bridge,
             learn_callbacks: None,
+            visual_rows: None,
         })
     }
 

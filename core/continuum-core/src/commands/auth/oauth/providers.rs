@@ -24,6 +24,7 @@ crate::action_command! {
     pub struct AuthOauthProviders { service: Arc<ExternalWebviewAuthService> }
     name: "auth/oauth/providers",
     access: AiSafe,
+    effect: Observes,
     params: AuthProvidersParams,
     output: ProviderList,
     run(this, _ctx, _p) => {

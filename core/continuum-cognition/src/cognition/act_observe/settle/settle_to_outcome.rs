@@ -606,23 +606,26 @@ pub(super) async fn settle_to_outcome<'c>(
                     !verb.mutates()
                         && !matches!(verb, crate::cognition::act_observe::observation::ToolVerb::Shell | crate::cognition::act_observe::observation::ToolVerb::Run)
                 });
+                let yielded = super::super::perception::chose_to_yield(evidence.as_deref());
                 prior_evidence = evidence;
-                if repeated && stateless {
-                    // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
-                    // progress). The same calls with the same results as the act before: the next
-                    // generation sees the same input and, decoding greedily, makes the same act
-                    // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
-                    // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
-                    // Recording a fact did not move her (it was a fixed point). A different call, the
-                    // same call with a different result, or any batch that can change state (a write,
-                    // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
-                    // her pass, so no reason; her next wake is free to continue, like a stop.
-                    continuum_base::probe!(
-                        class = "persona.settle.ended_on_cycle",
-                        room_id = %room_id,
-                        acts = acts,
-                        "the same calls returned the same results as the previous act: the turn ends here"
-                    );
+                if yielded || (repeated && stateless) {
+                    if !yielded {
+                        // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
+                        // progress). The same calls with the same results as the act before: the next
+                        // generation sees the same input and, decoding greedily, makes the same act
+                        // again. The M5, 2026-12-01 07:10-07:18Z: Aiko reasoned "I'll just pass" and
+                        // emitted her previous work/note again, 8 times in one turn, 2-3 min each.
+                        // Recording a fact did not move her (it was a fixed point). A different call, the
+                        // same call with a different result, or any batch that can change state (a write,
+                        // a shell, code run: Codex on #5700) is not a fixed point and goes on. Not
+                        // her pass, so no reason; her next wake is free to continue, like a stop.
+                        continuum_base::probe!(
+                            class = "persona.settle.ended_on_cycle",
+                            room_id = %room_id,
+                            acts = acts,
+                            "the same calls returned the same results as the previous act: the turn ends here"
+                        );
+                    }
                     return SettleOutcome {
                         room: room_id,
                         decision: Decision::pass(),
