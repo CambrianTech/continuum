@@ -1,0 +1,106 @@
+//! The node notices what its cameras see (card 8b4c86eb; Joel, 2026-12-24: "Keep low res y channel frames array small but
+//! available, maybe 5fps"): the cheapest eye there is, open on every camera of every call whether or not anyone speaks.
+//!
+//! [`Watch::look`] reads what each luma ring gained since it last looked, where it lies, and says what changed as a
+//! [`Noticed`]: which camera, which capture, where in the picture. No pixel leaves, no colour frame is decoded and no
+//! model runs. What counts as a change is [`scene`]'s.
+//!
+//! It is something a mind may attend to and never an act of hers: who hears it is decided when it is told, by who is in
+//! the call then ([`Noticed::is_for`]), and she looks, or does not, by the capture it names.
+
+mod scene;
+
+use std::collections::HashMap;
+use std::num::NonZeroU8;
+
+use continuum_frame::{CaptureSeq, CaptureTime, Generation, SourceId};
+use uuid::Uuid;
+
+use super::frame_block::Opening;
+use super::luma_ring::{Cursor, LumaRings, Publication};
+pub use scene::{Change, Extent, Region};
+use scene::Scene;
+
+/// The capture an event is about. It holds nothing: whoever wants the picture asks the perception registry for exactly
+/// this one, and one that has expired is expired, never a newer one in its place.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SampleRef {
+    pub of: Publication,
+    pub opening: Opening,
+    pub source: SourceId,
+    pub generation: Generation,
+    pub seq: CaptureSeq,
+    /// On the producer's clock.
+    pub captured_at: CaptureTime,
+}
+
+/// Something changed in front of a camera, or the picture came to rest again.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Noticed {
+    pub id: Uuid,
+    /// The happening it belongs to: what began and its settling share one.
+    pub happening: Uuid,
+    pub sample: SampleRef,
+    pub change: Change,
+    /// Entries of this camera, since it was last looked at, that were gone before they could be read.
+    pub missed: u64,
+}
+
+impl Noticed {
+    /// Whether `viewer` may hear of it now: they are in its call.
+    pub fn is_for(&self, viewer: Uuid) -> bool {
+        super::perception_registry::in_audience(self.sample.of.call, viewer) == Some(true)
+    }
+}
+
+/// One camera as it is watched.
+struct Watched {
+    cursor: Cursor,
+    generation: Generation,
+    scene: Scene,
+    happening: Option<Uuid>,
+}
+
+/// Every camera's scene.
+#[derive(Default)]
+pub struct Watch {
+    cameras: HashMap<Publication, Watched>,
+}
+
+impl Watch {
+    /// Look at what every camera gained since the last look. Each has a cursor of its own, so a busy one hides nothing
+    /// of another, and every look goes over all of them, so wakes may coalesce.
+    pub fn look(&mut self, rings: &LumaRings) -> Vec<Noticed> {
+        let passed = rings.past(|of| self.cameras.get(of).map(|camera| camera.cursor));
+        self.cameras.retain(|of, _| passed.iter().any(|camera| camera.of == *of)); // a closed one is forgotten
+        let mut noticed = Vec::new();
+        for camera in passed {
+            let (source, generation) = camera.binding;
+            // another opening, or surfaces that are not comparable with the last ones: a picture to learn afresh
+            let known = self.cameras.remove(&camera.of).filter(|known| known.cursor.opening == camera.cursor.opening && known.generation == generation);
+            let mut watched = match known {
+                Some(known) => Watched { cursor: camera.cursor, ..known },
+                None => {
+                    let Some(per_second) = NonZeroU8::new(camera.per_second) else { continue }; // announced as never written
+                    let size = camera.geometry;
+                    Watched { cursor: camera.cursor, generation, scene: Scene::new(size.width.get(), size.height.get(), per_second, size.slots.get()), happening: None }
+                }
+            };
+            for held in &camera.entries {
+                let Some(change) = watched.scene.see(held.luma()) else { continue };
+                let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4); // unwrap_or_else: what begins is a new happening
+                if matches!(change, Change::Began(_)) {
+                    watched.happening = Some(happening);
+                }
+                let entry = held.entry();
+                let sample = SampleRef { of: camera.of.clone(), opening: camera.cursor.opening, source, generation, seq: entry.seq, captured_at: entry.captured_at };
+                noticed.push(Noticed { id: Uuid::new_v4(), happening, sample, change, missed: camera.missed });
+            }
+            self.cameras.insert(camera.of, watched);
+        }
+        noticed
+    }
+}
+
+#[cfg(test)]
+mod tests;

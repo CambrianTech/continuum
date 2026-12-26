@@ -50,6 +50,8 @@ struct Recent {
     ring: OpenedRing,
     /// The entries the bridge has named, oldest first: at most as many as the ring has slots.
     notes: VecDeque<LumaNote>,
+    /// How many entries have ever been named here, counted with `notes`.
+    noted: u64,
     edge: Arc<Edge>,
 }
 
@@ -112,12 +114,40 @@ pub struct LumaAsk {
 #[derive(Default)]
 pub struct LumaRings {
     rings: Mutex<HashMap<Publication, Recent>>,
+    /// Told that an entry was named, whichever publication's: a wake, never the entry.
+    noted: OnceLock<Box<dyn Fn() + Send + Sync>>,
+}
+
+/// The entries' wake has a hearer already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the luma rings already wake a hearer")]
+pub struct HearerTaken;
+
+/// Where a reader of every publication left off in one of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cursor {
+    pub opening: Opening,
+    seq: Option<CaptureSeq>,
+    noted: u64,
+}
+
+/// One publication's entries past a [`Cursor`].
+pub struct Passed {
+    pub of: Publication,
+    pub cursor: Cursor,
+    pub binding: (continuum_frame::SourceId, continuum_frame::Generation),
+    pub geometry: continuum_frame::LumaGeometry,
+    pub per_second: u8,
+    /// Oldest first, each held where it lies.
+    pub entries: Vec<LumaHeld>,
+    /// Entries named since the cursor that can no longer be read.
+    pub missed: u64,
 }
 
 impl LumaRings {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing) {
-        self.rings.lock().insert(of, Recent { ring, notes: VecDeque::new(), edge: Arc::default() });
+        self.rings.lock().insert(of, Recent { ring, notes: VecDeque::new(), noted: 0, edge: Arc::default() });
     }
 
     /// The track of `opening` closed. Only a ring that track opened is removed: a track that closes after its
@@ -151,12 +181,47 @@ impl LumaRings {
                 recent.notes.pop_front();
             }
             recent.notes.push_back(note);
+            recent.noted += 1;
             Arc::clone(&recent.edge)
         };
         // waiters are woken after the table is let go: nothing a waiter does can hold up a track
         edge.named.fetch_add(1, Ordering::AcqRel);
         edge.woken.notify_waiters();
+        if let Some(noted) = self.noted.get() {
+            noted();
+        }
         true
+    }
+
+    /// Wake `hearer` whenever an entry is named, on any publication. One hearer: the change monitor.
+    pub fn hear(&self, hearer: impl Fn() + Send + Sync + 'static) -> Result<(), HearerTaken> {
+        self.noted.set(Box::new(hearer)).map_err(|_| HearerTaken)
+    }
+
+    /// Every publication's entries past where `left` says its reader left off (`None`: never read). For the node's own
+    /// reduction of them alone (`noticing`): it has no viewer to check, so nothing it says may carry a pixel, and what
+    /// it says is told only to who is in the call then.
+    pub(super) fn past(&self, left: impl Fn(&Publication) -> Option<Cursor>) -> Vec<Passed> {
+        let picked: Vec<_> = {
+            let rings = self.rings.lock();
+            rings
+                .iter()
+                .map(|(of, recent)| {
+                    let opening = recent.ring.opened_by;
+                    let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
+                    let notes: Vec<LumaNote> = recent.notes.iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
+                    let cursor = Cursor { opening, seq: notes.last().map(|note| note.entry.seq).or(from.seq), noted: recent.noted };
+                    (of.clone(), cursor, recent.noted - from.noted, recent.ring.reader.clone(), recent.ring.per_second, notes)
+                })
+                .collect()
+        };
+        picked
+            .into_iter()
+            .map(|(of, cursor, named, reader, per_second, notes)| {
+                let entries: Vec<LumaHeld> = notes.into_iter().filter_map(|note| reader.hold(note)).collect();
+                Passed { of, cursor, binding: reader.binding(), geometry: reader.layout().geometry(), per_second, missed: named.saturating_sub(entries.len() as u64), entries }
+            })
+            .collect()
     }
 
     /// The publication's newest entries, newest first, at most `most`, each held where it lies. An entry the

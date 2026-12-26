@@ -1,0 +1,100 @@
+use std::num::{NonZeroU16, NonZeroU32};
+
+use continuum_frame::{LumaEntry, LumaGeometry};
+use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
+
+use super::super::frame_block::{camera, open_luma};
+use super::super::luma_ring::OpenedRing;
+use super::*;
+
+const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
+const SLOTS: u16 = 8;
+
+/// A camera of 16 by 16 luma, two cells a side, writing into `rings` as the bridge's reader does.
+struct Camera {
+    of: Publication,
+    opening: Opening,
+    writer: LumaWriter,
+    seq: u64,
+    _dir: tempfile::TempDir,
+}
+
+impl Camera {
+    fn open(rings: &LumaRings, track: &str, source: u32) -> Self {
+        let dir = tempfile::tempdir().expect("test: a dir");
+        let side = NonZeroU16::new(16).expect("test: 16");
+        let geometry = LumaGeometry { width: side, height: side, slots: NonZeroU16::new(SLOTS).expect("test: slots") };
+        let (path, source, generation) = (dir.path().join("luma"), SourceId(source), Generation(1));
+        let writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).expect("test: a ring");
+        let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).expect("test: read");
+        let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).expect("test: a size");
+        let opening = camera(source, size, 1).expect("test: a block").opening();
+        let of = Publication { call: Uuid::from_u128(1), track: track.into() };
+        rings.open(of.clone(), OpenedRing { reader, per_second: 5, opened_by: opening });
+        Self { of, opening, writer, seq: 0, _dir: dir }
+    }
+
+    /// One entry: `level` everywhere, and `corner` in its first cell.
+    fn write(&mut self, rings: &LumaRings, level: u8, corner: u8) {
+        self.seq += 1;
+        let entry = LumaEntry { seq: CaptureSeq(self.seq), captured_at: CaptureTime(self.seq * 200_000), full_frame: false };
+        let draw = |luma: &mut [u8]| luma.iter_mut().enumerate().for_each(|(at, y)| *y = if at % 16 < 8 && at / 16 < 8 { corner } else { level });
+        let note = self.writer.push(entry, draw).expect("test: written");
+        assert!(rings.note(&self.of, self.opening, note));
+    }
+}
+
+// what this catches (Codex): a busy camera hiding a change on a quiet one, one camera's picture judged by the other's,
+// or an event that does not name the exact capture it is about.
+#[test]
+fn two_cameras_are_watched_apart_and_each_event_names_its_capture() {
+    let (rings, mut watch) = (LumaRings::default(), Watch::default());
+    let (mut hall, mut line) = (Camera::open(&rings, "hall", 1), Camera::open(&rings, "line", 2));
+    let mut said = Vec::new();
+    for step in 0..40u32 {
+        hall.write(&rings, 50, if step >= 20 && step % 2 == 0 { 200 } else { 50 }); // busy from the twentieth
+        line.write(&rings, 90, if step == 30 { 160 } else { 90 });
+        if step % 3 == 2 {
+            said.extend(watch.look(&rings)); // three entries of each to a wake
+        }
+    }
+    said.extend(watch.look(&rings));
+    let first = |track: &str| said.iter().find(|noticed| &*noticed.sample.of.track == track).expect("test: noticed");
+    assert_eq!((first("hall").sample.seq, first("hall").sample.source), (CaptureSeq(21), SourceId(1)));
+    let part = first("line");
+    assert_eq!((part.sample.seq, part.sample.opening, part.missed), (CaptureSeq(31), line.opening, 0));
+    assert_eq!(part.sample.captured_at, CaptureTime(31 * 200_000));
+    assert_eq!(part.change, Change::Began(Extent::Part(Region { left: 0.0, top: 0.0, right: 0.5, bottom: 0.5 })));
+}
+
+// what this catches: what began and its settling not joined; entries the ring wrote over called seen; and a camera that
+// reopened compared with the picture it had before.
+#[test]
+fn a_happening_settles_under_one_name_misses_are_counted_and_a_reopened_camera_is_learned_afresh() {
+    let (rings, mut watch) = (LumaRings::default(), Watch::default());
+    let mut camera = Camera::open(&rings, "hall", 1);
+    let mut step = |camera: &mut Camera, watch: &mut Watch, corner: u8| {
+        camera.write(&rings, 50, corner);
+        watch.look(&rings)
+    };
+    for _ in 0..20 {
+        assert_eq!(step(&mut camera, &mut watch, 50), []);
+    }
+    let began = step(&mut camera, &mut watch, 200);
+    let settled: Vec<Noticed> = (0..20).flat_map(|_| step(&mut camera, &mut watch, 200)).collect();
+    let ([began], [settled]) = (&began[..], &settled[..]) else { panic!("test: {began:?} {settled:?}") };
+    assert_eq!((settled.change, settled.happening), (Change::Settled, began.happening));
+    assert_ne!(settled.id, began.id);
+
+    // twenty entries into a ring of eight before the next look
+    for _ in 0..20 {
+        camera.write(&rings, 50, 90);
+    }
+    assert_eq!(watch.look(&rings).first().expect("test: noticed").missed, 12);
+
+    let mut again = Camera::open(&rings, "hall", 1);
+    for _ in 0..6 {
+        again.write(&rings, 220, 220);
+        assert_eq!(watch.look(&rings), [], "another opening is another picture");
+    }
+}
