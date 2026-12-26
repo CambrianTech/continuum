@@ -18,7 +18,7 @@
 //!
 //! Time is kept in prompt rows of the same depth, so what a lesson measured at 11k holds for the next at 200k.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use super::super::policy::{Choice, Policy, PolicyId, Refused};
@@ -44,7 +44,7 @@ pub struct Situation {
     /// The most rows a unit's workspace holds.
     pub most: u32,
     /// The minds who may wait while a unit runs: never none, for one can arrive while it does.
-    pub others: u32,
+    pub others: NonZeroU32,
     /// What a prompt row takes here at the lesson's depth.
     pub row: Duration,
     /// The bound acts are held to.
@@ -124,7 +124,7 @@ impl Default for Climb {
 
 /// What a row costs in a unit of `rows` that runs `seconds`.
 fn cost(situation: &Situation, rows: u32, seconds: f64) -> f64 {
-    let waited = f64::from(situation.others.max(1)) * seconds * seconds / (2.0 * situation.bound.as_secs_f64());
+    let waited = f64::from(situation.others.get()) * seconds * seconds / (2.0 * situation.bound.as_secs_f64());
     (seconds + waited) / f64::from(rows)
 }
 
@@ -159,17 +159,17 @@ impl Climb {
 
     /// One lesson's units, at the size it was given.
     fn ran(&mut self, ran: Ran) {
-        self.lesson += 1;
         let running = self.running.take();
         let (Some(at), row) = (SIZES.iter().position(|&rows| rows == ran.rows), ran.row.as_secs_f64()) else { return };
         if ran.units == 0 || row <= 0.0 {
-            return;
+            return; // a reply shorter than its unit, or a lesson that never began: no size was tried
         }
+        self.lesson += 1;
         let takes = ran.took.as_secs_f64() / ran.units as f64 / row;
         let size = &mut self.sizes[at];
         // what it measured counts for less the longer ago it was: the size in use keeps all of it, one asked again after
         // twenty lessons next to none, so a kernel since fixed is judged as it runs now
-        size.lessons /= self.lesson.saturating_sub(size.ran_in).max(1) as f64;
+        size.lessons /= (self.lesson - size.ran_in) as f64; // at least one: it last ran in a lesson before this one
         if size.lessons > 0.0 {
             let miss = (takes / size.takes).ln(); // a size that takes twice as long is as far off as one that takes half
             size.lessons *= size.surprise.keep_holding([(miss * miss, 0.0)], size.lessons);
@@ -180,6 +180,10 @@ impl Climb {
         size.units += ran.units as f64;
         size.ran_in = self.lesson;
         let Some((situation, Some(was))) = running else { return };
+        if at != was && self.sizes[at].takes().is_none() {
+            self.onward = Some(at as i32 - was as i32); // too few units yet to say: the next lesson goes on asking it
+            return;
+        }
         let won = at != was && self.best(&situation, SIZES.len()).is_some_and(|(best, _)| best == at);
         self.onward = won.then_some(((at as i32 - was as i32) * 2).clamp(-FARTHEST, FARTHEST));
         if won || changed {
@@ -189,7 +193,7 @@ impl Climb {
         } else {
             return; // the best served: nothing was asked
         }
-        self.asks_at = self.lesson + u64::from(self.lost);
+        self.asks_at = self.lesson + u64::from(self.lost / 2); // both sides of a distance before the wait grows, as the reach does
     }
 }
 
@@ -204,7 +208,7 @@ impl Policy<LessonUnit> for Climb {
         self.running = Some((*situation, best.map(|(at, _)| at)));
         let Some(best) = best else {
             // nothing measured yet: the widest size no wider than a visit of the replay
-            let at = admissible.iter().rposition(|&rows| rows <= situation.unmeasured).unwrap_or(0); // unwrap_or: a visit under one row is one row
+            let at = admissible.partition_point(|&rows| rows <= situation.unmeasured).saturating_sub(1); // a visit under one row is one row
             return Choice { index: at, expected: None };
         };
         match self.trial(situation, offered, best) {
@@ -244,6 +248,16 @@ impl Policy<LessonUnit> for Climb {
     }
 }
 
+/// A unit's seconds by its rows as the M5 ran them, 2026-12-26 18:44-19:07Z (means of 53, 1, 29, 1 and 10 units), a line
+/// between, the last line on past it.
+#[cfg(test)]
+pub(super) fn m5(rows: f64) -> f64 {
+    let live = [(1.0, 0.44), (2.0, 0.447), (10.0, 0.834), (36.0, 1.294), (52.0, 1.52), (55.0, 2.997), (86.0, 3.522)];
+    let at = live.windows(2).find(|pair| rows <= pair[1].0).unwrap_or(&live[5..]); // unwrap_or: wider than any that ran
+    let ((a, took_a), (b, took_b)) = (at[0], at[1]);
+    took_a + (rows - a) / (b - a) * (took_b - took_a)
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::super::record::{Decided, Decider};
@@ -252,17 +266,8 @@ mod tests {
     /// A prompt row at 11k on the M5 that day (2.5 ms): the measured units are kept in these.
     const ROW: f64 = 0.0025;
 
-    /// A unit's seconds by its rows as the M5 ran them, 2026-12-26 18:44-19:07Z (means of 53, 1, 29, 1 and 10 units), a line
-    /// between, the last line on past it.
-    fn m5(rows: f64) -> f64 {
-        let live = [(1.0, 0.44), (2.0, 0.447), (10.0, 0.834), (36.0, 1.294), (52.0, 1.52), (55.0, 2.997), (86.0, 3.522)];
-        let at = live.windows(2).find(|pair| rows <= pair[1].0).unwrap_or(&live[5..]); // unwrap_or: wider than any that ran
-        let ((a, took_a), (b, took_b)) = (at[0], at[1]);
-        took_a + (rows - a) / (b - a) * (took_b - took_a)
-    }
-
     fn situation(others: u32, deep: f64) -> Situation {
-        Situation { most: 512, others, row: Duration::from_secs_f64(ROW * deep), bound: Duration::from_secs(1), unmeasured: 80 }
+        Situation { most: 512, others: NonZeroU32::new(others).expect("test: someone"), row: Duration::from_secs_f64(ROW * deep), bound: Duration::from_secs(1), unmeasured: 80 }
     }
 
     /// A Core learning lessons of 900 rows whose units take `takes` seconds.

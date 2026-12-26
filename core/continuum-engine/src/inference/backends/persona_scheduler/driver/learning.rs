@@ -15,7 +15,7 @@ use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
-use continuum_sage::decide::cases::lane_core::{Learned, Prefilled, UnitRows, UnitsRan};
+use continuum_sage::decide::cases::lane_core::{Learned, Prefilled, UnitsRan, WholeUnits};
 use llama::{FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk as Planned};
 
 use super::walk::{Opened, Walk, Walker};
@@ -118,8 +118,8 @@ pub(super) struct Optimized {
     /// Rows its units decoded, the trained ones among them; the rest were decoded again to reach a tile.
     pub(super) decoded: u64,
     pub(super) trained: u64,
-    /// The position its rows lie at: the lesson's context before her reply.
-    pub(super) at: u64,
+    /// Those that learned a whole unit's rows.
+    pub(super) whole: WholeUnits,
 }
 
 impl Learning {
@@ -285,7 +285,7 @@ impl Driver<'_, '_> {
         let took = started.elapsed();
         self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn, tokens: 0, frame: self.lane.frame() });
         let optimized = self.learning.optimized.take();
-        let units = |visit: Optimized| UnitsRan { took: visit.compute, trained: visit.trained, replayed: visit.decoded.saturating_sub(visit.trained), at: visit.at };
+        let units = |visit: Optimized| UnitsRan { took: visit.compute, whole: visit.whole };
         let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: optimized.map(units) };
         self.lane.learned(job);
         // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning
@@ -676,12 +676,12 @@ impl Driver<'_, '_> {
         };
         // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
         // end at the lesson's context, so the reply is the reply rows alone
-        // a unit cannot be cut short, so its rows are the lane's: what ends within the visit it gives learning at this
-        // context's depth, never more than the tile her workspace holds. Sized here, once, for the whole walk.
+        // a unit cannot be cut short, so its rows are the lane's to decide, never more than the tile her workspace holds:
+        // once, here, for the whole walk
         let context = seated.rendered.reply_from as u64; // usize to u64: lossless on every target we build
         let unit = self.lane.learning_unit(context, seated.tile);
         let reply = match self.engine.active_mut() {
-            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, unit.rows()),
+            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, unit),
             None => return refused("nothing was bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -712,7 +712,7 @@ impl Driver<'_, '_> {
 /// Where a lesson was brought to.
 enum Placed {
     /// Her reply is begun and open on the tier: the walk works it, in units of `unit` rows lying past `context`.
-    Open { learns_as: MindId, unit: UnitRows, context: u64 },
+    Open { learns_as: MindId, unit: std::num::NonZeroU32, context: u64 },
     /// The lesson ended before its reply began.
     Ended(StepOutcome),
 }

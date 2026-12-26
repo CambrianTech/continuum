@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Seen};
-use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned, UnitRows};
+use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Measured, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
@@ -71,11 +71,12 @@ const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    /// 4: 3 with the line a lesson's units are sized by (`LaneHistory::units`) among this Core's measured fits.
+    /// 5: what each size of a lesson's unit measured (`lesson_unit::Climb`), a part of its own; 4 kept a line for them in the
+    /// history.
     /// 3 was the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a
     /// contract that names the stream count; 2 held the chunk race and its calibration too, 1 the algorithm's bytes
     /// only: all refused, and the lane learns again.
-    const FORMAT: u32 = 4;
+    const FORMAT: u32 = 5;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
@@ -149,7 +150,7 @@ impl Lanes {
         let saved = store.load_rebuildable(&class, &contract);
         if !saved.is_empty() {
             let loaded = self.core.load(&saved);
-            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history)];
+            let parts = [("algorithm", &loaded.decider), ("history", &loaded.history), ("lesson-unit", &loaded.unit)];
             for (part, refused) in parts.iter().filter_map(|(part, result)| result.as_ref().err().map(|refused| (part, refused))) {
                 continuum_base::probe!(class = "persona.lane.learned_refused", algorithm = self.algorithm, part = *part, refused = ?refused, "a part of the lane's saved state was refused; that part learns again from its start");
             }
@@ -194,9 +195,8 @@ impl Lanes {
         self.core.learning_rows()
     }
 
-    /// The reply rows one unit of a lesson's walk learns from, its rows past `context`, within the `most` its workspace
-    /// holds.
-    pub(super) fn learning_unit(&self, context: u64, most: std::num::NonZeroU32) -> UnitRows {
+    /// The reply rows each unit of the lesson that begins now learns from ([`LaneCore::learning_unit`]).
+    pub(super) fn learning_unit(&mut self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
         self.core.learning_unit(context, most)
     }
 
