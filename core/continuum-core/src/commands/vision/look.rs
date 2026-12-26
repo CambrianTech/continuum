@@ -90,7 +90,7 @@ crate::action_command! {
     name: "vision/look",
     access: AiSafe,
     native: true,
-    exam: Workspace,
+    exam: Inspect,
     disclosure: OnDemand,
     params: VisionLookParams,
     output: VisionLookResult,
@@ -109,24 +109,24 @@ crate::action_command! {
         let path = resolved.as_path();
         let Some(mime) = mime_for(path) else {
             return Err(CommandError::Invalid(format!(
-                "vision/look: '{}' does not look like an image file \
+                "'{}' does not look like an image file \
                  (png/jpg/gif/webp/bmp)",
                 p.file_path
             )));
         };
         let meta = std::fs::metadata(path).map_err(|e| {
-            CommandError::Invalid(format!("vision/look: cannot read '{}': {e}", p.file_path))
+            CommandError::Invalid(format!("cannot read '{}': {e}", p.file_path))
         })?;
         if meta.len() > MAX_IMAGE_BYTES {
             return Err(CommandError::Invalid(format!(
-                "vision/look: '{}' is {} bytes — larger than the {}MB cap",
+                "'{}' is {} bytes — larger than the {}MB cap",
                 p.file_path,
                 meta.len(),
                 MAX_IMAGE_BYTES / (1024 * 1024)
             )));
         }
         let bytes = std::fs::read(path).map_err(|e| {
-            CommandError::Invalid(format!("vision/look: cannot read '{}': {e}", p.file_path))
+            CommandError::Invalid(format!("cannot read '{}': {e}", p.file_path))
         })?;
         (bytes, mime.to_string())
         };
@@ -161,7 +161,7 @@ crate::action_command! {
             // No vision model available is an infra ABSENCE — say so loudly
             // rather than returning an empty "description" she might act on.
             return Err(CommandError::Internal(
-                "vision/look: no vision-capable model is available right now — \
+                "no vision-capable model is available right now — \
                  your eyes are offline; retry after serving settles"
                     .into(),
             ));

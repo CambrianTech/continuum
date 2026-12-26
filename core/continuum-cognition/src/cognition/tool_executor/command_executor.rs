@@ -480,7 +480,17 @@ impl ToolExecutor for CommandToolExecutor {
         // Scope the persona's connection to THIS turn's room (the third ID tier);
         // identity is already the persona's, baked into the connection. The
         // scoped view is a cheap clone over the same transport.
-        let scoped = self.conn.scoped(ctx.context_id);
+        // Keep the classifier's positive provenance through to the dispatch gate.
+        // Unstamped model calls still use the ordinary connection.
+        let setup = match (batch.origin(), &self.core, &self.identity) {
+            (crate::ai::types::CallOrigin::Substrate, Some(core), Some(id))
+                if id.hands.is_some_and(|h| h.is_exam()) && id.issuing_generation.is_none() =>
+            {
+                Some(Connection::new(InProcessTransport::new(core.clone(), Some(id.clone().rooting_hands()))))
+            }
+            _ => None,
+        };
+        let scoped = setup.as_ref().unwrap_or(&self.conn).scoped(ctx.context_id); // unwrap_or: only workspace setup receives a distinct identity
 
         // Every committed call runs on her hands (MIND-PARTS §8b): each a SAGE call with a handle and a lifecycle her
         // parts hear on `mind/task`, all of them at once, and the same act already running joins that call instead of

@@ -312,11 +312,11 @@ impl GroundingSource {
 ///
 /// Fails closed: hands that can't open a context of their own are never borrowed. The fork
 /// then runs without hands (and without the grounding that describes them), and says so.
-pub(super) fn give_fork_its_own_hands(cfg: &mut PersonaBrainConfig, persona_id: Uuid) {
+pub(super) fn give_fork_its_own_hands(cfg: &mut PersonaBrainConfig, persona_id: Uuid, context: crate::identity::hands_context::HandsContext) {
     let Some(live) = cfg.tool_executor.as_ref() else {
         return;
     };
-    match live.open_hands(persona_id, crate::identity::hands_context::HandsContext::exam()) {
+    match live.open_hands(persona_id, context) {
         Some(own) => cfg.tool_executor = Some(own),
         None => {
             cfg.tool_executor = None;

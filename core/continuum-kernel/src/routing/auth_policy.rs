@@ -200,6 +200,8 @@ pub struct CallerIdentity {
     /// #5026). Set only by the kernel's release path ([`Self::releasing_hands`]), never from
     /// params.
     pub releases_hands: bool,
+    /// Positive workspace setup provenance, never inferred from a missing stamp.
+    pub(crate) roots_hands: bool,
     /// Provenance: the generation whose tool call this dispatch is (its request id). Bound
     /// in-process by the code that executes the call ([`Self::issued_by`]), never from params,
     /// so a call cannot name another generation. `None` for every caller that is not an act.
@@ -219,6 +221,11 @@ impl CallerIdentity {
         self
     }
 
+    pub fn rooting_hands(mut self) -> Self {
+        self.roots_hands = true;
+        self
+    }
+
     /// This identity, releasing the hands it is bound to (`code/release-hands`).
     pub fn releasing_hands(mut self) -> Self {
         self.releases_hands = true;
@@ -235,6 +242,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }
@@ -249,6 +257,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }
@@ -265,6 +274,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }
@@ -279,6 +289,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }
@@ -295,6 +306,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }
@@ -326,6 +338,7 @@ impl CallerIdentity {
             granted_capabilities: Vec::new(),
             hands: None,
             releases_hands: false,
+            roots_hands: false,
             issuing_generation: None,
         }
     }

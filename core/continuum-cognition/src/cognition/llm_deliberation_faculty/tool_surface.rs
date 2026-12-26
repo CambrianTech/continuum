@@ -14,7 +14,7 @@ impl LlmDeliberationFaculty {
             self.surface = ToolSurface::default();
             return;
         }
-        let scoped = matches!(&self.page_owner, PageOwner::Fork(_)).then_some(self.tools.as_slice());
+        let scoped = (self.page_owner == PageOwner::Fork).then_some(self.tools.as_slice());
         self.surface = ToolSurface::build(
             persona_tools::native_offers_within(scoped),
             self.tools.clone(),

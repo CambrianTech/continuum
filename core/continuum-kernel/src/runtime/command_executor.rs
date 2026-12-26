@@ -455,12 +455,11 @@ impl CommandExecutor {
             use crate::sdk_codegen::{command_descriptor, ExamAccess};
             let allowed = decision.is_local() && command_descriptor(decision.path()).is_some_and(|d| {
                 d.exam.offered(actor.hands)
-                    || (d.exam == ExamAccess::Lifecycle && actor.issuing_generation.is_none())
+                    || (d.exam == ExamAccess::Root && actor.roots_hands)
+                    || (d.exam == ExamAccess::Release && actor.releases_hands)
             });
             if !allowed {
-                return Err(DispatchFailure::not_committed(format!(
-                    "exam held {} outside its workspace. No operation ran.", decision.path()
-                )));
+                return Err(DispatchFailure::not_committed("exam held this operation outside its workspace. No operation ran.".into()));
             }
         }
         let verdict = self.policy.gate(&decision, caller);

@@ -75,7 +75,7 @@ pub struct CodeDiffParams {
 #[async_trait]
 impl ActionCommand for CodeDiff {
     const NAME: &'static str = "code/diff";
-    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Inspect;
     const DESCRIPTION: &'static str =
         "Preview the unified diff an edit would produce WITHOUT applying it — a dry run before code/edit.";
     type Params = CodeDiffParams;
@@ -142,7 +142,7 @@ impl ActionCommand for CodeUndo {
                 })
             }
             None => engine
-                .undo_last(p.count.unwrap_or(1) as usize)
+                .undo_last(p.count.unwrap_or(1) as usize) // unwrap_or: one undo when no count is requested
                 .map_err(engine_err),
         }
     }
@@ -168,7 +168,7 @@ pub struct CodeHistoryParams {
 #[async_trait]
 impl ActionCommand for CodeHistory {
     const NAME: &'static str = "code/history";
-    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Inspect;
     const DESCRIPTION: &'static str =
         "The change history (most recent first) for one file or the whole workspace — what changed, \
          when, and the change_ids to undo.";
@@ -181,7 +181,7 @@ impl ActionCommand for CodeHistory {
         p: CodeHistoryParams,
     ) -> Result<crate::code::types::HistoryResult, CommandError> {
         let engine = engine!(self, ctx);
-        let limit = p.limit.unwrap_or(50) as usize;
+        let limit = p.limit.unwrap_or(50) as usize; // unwrap_or: documented default history page size
         Ok(match p.file_path {
             Some(fp) => engine.file_history(&fp, limit),
             None => engine.workspace_history(limit),
@@ -212,7 +212,7 @@ pub(crate) fn release_confirmed(unconfirmed: &[u32], errors: &[String]) -> bool 
 #[async_trait]
 impl ActionCommand for CodeReleaseHands {
     const NAME: &'static str = "code/release-hands";
-    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Lifecycle;
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Release;
     // Privileged like create-workspace: it ends a context's sandbox. A persona never calls it
     // as a tool; her fork's own hands send it when the fork is dropped.
     const ACCESS: AccessLevel = AccessLevel::Privileged;
@@ -229,7 +229,7 @@ impl ActionCommand for CodeReleaseHands {
         let key = hands_of(&self.state, ctx);
         let Some(context) = key.context else {
             return Err(CommandError::Invalid(
-                "code/release-hands ends an acting context's hands; these are the caller's default \
+                "Release ends an acting context's hands; these are the caller's default \
                  (live) hands, which are never ended by a verb"
                     .into(),
             ));
@@ -239,7 +239,7 @@ impl ActionCommand for CodeReleaseHands {
         // new work and waits out every admitted command and turn, THEN ends what still runs.
         if !ctx.caller.as_ref().is_some_and(|c| c.releases_hands) {
             return Err(CommandError::Invalid(
-                "code/release-hands is the kernel's release of an acting context; it runs as a release, \
+                "This is the kernel's release of an acting context; it runs as a release, \
                  never as work admitted to the hands it ends"
                     .into(),
             ));
@@ -394,7 +394,7 @@ pub struct CreateWorkspaceResult {
 #[async_trait]
 impl ActionCommand for CodeCreateWorkspace {
     const NAME: &'static str = "code/create-workspace";
-    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Lifecycle;
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Root;
     // Privileged: this DEFINES the filesystem sandbox boundary (an arbitrary root +
     // read-roots). Operations WITHIN an established sandbox (read/write/edit) are
     // AiSafe; choosing where the sandbox is rooted is infrastructure, not a persona

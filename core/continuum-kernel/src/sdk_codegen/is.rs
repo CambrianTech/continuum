@@ -255,14 +255,21 @@ pub(super) fn module_of(output_path: &Path) -> String {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ExamAccess {
     LiveOnly,
+    Inspect,
     Workspace,
-    Lifecycle,
+    Root,
+    Release,
 }
 
 impl ExamAccess {
     /// Discovery and prompt assembly agree on what an acting mind can call.
     pub fn offered(self, hands: Option<crate::identity::hands_context::HandsContext>) -> bool {
-        !hands.is_some_and(|h| h.is_exam()) || self == Self::Workspace
+        use crate::identity::hands_context::ContextKind;
+        match hands.map(|h| h.kind()) {
+            Some(ContextKind::Replay) => self == Self::Inspect,
+            Some(ContextKind::Exam) => matches!(self, Self::Inspect | Self::Workspace),
+            _ => true,
+        }
     }
 }
 

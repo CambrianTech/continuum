@@ -522,6 +522,22 @@ impl PersonaWorkspaceRegistry {
         workspace_root: Option<&str>,
         suppress_recall: bool,
     ) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, with_tools, workspace_root, suppress_recall, crate::identity::hands_context::HandsContext::exam())
+    }
+
+    /// Replay reads the original checkout. Only a separate exam workspace may be edited.
+    pub(crate) fn fork_replay_cycle(&self, persona_id: &Uuid) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, true, None, false, crate::identity::hands_context::HandsContext::replay())
+    }
+
+    fn fork_measurement(
+        &self,
+        persona_id: &Uuid,
+        with_tools: bool,
+        workspace_root: Option<&str>,
+        suppress_recall: bool,
+        hands: crate::identity::hands_context::HandsContext,
+    ) -> Option<WorkspaceCycle> {
         let mut cfg = self.templates.lock().get(persona_id)?.clone();
         cfg.admission = Arc::new(cfg.admission.fork_detached());
         cfg.suppress_recall = suppress_recall;
@@ -549,7 +565,7 @@ impl PersonaWorkspaceRegistry {
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
         } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
+            give_fork_its_own_hands(&mut cfg, *persona_id, hands);
         }
         Some(build_workspace_cycle(cfg))
     }
@@ -608,7 +624,7 @@ impl PersonaWorkspaceRegistry {
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
         } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
+            give_fork_its_own_hands(&mut cfg, *persona_id, crate::identity::hands_context::HandsContext::exam());
         }
         Some(build_workspace_cycle(cfg))
     }

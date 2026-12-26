@@ -482,3 +482,33 @@ async fn exam_dispatch_keeps_workspace_tools_but_cannot_publish_as_the_resident(
     let (result, failed) = call(&hands, "code/list", serde_json::json!({"path":"."})).await;
     assert!(!failed, "{result}");
 }
+
+#[tokio::test]
+async fn replay_reads_the_original_but_an_unstamped_act_cannot_change_it_or_its_binding() {
+    use crate::identity::hands_context::HandsContext;
+    use crate::sdk_codegen::command_descriptor;
+
+    let persona = Uuid::new_v4();
+    let (executor, _state) = core_with_code();
+    let context = HandsContext::replay();
+    let hands = hands_over(Arc::new(CommandToolExecutor::for_persona_in(executor, persona, Some(context))), persona);
+    let live = tempfile::TempDir::new().expect("live checkout");
+    let original = live.path().join("original.txt");
+    std::fs::write(&original, "original contents").unwrap();
+    root(&hands, live.path()).await;
+    for name in ["code/write", "code/edit", "code/delete", "code/undo"] {
+        assert!(!command_descriptor(name).unwrap().exam.offered(Some(context)), "{name}");
+    }
+    let other = tempfile::TempDir::new().unwrap();
+    for (name, params) in [
+        ("code/write", serde_json::json!({"file_path":"original.txt","content":"changed"})),
+        ("code/release-hands", serde_json::json!({})),
+        ("code/create-workspace", serde_json::json!({"workspace_root":other.path()})),
+    ] {
+        let (message, failed) = call(&hands, name, params).await;
+        assert!(failed && message.contains("exam held"), "{name}: {message}");
+    }
+    assert_eq!(std::fs::read_to_string(original).unwrap(), "original contents");
+    let (read, failed) = call(&hands, "code/read", serde_json::json!({"file_path":"original.txt"})).await;
+    assert!(!failed && read.contains("original contents"), "{read}");
+}
