@@ -30,9 +30,9 @@ impl Camera {
         let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).expect("test: read");
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).expect("test: a size");
         let opening = camera(source, size, 1).expect("test: a block").opening();
-        let of = Publication { call: Uuid::from_u128(1), track: track.into() };
-        rings.open(of.clone(), OpenedRing { reader, per_second: 5, opened_by: opening });
-        Self { of, opening, writer, seq: 0, _dir: dir }
+        let of = || Publication { call: Uuid::from_u128(1), track: track.into() };
+        rings.open(of(), OpenedRing { reader, per_second: 5, opened_by: opening });
+        Self { of: of(), opening, writer, seq: 0, _dir: dir }
     }
 
     /// One entry: `level` everywhere, and `corner` in its first cell.
