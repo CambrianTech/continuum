@@ -86,17 +86,18 @@ impl Watch {
                     Watched { cursor: camera.cursor, generation, scene: Scene::new(size.width.get(), size.height.get(), per_second, size.slots.get()), happening: None }
                 }
             };
-            for held in &camera.entries {
-                let Some(change) = watched.scene.see(held.luma()) else { continue };
+            let (of, opening) = (camera.of.clone(), camera.cursor.opening);
+            camera.each(|held, missed| {
+                let Some(change) = watched.scene.see(held.luma()) else { return };
                 let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4); // unwrap_or_else: what begins is a new happening
                 if matches!(change, Change::Began(_)) {
                     watched.happening = Some(happening);
                 }
                 let entry = held.entry();
-                let sample = SampleRef { of: camera.of.clone(), opening: camera.cursor.opening, source, generation, seq: entry.seq, captured_at: entry.captured_at };
-                noticed.push(Noticed { id: Uuid::new_v4(), happening, sample, change, missed: camera.missed });
-            }
-            self.cameras.insert(camera.of, watched);
+                let sample = SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at };
+                noticed.push(Noticed { id: Uuid::new_v4(), happening, sample, change, missed });
+            });
+            self.cameras.insert(of, watched);
         }
         noticed
     }

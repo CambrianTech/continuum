@@ -40,7 +40,7 @@ impl Camera {
         self.seq += 1;
         let entry = LumaEntry { seq: CaptureSeq(self.seq), captured_at: CaptureTime(self.seq * 200_000), full_frame: false };
         let draw = |luma: &mut [u8]| luma.iter_mut().enumerate().for_each(|(at, y)| *y = if at % 16 < 8 && at / 16 < 8 { corner } else { level });
-        let note = self.writer.push(entry, draw).expect("test: written");
+        let note = self.writer.push(entry, draw).expect("test: written, no reader in its way");
         assert!(rings.note(&self.of, self.opening, note));
     }
 }
@@ -98,4 +98,27 @@ fn a_happening_settles_under_one_name_misses_are_counted_and_a_reopened_camera_i
         again.write(&rings, 220, 220);
         assert_eq!(watch.look(&rings), [], "another opening is another picture");
     }
+}
+
+// what this catches (Codex on #6618): one camera's backlog held through the reading of another's, so the bridge finds
+// every slot of its ring taken and a camera loses pictures to a slow reader. Both rings are full; while the first is
+// read, entry by entry, the second goes on writing round its whole ring.
+#[test]
+fn reading_one_cameras_backlog_never_stops_another_from_writing() {
+    let rings = LumaRings::default();
+    let (mut hall, mut line) = (Camera::open(&rings, "hall", 1), Camera::open(&rings, "line", 2));
+    for _ in 0..8 {
+        hall.write(&rings, 50, 50);
+        line.write(&rings, 90, 90);
+    }
+    let passed = rings.past(|_| None);
+    let mut read = 0;
+    for camera in passed {
+        let other = if camera.of == hall.of { &mut line } else { &mut hall };
+        camera.each(|_, _| {
+            read += 1;
+            (0..8).for_each(|_| other.write(&rings, 70, 70)); // `write` fails the test when a slot is refused
+        });
+    }
+    assert_eq!(read, 8, "the first was read whole, and what the second wrote over is not read as what it was");
 }

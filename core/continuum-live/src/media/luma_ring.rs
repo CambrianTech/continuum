@@ -138,10 +138,26 @@ pub struct Passed {
     pub binding: (continuum_frame::SourceId, continuum_frame::Generation),
     pub geometry: continuum_frame::LumaGeometry,
     pub per_second: u8,
-    /// Oldest first, each held where it lies.
-    pub entries: Vec<LumaHeld>,
-    /// Entries named since the cursor that can no longer be read.
-    pub missed: u64,
+    reader: LumaReader,
+    /// Oldest first. Named and not held: holding them keeps the bridge from writing their slots.
+    notes: Vec<LumaNote>,
+    /// Entries named since the cursor that the ring had already let go of.
+    missed: u64,
+}
+
+impl Passed {
+    /// Each entry in turn, held only while `see` reads it, with how many before it were gone. A reader that falls behind
+    /// loses entries of its own; it never costs a camera one (Codex on #6618: a backlog held whole kept every slot of
+    /// one camera through the reading of another).
+    pub fn each(self, mut see: impl FnMut(&LumaHeld, u64)) {
+        let mut missed = self.missed;
+        for note in self.notes {
+            match self.reader.hold(note) {
+                Some(held) => see(&held, missed),
+                None => missed += 1,
+            }
+        }
+    }
 }
 
 impl LumaRings {
@@ -202,24 +218,24 @@ impl LumaRings {
     /// reduction of them alone (`noticing`): it has no viewer to check, so nothing it says may carry a pixel, and what
     /// it says is told only to who is in the call then.
     pub(super) fn past(&self, left: impl Fn(&Publication) -> Option<Cursor>) -> Vec<Passed> {
-        let picked: Vec<_> = {
-            let rings = self.rings.lock();
-            rings
-                .iter()
-                .map(|(of, recent)| {
-                    let opening = recent.ring.opened_by;
-                    let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
-                    let notes: Vec<LumaNote> = recent.notes.iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
-                    let cursor = Cursor { opening, seq: notes.last().map(|note| note.entry.seq).or(from.seq), noted: recent.noted };
-                    (of.clone(), cursor, recent.noted - from.noted, recent.ring.reader.clone(), recent.ring.per_second, notes)
-                })
-                .collect()
-        };
-        picked
-            .into_iter()
-            .map(|(of, cursor, named, reader, per_second, notes)| {
-                let entries: Vec<LumaHeld> = notes.into_iter().filter_map(|note| reader.hold(note)).collect();
-                Passed { of, cursor, binding: reader.binding(), geometry: reader.layout().geometry(), per_second, missed: named.saturating_sub(entries.len() as u64), entries }
+        let rings = self.rings.lock();
+        rings
+            .iter()
+            .map(|(of, recent)| {
+                let opening = recent.ring.opened_by;
+                let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
+                let notes: Vec<LumaNote> = recent.notes.iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
+                let reader = &recent.ring.reader;
+                Passed {
+                    of: of.clone(),
+                    cursor: Cursor { opening, seq: notes.last().map(|note| note.entry.seq).or(from.seq), noted: recent.noted },
+                    binding: reader.binding(),
+                    geometry: reader.layout().geometry(),
+                    per_second: recent.ring.per_second,
+                    missed: (recent.noted - from.noted).saturating_sub(notes.len() as u64),
+                    reader: reader.clone(),
+                    notes,
+                }
             })
             .collect()
     }
