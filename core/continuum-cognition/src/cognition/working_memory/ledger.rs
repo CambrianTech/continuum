@@ -94,6 +94,7 @@ impl WorkingMemory {
             act_times: Mutex::new(Default::default()),
             held_tools: Mutex::new(None),
             sent_head: Mutex::new(None),
+            unread: Mutex::new(Vec::new()),
             tool_head: Default::default(),
             generation: AtomicU64::new(0),
             archive: Mutex::new(Default::default()),

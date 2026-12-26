@@ -232,6 +232,7 @@ impl WorkingMemory {
             act_times: self.act_times.lock().clone(),
             held_tools: self.held_tools.lock().clone(),
             sent_head: self.sent_head.lock().clone(),
+            unread: self.unread.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
         }
@@ -297,7 +298,7 @@ impl WorkingMemory {
         // A restored mind keeps only the newest concern evidence its existing
         // WM capacity admits. Older abandoned concerns cannot become eternal peaks.
         let mut pending = Vec::<ConcernEmission>::new();
-        for mut emission in snap.pending_emissions {
+        for mut emission in std::mem::take(&mut snap.pending_emissions) {
             if let Some(index) = pending.iter().position(|e| e.room == emission.room && e.scope == emission.scope) {
                 emission.peak_tokens = emission.peak_tokens.max(pending.remove(index).peak_tokens);
             }
@@ -307,17 +308,13 @@ impl WorkingMemory {
         *self.pending_emissions.lock() = pending;
         // Reconstitute the same ring before applying its existing capacity and
         // notice filtering. Older readers ignore the additive authored field.
-        for (index, entry) in snap.action_statements {
-            if matches!(entry.kind, WmKind::ActionStatement { .. }) {
-                snap.entries.insert(index.min(snap.entries.len()), entry);
-            }
-        }
+        snap.one_ring();
         // ONE sequence for her thoughts and her entries, kept across the restore: every checkpointed
         // occurrence stays, so her view orders and names them as before. An entry from a
         // checkpoint written before occurrences were kept (0) takes the next number, in ring
         // order; a `Thought` entry from before her thought log moves into the log under it.
         let mut thoughts = std::mem::take(&mut snap.thoughts);
-        let mut next = thoughts.iter().map(|record| record.occurrence).chain(snap.entries.iter().map(|entry| entry.occurrence)).max().unwrap_or(0) + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
+        let mut next = thoughts.iter().map(|record| record.occurrence).chain(snap.entries.iter().map(|entry| entry.occurrence)).chain(snap.unread.iter().filter_map(super::Unread::occurrence)).max().unwrap_or(0) + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
         for entry in snap.entries.iter_mut().filter(|entry| entry.occurrence == 0) {
             entry.occurrence = next;
             next += 1;
@@ -360,6 +357,8 @@ impl WorkingMemory {
         *self.act_times.lock() = snap.act_times;
         *self.held_tools.lock() = snap.held_tools;
         *self.sent_head.lock() = snap.sent_head;
+        let unread = snap.unread.len();
+        *self.unread.lock() = snap.unread;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
         // Restored bodies stay resident until the memory owner sheds: neither the window (a
         // floor here once folded what the served window held, card df0035bf; FLOW §2d) nor a
@@ -431,6 +430,14 @@ impl WorkingMemory {
             &format!("[resumed] your memory was restored from a checkpoint {saved}. {pending}"),
             2,
         );
+
+        if unread > 0 {
+            self.pin_fact_for_turns(
+                "incomplete",
+                &format!("[incomplete] {unread} of your saved entries were written by a build this one cannot read. They are kept as they were and return with a build that reads them; until then what they did and how it ended is unknown to you."),
+                2,
+            );
+        }
 
         // The OTHER discontinuity, and until 2026-08-07 an invisible one: the
         // substrate itself was rebuilt while she was away (#165).

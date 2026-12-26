@@ -62,7 +62,7 @@ pub(crate) fn dispatch_swe_card_body(
          your workspace at `swe/{}/` (checked out at the buggy commit), and while you hold the \
          card your hands (files, shell) are rooted AT that repo's root: paths are repo-relative \
          and `ls` lists the repo itself. Nothing starts by itself — you fix the bug IN PLACE with \
-         your tools and prove it with your own repro. END EVERY WORK TURN with work/note (the \
+         your tools and prove it with your own repro. END EVERY WORK TURN with work/note and after=yield (the \
          card's ledger: what you established, the competing hypotheses with the test that settles \
          each, the one unknown, the next test) — your next turn opens from it instead of \
          re-orienting.",

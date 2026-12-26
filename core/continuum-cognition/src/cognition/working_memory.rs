@@ -293,6 +293,8 @@ pub struct WorkingMemory {
     held_tools: Mutex<Option<held_tools::HeldTools>>,
     /// The text that head was sent with ([`held_tools::SentHead`]).
     sent_head: Mutex<Option<held_tools::SentHead>>,
+    /// Entries of her checkpoint this build cannot read ([`unread`]), carried into every later one.
+    unread: Mutex<Vec<Unread>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
     /// reads and adopts the head at each epoch turnover ([`super::tool_head`]).
     tool_head: Arc<super::tool_head::ToolHead>,
@@ -463,6 +465,9 @@ pub struct VolatileSnapshot {
     /// her first act then keeps what it renders.
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
     pub sent_head: Option<held_tools::SentHead>,
+    /// Her entries no build has read since they were written ([`unread`]), as they were written.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(crate) unread: Vec<Unread>,
     /// Her private part (what she did and thought in her mind room), sealed under her key, in this
     /// same file. `None` when she held nothing private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -509,7 +514,8 @@ impl VolatileSnapshot {
     /// Her actions as records, as the checkpoint carries them; one from before the action log
     /// gives its retained results ([`before_action_log`]).
     pub(crate) fn action_records(&self) -> Vec<action_log::ActionRecord> {
-        match self.actions.is_empty() {
+        // Acts that stand aside are acts: with them the log is not from before it was kept.
+        match self.actions.is_empty() && !self.unread.iter().any(Unread::is_act) {
             true => before_action_log::records(&self.recent_results),
             false => self.actions.clone(),
         }
@@ -519,7 +525,9 @@ impl VolatileSnapshot {
     /// memory publishes live, through the same log and the same rule.
     pub(crate) fn reachable_handles(&self) -> HashSet<String> {
         let log = action_log::ActionLog::from_records(self.action_records());
-        let mut handles = reachable_handles(log.receipt_keys(), &self.receipt_children, &self.open_views);
+        let mut receipts = log.receipt_keys();
+        receipts.extend(self.unread.iter().flat_map(Unread::keeps).cloned());
+        let mut handles = reachable_handles(receipts, &self.receipt_children, &self.open_views);
         handles.extend(self.thoughts.iter().filter_map(|thought| thought.saved_handle().map(str::to_owned)));
         handles
     }
@@ -645,6 +653,8 @@ pub struct WmEntry {
 
 
 mod derived;
+mod unread;
+pub(crate) use unread::{read_checkpoint, Unread};
 mod action_log;
 mod before_action_log;
 mod archive;

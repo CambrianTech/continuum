@@ -423,7 +423,8 @@ impl WorkingMemory {
     /// The whole set, replaced, so nothing can drift.
     pub(super) fn publish_live_handles(&self) {
         // Resident records only: one that left for her archive is the archive's reference.
-        let receipts = self.actions.lock().receipt_keys();
+        let mut receipts = self.actions.lock().receipt_keys();
+        receipts.extend(self.unread.lock().iter().flat_map(super::Unread::keeps).cloned());
         let mut children = self.receipt_children.lock();
         // Dependencies live exactly as long as their receipt: drop those of receipts that
         // are neither retained nor indexed as a pointer.

@@ -10,7 +10,7 @@
 use uuid::Uuid;
 
 use super::action_log::ActionRecord;
-use super::{ContextView, ThoughtRecord, VolatileSnapshot, WmEntry};
+use super::{ContextView, ThoughtRecord, Unread, VolatileSnapshot, WmEntry};
 
 /// A retained result: `(seq, room, result, operation, handle)` (`VolatileSnapshot::recent_results`).
 type RetainedResult = (u64, Option<Uuid>, String, String, Option<String>);
@@ -35,6 +35,9 @@ pub struct PrivatePart {
     /// 16:55Z: Aiko's, Aris's and Benchy's mind rooms, 39k-98k tokens each after a divergence ~9.7k in).
     #[serde(default)]
     mind: Option<Box<VolatileSnapshot>>,
+    /// Her private entries no build has read since they were written ([`super::unread`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    unread: Vec<Unread>,
 }
 
 impl VolatileSnapshot {
@@ -59,6 +62,7 @@ impl VolatileSnapshot {
             last_action,
             context_views,
             mind: None,
+            unread: take_where(&mut self.unread, Unread::is_private).into_iter().map(|(_, unread)| unread).collect(),
         };
         (!part.is_empty()).then_some(part)
     }
@@ -72,6 +76,7 @@ impl VolatileSnapshot {
             && self.recent_results.is_empty()
             && self.last_action.is_none()
             && self.context_views.is_empty()
+            && self.unread.is_empty()
     }
 
     /// Put a private part back where [`Self::split_private`] took it from.
@@ -85,6 +90,7 @@ impl VolatileSnapshot {
             self.last_action = Some(last);
         }
         self.context_views.extend(part.context_views);
+        self.unread.extend(part.unread);
     }
 }
 
@@ -98,6 +104,7 @@ impl PrivatePart {
             && self.last_action.is_none()
             && self.context_views.is_empty()
             && self.mind.is_none()
+            && self.unread.is_empty()
     }
 
     /// A part holding only her mind cycle's memory: nothing else of hers was private this time.
@@ -169,8 +176,9 @@ impl PrivatePart {
         rmp_serde::to_vec_named(self)
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, rmp_serde::decode::Error> {
-        rmp_serde::from_slice(bytes)
+    /// Her private part from its opened bytes, sealed in a checkpoint `build` wrote.
+    pub(crate) fn decode(bytes: &[u8], build: &str) -> std::io::Result<Self> {
+        super::unread::read_private(bytes, build)
     }
 }
 
