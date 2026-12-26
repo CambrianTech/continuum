@@ -242,12 +242,9 @@ fn handle_client(
                             warn!("🌉 VideoBlock is an inbound-only kind — dropped");
                         }
                     },
-                    None => {
-                        warn!(
-                            "🌉 media frame on unbound out-channel {} — dropped",
-                            channel
-                        )
-                    }
+                    // The core binds a channel before it sends on it, so a frame here is from a core that speaks otherwise. What
+                    // it carried was to be answered and cannot be: the connection ends, which answers all of it.
+                    None => return Err(format!("a media frame ({kind:?}) came on out-channel {channel}, which nothing bound").into()),
                 }
                 pending.drain(..4 + frame_len);
                 continue;
@@ -264,25 +261,27 @@ fn handle_client(
                     // Channel binding is a CONTROL act, handled here where the
                     // out-channel map lives (once per stream, never per frame).
                     if let BridgeCommand::OpenMediaOut {
+                        protocol,
                         channel,
                         kind,
                         call_id,
                         user_id,
                     } = envelope.command
                     {
-                        info!(
-                            "🌉 out-channel {} bound: {:?} for {}/{}",
-                            channel,
-                            kind,
-                            &call_id[..8.min(call_id.len())],
-                            &user_id[..8.min(user_id.len())]
-                        );
-                        out_channels.insert(channel, (kind, call_id, user_id));
+                        let agreed = continuum_bridge_protocol::agrees(protocol);
+                        match agreed {
+                            Ok(()) => {
+                                info!("🌉 out-channel {} bound: {:?} for {}/{}", channel, kind, call_id, user_id);
+                                out_channels.insert(channel, (kind, call_id, user_id));
+                            }
+                            Err(mismatch) => error!("🌉 out-channel {} ({:?}) refused: {}", channel, kind, mismatch),
+                        }
+                        let opened = continuum_bridge_protocol::Opened { protocol: Some(continuum_bridge_protocol::PROTOCOL) };
                         let response = BridgeResponse {
                             request_id: envelope.request_id,
-                            success: true,
-                            error: None,
-                            data: Some(serde_json::json!({ "opened": true })),
+                            success: agreed.is_ok(),
+                            error: agreed.err().map(|mismatch| mismatch.to_string()),
+                            data: Some(serde_json::json!(opened)),
                             join_refused: None,
                         };
                         let resp_json = serde_json::to_vec(&response).unwrap_or_default();

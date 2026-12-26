@@ -128,6 +128,9 @@ pub enum BridgeCommand {
     /// streaming. Replaces per-frame `Speak`/`InjectAudio`/`PublishVideoFrame`
     /// JSON envelopes for continuous media.
     OpenMediaOut {
+        /// The media plane the core speaks. Absent from a core older than this field.
+        #[serde(default)]
+        protocol: Option<Protocol>,
         channel: u16,
         kind: MediaKind,
         call_id: String,
@@ -138,6 +141,45 @@ pub enum BridgeCommand {
 // =============================================================================
 // Bridge → Core events
 // =============================================================================
+
+/// What the bytes of the media plane mean. The bridge outlives the core it was started with (the 5090, 2026-12-26: one
+/// bridge across two core restarts), so each side names this before a channel is bound, and a channel is bound only
+/// where both name the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocol(pub u32);
+
+/// This build's media plane. A changed payload is a new number. 2: an [`MediaKind::AudioPcm`] payload the core sends is an
+/// utterance, its id first ([`voice_payload`]).
+pub const PROTOCOL: Protocol = Protocol(2);
+
+/// The two sides do not read the media plane alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    /// What the other side names, if it names any.
+    pub theirs: Option<Protocol>,
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.theirs {
+            Some(Protocol(theirs)) => write!(f, "this side speaks media protocol {}, the other {theirs}: the older of core and bridge must be restarted on this build", PROTOCOL.0),
+            None => write!(f, "this side speaks media protocol {}, the other is too old to name one: it must be restarted on this build", PROTOCOL.0),
+        }
+    }
+}
+
+/// Whether media may be bound with a side that names `theirs`.
+pub fn agrees(theirs: Option<Protocol>) -> Result<(), Mismatch> {
+    if theirs == Some(PROTOCOL) { Ok(()) } else { Err(Mismatch { theirs }) }
+}
+
+/// What the bridge answers a bound channel with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// Absent from a bridge older than this field, which binds whatever it is asked to.
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
+}
 
 /// One audio payload the core sends an agent to say. Minted by the core and never used twice, so what is said of it can
 /// never be taken for another's, whatever agent or bridge has come and gone since.
@@ -543,6 +585,23 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex on #6600 4f00495780): a core and a bridge of different builds binding a channel, so ids are
+    // played as sound, or the first samples of a sentence read as its id, and nothing is ever answered. Both ways round, as
+    // the older side's own words read.
+    #[test]
+    fn a_side_that_does_not_name_this_media_plane_binds_nothing() {
+        let open = BridgeCommand::OpenMediaOut { protocol: Some(PROTOCOL), channel: 3, kind: MediaKind::AudioPcm, call_id: "c".into(), user_id: "u".into() };
+        let mut words = serde_json::to_value(open).expect("test: this build's words");
+        assert!(words.as_object_mut().and_then(|words| words.remove("protocol")).is_some(), "the field an older core does not write");
+        let Ok(BridgeCommand::OpenMediaOut { protocol, .. }) = serde_json::from_value(words) else { panic!("test: an older core's words are read") };
+        assert_eq!(agrees(protocol), Err(Mismatch { theirs: None }));
+        let old_bridge: Opened = serde_json::from_str(r#"{"opened":true}"#).expect("test: an older bridge's answer is read");
+        assert_eq!(agrees(old_bridge.protocol), Err(Mismatch { theirs: None }));
+        assert_eq!(agrees(Some(Protocol(PROTOCOL.0 + 1))), Err(Mismatch { theirs: Some(Protocol(PROTOCOL.0 + 1)) }));
+        let same: Opened = serde_json::from_value(serde_json::json!(Opened { protocol: Some(PROTOCOL) })).expect("test: this build's answer is read");
+        assert_eq!(agrees(same.protocol), Ok(()));
+    }
 
     // what this catches: an utterance that reads back as another's, a sample lost or swapped, or half a sample taken.
     #[test]

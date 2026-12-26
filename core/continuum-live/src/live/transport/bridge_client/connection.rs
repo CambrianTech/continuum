@@ -158,11 +158,16 @@ impl Connection {
         }
         let channel = self.next_out_channel.fetch_add(1, Ordering::Relaxed) as u16;
         let resp = self.command(
-            BridgeCommand::OpenMediaOut { channel, kind, call_id: call_id.to_string(), user_id: user_id.to_string() },
+            BridgeCommand::OpenMediaOut { protocol: Some(continuum_bridge_protocol::PROTOCOL), channel, kind, call_id: call_id.to_string(), user_id: user_id.to_string() },
             None,
         )?;
         if !resp.success {
             return Err(refusal(resp));
+        }
+        let opened = resp.data.and_then(|data| serde_json::from_value::<continuum_bridge_protocol::Opened>(data).ok());
+        if let Err(mismatch) = continuum_bridge_protocol::agrees(opened.and_then(|opened| opened.protocol)) {
+            continuum_base::probe!(class = "media.pump.protocol_mismatch", module = "livekit-bridge", kind = ?kind, reason = %mismatch, "no media is bound with this bridge: nothing of it is played or shown");
+            return Err(mismatch.to_string());
         }
         self.out_channels.lock().insert(key, channel);
         continuum_base::probe!(
