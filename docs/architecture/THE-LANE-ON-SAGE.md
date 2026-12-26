@@ -39,9 +39,12 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
     Run to its end beside minds, one paid lesson held the Core 210 s while a one-off admitted 17 minutes earlier waited
     for room (the M5, 2026-12-25 22:04Z). A decoding mind's next token is on her turn, so any boundary between two
     steps is safe.
-  - **Beside a turn more urgent than `Want`, no learning job waits**: a unit is seconds long and would land inside
-    her answer (a mind in a live call). Nothing is owed while she is on the Core and nothing is banked for afterwards
-    (`LaneCore::decide`).
+  - **A learning job earns beside every act, whatever her urgency.** `Urgent` is any addressed mind, and addressed
+    minds answer back to back for minutes. The rule this replaces banked nothing while a turn more urgent than `Want`
+    was on the Core, to keep a unit out of a live call's answer; live it was a class that could not run (the M5,
+    2026-12-26 02:21 to 02:36Z, build e9a0a89200: one lesson, no unit in 15 minutes, the engine busy on turns
+    throughout, an `Urgent` turn present 87% of them). What a call needs is a unit sized by time, so that the pause a
+    unit puts inside a reply is small; never a party with no share (`LaneCore::decide`).
   - **An empty Core is nobody's debt.** When the last turn leaves, the lane closes its last decision with what it
     measured and both accounts return to zero (`LaneCore::rest`); what runs until the next decision is charged to
     nobody. Only a decision used to close the one before, and decisions need a turn: an hour of learning on an idle
