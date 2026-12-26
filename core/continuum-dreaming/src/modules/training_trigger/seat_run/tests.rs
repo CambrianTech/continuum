@@ -36,7 +36,7 @@ impl LearnPort for Port {
             Learning::Load { seat, .. } => Told::Load(*seat),
             Learning::Seat(s) => Told::Seat(s.seat),
             Learning::Learn(l) => {
-                self.tiles.lock().push(l.tile.get());
+                self.tiles.lock().push(l.plan.tile().get());
                 Told::Learn(l.seat, l.step)
             }
             Learning::Checkpoint { seat, into, .. } => Told::Checkpoint(*seat, into.clone()),
