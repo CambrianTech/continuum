@@ -15,7 +15,6 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use serde::Serialize;
