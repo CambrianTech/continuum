@@ -128,6 +128,8 @@ pub enum KeptRefusal {
     Short,
     #[error("the kept walk's bytes are not the bytes its header names")]
     Digest,
+    #[error("no memory for a walk's frontier: {0}")]
+    Memory(#[from] continuum_blocks::RegionRefusal),
 }
 
 /// This format's mark. A changed layout is a new mark, and a file with another is refused: never read forward.
@@ -148,6 +150,12 @@ impl Keeping {
     /// Keeping in `memory`, which holds `claim` on the node's ledger for as long as this lives.
     pub fn within(memory: Region, claim: Hold) -> Arc<Self> {
         Arc::new(Self { held: parking_lot::Mutex::new(Held { memory, _claim: claim, at: None }), over: AtomicBool::new(false) })
+    }
+
+    /// Keeping in `bytes` of host memory the holder of `claim` was granted; the claim goes back once the memory has.
+    pub fn granted(bytes: usize, claim: impl std::any::Any + Send + Sync) -> Result<Arc<Self>, KeptRefusal> {
+        let memory = Region::host(continuum_blocks::TierKind::Ram, bytes, std::mem::align_of::<f32>())?;
+        Ok(Self::within(memory, Hold::of(continuum_blocks::TierKind::Ram, bytes, claim)))
     }
 
     /// The engine's side, after a unit: `write` fills the first `frontier.bytes` of the memory. Never waits.

@@ -206,15 +206,13 @@ async fn evict(key: &BucketKey, current: &LearnCheckpoint) {
     let Some(dir) = std::path::Path::new(&current.path).parent().map(std::path::Path::to_path_buf) else {
         return; // a generation path with no directory names no train dir
     };
-    let swept = tokio::task::spawn_blocking(move || evict::sweep(&dir, &stem, newest)).await;
+    let swept = super::off_runtime(move || evict::sweep(&dir, &stem, newest)).await.unwrap_or_else(|ended| Err(ended.to_string())); // unwrap_or_else: a sweep that ended without an answer failed
     match swept {
-        Ok(Ok(0)) => {}
-        Ok(Ok(deleted)) => continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
+        Ok(0) => {}
+        Ok(deleted) => continuum_base::probe!(class = "training.in_place.evicted", persona = %key.persona_id, deleted = deleted as u64,
             "a bucket's superseded generations left the train dir"),
-        Ok(Err(why)) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
+        Err(why) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %why,
             "a bucket's old files could not all be deleted; the next sweep tries again"),
-        Err(join) => continuum_base::probe!(class = "training.in_place.evict_failed", persona = %key.persona_id, reason = %join,
-            "a bucket's eviction task ended without an answer; the next sweep tries again"),
     }
 }
 
