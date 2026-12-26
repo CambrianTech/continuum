@@ -45,6 +45,10 @@ on:
       # so a change to it or to its wire protocol first met a compiler after merge. These legs build it.
       - 'core/livekit-bridge/**'
       - 'core/livekit-protocol/**'
+      # Only the GPU build checks the binding against the pinned SAGE headers.
+      # Git reports a submodule update as the path itself, without a trailing slash.
+      - 'core/vendor/llama.cpp'
+      - 'core/llama/**'
       - 'core/continuum-frame-block/**'
       - 'core/continuum-pass/**'
   workflow_dispatch:

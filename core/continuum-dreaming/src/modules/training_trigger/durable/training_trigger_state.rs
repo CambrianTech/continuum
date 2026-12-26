@@ -362,17 +362,30 @@ impl TrainingTriggerState {
         }
     }
 
+    fn trials(&self) -> Option<crate::genome::gene_trial::GeneTrials> {
+        #[cfg(not(test))]
+        return crate::genome::gene_trial::GeneTrials::default_store();
+        #[cfg(test)]
+        return Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
+    }
+
+    /// How long until the first of the genes now settling stops holding its bucket; `None` when none holds one. An
+    /// unreadable file has no end to wait for: the pass that decides a bucket says so, and holds it.
+    pub(crate) fn first_settled_in(&self) -> Option<std::time::Duration> {
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        let all = self.trials()?.load().ok()?;
+        let opened = all.iter().filter(|trial| trial.is_settling(now_ms)).map(|trial| trial.opened_at_ms).min()?; // the first to end
+        let held_ms = now_ms.saturating_sub(opened);
+        Some(std::time::Duration::from_millis(crate::genome::gene_trial::SETTLE_WINDOW_MS.saturating_sub(held_ms)))
+    }
+
     /// The gene of hers that just landed for this bucket's `(persona, trait, base)` and is
     /// still settling (its id). The trial file is one small JSON read, bounded by the genes
     /// ever trialled. Past its settling window a gene holds nothing (`is_settling`); it
     /// stays in her head regardless. An UNREADABLE file holds the bucket, loudly: nothing
     /// dispatches beside a gene nobody can see (Cormac on #4794, point 5).
     pub(super) fn trial_open_for(&self, key: &BucketKey) -> Result<Option<Uuid>, ()> {
-        #[cfg(not(test))]
-        let trials = crate::genome::gene_trial::GeneTrials::default_store();
-        #[cfg(test)]
-        let trials = Some(crate::genome::gene_trial::GeneTrials::at(self.test_trials.path()));
-        let Some(trials) = trials else {
+        let Some(trials) = self.trials() else {
             return Ok(None); // no home directory: no trial file can exist, nothing to hold
         };
         let all = match trials.load() {
