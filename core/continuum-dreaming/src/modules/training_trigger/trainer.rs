@@ -1,6 +1,7 @@
 //! The in-place trainer as a SAGE component (card 54731a51): its own worker, woken by what changed,
-//! never by a clock. It hears the serving state (`serving/snapshot`: an engine came or went) and the
-//! trigger's arrivals (`trainer/arrivals`: an example was accepted). Each wake runs one recovery pass;
+//! never by a poll. It hears the serving state (`serving/snapshot`: an engine came or went) and the
+//! trigger's arrivals (`trainer/arrivals`: an example was accepted), and wakes when a gene that held its bucket
+//! while it settled stops holding it. Each wake runs one recovery pass;
 //! changes heard while a pass runs coalesce into the next, so passes never run beside each other.
 //!
 //! It replaces the 30 s ServiceModule tick and the hand-built serving wake (a task following a watch,
@@ -46,6 +47,9 @@ pub enum Wake {
     Said(Said),
     /// The resource authority said what is free: a bucket held for memory may seat now.
     Free(Arc<Free>),
+    /// A gene that held its bucket while it settled holds it no longer: the examples that waited may learn. Nothing
+    /// else says so (the M5, 2026-12-26: 31 minutes without a decision, the hold's end being nobody's event).
+    Settled,
 }
 
 impl From<Snapshot<Free>> for Wake {
@@ -106,6 +110,15 @@ impl Trainer {
     }
 }
 
+impl Trainer {
+    /// Set the one timer to the end of the first hold there is. A pass then sets it to the next.
+    fn wake_when_settled(&self, ctx: &mut Ctx<Self>) {
+        if let Some(left) = self.state.first_settled_in() {
+            ctx.after(Key::ONE, left, Wake::Settled);
+        }
+    }
+}
+
 impl Component for Trainer {
     type Input = Wake;
     const NAME: &'static str = "trainer";
@@ -126,11 +139,16 @@ impl Component for Trainer {
         let woke_by = match wake {
             Wake::Serving(_) => "serving",
             Wake::Arrived(_) => "arrival",
+            Wake::Settled => "settled",
             Wake::Said(said) => {
+                let landed = matches!(said, Said::Generation { .. }); // a gene may have been adopted from it
                 let state = Arc::clone(&self.state);
                 // owned, so shutdown's join waits for a seat's act in flight
                 if let Err(refused) = self.state.run_operation(OwnedKind::Settle, None, async move { state.heard_from_engine(said).await }).await {
                     continuum_base::probe!(class = "training.on_engine.refused", refused = %refused, "a Said arrived as the trigger stopped; its seat is settled at shutdown");
+                }
+                if landed {
+                    self.wake_when_settled(ctx);
                 }
                 ctx.need(Urgency::Content);
                 return;
@@ -155,6 +173,7 @@ impl Component for Trainer {
             Err(refused) => continuum_base::probe!(class = "training.pass.refused", woke_by, refused = %refused,
                 "a recovery pass was not admitted or lost its result; the next wake tries again"),
         }
+        self.wake_when_settled(ctx);
         ctx.need(Urgency::Content);
     }
 }
@@ -204,5 +223,25 @@ mod tests {
 
         drop(owner);
         assert!(!teller.rest().await, "a dropped owner's trainer has stopped and takes nothing more");
+    }
+
+    // what this catches (the M5, 2026-12-26): examples told to wait for a gene to settle that nothing looks at when it
+    // has, until something unrelated happens. A gene that holds nothing wakes nobody.
+    #[tokio::test]
+    async fn the_end_of_a_hold_wakes_a_pass_by_itself() {
+        use crate::genome::gene_trial::SETTLE_WINDOW_MS;
+        let (trigger, _executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let now = continuum_base::time::EpochMs::now().millis();
+        let open = |name: &str, opened_at: u64| {
+            trigger.state.test_trials.open(uuid::Uuid::new_v4(), "geography", std::path::Path::new(name), "qwen", opened_at).expect("test: a trial")
+        };
+        open("/g/settled.gguf", now - SETTLE_WINDOW_MS);
+        open("/g/settling.gguf", now - SETTLE_WINDOW_MS + 1_500); // longer than the boot pass takes to start
+        let bus = Arc::new(Bus::new());
+        let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(uuid::Uuid::new_v4()), 0);
+        let _teller = owner.start(trigger.trainer(&bus).expect("test: the first trainer on this bus"));
+        assert_eq!(handled(&bus, 1).await, 1, "the pass at boot, which finds one gene settling");
+        assert_eq!(handled(&bus, 2).await, 2, "its hold's end wakes one pass");
+        assert_eq!(trigger.state.first_settled_in(), None, "and nothing holds a bucket after it");
     }
 }
