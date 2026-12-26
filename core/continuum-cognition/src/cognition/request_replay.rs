@@ -322,7 +322,7 @@ fn prepare(
     let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone(), identity: p.identity };
     Ok(Prepared {
         request,
-        call: PromptCall {
+        call: PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
             request_id,
             persona_id: replay,
             room_id: room,
@@ -472,7 +472,7 @@ mod tests {
             }].into()),
             ..TextGenerationRequest::mint(Vec::new())
         };
-        let call = PromptCall {
+        let call = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
             request_id: original,
             persona_id: persona,
             room_id: room,

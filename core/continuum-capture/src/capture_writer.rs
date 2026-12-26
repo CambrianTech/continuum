@@ -356,7 +356,7 @@ mod tests {
         start_node(Classes { prompts: class(), decisions: decisions(), external: external() });
         assert!(running(), "the node writer runs once started");
 
-        let record = |owner, kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![Arc::from(&b"prompt"[..])], captured_at_ms: 1 };
+        let record = |owner, kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![b"prompt".into()], captured_at_ms: 1 };
         // a slot a call never spends frees itself
         drop(Delivery::Node.reserve::<2>().expect("test: room"));
         assert_eq!(crate::capture_room::reserved(), Some(0), "unspent slots free themselves");

@@ -564,7 +564,7 @@ impl LlamaCppBackend {
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
                 let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
@@ -576,9 +576,10 @@ impl LlamaCppBackend {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
                 let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.resident().map(|stream| stream.id()), parts, frame)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
+        let living = self.living(stream, turn.request, &worn, &prompt)?;
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
@@ -611,7 +612,30 @@ impl LlamaCppBackend {
             decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
             strand: strand.map(|keeping| (keeping, frames)),
+            living,
         })
+    }
+
+    /// The tokens of a turn a capture watches, as it leaves for the engine: `None` when none does, or when no stream of
+    /// hers is continued (nothing of it is ever learned).
+    fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, request: crate::ai::RequestId, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
+        use crate::inference::lived::{Keep, Living, Sent, Served};
+        let (Some(stream), Some(keep)) = (stream.resident(), crate::inference::wire_tap::keeps(request)) else { return Ok(None) };
+        let sent = match (keep, prompt) {
+            (Keep::WithoutPrompt, _) => Sent::Withheld,
+            (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(Arc::clone(tokens)),
+            (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for a captured act, on its own thread, the tail alone
+        };
+        let served = Served {
+            stream: stream.id(),
+            generation: request,
+            model: self.config.model_path.display().to_string(), // cold: once for a captured act, on its own thread
+            vocabulary: self.turn_blocks()?.revision().0,
+            genes: crate::inference::backends::persona_scheduler::genes_signature(worn),
+            prompt_tokens: 0, // counted by the engine: `Living::ended`
+            held: 0,
+        };
+        Ok(Some(Living { served, sent }))
     }
 
     /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.
@@ -689,6 +713,8 @@ pub struct TurnAnswer {
     /// a turn with no stream or no request id.
     /// and the engine's snapshot, whose frame her span is born at.
     strand: Option<(Keeping, tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>)>,
+    /// The turn in tokens, for the capture that watches it.
+    living: Option<crate::inference::lived::Living>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -748,6 +774,10 @@ impl TurnAnswer {
                     ));
                     let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, facts.prompt_tokens, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
+                    if let Some(living) = self.living.take() {
+                        let lived = living.ended(facts.prompt_tokens, facts.held, &ids);
+                        crate::inference::wire_tap::lived(lived.served.generation, lived);
+                    }
                     return Ok(Answer { text, ids, facts, generated });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
@@ -788,7 +818,7 @@ mod tests {
         let (refusal, events) = tokio::sync::mpsc::unbounded_channel();
         let exceeded = crate::inference::backends::persona_scheduler::Exceeded { prompt_tokens: 24_202, capacity: 24_320 };
         assert!(refusal.send(TokenEvent::Exceeded(exceeded)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None, living: None };
         let refused = answer.collect().await;
         assert!(
             matches!(refused, Err(InferenceError::ContextExceeded { requested: 24_202, available: 24_320 })),
@@ -826,7 +856,7 @@ mod tests {
         let zero = std::time::Duration::ZERO;
         let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, held: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
         assert!(tell.send(TokenEvent::Done(facts)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None, living: None };
         let answer = answer.collect().await.expect("test: the answer ends");
         assert_eq!(answer.text, "hello", "decoded from every id, its trailing stop trimmed");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one decode for the whole answer");

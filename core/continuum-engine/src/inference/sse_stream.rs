@@ -929,7 +929,7 @@ mod tests {
             )
         };
         let id = crate::ai::RequestId::mint();
-        crate::inference::wire_tap::arm(id);
+        crate::inference::wire_tap::arm(id, crate::inference::lived::Keep::Whole);
         let mut interrupted = crate::inference::wire_tap::WireTap::open(id);
         interrupted.push(&fragment(Some("work/note"), "{\"note\":\"clo"));
         drop(interrupted);
@@ -938,7 +938,7 @@ mod tests {
         retry.push(&fragment(None, "\"closed\"}"));
         retry.push("data: [DONE]");
         drop(retry);
-        let wire = crate::inference::wire_tap::take(id).expect("captured");
+        let wire = crate::inference::wire_tap::take(id).expect("captured").wire;
         let last = replay(wire.attempts.last().expect("the response's attempt"));
         assert_eq!((last[0].name.as_str(), last[0].arguments.as_str()), ("work/note", "{\"note\":\"closed\"}"));
         let merged = replay(&wire.attempts.concat());
