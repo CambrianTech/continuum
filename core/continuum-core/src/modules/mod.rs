@@ -61,6 +61,7 @@ pub mod health;
 pub mod hippocampus;
 pub mod inference_coordinator_module;
 pub mod launch_mode;
+pub mod live_read;
 pub mod live;
 pub mod voice_reply_speaker;
 pub mod logger;
