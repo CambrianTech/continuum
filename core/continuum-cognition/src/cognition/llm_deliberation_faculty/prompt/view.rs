@@ -242,7 +242,8 @@ impl LlmDeliberationFaculty {
         // Her view leads the history: this act appends to it, and everything after it (the clock,
         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
         // prices) and joining it once served.
-        let view = self.place_view(&mut all_messages);
+        let reads = self.reads(&self.binding.load());
+        let view = self.place_view(&mut all_messages, reads);
         self.judge_tail(&mut all_messages, false);
 
         let input_identity = all_messages.input_identity;
@@ -341,7 +342,7 @@ impl LlmDeliberationFaculty {
                 // Input she must read: its whole is its hard limit.
                 required: Leveled::one(Rungs::whole(claim(required_tokens))),
                 newest: newest.charged(&newest_claim),
-                reads: self.reads(&binding),
+                reads,
                 tools: tools_offer.head(),
                 grounding: grounding_offer.leveled.clone(),
                 // The newest complete interaction is whole (goal 7): its whole is its hard limit.

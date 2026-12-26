@@ -7,10 +7,11 @@ use crate::inference::prefill_rate::{MeasuredRate, RateSource};
 use crate::inference::turn_bound::ACT_CEILING;
 
 /// What an engine reading at `prefill` reads in the time an act may take, less the seconds her reply takes when both its
-/// length and its rate are known. Only a freshly measured rate counts: a stale one, or another model's, is no measure
-/// of this engine now, and an unknown rate is not a small one.
+/// length and its rate are known. This model's own rate counts, however long ago it was measured: a node whose acts take hours never has
+/// one its ladder calls fresh (four samples in an hour), and it is the node this is for. Another model's is no measure of
+/// this engine, and an unknown rate is not a small one.
 pub(in super::super) fn reads_within(ceiling: std::time::Duration, prefill: MeasuredRate, reply: Option<std::time::Duration>) -> Option<u32> {
-    let tps = prefill.tps.filter(|tps| prefill.source == RateSource::Fresh && tps.is_finite() && *tps > 0.0)?;
+    let tps = prefill.tps.filter(|tps| matches!(prefill.source, RateSource::Fresh | RateSource::Stale) && tps.is_finite() && *tps > 0.0)?;
     let reading = match reply {
         Some(reply) => ceiling.saturating_sub(reply),
         None => ceiling,
@@ -48,15 +49,17 @@ impl LlmDeliberationFaculty {
 mod tests {
     use super::*;
 
-    // what this catches: a rate nobody measured on this engine now (stale, another model's, none, NaN) sizing what she
-    // sees, or her reply's own time not left for it.
+    // what this catches: a rate nobody measured on this engine (another model's, none, NaN) sizing what she sees; her
+    // reply's own time not left for it; or a slow node's last rate not counted, so a result there is shown whole and no act
+    // ends (the Intel Mac, 2026-12-26).
     #[test]
-    fn she_reads_what_a_freshly_measured_engine_reads_beside_her_reply() {
+    fn she_reads_what_her_engine_was_measured_reading_beside_her_reply() {
         let rate = |tps, source| MeasuredRate { tps: Some(tps), source };
         let reply = std::time::Duration::from_secs(500);
         assert_eq!(reads_within(ACT_CEILING, rate(9.5, RateSource::Fresh), None), Some(42_750));
         assert_eq!(reads_within(ACT_CEILING, rate(9.5, RateSource::Fresh), Some(reply)), Some(38_000));
-        for unmeasured in [rate(9.5, RateSource::Stale), rate(9.5, RateSource::Conservative), rate(f64::NAN, RateSource::Fresh), MeasuredRate::UNKNOWN] {
+        assert_eq!(reads_within(ACT_CEILING, rate(9.5, RateSource::Stale), None), Some(42_750), "her engine's last rate");
+        for unmeasured in [rate(9.5, RateSource::Conservative), rate(f64::NAN, RateSource::Fresh), MeasuredRate::UNKNOWN] {
             assert_eq!(reads_within(ACT_CEILING, unmeasured, None), None, "{unmeasured:?}");
         }
     }
