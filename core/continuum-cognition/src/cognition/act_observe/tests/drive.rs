@@ -546,6 +546,19 @@ async fn fixed_point_requires_available_finished_result_evidence() {
         )
         .await,
     );
+    use super::super::perception::chose_to_yield;
+    let saved = acts[0].output.verdict;
+    for (verdict, expected) in [
+        (ToolVerdict::SucceededAndYielded, true),
+        (ToolVerdict::Succeeded, false),
+        (ToolVerdict::Failed, false),
+        (ToolVerdict::Running, false),
+    ] {
+        acts[0].output.verdict = ActVerdict::Declared(verdict);
+        let batch = batch_evidence(&[call.clone()], &acts);
+        assert_eq!(chose_to_yield(batch.as_deref()), expected);
+    }
+    acts[0].output.verdict = saved;
     let original = batch_evidence(&[call.clone()], &acts);
     assert!(original.is_some());
     call.id = "new-attempt".into();
@@ -615,4 +628,65 @@ async fn settle_step_defers_the_act_without_executing_when_may_act_is_false() {
         exec.seen_context.lock().unwrap().is_some(),
         "a permitted act DOES reach the executor"
     );
+}
+
+// What this catches: a successful yield driving another generation, or
+// ending before working memory and the learning record receive the act.
+#[tokio::test]
+async fn a_saved_act_yields_only_by_her_choice_and_keeps_its_receipt() {
+    use crate::cognition::tool_executor::CallVerdict;
+    use crate::sdk_codegen::{ActVerdict, ToolVerdict};
+
+    struct Projected(ScriptedExecutor, ToolVerdict);
+    #[async_trait]
+    impl ToolExecutor for Projected {
+        async fn execute_native_batch(
+            &self, batch: &crate::ai::types::CallBatch, ctx: &ToolExecutionContext,
+        ) -> Result<NativeBatchOutcome, ToolError> {
+            let mut outcome = self.0.execute_native_batch(batch, ctx).await?;
+            for result in &outcome.results {
+                outcome.verdicts.push(CallVerdict {
+                    tool_use_id: result.tool_use_id.clone(),
+                    verdict: ActVerdict::Declared(self.1),
+                    image: None,
+                    additional_images: None,
+                    dispatch_handle: None,
+                    next_commands: Vec::new(),
+                });
+            }
+            Ok(outcome)
+        }
+
+        async fn parse_response(&self, t: &str, f: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+            self.0.parse_response(t, f).await
+        }
+
+        async fn store_outcome(&self, o: &ToolOutcome, ctx: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+            self.0.store_outcome(o, ctx).await
+        }
+    }
+
+    for verdict in [ToolVerdict::SucceededAndYielded, ToolVerdict::Succeeded] {
+        let exec = Arc::new(Projected(ScriptedExecutor::new(["4"]), verdict));
+        let wm = Arc::new(WorkingMemory::new(3));
+        let cycle = WorkspaceCycle::new(
+            vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))],
+            Arc::new(SalienceArbiter),
+        ).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+        let outcome = drive_to_settle(
+            &cycle, "[eval]\npeer: what is 2+2?",
+            crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient(),
+        ).await;
+        assert_eq!(outcome.acts, 1);
+        assert_eq!(outcome.turn_acts.len(), 1);
+        let acts = wm.recent_acts();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].output.verdict, ActVerdict::Declared(verdict));
+        if verdict == ToolVerdict::SucceededAndYielded {
+            assert!(matches!(outcome.decision, Decision::Pass { .. }));
+            assert!(outcome.spoken.is_none());
+        } else {
+            assert_eq!(outcome.spoken.as_deref(), Some("the answer is 4"));
+        }
+    }
 }
