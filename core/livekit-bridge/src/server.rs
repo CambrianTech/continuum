@@ -61,7 +61,7 @@ pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     std::thread::spawn(move || {
         let _ = over.send(handle_client(stream, manager, handle, writer)); // the wait below is this process's life
     });
-    Ok(gone.await??)
+    gone.await?.map_err(|why| why as Box<dyn std::error::Error>)
 }
 
 /// Send what the bridge says and what its rooms hear, until the core is gone.
