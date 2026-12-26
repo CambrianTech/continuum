@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn reader_loop(
-    mut stream: UnixStream,
+    mut stream: Stream,
     connection: &Arc<Connection>,
 ) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
@@ -166,6 +166,7 @@ pub(super) fn reader_loop(
                     let mut resp = req.response.lock();
                     *resp = Some(response);
                     req.signal.notify_one();
+                    connection.answered.store(true, Ordering::Release);
                 }
                 continue;
             }

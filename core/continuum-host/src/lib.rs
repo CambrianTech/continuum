@@ -17,7 +17,6 @@ pub mod durable;
 pub mod file_identity;
 pub mod file_links;
 pub mod held_rename;
-pub mod helper_stream;
 pub mod host_kind;
 pub mod host_memory;
 pub mod launchd;

@@ -1,7 +1,6 @@
-param([Parameter(Mandatory=$true)][string]$BridgeBinary,
-      [string]$LivekitServerBinary)
-# Older installed launchers pass only BridgeBinary; retain their home layout.
-# New launchers supply the existing payload owner's selected executable.
+# Starts the media server. The bridge into it is the core's own process, started by the core when a call needs it.
+param([string]$LivekitServerBinary)
+# An installed launcher names the selected payload's server; a source checkout has it in the home layout.
 if (-not $LivekitServerBinary) { $LivekitServerBinary = Join-Path $env:USERPROFILE '.continuum/bin/livekit-server.exe' }
 $ErrorActionPreference = 'Stop'
 $logDirectory = Join-Path $env:USERPROFILE '.continuum/logs'
@@ -38,4 +37,3 @@ if ($url.IsLoopback) {
     if ($url.Port -ne 7880) { throw 'Local LiveKit startup expects port7880' }
     Start-LocalMediaProcess $LivekitServerBinary @('--dev','--bind','127.0.0.1') 7880 'livekit-server'
 }
-Start-LocalMediaProcess $BridgeBinary @('127.0.0.1:9101','--livekit-url',$url.AbsoluteUri) 9101 'livekit-bridge'

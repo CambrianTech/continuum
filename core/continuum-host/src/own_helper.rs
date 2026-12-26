@@ -16,8 +16,10 @@ use std::process::{Command, ExitStatus};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::helper_stream::Stream;
 use crate::owned_launch::{launch, Outputs};
+
+/// What an owner and its helper speak over.
+pub use os::Stream;
 
 /// Where the owner listens, and what the helper presents there: the two things only the launch carries.
 const OWNER: &str = "CONTINUUM_HELPER_OWNER";
@@ -97,7 +99,8 @@ pub async fn owner() -> Option<io::Result<Stream>> {
 /// A socket file of this launch's own, gone once the helper has connected or the launch failed.
 #[cfg(unix)]
 mod os {
-    use super::{io, Path, Stream};
+    use super::{io, Path};
+    pub use std::os::unix::net::UnixStream as Stream;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicU64, Ordering};
     use tokio::net::{UnixListener, UnixStream};
@@ -151,7 +154,8 @@ mod os {
 /// A loopback port the OS picks.
 #[cfg(windows)]
 mod os {
-    use super::{io, Path, Stream};
+    use super::{io, Path};
+    pub use std::net::TcpStream as Stream;
     use tokio::net::{TcpListener, TcpStream};
 
     pub(super) struct Listener {

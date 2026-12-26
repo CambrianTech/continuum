@@ -5,15 +5,18 @@
 //! releases went to the replacement's queue, and outbound bindings of the dead socket were reused).
 
 use super::*;
-use continuum_host::helper_stream::Endpoint;
+use std::sync::atomic::AtomicBool;
 
 pub(super) struct Connection {
     /// The write half; `None` once the connection ended. Control commands and the pump write whole frames
     /// under this one lock, so framing stays intact.
-    writer: Mutex<Option<UnixStream>>,
+    writer: Mutex<Option<Stream>>,
     pub(super) queue: MediaQueue,
     /// Commands waiting for their response, by request id.
     pub(super) pending: Mutex<HashMap<u64, Arc<PendingRequest>>>,
+    /// The bridge has answered a command here. One that ended before it did is not started again as it was
+    /// (`LiveKitAgentManager::connected`).
+    pub(super) answered: AtomicBool,
     next_request_id: AtomicU64,
     /// Outbound binary media channels: (call, user, kind) -> channel, bound once by `OpenMediaOut`.
     out_channels: Mutex<HashMap<(String, String, u8), u16>>,
@@ -26,12 +29,13 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    fn over(writer: Option<UnixStream>, changed: Arc<Changed>) -> (Arc<Self>, Queued) {
+    fn over(writer: Option<Stream>, changed: Arc<Changed>) -> (Arc<Self>, Queued) {
         let (queue, queued) = MediaQueue::new();
         let connection = Self {
             writer: Mutex::new(writer),
             queue,
             pending: Mutex::new(HashMap::new()),
+            answered: AtomicBool::new(false),
             next_request_id: AtomicU64::new(1),
             out_channels: Mutex::new(HashMap::new()),
             next_out_channel: AtomicU64::new(1),
@@ -41,10 +45,9 @@ impl Connection {
         (Arc::new(connection), queued)
     }
 
-    /// Connect, then start the pump and the reader, in that order: the queue exists before the first event can
-    /// owe the bridge an answer.
-    pub(super) fn open(address: &Endpoint<'_>, changed: Arc<Changed>) -> std::io::Result<Arc<Self>> {
-        let stream = continuum_host::helper_stream::connect(address)?;
+    /// Start the pump and the reader on a bridge's stream, in that order: the queue exists before the first event
+    /// can owe the bridge an answer.
+    pub(super) fn open(stream: Stream, changed: Arc<Changed>) -> std::io::Result<Arc<Self>> {
         let reader_stream = stream.try_clone()?;
         let (connection, queued) = Self::over(Some(stream), changed);
         let pump = Arc::clone(&connection);

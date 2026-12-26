@@ -7304,6 +7304,7 @@ dependencies = [
  "continuum-bridge-protocol",
  "continuum-frame",
  "continuum-frame-block",
+ "continuum-host",
  "continuum-pass",
  "futures-util",
  "livekit",

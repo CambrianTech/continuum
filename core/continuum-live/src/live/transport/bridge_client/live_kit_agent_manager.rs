@@ -7,29 +7,33 @@ impl LiveKitAgentManager {
             media_dropped: Arc::new(AtomicU64::new(0)),
             enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
-            bridge_socket_path: continuum_base::home::continuum_home()
-                .map(|home| home.join("sockets").join("livekit-bridge.sock")),
+            starting: Mutex::new(()),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             changed: Arc::default(),
             unheard: Unheard::default(),
         }
     }
 
-    /// The live connection, opening one if there is none or the last one ended.
+    /// The live connection, or none.
+    fn live(&self) -> Option<Arc<Connection>> {
+        self.connection.lock().as_ref().filter(|connection| connection.alive()).map(Arc::clone)
+    }
+
+    /// The live connection, starting this core's bridge if there is none. Callers that come together share one start.
+    ///
+    /// A bridge that ended before it answered any command would end so again, and its end is itself what asks for it
+    /// next (`Changed`): it is not started again until a call's session begins or ends.
     fn connected(&self) -> Result<Arc<Connection>, String> {
-        let mut current = self.connection.lock();
-        if let Some(live) = current.as_ref().filter(|connection| connection.alive()) {
-            return Ok(Arc::clone(live));
+        let _one = self.starting.lock();
+        if let Some(live) = self.live() {
+            return Ok(live);
         }
-        let address = continuum_host::helper_stream::Endpoint {
-            socket: self.bridge_socket_path.as_ref().map_err(Clone::clone)?,
-            loopback: continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS,
-        };
-        let opened = Connection::open(&address, Arc::clone(&self.changed))
-            .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
-        clog_info!("🌉 Connected to livekit-bridge at {address}");
-        *current = Some(Arc::clone(&opened));
-        drop(current);
+        if self.connection.lock().as_ref().is_some_and(|last| !last.answered.load(Ordering::Acquire)) {
+            return Err("the bridge ended before it answered anything: it is started again when a call begins or ends".to_string());
+        }
+        let stream = bridge_process::start().map_err(|why| format!("no bridge: {why}"))?;
+        let opened = Connection::open(stream, Arc::clone(&self.changed)).map_err(|e| format!("the bridge's stream: {e}"))?;
+        *self.connection.lock() = Some(Arc::clone(&opened));
         // The bridge behind a new connection is in no room: every wanted one is owed on it.
         self.changed.say();
         Ok(opened)
@@ -43,7 +47,8 @@ impl LiveKitAgentManager {
     /// Grid contract: this is the LOCAL media plane. A remote node never speaks this socket: it acquires a
     /// media handle via a command (grid calls are commands) and its bytes arrive through that handle's plane.
     pub(super) fn send_media(&self, to: MediaOut<'_>, payload: Vec<u8>) -> Result<(), String> {
-        let connection = self.connected()?;
+        // A frame starts no bridge: whoever it is for joined on the one that ended, and is in no room of another.
+        let connection = self.live().ok_or("no bridge: the one this stream was joined on has ended")?;
         let channel = connection.out_channel(to.call_id, to.user_id, to.kind)?;
         let item = MediaFrame::new(to.kind, channel, to.dims, payload, to.label);
         let frame_bytes = item.wire_len();
@@ -120,9 +125,12 @@ impl LiveKitAgentManager {
     /// `call`'s session was registered or ended. Registered, its listener room is asked for, whatever ended
     /// its last one; ended, the room it has is left.
     pub fn session_changed(&self, call: &str) {
-        if let Some(live) = self.connection.lock().as_ref() {
-            live.rooms.lock().session_changed(call);
+        let mut connection = self.connection.lock();
+        match connection.as_ref() {
+            Some(live) if live.alive() => live.rooms.lock().session_changed(call),
+            _ => *connection = None, // nothing is held against the next bridge
         }
+        drop(connection);
         self.changed.say();
     }
 
@@ -201,7 +209,8 @@ impl LiveKitAgentManager {
     }
 
     pub async fn remove_agent(&self, call_id: &str, user_id: &str) {
-        let _ = self.send_command(
+        let Some(live) = self.live() else { return }; // no bridge, so in no room
+        let _ = live.command(
             BridgeCommand::LeaveRoom {
                 call_id: call_id.to_string(),
                 user_id: user_id.to_string(),
@@ -211,7 +220,8 @@ impl LiveKitAgentManager {
     }
 
     pub async fn remove_agents_for_call(&self, call_id: &str) {
-        let _ = self.send_command(
+        let Some(live) = self.live() else { return }; // no bridge, so in no room
+        let _ = live.command(
             BridgeCommand::LeaveAllAgents {
                 call_id: call_id.to_string(),
             },
