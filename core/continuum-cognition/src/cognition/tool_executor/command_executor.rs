@@ -143,6 +143,19 @@ impl Drop for ContextRelease {
 }
 
 impl CommandToolExecutor {
+    fn workspace_setup(&self, origin: crate::ai::types::CallOrigin) -> Option<Connection<InProcessTransport>> {
+        if !matches!(origin, crate::ai::types::CallOrigin::Substrate) {
+            return None;
+        }
+        let id = self.identity.as_ref()?;
+        if id.issuing_generation.is_some() || !id.hands?.is_exam() {
+            return None;
+        }
+        let core = Arc::clone(self.core.as_ref()?);
+        let caller = id.clone().rooting_hands();
+        Some(Connection::new(InProcessTransport::new(core, Some(caller))))
+    }
+
     pub fn new(conn: Connection<InProcessTransport>) -> Self {
         Self { conn, core: None, hands: None, _release: None, identity: None }
     }
@@ -482,14 +495,7 @@ impl ToolExecutor for CommandToolExecutor {
         // scoped view is a cheap clone over the same transport.
         // Keep the classifier's positive provenance through to the dispatch gate.
         // Unstamped model calls still use the ordinary connection.
-        let setup = match (batch.origin(), &self.core, &self.identity) {
-            (crate::ai::types::CallOrigin::Substrate, Some(core), Some(id))
-                if id.hands.is_some_and(|h| h.is_exam()) && id.issuing_generation.is_none() =>
-            {
-                Some(Connection::new(InProcessTransport::new(core.clone(), Some(id.clone().rooting_hands()))))
-            }
-            _ => None,
-        };
+        let setup = self.workspace_setup(batch.origin());
         let scoped = setup.as_ref().unwrap_or(&self.conn).scoped(ctx.context_id); // unwrap_or: only workspace setup receives a distinct identity
 
         // Every committed call runs on her hands (MIND-PARTS §8b): each a SAGE call with a handle and a lifecycle her

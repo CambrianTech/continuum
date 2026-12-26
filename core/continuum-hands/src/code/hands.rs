@@ -137,7 +137,7 @@ impl crate::runtime::dispatch_hook::DispatchHook for HandsAdmission {
         &self,
         caller: Option<&crate::routing::CallerIdentity>,
     ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String> {
-        let Some(context) = caller.filter(|c| !c.releases_hands).and_then(|c| c.hands) else {
+        let Some(context) = caller.filter(|c| !c.releases_hands()).and_then(|c| c.hands) else {
             return Ok(None);
         };
         Ok(Some(std::sync::Arc::new(Admitted(std::sync::Arc::new(admit(context)?)))))

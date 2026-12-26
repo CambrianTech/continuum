@@ -237,7 +237,7 @@ impl ActionCommand for CodeReleaseHands {
         // THE ONE RELEASE BOUNDARY (Astra on #5026): a release is the kernel's, run with an
         // identity marked as releasing (never admitted to the hands it ends). It closes them to
         // new work and waits out every admitted command and turn, THEN ends what still runs.
-        if !ctx.caller.as_ref().is_some_and(|c| c.releases_hands) {
+        if !ctx.caller.as_ref().is_some_and(|c| c.releases_hands()) {
             return Err(CommandError::Invalid(
                 "This is the kernel's release of an acting context; it runs as a release, \
                  never as work admitted to the hands it ends"
