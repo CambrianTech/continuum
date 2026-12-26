@@ -3,7 +3,7 @@
 //! trainer's thread, so the engine thread never renders or tokenizes.
 
 use crate::inference::backends::persona_scheduler::lesson::{self, LessonRefusal};
-use crate::inference::backends::persona_scheduler::{LearningJob, LearningLesson, LearningMeasuring};
+use crate::inference::backends::persona_scheduler::{Across, LearningJob, LearningLesson, LearningMeasuring};
 use crate::inference::learning::{say, speaks, LearnPort, Learning, Said, StepOutcome, Unavailable};
 
 use super::LlamaCppBackend;
@@ -25,9 +25,9 @@ impl LearnPort for LlamaCppBackend {
         };
         let job = match learning {
             Learning::Learn(learn) => {
-                let rendered = lesson::render_within(&learn.lesson, learn.within, |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template));
+                let rendered = lesson::render_within(&learn.lesson, learn.plan.within(), |request| self.rendered_prompt(request), |text| self.model.tokenize(text, true, true).map_err(LessonRefusal::Template));
                 match rendered {
-                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, tile: learn.tile, admission: learn.admission }),
+                    Ok(rendered) => LearningJob::Learn(LearningLesson { seat: learn.seat, step: learn.step, rendered, tile: learn.plan.tile(), admission: learn.admission, across: Across::of(learn.plan, learn.keeps) }),
                     Err(refused) => {
                         say(Said::Step { seat: learn.seat, step: learn.step, outcome: StepOutcome::Refused { why: refused.to_string().into() } }); // cold: a refused learning step
                         return Ok(());

@@ -189,8 +189,7 @@ impl Keeping {
             std::fs::remove_file(&partial)?;
             return Ok(None);
         }
-        std::fs::rename(&partial, named(dir))?;
-        File::open(dir)?.sync_all()?;
+        continuum_host::durable::replace(&partial, &named(dir))?;
         Ok(Some(Written { frontier, took: began.elapsed() }))
     }
 }

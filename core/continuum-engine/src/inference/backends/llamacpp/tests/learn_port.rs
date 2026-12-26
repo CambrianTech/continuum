@@ -125,7 +125,7 @@ async fn a_resident_learns_between_her_turns_through_the_learn_port() {
     let mut losses = Vec::new();
     for _ in 0..4 {
         let step = StepId(uuid::Uuid::new_v4());
-        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
+        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), plan: crate::inference::learning::Plan::Priced { tile, within }, admission: Box::new(Open), keeps: None })).is_ok());
         match next(&mut heard).await {
             Said::Step { step: said, outcome: StepOutcome::Learned { loss, .. }, .. } if said == step => losses.push(loss.expect("test: a learned step reports its loss")),
             other => panic!("expected Learned, heard {other:?}"),
@@ -341,7 +341,7 @@ async fn a_walk_pauses_for_every_turn_and_learns_the_step_it_learns_alone() {
         let mut steps = Vec::new();
         while steps.len() < 3 {
             let step = StepId(uuid::Uuid::new_v4());
-            assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: (taught.lesson)(), within, tile: taught.tile, admission: Box::new(Open) })).is_ok());
+            assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: (taught.lesson)(), plan: crate::inference::learning::Plan::Priced { tile: taught.tile, within }, admission: Box::new(Open), keeps: None })).is_ok());
             let mut cost = None;
             loop {
                 match next_said(heard).await {
@@ -397,7 +397,7 @@ async fn a_walk_pauses_for_every_turn_and_learns_the_step_it_learns_alone() {
     let (mut away, mut ends) = (false, Vec::new());
     for _ in 0..16 {
         let Seating { seat, within, .. } = seated(port, &mut heard, her, long()).await;
-        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step: StepId(uuid::Uuid::new_v4()), lesson: long(), within, tile, admission: Box::new(Open) })).is_ok());
+        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step: StepId(uuid::Uuid::new_v4()), lesson: long(), plan: crate::inference::learning::Plan::Priced { tile, within }, admission: Box::new(Open), keeps: None })).is_ok());
         let first_answered = async {
             asked(&backend, allocation, other, theirs).await;
             assert!(port.tell(Learning::Release { seat }).is_ok());
@@ -495,7 +495,7 @@ async fn learned(port: &dyn LearnPort, heard: &mut tokio::sync::mpsc::UnboundedR
     let mut committed = 0;
     while committed < steps {
         let step = StepId(uuid::Uuid::new_v4());
-        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), within, tile, admission: Box::new(Open) })).is_ok());
+        assert!(port.tell(Learning::Learn(crate::inference::learning::Learn { seat, step, lesson: lesson(), plan: crate::inference::learning::Plan::Priced { tile, within }, admission: Box::new(Open), keeps: None })).is_ok());
         match next(heard).await {
             Said::Step { outcome: StepOutcome::Learned { .. }, .. } => committed += 1,
             // a turn waits: one visit's rows of its context are kept on its stream, and it is told again

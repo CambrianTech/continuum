@@ -24,7 +24,7 @@ use uuid::Uuid;
 
 use super::durable::Position;
 use crate::inference::learning::{
-    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, ReplyAdmission, Said,
+    Fit, GenerationOutcome, Learn, LearnPort, Learning, Lesson, Measure, MemoryRow, OptimizerLease, OptimizerStart, Plan, ReplyAdmission, Said,
     Seat, SeatId, SeatState, StepId, StepOutcome, TileLine, Unavailable,
 };
 
@@ -231,7 +231,8 @@ impl<G: Send> SeatRun<G> {
             Some(held) => workspace.rows_within(held),
             None => tile,
         };
-        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, within, tile, admission }))?;
+        // the walk across a stop (card 667eda27) is not told yet: the trainer's parts name the shadow, grant the memory and resume
+        port.tell(Learning::Learn(Learn { seat: self.seat, step, lesson, plan: Plan::Priced { tile, within }, admission, keeps: None }))?;
         self.in_flight = Some((step, position));
         Ok(step)
     }
