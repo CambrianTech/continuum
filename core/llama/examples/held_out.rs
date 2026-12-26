@@ -5,9 +5,11 @@
 //! training context's own decode stays at the baseline by design: the fork serves the stable weights and applies
 //! the shadow only to labelled rows (llama-graph-train.cpp `lora_on`), so "after" is the negative control.
 //! One line per number, so two bases compare by diff.
-//! Each round says the engine seconds its lessons took so far and the held-out loss of the adapter as it then is, so
-//! two depths compare at equal engine time: a shallower one takes less for a step and so has more of them. Beside it, the
-//! loss on what the base already knew: what the lesson cost.
+//! Each round says the seconds its lessons took so far, trained alone and with their served prefixes, and the held-out
+//! loss of the adapter as it then is, so two depths compare at equal time: a shallower one takes less for a step and so
+//! has more of them. Beside it, the loss on what the base already knew: what the lesson cost. The held-out prompts are
+//! the lessons' own facts asked in other words: this measures keeping a fact across a paraphrase, not applying it to
+//! new work.
 //! Run: cargo run -p llama --release [--features metal] --example held_out -- <model.gguf> <n_gpu_layers> <seed> <rank> <targets,comma> <rounds> <learning_rate> <top_layers, 0 = every block>
 //! e.g. ... -- base.gguf 0 42 8 attn_q,attn_v 4 1e-3 0
 
@@ -71,8 +73,10 @@ fn main() -> Result<(), Failure> {
         let adapter: LoraAdapter = model.load_lora(&saved)?;
         let mut ctx = model.new_context(ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() })?;
         ctx.set_loras(&[(&adapter, 1.0)])?;
-        println!("held_out cold {:.6}", held_out(&model, &mut ctx)?);
-        return Ok(());
+        let (scored, within): (f64, f64) = (next("the loss it was saved at")?.parse()?, next("tolerance")?.parse()?);
+        let restarted = held_out(&model, &mut ctx)?;
+        println!("held_out restarted {restarted:.6}");
+        return same("restarted", scored, restarted, within);
     }
     let seed: u32 = next("seed")?.parse()?;
     let rank: u32 = next("rank")?.parse()?;
@@ -91,6 +95,8 @@ fn main() -> Result<(), Failure> {
     std::fs::create_dir_all(&scratch)?;
     let fresh = scratch.join("fresh.gguf");
     model.write_fresh_shadow(&fresh, &FreshGeometry { rank, alpha: (2 * rank) as f32, targets: &targets, seed, top_layers })?;
+    let blocks = adapted_blocks(&fresh)?;
+    println!("adapts {} blocks of {}, lowest {:?}: {blocks:?}", blocks.len(), model.n_layer(), blocks.first());
     let adapter = Arc::new(model.load_lora(&fresh)?);
     let params = || ContextParams { n_ctx: 1024, pooling_type: PoolingType::None, ..ContextParams::default() };
     let mut ctx = model.new_context(params())?;
@@ -111,10 +117,14 @@ fn main() -> Result<(), Failure> {
     if Learner::new(&mut ctx).retain_shadow(&adapter, Box::new(Admits)).is_err() {
         return Err("the shadow was not retained".into());
     }
-    let mut learned_for = std::time::Duration::ZERO; // the engine's time in lessons alone, not in scoring them
+    // Two times, neither with the scoring in it: training alone, and with the prefix each lesson is served first. A
+    // shallower depth saves only the first, so a comparison on it alone flatters shallow lessons with long prefixes.
+    let (mut trained_for, mut lessons_for) = (std::time::Duration::ZERO, std::time::Duration::ZERO);
+    let mut scored = None;
     for round in 0..rounds {
         let mut lesson_loss = 0.0;
         for (question, answer) in LESSONS {
+            let asked = std::time::Instant::now();
             let prompt = served(&model, &mut ctx, question)?;
             let last = *prompt.last().ok_or("an empty prompt")?;
             let tokens: Vec<i32> = std::iter::once(last).chain(model.tokenize(&format!("{answer}<|im_end|>"), false, true)?).collect();
@@ -125,7 +135,8 @@ fn main() -> Result<(), Failure> {
             let mut run = learner.begin(&shadow, Box::new(Admits), &reply).map_err(|refused| refused.refusal)?;
             while let Progress::More = run.step(&mut learner)? {}
             let finished = run.finish(&mut learner);
-            learned_for += began.elapsed();
+            trained_for += began.elapsed();
+            lessons_for += asked.elapsed();
             match finished {
                 Finished::Learned { loss, .. } => {
                     let loss = loss.ok_or("a learned reply reported no loss")?;
@@ -146,12 +157,18 @@ fn main() -> Result<(), Failure> {
         let taught: LoraAdapter = model.load_lora(so_far.join("adapter.gguf"))?;
         let mut reader = model.new_context(params())?;
         reader.set_loras(&[(&taught, 1.0)])?;
+        let now = held_out(&model, &mut reader)?;
         println!(
-            "round {round} engine_s {:.3} lesson {:.6} held_out {:.6} known {:.6}",
-            learned_for.as_secs_f64(), lesson_loss / LESSONS.len() as f64, held_out(&model, &mut reader)?, nll(&model, &mut reader, KNOWN)?
+            "round {round} train_s {:.3} lesson_s {:.3} lesson {:.6} held_out {now:.6} known {:.6}",
+            trained_for.as_secs_f64(), lessons_for.as_secs_f64(), lesson_loss / LESSONS.len() as f64, nll(&model, &mut reader, KNOWN)?
         );
+        // what reading the same adapter in the same context a second time changes: this device's own spread
+        scored = Some((now, (held_out(&model, &mut reader)? - now).abs()));
     }
-    println!("held_out after {:.6}", held_out(&model, &mut ctx)?);
+    // the training context decodes with her stable weights: the negative control, and never what she learned
+    println!("held_out stable_context {:.6}", held_out(&model, &mut ctx)?);
+    let (scored, spread) = scored.ok_or("no round was taught, so there is nothing to compare")?;
+    let within = 2.0 * spread + 1e-6; // both sides of a comparison carry the spread; 1e-6 is what the lines above print to
 
     let generation = scratch.join("generation");
     let steps = Learner::new(&mut ctx).save_generation(&adapter, &generation, "held-out-fixture")?;
@@ -159,7 +176,9 @@ fn main() -> Result<(), Failure> {
     let reloaded: LoraAdapter = model.load_lora(generation.join("adapter.gguf"))?;
     let mut again = model.new_context(params())?;
     again.set_loras(&[(&reloaded, 1.0)])?;
-    println!("held_out reloaded {:.6} steps {steps}", held_out(&model, &mut again)?);
+    let reread = held_out(&model, &mut again)?;
+    println!("held_out reloaded {reread:.6} steps {steps} tolerance {within:.2e}");
+    same("reloaded", scored, reread, within)?;
     again.clear_loras()?;
     println!("held_out base {:.6}", held_out(&model, &mut again)?);
     drop(again);
@@ -167,12 +186,28 @@ fn main() -> Result<(), Failure> {
     drop(model);
     let saved = generation.join("adapter.gguf");
     println!("adapter bytes {} sha256 {}", std::fs::metadata(&saved)?.len(), sha256(&saved)?);
-    let status = std::process::Command::new(std::env::current_exe()?).arg("cold").arg(&path).arg(n_gpu_layers.to_string()).arg(&saved).status()?;
+    let status = std::process::Command::new(std::env::current_exe()?).arg("cold").arg(&path).arg(n_gpu_layers.to_string()).arg(&saved).arg(scored.to_string()).arg(within.to_string()).status()?;
     if !status.success() {
         return Err(format!("the cold reload ended {status}").into());
     }
     std::fs::remove_dir_all(&scratch)?;
     Ok(())
+}
+
+/// What was saved is what was scored, or the run fails.
+fn same(what: &str, scored: f64, now: f64, within: f64) -> Result<(), Failure> {
+    if (scored - now).abs() <= within { Ok(()) } else { Err(format!("the {what} adapter scores {now:.6}, it was saved at {scored:.6} (tolerance {within:.2e})").into()) }
+}
+
+/// The blocks the fresh adapter at `path` has a tensor on, read from the names in its file. A depth asks for the last N
+/// blocks and gets those of them that have a target: on a hybrid, the last four may hold one.
+fn adapted_blocks(path: &Path) -> Result<std::collections::BTreeSet<u32>, Failure> {
+    let file = std::fs::read(path)?;
+    let named = file.windows(4).enumerate().filter(|(_, at)| *at == b"blk.").filter_map(|(at, _)| {
+        let digits: String = file[at + 4..].iter().take_while(|byte| byte.is_ascii_digit()).map(|byte| char::from(*byte)).collect();
+        digits.parse().ok()
+    });
+    Ok(named.collect())
 }
 
 /// A question as these models are asked one with thinking off: their template closes an empty thought first. Without it
