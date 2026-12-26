@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::{clog_info, clog_warn};
 
 /// Re-export for compatibility.
-pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole};
+pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole, Playout, Utterance};
 
 mod connection;
 use connection::{refusal, Connection};
@@ -27,10 +27,13 @@ mod listener_rooms;
 use listener_rooms::{Changed, Heard};
 pub use listener_rooms::{HearerTaken, Refused, Rooms, Step};
 mod media_queue;
-use media_queue::{MediaQueue, Offer, Queued, Taken};
+use media_queue::{MediaQueue, Offer, Queued};
 mod transcription_entry;
 pub use transcription_entry::*;
 mod live_kit_agent_manager;
 pub use live_kit_agent_manager::*;
 mod reader_loop;
 pub use reader_loop::*;
+mod playout;
+pub use playout::{Mouthing, Speaking, VoiceHeard, PLAYOUT};
+use playout::Unheard;

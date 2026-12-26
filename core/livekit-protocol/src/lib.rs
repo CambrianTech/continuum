@@ -71,23 +71,6 @@ pub enum BridgeCommand {
         call_id: String,
     },
 
-    /// Publish TTS audio through a persona's LiveKit track.
-    /// Binary payload: i16 PCM samples (little-endian).
-    Speak {
-        call_id: String,
-        user_id: String,
-        /// Number of i16 samples in the binary payload.
-        sample_count: u32,
-    },
-
-    /// Inject raw audio through a persona's track (non-TTS).
-    /// Binary payload: i16 PCM samples (little-endian).
-    InjectAudio {
-        call_id: String,
-        user_id: String,
-        sample_count: u32,
-    },
-
     /// Publish a video frame for a persona's avatar.
     /// Binary payload: RGBA pixel data.
     PublishVideoFrame {
@@ -145,6 +128,9 @@ pub enum BridgeCommand {
     /// streaming. Replaces per-frame `Speak`/`InjectAudio`/`PublishVideoFrame`
     /// JSON envelopes for continuous media.
     OpenMediaOut {
+        /// The media plane the core speaks. Absent from a core older than this field.
+        #[serde(default)]
+        protocol: Option<Protocol>,
         channel: u16,
         kind: MediaKind,
         call_id: String,
@@ -155,6 +141,62 @@ pub enum BridgeCommand {
 // =============================================================================
 // Bridge → Core events
 // =============================================================================
+
+/// What the bytes of the media plane mean. The bridge outlives the core it was started with (the 5090, 2026-12-26: one
+/// bridge across two core restarts), so each side names this before a channel is bound, and a channel is bound only
+/// where both name the same.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Protocol(pub u32);
+
+/// This build's media plane. A changed payload is a new number. 2: an [`MediaKind::AudioPcm`] payload the core sends is an
+/// utterance, its id first ([`voice_payload`]).
+pub const PROTOCOL: Protocol = Protocol(2);
+
+/// The two sides do not read the media plane alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Mismatch {
+    /// What the other side names, if it names any.
+    pub theirs: Option<Protocol>,
+}
+
+impl std::fmt::Display for Mismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.theirs {
+            Some(Protocol(theirs)) => write!(f, "this side speaks media protocol {}, the other {theirs}: the older of core and bridge must be restarted on this build", PROTOCOL.0),
+            None => write!(f, "this side speaks media protocol {}, the other is too old to name one: it must be restarted on this build", PROTOCOL.0),
+        }
+    }
+}
+
+/// Whether media may be bound with a side that names `theirs`.
+pub fn agrees(theirs: Option<Protocol>) -> Result<(), Mismatch> {
+    if theirs == Some(PROTOCOL) { Ok(()) } else { Err(Mismatch { theirs }) }
+}
+
+/// What the bridge answers a bound channel with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    /// Absent from a bridge older than this field, which binds whatever it is asked to.
+    #[serde(default)]
+    pub protocol: Option<Protocol>,
+}
+
+/// One audio payload the core sends an agent to say. Minted by the core and never used twice, so what is said of it can
+/// never be taken for another's, whatever agent or bridge has come and gone since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Utterance(pub u64);
+
+/// One moment of an agent's voice, as its call hears it. Every utterance sent is answered once with [`Playout::Began`] or
+/// [`Playout::Failed`]; one that began can fail after.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Playout {
+    /// `utterance` begins to be heard: the room took its first frame.
+    Began { utterance: Utterance },
+    /// Nothing of hers is queued behind `after`, which is about to end or was not heard.
+    Quiet { after: Utterance },
+    /// `utterance`, or the rest of it, is not heard.
+    Failed { utterance: Utterance, why: String },
+}
 
 /// Events sent from livekit-bridge to continuum-core.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -205,19 +247,8 @@ pub enum BridgeEvent {
     /// Human participant disconnected from the LiveKit room.
     ParticipantLeft { call_id: String, identity: String },
 
-    /// Agent successfully connected to room.
-    AgentConnected {
-        call_id: String,
-        user_id: String,
-        audio_track_sid: String,
-    },
-
-    /// Agent disconnected (error or intentional).
-    AgentDisconnected {
-        call_id: String,
-        user_id: String,
-        reason: String,
-    },
+    /// What a call hears of an agent's voice, said as it is played.
+    AgentPlayout { call_id: String, user_id: String, playout: Playout },
 
     /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
     /// bridge already holds. `join` is which joining of a room this is.
@@ -458,6 +489,21 @@ pub fn encode_video_payload_into(buf: &mut Vec<u8>, width: u16, height: u16, pix
     buf.extend_from_slice(pixels);
 }
 
+/// An utterance as an [`MediaKind::AudioPcm`] payload: its id, then its samples (i16 PCM, little-endian).
+pub fn voice_payload(utterance: Utterance, samples: &[i16]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(size_of::<u64>() + size_of_val(samples));
+    payload.extend_from_slice(&utterance.0.to_le_bytes());
+    payload.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    payload
+}
+
+/// The utterance in an [`MediaKind::AudioPcm`] payload; `None` when it is not one.
+pub fn parse_voice_payload(payload: &[u8]) -> Option<(Utterance, Vec<i16>)> {
+    let (id, pcm) = payload.split_first_chunk::<8>()?;
+    let samples = pcm.chunks_exact(2).map(|sample| i16::from_le_bytes([sample[0], sample[1]])).collect();
+    (pcm.len() % 2 == 0).then_some((Utterance(u64::from_le_bytes(*id)), samples))
+}
+
 /// Split a video payload into `(width, height, pixels)`.
 pub fn parse_video_payload(payload: &[u8]) -> Option<(u16, u16, &[u8])> {
     if payload.len() < 4 {
@@ -539,6 +585,33 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex on #6600 4f00495780): a core and a bridge of different builds binding a channel, so ids are
+    // played as sound, or the first samples of a sentence read as its id, and nothing is ever answered. Both ways round, as
+    // the older side's own words read.
+    #[test]
+    fn a_side_that_does_not_name_this_media_plane_binds_nothing() {
+        let open = BridgeCommand::OpenMediaOut { protocol: Some(PROTOCOL), channel: 3, kind: MediaKind::AudioPcm, call_id: "c".into(), user_id: "u".into() };
+        let mut words = serde_json::to_value(open).expect("test: this build's words");
+        assert!(words.as_object_mut().and_then(|words| words.remove("protocol")).is_some(), "the field an older core does not write");
+        let Ok(BridgeCommand::OpenMediaOut { protocol, .. }) = serde_json::from_value(words) else { panic!("test: an older core's words are read") };
+        assert_eq!(agrees(protocol), Err(Mismatch { theirs: None }));
+        let old_bridge: Opened = serde_json::from_str(r#"{"opened":true}"#).expect("test: an older bridge's answer is read");
+        assert_eq!(agrees(old_bridge.protocol), Err(Mismatch { theirs: None }));
+        assert_eq!(agrees(Some(Protocol(PROTOCOL.0 + 1))), Err(Mismatch { theirs: Some(Protocol(PROTOCOL.0 + 1)) }));
+        let same: Opened = serde_json::from_value(serde_json::json!(Opened { protocol: Some(PROTOCOL) })).expect("test: this build's answer is read");
+        assert_eq!(agrees(same.protocol), Ok(()));
+    }
+
+    // what this catches: an utterance that reads back as another's, a sample lost or swapped, or half a sample taken.
+    #[test]
+    fn an_utterance_reads_back_as_it_was_sent() {
+        let (id, samples) = (Utterance(u64::MAX - 1), [0, -1, i16::MAX, i16::MIN]);
+        let payload = voice_payload(id, &samples);
+        assert_eq!(parse_voice_payload(&payload), Some((id, samples.to_vec())));
+        assert_eq!(parse_voice_payload(&payload[..payload.len() - 1]), None);
+        assert_eq!(parse_voice_payload(&payload[..7]), None);
+    }
 
     // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
     // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing

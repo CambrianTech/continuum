@@ -11,6 +11,7 @@ impl LiveKitAgentManager {
                 .map(|home| home.join("sockets").join("livekit-bridge.sock")),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             changed: Arc::default(),
+            unheard: Unheard::default(),
         }
     }
 
@@ -47,10 +48,11 @@ impl LiveKitAgentManager {
         let item = MediaFrame::new(to.kind, channel, to.dims, payload, to.label);
         let frame_bytes = item.wire_len();
         let kind = to.label;
-        // video is latest-wins per channel; everything else keeps its order
+        // video is latest-wins per channel; a voice is owed whole and in order
         let offered = match to.kind {
             continuum_bridge_protocol::MediaKind::VideoRgba => connection.queue.offer_latest(channel, item),
-            _ => connection.queue.offer(item),
+            _ if connection.queue.owe(item) => Offer::Queued,
+            _ => Offer::Closed,
         };
         match offered {
             Offer::Queued => {
@@ -225,7 +227,7 @@ impl LiveKitAgentManager {
         voice: Option<&str>,
         adapter: Option<&str>,
         display_name: Option<&str>,
-    ) -> Result<(Vec<i16>, u64, u32), String> {
+    ) -> Result<Voiced, String> {
         use crate::live::audio::tts_service;
         use crate::live::avatar::gender::gender_from_identity;
         use crate::live::avatar::types::AvatarGender;
@@ -265,7 +267,6 @@ impl LiveKitAgentManager {
                 .await
                 .map_err(|e| format!("TTS synthesis failed: {}", e))?;
 
-        let num_samples = synthesis.samples.len();
         let duration_ms = synthesis.duration_ms;
         let sample_rate = synthesis.sample_rate;
 
@@ -281,23 +282,23 @@ impl LiveKitAgentManager {
             None,
         );
 
-        // Bevy animation (stays in core). No renderer without `avatar-3d` — nothing
-        // to animate, so the call compiles away with it.
-        #[cfg(feature = "avatar-3d")]
-        self.trigger_speech_animation(user_id, text, &synthesis.samples, sample_rate, duration_ms);
+        // Her face moves as this is heard, not as it is sent (`began`).
+        let mouthing = Mouthing { text: text.to_owned(), samples: synthesis.samples.clone(), sample_rate, duration_ms };
+        let utterance = self.say(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, Some(mouthing), &synthesis.samples)?;
+        // the samples go back so the caller can tee the same voice into the native call plane (#193 audio convergence)
+        Ok(Voiced { utterance, samples: synthesis.samples, duration_ms, sample_rate })
+    }
 
-        // Send PCM audio to bridge for LiveKit publishing — BINARY media
-        // plane, fire-and-forget: identity bound once, payload moved (never
-        // copied), the speak turn never blocks behind the bridge.
-        let _ = num_samples;
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "speak-pcm" },
-            pcm_le_bytes(&synthesis.samples),
-        )?;
-
-        // Return the synthesized PCM so the caller can tee it into the native call
-        // plane (#193 audio convergence) — the same samples that just went to LiveKit.
-        Ok((synthesis.samples, duration_ms, sample_rate))
+    /// Send `samples` for `by` to say, as the one utterance of hers that waits. Its answer comes on [`PLAYOUT`] under the
+    /// id returned.
+    fn say(&self, by: Speaking, mouthing: Option<Mouthing>, samples: &[i16]) -> Result<Utterance, String> {
+        let utterance = self.unheard.admit(by.clone(), mouthing)?;
+        let to = MediaOut { call_id: &by.call, user_id: &by.user, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "voice" };
+        let sent = self.send_media(to, continuum_bridge_protocol::voice_payload(utterance, samples));
+        if sent.is_err() {
+            self.unheard.answered(utterance);
+        }
+        sent.map(|()| utterance)
     }
 
     pub async fn inject_audio(
@@ -306,10 +307,7 @@ impl LiveKitAgentManager {
         user_id: &str,
         samples: Vec<i16>,
     ) -> Result<(), String> {
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "inject-audio" },
-            pcm_le_bytes(&samples),
-        )
+        self.say(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, None, &samples).map(|_| ())
     }
 
     /// Publish an RGBA avatar frame through a persona's LiveKit video track.
@@ -427,6 +425,28 @@ impl LiveKitAgentManager {
         }
     }
 
+    /// `utterance` begins to be heard: the face of whoever says it moves with it. No renderer without `avatar-3d`, so
+    /// there it is only taken.
+    pub fn began(&self, utterance: Utterance) {
+        let waiting = self.unheard.answered(utterance);
+        #[cfg(feature = "avatar-3d")]
+        if let Some(super::playout::Waiting { by, mouthing: Some(mouthing) }) = waiting {
+            self.trigger_speech_animation(&by.user, &mouthing.text, &mouthing.samples, mouthing.sample_rate, mouthing.duration_ms);
+        }
+        #[cfg(not(feature = "avatar-3d"))]
+        drop(waiting);
+    }
+
+    /// `utterance`, or the rest of it, is not heard.
+    pub fn failed(&self, utterance: Utterance) {
+        self.unheard.answered(utterance);
+    }
+
+    /// The bridge's connection ended: nothing sent before it is heard.
+    pub fn unheard(&self) {
+        self.unheard.clear();
+    }
+
     #[cfg(feature = "avatar-3d")]
     pub(super) fn trigger_speech_animation(
         &self,
@@ -482,6 +502,14 @@ pub struct AgentHandle {
 
 // =============================================================================
 // Reader thread — receives responses + pushed events from bridge
+/// What a mind was given to say in a call: sent, and answered under `utterance`.
+pub struct Voiced {
+    pub utterance: Utterance,
+    pub samples: Vec<i16>,
+    pub duration_ms: u64,
+    pub sample_rate: u32,
+}
+
 /// Where a media frame goes and what it is: the stream's identity (bound to a channel once per connection),
 /// its kind, a video frame's dimensions, and the name its probes carry.
 pub(super) struct MediaOut<'a> {

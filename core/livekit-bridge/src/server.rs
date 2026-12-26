@@ -219,15 +219,10 @@ fn handle_client(
                 }
                 match out_channels.get(&channel) {
                     Some((_, call_id, user_id)) => match kind {
-                        continuum_bridge_protocol::MediaKind::AudioPcm => {
-                            let samples: Vec<i16> = payload
-                                .chunks_exact(2)
-                                .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                                .collect();
-                            if let Err(e) = rt.block_on(manager.speak(call_id, user_id, samples)) {
-                                warn!("🌉 media speak failed on ch {}: {}", channel, e);
-                            }
-                        }
+                        continuum_bridge_protocol::MediaKind::AudioPcm => match continuum_bridge_protocol::parse_voice_payload(payload) {
+                            Some((utterance, samples)) => rt.block_on(manager.speak(call_id, user_id, crate::voice::Say { utterance, samples })),
+                            None => warn!("🌉 audio on ch {} is not an utterance — dropped", channel),
+                        },
                         continuum_bridge_protocol::MediaKind::VideoRgba => {
                             if let Some((w, h, rgba)) =
                                 continuum_bridge_protocol::parse_video_payload(payload)
@@ -247,12 +242,9 @@ fn handle_client(
                             warn!("🌉 VideoBlock is an inbound-only kind — dropped");
                         }
                     },
-                    None => {
-                        warn!(
-                            "🌉 media frame on unbound out-channel {} — dropped",
-                            channel
-                        )
-                    }
+                    // The core binds a channel before it sends on it, so a frame here is from a core that speaks otherwise. What
+                    // it carried was to be answered and cannot be: the connection ends, which answers all of it.
+                    None => return Err(format!("a media frame ({kind:?}) came on out-channel {channel}, which nothing bound").into()),
                 }
                 pending.drain(..4 + frame_len);
                 continue;
@@ -269,25 +261,27 @@ fn handle_client(
                     // Channel binding is a CONTROL act, handled here where the
                     // out-channel map lives (once per stream, never per frame).
                     if let BridgeCommand::OpenMediaOut {
+                        protocol,
                         channel,
                         kind,
                         call_id,
                         user_id,
                     } = envelope.command
                     {
-                        info!(
-                            "🌉 out-channel {} bound: {:?} for {}/{}",
-                            channel,
-                            kind,
-                            &call_id[..8.min(call_id.len())],
-                            &user_id[..8.min(user_id.len())]
-                        );
-                        out_channels.insert(channel, (kind, call_id, user_id));
+                        let agreed = continuum_bridge_protocol::agrees(protocol);
+                        match agreed {
+                            Ok(()) => {
+                                info!("🌉 out-channel {} bound: {:?} for {}/{}", channel, kind, call_id, user_id);
+                                out_channels.insert(channel, (kind, call_id, user_id));
+                            }
+                            Err(mismatch) => error!("🌉 out-channel {} ({:?}) refused: {}", channel, kind, mismatch),
+                        }
+                        let opened = continuum_bridge_protocol::Opened { protocol: Some(continuum_bridge_protocol::PROTOCOL) };
                         let response = BridgeResponse {
                             request_id: envelope.request_id,
-                            success: true,
-                            error: None,
-                            data: Some(serde_json::json!({ "opened": true })),
+                            success: agreed.is_ok(),
+                            error: agreed.err().map(|mismatch| mismatch.to_string()),
+                            data: Some(serde_json::json!(opened)),
                             join_refused: None,
                         };
                         let resp_json = serde_json::to_vec(&response).unwrap_or_default();
@@ -368,28 +362,6 @@ async fn dispatch_command(
             manager.stop_listener(&call_id).await;
             Ok(serde_json::json!({ "stopped": true }))
         }
-        BridgeCommand::Speak {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "spoken": true }))
-        }
-        BridgeCommand::InjectAudio {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "injected": true }))
-        }
         BridgeCommand::PublishVideoFrame {
             call_id,
             user_id,
@@ -443,18 +415,5 @@ async fn dispatch_command(
             data: None,
             join_refused: None,
         },
-    }
-}
-
-fn decode_i16_samples(binary: Option<&[u8]>, expected_count: u32) -> Vec<i16> {
-    match binary {
-        Some(bytes) => {
-            let mut samples = Vec::with_capacity(expected_count as usize);
-            for chunk in bytes.chunks_exact(2) {
-                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-            }
-            samples
-        }
-        None => Vec::new(),
     }
 }

@@ -27,7 +27,7 @@ pub(super) struct Connection {
 
 impl Connection {
     fn over(writer: Option<UnixStream>, changed: Arc<Changed>) -> (Arc<Self>, Queued) {
-        let (queue, queued) = MediaQueue::new(super::media_queue::MEDIA_STALE_AFTER);
+        let (queue, queued) = MediaQueue::new();
         let connection = Self {
             writer: Mutex::new(writer),
             queue,
@@ -158,11 +158,16 @@ impl Connection {
         }
         let channel = self.next_out_channel.fetch_add(1, Ordering::Relaxed) as u16;
         let resp = self.command(
-            BridgeCommand::OpenMediaOut { channel, kind, call_id: call_id.to_string(), user_id: user_id.to_string() },
+            BridgeCommand::OpenMediaOut { protocol: Some(continuum_bridge_protocol::PROTOCOL), channel, kind, call_id: call_id.to_string(), user_id: user_id.to_string() },
             None,
         )?;
         if !resp.success {
             return Err(refusal(resp));
+        }
+        let opened = resp.data.and_then(|data| serde_json::from_value::<continuum_bridge_protocol::Opened>(data).ok());
+        if let Err(mismatch) = continuum_bridge_protocol::agrees(opened.and_then(|opened| opened.protocol)) {
+            continuum_base::probe!(class = "media.pump.protocol_mismatch", module = "livekit-bridge", kind = ?kind, reason = %mismatch, "no media is bound with this bridge: nothing of it is played or shown");
+            return Err(mismatch.to_string());
         }
         self.out_channels.lock().insert(key, channel);
         continuum_base::probe!(
@@ -186,9 +191,7 @@ pub(super) fn refusal(resp: BridgeResponse) -> String {
 /// combined frame. It stops when the connection ends, from either side.
 fn media_pump_loop(queued: &Queued, connection: &Connection) {
     let mut tally = super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1));
-    let mut shed_total = 0u64;
-    while let Some(Taken { frame: item, shed }) = queued.recv() {
-        shed_total += shed;
+    while let Some(item) = queued.recv() {
         let start = std::time::Instant::now();
         let dims = item.dims.as_ref().map_or(&[][..], |dims| &dims[..]);
         if let Err(e) = connection.write(&[&item.header[..], dims, item.payload.as_slice()]) {
@@ -205,7 +208,6 @@ fn media_pump_loop(queued: &Queued, connection: &Connection) {
                 frames = s.frames,
                 bytes = s.bytes,
                 max_write_us = s.max_us,
-                shed_stale_total = shed_total,
                 span_ms = s.span_ms
             );
         }
