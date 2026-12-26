@@ -88,12 +88,15 @@ impl ServingDaemonModule {
         self.plan_published.store(true, Ordering::Release);
     }
 
-    /// A policy may keep the previous geometry. A new intent may authorize that
-    /// same model, but cannot authorize a model absent from its candidate snapshot.
+    /// When capacity drops below a retained plan's budget, publish None instead of re-publishing
+    /// stale intent. The card (47deeddb) requires: "a plan that no longer fits is shown as not
+    /// fitting, never kept as the current plan." Re-publishing the old plan with its outdated
+    /// budget violates this — it shows retained intent as live capacity.
     pub(super) fn retain_plan_for_intent(
         &self,
         intent_revision: u64,
         candidates: &[ModelFootprint],
+        usable_bytes: u64,
     ) {
         let previous = self.plan_tx.borrow().clone();
         if previous.intent_revision != intent_revision
@@ -103,7 +106,30 @@ impl ServingDaemonModule {
                     .any(|c| c.model_id == p.base_model.model_id)
             })
         {
-            self.publish_plan_snapshot(intent_revision, previous.plan);
+            let plan = match &previous.plan {
+                Some(p) => p,
+                None => return, // No previous plan to retain.
+            };
+            // Compare the retained plan with live capacity: if it still fits on
+            // current usable_bytes, keep standing; otherwise publish None so
+            // serving/plan shows "not fitting" rather than stale intent.
+            let candidate = candidates.iter().find(|c| c.model_id == plan.base_model.model_id);
+            match candidate {
+                Some(c) => {
+                    let max_window = c.window_within(usable_bytes, plan.lanes);
+                    if max_window >= plan.served_context_window {
+                        // Plan still fits — keep standing with its current geometry.
+                        self.publish_plan_snapshot(intent_revision, previous.plan.clone());
+                    } else {
+                        // Plan no longer fits on live capacity — withdraw it.
+                        self.publish_plan_snapshot(intent_revision, None);
+                    }
+                }
+                None => {
+                    // Model absent from candidates (demoted/retired) — publish None.
+                    self.publish_plan_snapshot(intent_revision, None);
+                }
+            }
         }
     }
 
@@ -289,7 +315,7 @@ impl ServingDaemonModule {
                     // genuinely cannot hold the requirement) is published as before.
                     match starved_plan(previous_stands, retired) {
                         Starved::PreviousStands => {
-                            self.retain_plan_for_intent(intent_revision, candidates);
+                            self.retain_plan_for_intent(intent_revision, candidates, budget.usable_bytes);
                             return PlanOutcome::Decided;
                         }
                         Starved::Replan => {
@@ -360,7 +386,7 @@ impl ServingDaemonModule {
                             );
                             *LAST_REFUSED.lock() = Some(key);
                         }
-                        self.retain_plan_for_intent(intent_revision, candidates);
+                        self.retain_plan_for_intent(intent_revision, candidates, self.physical_budget().usable_bytes);
                         // THE MISSING ARM (card c3c50e0d; Cormac: "no decision cannot compile").
                         // "The previous plan stands" assumes a previous plan. At boot beside an
                         // INHERITED engine there is none — plan_tx holds None — so a refused
@@ -461,10 +487,10 @@ impl ServingDaemonModule {
                                 usable_gb = (budget.usable_bytes / 1_000_000_000),
                                 "fresh plan wants a LESS capable base — holding the \
                                  incumbent plan until the squeeze proves sustained (#368)",
-                            );
-                            self.retain_plan_for_intent(intent_revision, candidates);
-                            return PlanOutcome::Decided;
-                        }
+                                 );
+                                self.retain_plan_for_intent(intent_revision, candidates, budget.usable_bytes);
+                                return PlanOutcome::Decided;
+                            }
                         // Sustained: a real squeeze. Adopt, and re-arm the gate.
                         self.downshift_streak.store(0, Ordering::Relaxed);
                     }
