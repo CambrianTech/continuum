@@ -8,8 +8,6 @@
 //! The trainer makes the memory (a claim on the node's ledger, refused when there is no room: the walk then goes on
 //! unkept), hands it to the engine in the Learn, and writes it at a stop. The engine touches no drive.
 
-use std::fs::File;
-use std::io::Write;
 use std::num::{NonZeroU32, NonZeroUsize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -135,8 +133,11 @@ pub enum KeptRefusal {
 /// This format's mark. A changed layout is a new mark, and a file with another is refused: never read forward.
 const MARK: &[u8] = b"continuum.walk.1";
 
+/// The kept walk's name in its position's directory.
+const NAME: &str = "walk.kept";
+
 fn named(dir: &Path) -> PathBuf {
-    dir.join("walk.kept")
+    dir.join(NAME)
 }
 
 fn digest(block: &[u8]) -> Basis {
@@ -179,17 +180,15 @@ impl Keeping {
         let held = self.held.lock();
         let Some(frontier) = held.at else { return Ok(None) };
         let block = held.memory.as_slice().get(..frontier.bytes.get()).ok_or(KeptRefusal::Short)?;
-        let partial = dir.join("walk.kept.partial");
-        let mut file = File::create(&partial)?;
-        file.write_all(&header(&frontier, digest(block)))?;
-        file.write_all(block)?;
-        file.sync_all()?;
+        // staged beside its name and synced; named only once whole, and gone with the staging if it is not
+        let mut staged = continuum_host::durable::Staging::new_in(dir)?;
+        staged.write_all(&header(&frontier, digest(block)))?;
+        staged.write_all(block)?;
         // a walk that ended while this wrote is not kept: its lesson committed or was told again from zero
         if self.over.load(Ordering::Acquire) {
-            std::fs::remove_file(&partial)?;
             return Ok(None);
         }
-        continuum_host::durable::replace(&partial, &named(dir))?;
+        staged.replace(Path::new(NAME))?;
         Ok(Some(Written { frontier, took: began.elapsed() }))
     }
 }
@@ -375,6 +374,6 @@ mod tests {
         keeping.ended();
         assert!(keeping.write(dir.path()).expect("test: write").is_none());
         assert!(KeptWalk::read(dir.path()).expect("test: read").is_none());
-        assert!(!dir.path().join("walk.kept.partial").exists(), "nothing partial is left behind");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("test: the dir").count(), 0, "nothing staged is left behind");
     }
 }
