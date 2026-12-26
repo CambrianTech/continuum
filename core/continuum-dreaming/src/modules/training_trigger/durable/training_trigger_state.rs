@@ -59,7 +59,13 @@ impl TrainingTriggerState {
             let mut operations = self.operations.lock();
             // under the lock shutdown drains: admitted before it, or refused. Readiness is the caller's:
             // the recovery pass runs before it to retry an interrupted schema setup.
-            if self.stopping.load(Ordering::Acquire) {
+            // What the engine answers is still heard while its seats save (`closed` ends that): refused, a stop's
+            // checkpoint was written and never committed (card 7b8ab14c).
+            let refused = match kind {
+                super::super::OwnedKind::Settle => self.closed.load(Ordering::Acquire),
+                _ => self.stopping.load(Ordering::Acquire),
+            };
+            if refused {
                 return Err(OperationRefused::ShuttingDown);
             }
             while let Some(joined) = operations.try_join_next() {
@@ -98,11 +104,17 @@ impl TrainingTriggerState {
     /// Stop: the operations are joined (drain, before the save checkpoints the seats, so what an in-flight step
     /// learned is in the checkpoint), then every seat is let go. Idempotent: a second call joins an empty set.
     pub(crate) async fn drain_operations(&self) -> Result<(), String> {
+        self.closed.store(true, Ordering::Release);
         let failure = self.join_operations().await.err();
         // nothing learns now: leave no seat held
         let released = super::super::shutdown_step("shutdown.let_go_seats", async { self.let_go_seats() }).await;
         continuum_base::probe!(class = "training.on_engine.stopped", released = released as u64, "the trigger stopped: every seat on the node engine was let go");
         failure.map_or(Ok(()), Err)
+    }
+
+    /// Whether the trainer is stopping: its seats save what they learned and are told no further lesson.
+    pub(crate) fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Admit nothing new, abort what would run again, and wait for every operation still running. The count left
