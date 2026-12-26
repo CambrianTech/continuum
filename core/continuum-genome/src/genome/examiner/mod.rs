@@ -19,6 +19,7 @@ mod host;
 mod receipt;
 mod run;
 mod schedule;
+pub mod speech;
 mod verdict;
 
 pub use host::{ExamHost, ExamRefusal, GeneExam};
