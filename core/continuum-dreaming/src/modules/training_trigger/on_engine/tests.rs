@@ -123,17 +123,21 @@ mod whole_loop {
             assert_eq!(kept.kinds().last(), Some(&"learn"), "lesson {lesson} is told");
             let step = kept.last_step();
             state.on_said(&port, Said::Step { seat, step, outcome: StepOutcome::Learned { steps: NonZeroU64::MIN, loss: Some(1.0) } }).await;
+            // what this catches (card b8f8a963): the next lesson told before this one is saved, so a stop loses it
+            assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "lesson {lesson} landed: it is saved before anything else is told");
+            let into = kept.last_into();
+            state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into: into.clone(), steps: lesson + 1 } }).await;
+            assert!(into.join("manifest.json").is_file(), "the generation's manifest is written beside it");
+            let store = state.durable.require().expect("test: the journal");
+            let held = store.checkpoint_of(&key).await.expect("test: read").expect("test: committed");
+            assert_eq!(u64::from(held.learned()), lesson + 1, "each landed lesson is in the journal as it lands");
         }
-        assert_eq!(kept.kinds().last(), Some(&"checkpoint"), "nothing waits: what she learned is saved");
-        let into = kept.last_into();
-        state.on_said(&port, Said::Generation { seat, outcome: GenerationOutcome::Saved { into: into.clone(), steps: 2 } }).await;
-        assert!(into.join("manifest.json").is_file(), "the generation's manifest is written beside it");
         assert_eq!(state.bucket_example_count(persona, "geography", "qwen").await, None, "the journal holds both learned");
         assert_eq!(kept.kinds().last(), Some(&"release"), "committed and nothing waits: the seat is let go");
         assert!(state.seated_on_engine(&key), "its leases stay held until the engine says Released");
         state.on_said(&port, say(SeatState::Released)).await;
         assert!(!state.seated_on_engine(&key), "released: nothing of the seat remains");
-        assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "learn", "checkpoint", "release"]);
+        assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "checkpoint", "learn", "checkpoint", "release"]);
     }
 
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
@@ -463,6 +467,20 @@ mod held_off {
             self.state.on_said(&port, Said::Step { seat: self.seat, step, outcome: StepOutcome::Learned { steps: std::num::NonZeroU64::MIN, loss: Some(1.0) } }).await;
         }
 
+        /// The engine worked `took` for the checkpoint she was just told and saved it: the trainer commits it.
+        async fn saved(&self, took: std::time::Duration, steps: u64) {
+            use crate::inference::learning::GenerationOutcome;
+            let into = match self.kept.0.lock().last() {
+                Some(Learning::Checkpoint { into, .. }) => into.clone(),
+                _ => panic!("test: a landed lesson is saved before anything else is told"),
+            };
+            let port: Arc<dyn LearnPort> = self.kept.clone();
+            self.state.on_said(&port, Said::Worked { seat: self.seat, work: SeatWork::Checkpoint, took }).await;
+            self.state.on_said(&port, Said::Generation { seat: self.seat, outcome: GenerationOutcome::Saved { into, steps } }).await;
+            let left = self.state.bucket_example_count(self.sahar.persona_id, "geography", "qwen").await;
+            assert_eq!(left, Some(3 - usize::try_from(steps).expect("test: a few steps")), "the journal holds each lesson as it lands");
+        }
+
         fn last(&self) -> &'static str {
             match self.kept.0.lock().last() {
                 Some(Learning::Learn(_)) => "learn",
@@ -485,20 +503,17 @@ mod held_off {
     // 21:20Z: a walk open 1,232 s that worked 227 s held every other seat's Load that long).
     #[tokio::test]
     async fn a_seat_past_its_measured_tenure_yields_to_a_waiting_ask_it_covers() {
-        use crate::inference::learning::GenerationOutcome;
         let ten = std::time::Duration::from_secs(10);
+        // a save as dear as nine seconds: paid by each lesson, so it never lengthens her tenure (Codex on #6598)
+        let nine = std::time::Duration::from_secs(9);
         let c = sahar_seated_kimi_waiting(ten, 600 << 20, None).await;
         c.learned(std::time::Duration::from_secs(4)).await;
+        c.saved(nine, 1).await;
         assert_eq!(c.last(), "learn", "4 s learned of a 10 s seating: she keeps the device");
         c.learned(std::time::Duration::from_secs(7)).await;
-        assert_eq!(c.last(), "checkpoint", "11 s learned covers her 10 s seating and Kimi waits: she saves what she learned");
-        let into = match c.kept.0.lock().last() {
-            Some(Learning::Checkpoint { into, .. }) => into.clone(),
-            _ => panic!("test: checkpoint"),
-        };
+        c.saved(nine, 2).await;
+        assert_eq!(c.last(), "release", "11 s learned covers her 10 s seating and Kimi waits: saved, her seat lets go");
         let port: Arc<dyn LearnPort> = c.kept.clone();
-        c.state.on_said(&port, Said::Generation { seat: c.seat, outcome: GenerationOutcome::Saved { into, steps: 2 } }).await;
-        assert_eq!(c.last(), "release", "saved: her seat lets go");
         assert_eq!(c.state.bucket_example_count(c.sahar.persona_id, "geography", "qwen").await, Some(1), "her third lesson stays pending for her next seating");
         c.state.on_said(&port, Said::Seat { seat: c.seat, state: SeatState::Released }).await;
         c.state.on_free(&port, "qwen").await;
@@ -514,6 +529,7 @@ mod held_off {
         let ten = std::time::Duration::from_secs(10);
         let c = sahar_seated_kimi_waiting(ten, 800 << 20, Some(300 << 20)).await;
         c.learned(std::time::Duration::from_secs(20)).await;
+        c.saved(std::time::Duration::from_secs(1), 1).await;
         assert_eq!(c.last(), "learn", "her release cannot cover Kimi's ask: she learns her next lesson");
     }
 
