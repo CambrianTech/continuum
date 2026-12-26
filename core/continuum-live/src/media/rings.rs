@@ -69,8 +69,7 @@ pub(super) type Notes<K> = Arc<Mutex<VecDeque<<K as Kind>::Note>>>;
 pub(super) struct Recent<K: Kind> {
     pub(super) ring: OpenedRing<K>,
     pub(super) notes: Notes<K>,
-    mark: Source<Mark>,
-    named: u64,
+    marks: Marks,
 }
 
 /// How far a ring has come: the state its watchers are woken by. Never the entries.
@@ -84,13 +83,34 @@ pub struct Mark {
 
 const MARK: TopicName = TopicName("live/ring/mark");
 
+/// The writer of a [`Mark`], and how many entries it has said were named.
+struct Marks {
+    said: Source<Mark>,
+    named: u64,
+}
+
+impl Marks {
+    /// Nothing named yet, and said so: whoever reads it finds a mark.
+    fn new(name: &str) -> Self {
+        let mut said = Source::unnamed(MARK, name);
+        said.say(Mark { named: 0, open: true });
+        Self { said, named: 0 }
+    }
+
+    /// One more was named. Saying waits on nobody.
+    fn another(&mut self) {
+        self.named += 1;
+        self.said.say(Mark { named: self.named, open: true });
+    }
+}
+
 impl<K: Kind> Recent<K> {
     pub(super) fn edge(&self) -> RingEdge {
-        RingEdge(self.mark.reader())
+        RingEdge(self.marks.said.reader())
     }
 
     pub(super) fn named(&self) -> u64 {
-        self.named
+        self.marks.named
     }
 }
 
@@ -98,7 +118,7 @@ impl<K: Kind> Drop for Recent<K> {
     /// A ring leaves the index by close or by replacement; either way its watchers are told, so none waits on
     /// a ring that will name nothing more.
     fn drop(&mut self) {
-        self.mark.say(Mark { named: self.named, open: false });
+        self.marks.said.say(Mark { named: self.marks.named, open: false });
     }
 }
 
@@ -151,12 +171,12 @@ impl Ask {
 pub struct Rings<K: Kind> {
     pub(super) rings: Mutex<HashMap<Publication, Recent<K>>>,
     /// Moves with every entry named, whichever publication's: a wake for who reads them all.
-    any: Mutex<Source<Mark>>,
+    any: Mutex<Marks>,
 }
 
 impl<K: Kind> Default for Rings<K> {
     fn default() -> Self {
-        Self { rings: Mutex::default(), any: Mutex::new(Source::unnamed(MARK, "live-rings")) }
+        Self { rings: Mutex::default(), any: Mutex::new(Marks::new("live-rings")) }
     }
 }
 
@@ -164,9 +184,7 @@ impl<K: Kind> Rings<K> {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing<K>) {
         let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
-        let mut mark = Source::unnamed(MARK, "live-ring");
-        mark.say(Mark { named: 0, open: true });
-        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), mark, named: 0 });
+        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), marks: Marks::new("live-ring") });
     }
 
     /// The producer of `opening` closed. Only the ring of that opening is removed: a producer that closes after its
@@ -201,19 +219,15 @@ impl<K: Kind> Rings<K> {
                 }
                 notes.push_back(note);
             }
-            // said after the note is there to read: a mark never runs ahead of its entries, and saying waits on nobody
-            recent.named += 1;
-            recent.mark.say(Mark { named: recent.named, open: true });
+            recent.marks.another(); // after the note is there to read: a mark never runs ahead of its entries
         }
-        let mut any = self.any.lock();
-        let named = any.reader().latest().map_or(0, |newest| newest.value.named); // map_or: nothing named on any publication yet
-        any.say(Mark { named: named + 1, open: true });
+        self.any.lock().another();
         true
     }
 
     /// For a component that reads every publication to be woken by: the change monitor.
     pub fn any(&self) -> Reader<Mark> {
-        self.any.lock().reader()
+        self.any.lock().said.reader()
     }
 
     /// The publication's edge: see [`RingEdge`].

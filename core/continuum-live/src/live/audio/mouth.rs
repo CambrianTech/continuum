@@ -22,6 +22,8 @@ use continuum_sage::component::{Component, Ctx, Key, Wiring};
 pub enum Said {
     /// These samples are in the ring.
     Span(VoiceNote),
+    /// These are not.
+    Lost(Unsaid),
     /// Where she is in what she says: what a call is told of a voice, whoever plays it.
     Playout(Playout),
 }
@@ -110,10 +112,7 @@ impl Mouth {
                     open.samples().copy_from_slice(&left[..next * channels]);
                     said(Said::Span(open.commit()));
                 }
-                // counted by the ring's own numbers, so every listener is told; said here for whoever watches the node
-                Err(why @ (Unsaid::Held(_) | Unsaid::Longer { .. })) => {
-                    continuum_base::probe!(class = "live.voice.unsaid", module = "live", source = self.voice.ring().source.0, why = %why, "a span of a voice was not kept")
-                }
+                Err(why) => said(Said::Lost(why)), // every listener is told by the ring's own numbers too
             }
         }
     }
