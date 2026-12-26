@@ -11,6 +11,7 @@ impl LiveKitAgentManager {
                 .map(|home| home.join("sockets").join("livekit-bridge.sock")),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             changed: Arc::default(),
+            mouths: Mouths::default(),
         }
     }
 
@@ -47,10 +48,11 @@ impl LiveKitAgentManager {
         let item = MediaFrame::new(to.kind, channel, to.dims, payload, to.label);
         let frame_bytes = item.wire_len();
         let kind = to.label;
-        // video is latest-wins per channel; everything else keeps its order
+        // video is latest-wins per channel; a voice is owed whole and in order
         let offered = match to.kind {
             continuum_bridge_protocol::MediaKind::VideoRgba => connection.queue.offer_latest(channel, item),
-            _ => connection.queue.offer(item),
+            _ if connection.queue.owe(item) => Offer::Queued,
+            _ => Offer::Closed,
         };
         match offered {
             Offer::Queued => {
@@ -281,19 +283,14 @@ impl LiveKitAgentManager {
             None,
         );
 
-        // Bevy animation (stays in core). No renderer without `avatar-3d` — nothing
-        // to animate, so the call compiles away with it.
-        #[cfg(feature = "avatar-3d")]
-        self.trigger_speech_animation(user_id, text, &synthesis.samples, sample_rate, duration_ms);
-
+        // Her face moves as this is heard, not as it is sent (`began`).
+        let mouthing = Mouthing { text: text.to_owned(), samples: synthesis.samples.clone(), sample_rate, duration_ms };
         // Send PCM audio to bridge for LiveKit publishing — BINARY media
         // plane, fire-and-forget: identity bound once, payload moved (never
         // copied), the speak turn never blocks behind the bridge.
         let _ = num_samples;
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "speak-pcm" },
-            pcm_le_bytes(&synthesis.samples),
-        )?;
+        let to = MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "speak-pcm" };
+        self.mouths.sent(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, Some(mouthing), || self.send_media(to, pcm_le_bytes(&synthesis.samples)))?;
 
         // Return the synthesized PCM so the caller can tee it into the native call
         // plane (#193 audio convergence) — the same samples that just went to LiveKit.
@@ -306,10 +303,8 @@ impl LiveKitAgentManager {
         user_id: &str,
         samples: Vec<i16>,
     ) -> Result<(), String> {
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "inject-audio" },
-            pcm_le_bytes(&samples),
-        )
+        let to = MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "inject-audio" };
+        self.mouths.sent(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, None, || self.send_media(to, pcm_le_bytes(&samples)))
     }
 
     /// Publish an RGBA avatar frame through a persona's LiveKit video track.
@@ -425,6 +420,21 @@ impl LiveKitAgentManager {
         } else {
             buf.drain(..).collect()
         }
+    }
+
+    /// The next utterance of `by` begins to be heard: her face moves with it. No renderer without
+    /// `avatar-3d`, so there it is only taken.
+    pub fn began(&self, by: &Speaking) {
+        let Some(mouthing) = self.mouths.began(by) else { return };
+        #[cfg(feature = "avatar-3d")]
+        self.trigger_speech_animation(&by.user, &mouthing.text, &mouthing.samples, mouthing.sample_rate, mouthing.duration_ms);
+        #[cfg(not(feature = "avatar-3d"))]
+        drop(mouthing);
+    }
+
+    /// The bridge's connection ended: nothing sent before it is heard.
+    pub fn unheard(&self) {
+        self.mouths.clear();
     }
 
     #[cfg(feature = "avatar-3d")]

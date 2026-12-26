@@ -102,10 +102,12 @@ impl VoiceState {
 
 pub struct VoiceModule {
     pub(super) state: Arc<VoiceState>,
+    /// What says this node's minds' lines in their calls, from boot for as long as the module lives.
+    pub(super) speaker: parking_lot::Mutex<Option<crate::modules::voice_reply_speaker::SpeakerAtWork>>,
 }
 
 impl VoiceModule {
     pub fn new(state: Arc<VoiceState>) -> Self {
-        Self { state }
+        Self { state, speaker: parking_lot::Mutex::new(None) }
     }
 }

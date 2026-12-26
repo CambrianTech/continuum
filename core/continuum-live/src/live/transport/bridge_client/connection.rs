@@ -27,7 +27,7 @@ pub(super) struct Connection {
 
 impl Connection {
     fn over(writer: Option<UnixStream>, changed: Arc<Changed>) -> (Arc<Self>, Queued) {
-        let (queue, queued) = MediaQueue::new(super::media_queue::MEDIA_STALE_AFTER);
+        let (queue, queued) = MediaQueue::new();
         let connection = Self {
             writer: Mutex::new(writer),
             queue,
@@ -186,9 +186,7 @@ pub(super) fn refusal(resp: BridgeResponse) -> String {
 /// combined frame. It stops when the connection ends, from either side.
 fn media_pump_loop(queued: &Queued, connection: &Connection) {
     let mut tally = super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1));
-    let mut shed_total = 0u64;
-    while let Some(Taken { frame: item, shed }) = queued.recv() {
-        shed_total += shed;
+    while let Some(item) = queued.recv() {
         let start = std::time::Instant::now();
         let dims = item.dims.as_ref().map_or(&[][..], |dims| &dims[..]);
         if let Err(e) = connection.write(&[&item.header[..], dims, item.payload.as_slice()]) {
@@ -205,7 +203,6 @@ fn media_pump_loop(queued: &Queued, connection: &Connection) {
                 frames = s.frames,
                 bytes = s.bytes,
                 max_write_us = s.max_us,
-                shed_stale_total = shed_total,
                 span_ms = s.span_ms
             );
         }

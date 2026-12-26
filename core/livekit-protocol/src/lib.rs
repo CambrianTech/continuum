@@ -216,23 +216,9 @@ pub enum BridgeEvent {
     /// Human participant disconnected from the LiveKit room.
     ParticipantLeft { call_id: String, identity: String },
 
-    /// Agent successfully connected to room.
-    AgentConnected {
-        call_id: String,
-        user_id: String,
-        audio_track_sid: String,
-    },
-
     /// What a call hears of an agent's voice, said as it is played: an utterance is one audio payload the core sent
     /// her, counted from 0 in the order sent since she joined.
     AgentPlayout { call_id: String, user_id: String, playout: Playout },
-
-    /// Agent disconnected (error or intentional).
-    AgentDisconnected {
-        call_id: String,
-        user_id: String,
-        reason: String,
-    },
 
     /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
     /// bridge already holds. `join` is which joining of a room this is.

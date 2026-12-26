@@ -48,6 +48,8 @@ pub struct LiveKitAgentManager {
     pub(super) transcription_buffer: TranscriptionBuffer,
     /// Said when what the bridge is owed for its listener rooms may have changed (`listener_rooms`).
     pub(super) changed: Arc<Changed>,
+    /// What each mind's face does with the audio sent for her and not heard yet (`playout`).
+    pub(super) mouths: Mouths,
 }
 
 /// One queued media-plane frame on the BINARY plane (2026-09-01): a fixed

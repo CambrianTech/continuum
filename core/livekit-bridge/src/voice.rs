@@ -22,13 +22,17 @@ pub(crate) const AHEAD_MS: u32 = 100;
 
 /// Where a voice's audio goes: completes a frame once the room has room for it.
 pub(crate) trait Speaker: Send + 'static {
-    fn play(&self, frame: &[i16]) -> impl std::future::Future<Output = Result<(), String>> + Send;
+    /// Why it refused a frame.
+    type Refused: std::fmt::Display + Send;
+    fn play(&self, frame: &[i16]) -> impl std::future::Future<Output = Result<(), Self::Refused>> + Send;
 }
 
 impl Speaker for NativeAudioSource {
-    async fn play(&self, frame: &[i16]) -> Result<(), String> {
+    type Refused = livekit::webrtc::RtcError;
+
+    async fn play(&self, frame: &[i16]) -> Result<(), Self::Refused> {
         let frame = AudioFrame { data: Cow::Borrowed(frame), sample_rate: SAMPLE_RATE, num_channels: 1, samples_per_channel: frame.len() as u32 }; // usize to u32: at most 160 samples
-        self.capture_frame(&frame).await.map_err(|why| format!("Failed to capture audio frame: {why}"))
+        self.capture_frame(&frame).await
     }
 }
 
@@ -62,7 +66,7 @@ pub(crate) fn voice(speaker: impl Speaker, heard: impl Fn(Playout) + Send + 'sta
                 }
             }
             if let Some(why) = failed {
-                heard(Playout::Failed { utterance, why }); // the rest of it is not heard; what follows it is tried
+                heard(Playout::Failed { utterance, why: why.to_string() }); // the rest of it is not heard; what follows it is tried
             }
             if said.is_empty() {
                 heard(Playout::Quiet { after: utterance });
@@ -87,10 +91,12 @@ mod tests {
     }
 
     impl Speaker for Room {
-        async fn play(&self, frame: &[i16]) -> Result<(), String> {
+        type Refused = &'static str;
+
+        async fn play(&self, frame: &[i16]) -> Result<(), &'static str> {
             self.lets.acquire().await.expect("test: the room is open").forget();
             if frame[0] == self.refuses {
-                return Err("refused".into());
+                return Err("refused");
             }
             self.heard.lock().expect("test: lock").push(frame[0]);
             Ok(())

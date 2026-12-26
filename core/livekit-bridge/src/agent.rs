@@ -52,15 +52,18 @@ pub struct Agent {
     shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
+/// Who joins which call, where.
+pub struct Joining<'a> {
+    pub livekit_url: &'a str,
+    pub call_id: &'a str,
+    pub persona_id: &'a str,
+    pub persona_name: &'a str,
+}
+
 impl Agent {
     /// Connect to a LiveKit room as an AI persona.
-    pub async fn connect(
-        livekit_url: &str,
-        call_id: &str,
-        persona_id: &str,
-        persona_name: &str,
-        heard: impl Fn(continuum_bridge_protocol::Playout) + Send + 'static,
-    ) -> Result<Self, String> {
+    pub async fn connect(joining: Joining<'_>, heard: impl Fn(continuum_bridge_protocol::Playout) + Send + 'static) -> Result<Self, String> {
+        let Joining { livekit_url, call_id, persona_id, persona_name } = joining;
         let metadata = ParticipantMetadata::new(ParticipantRole::AiPersona);
         let token = generate_token(persona_id, persona_name, call_id, true, &metadata)?;
 
@@ -262,7 +265,7 @@ impl AgentManager {
             let event = continuum_bridge_protocol::BridgeEvent::AgentPlayout { call_id: call.clone(), user_id: user.clone(), playout };
             let _ = to_core.send(EventWithPayload { event, binary: None }); // the core is gone: nobody waits for it
         };
-        let agent = Agent::connect(&self.livekit_url, call_id, user_id, display_name, heard).await?;
+        let agent = Agent::connect(Joining { livekit_url: &self.livekit_url, call_id, persona_id: user_id, persona_name: display_name }, heard).await?;
         let sid = agent.audio_track_sid().to_string();
         let agent = Arc::new(agent);
         self.agents.write().await.insert(key, agent);
