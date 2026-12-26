@@ -49,6 +49,15 @@ pub(crate) enum EmbedLeaseError {
     Ungoverned(LeaseError),
 }
 
+impl From<EmbedLeaseError> for crate::ai::embedding::EmbedUnavailable {
+    fn from(error: EmbedLeaseError) -> Self {
+        match error {
+            EmbedLeaseError::Refused { pool, requested, available } => Self::Refused { pool, requested, available },
+            other => Self::Failed(other.to_string()),
+        }
+    }
+}
+
 impl fmt::Display for EmbedLeaseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         const MIB: u64 = 1024 * 1024;
@@ -249,6 +258,17 @@ async fn lease_part(daemon: &Arc<ResourceDaemon>, pool: ResourceKind, bytes: u64
 mod tests {
     use super::*;
     use crate::resources::{CapacitySource, DaemonConfig, MockCapacitySource};
+
+    #[test]
+    fn only_capacity_refusal_carries_a_waitable_embedding_request() {
+        use crate::ai::embedding::EmbedUnavailable;
+        for pool in [ResourceKind::Vram, ResourceKind::Ram] {
+            let refusal = EmbedLeaseError::Refused { pool, requested: 352_387_328, available: 150_942_310 };
+            assert_eq!(EmbedUnavailable::from(refusal), EmbedUnavailable::Refused { pool, requested: 352_387_328, available: 150_942_310 });
+            let closed = EmbedLeaseError::AuthorityClosed { pool, requested: 352_387_328, available: 150_942_310 };
+            assert!(matches!(EmbedUnavailable::from(closed), EmbedUnavailable::Failed(_)));
+        }
+    }
 
     // what this catches (timer audit row H17, 2026-11-14): a refused embed lease slept a fixed 2 s
     // ("one governor tick") before its one retry, so every recall that met a transient over-commit
