@@ -156,6 +156,17 @@ pub enum BridgeCommand {
 // Bridge → Core events
 // =============================================================================
 
+/// One moment of an agent's voice, as its call hears it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Playout {
+    /// `utterance` begins to be heard.
+    Began { utterance: u64 },
+    /// Nothing of hers is queued behind `after`, which is about to end.
+    Quiet { after: u64 },
+    /// The rest of `utterance` could not be played.
+    Failed { utterance: u64, why: String },
+}
+
 /// Events sent from livekit-bridge to continuum-core.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
@@ -211,6 +222,10 @@ pub enum BridgeEvent {
         user_id: String,
         audio_track_sid: String,
     },
+
+    /// What a call hears of an agent's voice, said as it is played: an utterance is one audio payload the core sent
+    /// her, counted from 0 in the order sent since she joined.
+    AgentPlayout { call_id: String, user_id: String, playout: Playout },
 
     /// Agent disconnected (error or intentional).
     AgentDisconnected {
