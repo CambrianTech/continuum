@@ -31,9 +31,9 @@ pub(super) struct PendingRequest {
 ///   caller behind a 30s control timeout — media must never starve, and stale
 ///   media is garbage anyway.
 pub struct LiveKitAgentManager {
-    /// The live connection, if there is one. A connection that ended is replaced at the next command; nothing of it
-    /// is reused (`connection`).
-    pub(super) connection: Mutex<Option<Arc<Connection>>>,
+    /// The connection to the bridge, if there is one, and the start of it under way (`one_start`). A connection that
+    /// ended is replaced at the next command; nothing of it is reused (`connection`).
+    pub(super) link: super::one_start::Link,
     /// Frames dropped because the media queue was full (bridge stalled). Loud
     /// via rate-limited warn in [`Self::send_media`]; MUST stay 0 steady-state.
     pub(super) media_dropped: Arc<AtomicU64>,
@@ -41,8 +41,6 @@ pub struct LiveKitAgentManager {
     pub(super) enqueue_tally: Mutex<super::super::pump_tally::PumpTally>,
     /// Drop-side per-second tally (same rule: a summary, never a row per frame).
     pub(super) drop_tally: Mutex<super::super::pump_tally::PumpTally>,
-    /// Held while a bridge is started, so callers that need one together get the same one.
-    pub(super) starting: Mutex<()>,
     /// Transcription buffer (populated by event handler).
     pub(super) transcription_buffer: TranscriptionBuffer,
     /// Said when what the bridge is owed for its listener rooms may have changed (`listener_rooms`).

@@ -38,8 +38,8 @@ impl Secret {
 /// A helper that has connected.
 pub struct Helper {
     pub stream: Stream,
-    /// Its exit. Held for as long as the helper is wanted: dropped, the helper ends where the OS ties it to its owner
-    /// ([`crate::owned_launch::OwnedTree`]); everywhere, it ends when `stream` does.
+    /// Its exit. Held for as long as the helper is wanted: dropped, the helper is ended
+    /// ([`crate::owned_launch::OwnedTree`]). It ends when `stream` does, too.
     pub ended: Pin<Box<dyn std::future::Future<Output = io::Result<ExitStatus>> + Send>>,
 }
 
@@ -60,7 +60,7 @@ pub enum Unstarted {
 
 /// Launch `program` and wait for it to connect back, or to end. `dir` is where the owner's socket is made on an OS that
 /// has them: a directory of this user's own. A connection that does not present `secret` is dropped, however long it
-/// says nothing, and holds up nothing.
+/// says nothing, and holds up nothing. Dropped before it connects, this ends the helper.
 pub async fn start(program: &Path, outputs: Outputs, dir: &Path, secret: Secret) -> Result<Helper, Unstarted> {
     start_as(&mut Command::new(program), outputs, dir, secret).await
 }
@@ -213,6 +213,10 @@ mod tests {
         if part == "ends first" {
             std::process::exit(7);
         }
+        if part == "stays away" {
+            let mut watched = std::net::TcpStream::connect(std::env::var("OWN_HELPER_WATCHED").expect("helper: told where")).expect("helper: watched");
+            watched.read_exact(&mut [0]).expect("helper: nobody speaks, and nothing but its end ends this");
+        }
         let mut strangers = Vec::new(); // held to the end
         if part == "comes third" {
             let address = std::env::var(OWNER).expect("helper: told where");
@@ -248,6 +252,22 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).expect("test: read").count(), 0, "the address is gone once it is used");
         drop(stream);
         assert_eq!(ended.await.expect("test: its exit").code(), Some(3), "it ended by itself");
+    }
+
+    // what this catches (Codex on #6601): a helper that runs and never connects, left running when its owner gives it up.
+    #[tokio::test]
+    async fn a_helper_that_never_connects_ends_when_it_is_given_up() {
+        let dir = tempfile::tempdir().expect("test: a dir");
+        let watch = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await.expect("test: a port");
+        let mut command = as_helper("stays away");
+        command.env("OWN_HELPER_WATCHED", watch.local_addr().expect("test: where").to_string());
+        let mut running = tokio::select! {
+            _ = start_as(&mut command, outputs(), dir.path(), SECRET) => panic!("test: it never connects"),
+            seen = watch.accept() => seen.expect("test: it runs").0, // and the start is dropped here
+        };
+        let end = running.read(&mut [0]).await;
+        assert!(!matches!(end, Ok(said) if said > 0), "its own end is what closes this: {end:?}");
+        assert_eq!(std::fs::read_dir(dir.path()).expect("test: read").count(), 0, "nothing is left on disk");
     }
 
     // what this catches: an owner that waits for a helper that is never coming.
