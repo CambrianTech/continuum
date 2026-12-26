@@ -102,9 +102,22 @@ pub(super) struct Learning {
     unplaced: Vec<Measuring>,
     /// What the job being worked has prefilled and optimized so far: taken when it ends, for the lane.
     prefilled: Option<Prefilled>,
-    optimized: Option<std::time::Duration>,
+    optimized: Option<Optimized>,
     /// The lesson whose reply is open on the Core between two of its units, worked before anything that waits.
     walk: Option<Walk>,
+}
+
+/// One visit of a lesson's walk, as its units measured it.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Optimized {
+    /// The visit whole: its units, and binding the lesson's stream before each.
+    pub(super) took: std::time::Duration,
+    /// Its units' own time.
+    pub(super) compute: std::time::Duration,
+    pub(super) units: u32,
+    /// Rows its units decoded, the trained ones among them; the rest were decoded again to reach a tile.
+    pub(super) decoded: u64,
+    pub(super) trained: u64,
 }
 
 impl Learning {
@@ -126,9 +139,9 @@ impl Learning {
         self.walk.is_some() || !self.waiting.is_empty()
     }
 
-    /// The optimizer's time in the job being worked.
-    pub(super) fn optimized(&mut self, took: std::time::Duration) {
-        self.optimized = Some(took);
+    /// The optimizer's visit in the job being worked.
+    pub(super) fn optimized(&mut self, visit: Optimized) {
+        self.optimized = Some(visit);
     }
 
     /// The lane chose a turn's step: counted on the walk open beside it, when one is.
@@ -269,7 +282,8 @@ impl Driver<'_, '_> {
         self.work_next(go_on, turns_wait);
         let took = started.elapsed();
         self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn, tokens: 0, frame: self.lane.frame() });
-        let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: self.learning.optimized.take() };
+        let optimized = self.learning.optimized.take();
+        let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: optimized.map(|visit| visit.took) };
         self.lane.learned(job);
         // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning
         // (Cormac, the 5090's 4c3e window: a cold 162,435-token prefill unfinished at 854 s beside 13 Loads), and
@@ -279,6 +293,11 @@ impl Driver<'_, '_> {
             prefill_rows = ?job.prefill.map(|prefill| prefill.rows), prefill_remaining = ?job.prefill.map(|prefill| prefill.remaining),
             prefill_ms = ?job.prefill.map(|prefill| prefill.took.as_millis()), optimizer_ms = ?job.optimizer.map(|step| step.as_millis()),
             control_ms = job.control().as_millis() as u64,
+            // a walk's visit by what its units did, so a unit's fixed time separates from its time per row: the rows it
+            // trained, the rows it decoded again to reach them (from the stride checkpoint), and the units' own time
+            // apart from binding the lesson's stream
+            units = ?optimized.map(|visit| visit.units), trained_rows = ?optimized.map(|visit| visit.trained),
+            replayed_rows = ?optimized.map(|visit| visit.decoded.saturating_sub(visit.trained)), units_ms = ?optimized.map(|visit| visit.compute.as_millis()),
             "one learning job on the engine thread");
         // a job may grow the workspace or add or free a seat's buffers: the board holds what the Core holds now
         self.on_board.read(self.engine.tier());

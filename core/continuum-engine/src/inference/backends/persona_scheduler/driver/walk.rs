@@ -29,7 +29,7 @@ use continuum_persona_engine::persona::{MindId, PersonaId};
 use continuum_persona_engine::residency::{LessonRows, Unit};
 use llama::{Finished, Optimizer, Shadow};
 
-use super::learning::Job;
+use super::learning::{Job, Optimized};
 use super::Driver;
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
 
@@ -100,6 +100,7 @@ impl Driver<'_, '_> {
         }
         let visiting = Instant::now();
         let mut units = Duration::ZERO;
+        let before = (walk.units, walk.decoded, walk.trained);
         let visit = loop {
             match self.walk_unit(&walk) {
                 Ok((Unit::More { decoded, trained }, took)) => {
@@ -131,7 +132,7 @@ impl Driver<'_, '_> {
         walk.compute += units;
         walk.moving += took.saturating_sub(units);
         walk.visits += 1;
-        self.learning.optimized(took);
+        self.learning.optimized(Optimized { took, compute: units, units: walk.units - before.0, decoded: walk.decoded - before.1, trained: walk.trained - before.2 });
         match visit {
             Visit::Open => self.learning.keep_walk(walk),
             Visit::Ended(outcome, quarantined) => self.end_walk(walk, outcome, quarantined),
