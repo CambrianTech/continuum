@@ -25,8 +25,8 @@ fn pageable(whole: u32, least: u32) -> Newest {
     Newest::Pageable { whole, least }
 }
 
-fn claims(window_newest: Newest, view: Vec<FlexClaim>, reply_priority: u8) -> ActClaims {
-    ActClaims {
+pub(super) fn claims(window_newest: Newest, view: Vec<FlexClaim>, reply_priority: u8) -> ActClaims {
+    ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(4_000))),
         required: Leveled::one(Rungs::whole(500)),
         newest: window_newest,
@@ -140,7 +140,7 @@ fn aikos_newest_result_is_whole_and_her_tools_collapse_around_it() {
     // Her verbs: twenty-two whole, at their summaries, at their names (pointers 23 each).
     let verbs = || Leveled::new((0..22).map(|_| item(&[TOOLS_HELD / 22, 60, 23])).collect());
     let tools_whole = verbs().want();
-    let act = || ActClaims {
+    let act = || ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(2_391))),
         required: Leveled::one(Rungs::whole(427)),
         newest: pageable(NEWEST, 120),
@@ -345,7 +345,7 @@ fn a_growing_source_holds_its_newest_item_whatever_the_grants_divide() {
 // limits, and on a window that holds only the limits each part sits at them and nothing refuses.
 #[test]
 fn every_leveled_claims_floor_is_its_items_hard_limit() {
-    let act = || ActClaims {
+    let act = || ActClaims { reads: None,
         framing: Head::free(Leveled::new(vec![Rungs::whole(1_900), item(&[40, 11]), item(&[60, 12])])),
         required: Leveled::one(Rungs::whole(300)),
         newest: pageable(2_000, 781),

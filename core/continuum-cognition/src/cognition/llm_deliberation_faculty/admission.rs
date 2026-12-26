@@ -27,16 +27,18 @@ impl LlmDeliberationFaculty {
         &self,
         ws: &Workspace,
         request: &TextGenerationRequest,
+        expected_turn: Option<std::time::Duration>,
         owner: GenerationAdmissionOwner,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
-        admit_target(owner, self.admit_local_generation(ws, request, capture)).await
+        admit_target(owner, self.admit_local_generation(ws, request, expected_turn, capture)).await
     }
 
     async fn admit_local_generation(
         &self,
         ws: &Workspace,
         request: &TextGenerationRequest,
+        expected_turn: Option<std::time::Duration>,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
         // MEASURED-HOLD DEFER, ABOVE the admission gates (2026-08-29). The adapter's
@@ -84,7 +86,6 @@ impl LlmDeliberationFaculty {
         let lane_bound_derived = lane_bound.is_some();
         let lane_bound =
             lane_bound.unwrap_or(crate::inference::resource_admission::LANE_WAIT_CEILING); // unwrap_or: unmeasured lanes use the existing diagnostic ceiling
-        let expected_turn = self.expected_occupancy();
         let turn_bound = crate::inference::turn_bound::from_expectation(expected_turn);
         let (lane_bound, lane_bound_source) =
             crate::inference::turn_bound::effective_bound_with_source(lane_bound, turn_bound);
