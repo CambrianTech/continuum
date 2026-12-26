@@ -135,7 +135,7 @@ impl Kept {
 
 impl Driver<'_, '_> {
     /// What a walk of `rendered` at `tile` is bound to, each part given by its owner: the fork this tree pins, the
-    /// model served, the allocators its weights are on, the lesson's own tokens and tile, and the genes its stream
+    /// model served (its file's path and length), the allocators its weights are on, the lesson's own tokens and tile, and the genes its stream
     /// is computed under.
     pub(super) fn walk_bound(&self, rendered: &Rendered, tile: NonZeroU32, genes: &str) -> Bound {
         let mut held = llama::Held::default();
@@ -146,7 +146,7 @@ impl Driver<'_, '_> {
         };
         Bound {
             fork: Basis::of(&[pinned_engine().trim().as_bytes()]),
-            model: Basis::of(&[self.model_id.as_bytes()]),
+            model: Basis::of(&[self.model_id.as_bytes(), &weights_len(&self.model_id)]),
             device: Basis::of(&[&allocators]),
             lesson: Basis::of(&[bytemuck::cast_slice(&rendered.tokens), &(rendered.reply_from as u64).to_le_bytes(), &tile.get().to_le_bytes()]),
             stream: Basis::of(&[genes.as_bytes()]),
@@ -175,6 +175,15 @@ impl Driver<'_, '_> {
             }
             Filled::Busy | Filled::Small { .. } | Filled::Failed(_) => kept.unfilled += 1,
         }
+    }
+}
+
+/// The served file's length, beside its path: a file replaced in place under the same name is other weights. A file
+/// that cannot be read names a length no file has, so a walk kept under it resumes only where that is still so.
+fn weights_len(path: &str) -> [u8; 8] {
+    match std::fs::metadata(path) {
+        Ok(file) => file.len().to_le_bytes(),
+        Err(_) => [0xff; 8],
     }
 }
 
