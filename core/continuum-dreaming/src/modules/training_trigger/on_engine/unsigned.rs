@@ -149,20 +149,28 @@ impl OnEngine {
         ready.map(|(key, _)| key).cloned().collect()
     }
 
-    /// The buckets a release that leaves `free` wakes. One being read is not started again beside itself, and is told.
+    /// The buckets a release that leaves `free` wakes, each judged once under the one lock. One being read is not started
+    /// again beside itself, and is told.
     pub(super) fn woken_by(&self, free: &Free) -> Vec<BucketKey> {
-        for refused in self.unsigned.lock().values_mut() {
-            refused.woken |= refused.reading.strong_count() > 0 && refused.short.is_some_and(|short| short.may_have(free));
-        }
-        self.may_be_signed(free)
+        let mut held = self.unsigned.lock();
+        let ready = held.iter_mut().filter(|(_, refused)| refused.short.is_some_and(|short| short.may_have(free)));
+        ready
+            .filter_map(|(key, refused)| {
+                refused.woken = refused.reading.strong_count() > 0;
+                (!refused.woken).then_some(key)
+            })
+            .cloned()
+            .collect()
     }
 
-    /// End `key`'s `reading`: whether a release was said while it ran and `key` is still held. Under the one lock, so a
-    /// release is either told to it or finds it over.
+    /// End `key`'s `reading`: whether a release was said to it while it ran and `key` is still held. Under the one lock,
+    /// so a release is either told to it or finds it over. A reading whose refusal was recorded meanwhile ends an entry
+    /// that is gone; what stands there now is another's, with its own wakes, and is left alone.
     fn woken_while(&self, key: &BucketKey, reading: Arc<()>) -> bool {
         let mut held = self.unsigned.lock();
+        let Some(refused) = held.get_mut(key).filter(|refused| refused.reading.ptr_eq(&Arc::downgrade(&reading))) else { return false };
         drop(reading);
-        held.get_mut(key).is_some_and(|refused| std::mem::take(&mut refused.woken))
+        std::mem::take(&mut refused.woken)
     }
 
     /// The one reading of held `key`; `None` while another runs, or when it is held no longer.
@@ -288,5 +296,20 @@ mod tests {
         assert!(engine.woken_while(&key, reading), "told");
         let reading = engine.begin_reading(&key).expect("test: the second is over");
         assert!(!engine.woken_while(&key, reading), "once: nothing was said during this one");
+    }
+
+    // what this catches (Codex on #6608): a reading refused and recorded, its bucket already read again by another, that
+    // takes the other's wake as it ends. It then finds the bucket busy and starts nothing, and the other was never told.
+    #[test]
+    fn a_reading_that_was_replaced_takes_no_wake_of_the_one_after_it() {
+        let (key, engine) = (key(), OnEngine::default());
+        let port: Arc<dyn LearnPort> = Arc::new(Deaf);
+        engine.unsigned(&key, read(3, &port, 100), wanted(100));
+        let first = engine.begin_reading(&key).expect("test: nothing reads it");
+        engine.unsigned(&key, read(3, &port, 100), wanted(100)); // the first was refused, and has not ended
+        let second = engine.begin_reading(&key).expect("test: the refusal is a hold of its own");
+        assert!(engine.woken_by(&free(900)).is_empty(), "the second reads it");
+        assert!(!engine.woken_while(&key, first), "said to the second");
+        assert!(engine.woken_while(&key, second), "and still there for it");
     }
 }
