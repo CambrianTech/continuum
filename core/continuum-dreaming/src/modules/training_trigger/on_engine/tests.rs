@@ -424,6 +424,62 @@ mod held_off {
         measured_apart(&kept, told).await;
     }
 
+    /// An embedder that takes `bytes` of `state`'s VRAM for each call, as the lane's context does.
+    struct Leasing {
+        state: Arc<TrainingTriggerState>,
+        bytes: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ai::embedding::EmbeddingProvider for Leasing {
+        fn id(&self) -> &str {
+            "leasing"
+        }
+        fn dim(&self) -> usize {
+            1
+        }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MIN
+        }
+        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
+            use crate::inference::training_admission::{try_training_memory, TrainingWait};
+            let authority = &self.state.authority;
+            match try_training_memory(&authority.resources, Admission::Free(&authority.serving), self.id(), ResourceKind::Vram, self.bytes).expect("test: the authority answers") {
+                Ok(_context) => Ok(vec![1.0]),
+                Err(TrainingWait::Capacity { kind: pool, needed: requested, available, .. }) => Err(crate::ai::embedding::EmbedUnavailable::Refused { pool, requested, available }),
+                Err(TrainingWait::Serving(_)) => panic!("test: serving admits"),
+            }
+        }
+    }
+
+    // what this catches (Codex on #6608: no live run had both halves): any break between the authority refusing a mint and
+    // the bucket learning once that memory is let go. The refusal is the authority's own, carried by the mint; a board
+    // that has not moved wakes nothing; and the release seats the bucket with nothing else said.
+    #[tokio::test]
+    async fn a_mint_the_authority_refused_is_read_again_when_its_memory_is_let_go() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let (occupied, free) = (occupy(&state), free_now(&state.authority));
+        let embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider> = Arc::new(Leasing { state: Arc::clone(&state), bytes: 512 << 20 });
+        let corpus = crate::genome::corpus_ref::CorpusRef { name: "inline:geography".into(), content_hash: "test".into(), size_bytes: 1, source_url: None };
+        let why = crate::genome::signature::GeneSignature::mint(&["the capital of Kansas".into()], corpus, &embedder, 1).await.expect_err("test: 900 MiB of the 1 GiB is taken");
+        let wanted = wanted_by(&why).expect("test: refused for memory");
+        assert_eq!((wanted.kind, wanted.requested), (ResourceKind::Vram, 512 << 20), "the authority's own figures");
+        assert!(wanted.available < wanted.requested);
+
+        let rows = RowsSeen::of(&state.counts_of(&key).await.expect("test: her rows"));
+        state.hold_unsigned(&key, Reading { rows, port: &port, free }, Some(wanted));
+        let told = kept.told();
+        state.seat_bucket(&port, &key).await.expect("test: a pass");
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "it waits: neither a pass nor a board that has not moved reads it again");
+        drop(occupied);
+        state.on_free(&port, "qwen").await;
+        measured_apart(&kept, told).await;
+        assert!(!state.on_engine.signatures_wait_for_memory(), "signed: nothing is held");
+    }
+
     // what this catches (the 5090 12-08 15:10-15:25Z: 13 Loaded on one seat, nothing learned; Joel: "Rigid is
     // failure"): a seat whose optimizer does not fit what is free, already at one row, was released to wait for its
     // whole seat. It seats now, unreserved: what it takes is charged and said, the device's allocator is the bound.
