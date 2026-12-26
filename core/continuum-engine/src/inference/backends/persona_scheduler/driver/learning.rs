@@ -666,9 +666,11 @@ impl Driver<'_, '_> {
         }
         match self.engine.learn_begin(seated.shadow, &reply, admission) {
             Ok(Begun::Fresh | Begun::Resumed) => Placed::Open { learns_as: mind },
-            Ok(Begun::WrittenOff(other)) => {
-                continuum_base::probe!(class = "learning.walk.written_off", seat = %seated.seat.0, persona = %mind.persona.0, why = %other,
-                    "the walk a stop kept is not this reply's: it is written off and the lesson learns from its first unit");
+            // open either way, and said once here by the reply's owner: untiled it only restores her tail; with its
+            // kept walk written off it learns from its first unit
+            Ok(begun @ (Begun::Untiled(_) | Begun::WrittenOff(_))) => {
+                continuum_base::probe!(class = "learning.reply.not_as_asked", seat = %seated.seat.0, persona = %mind.persona.0,
+                    tile = reply.tile.get(), began = ?begun, "the tier began the reply otherwise than it was asked");
                 Placed::Open { learns_as: mind }
             }
             // refused before any native state changed: the shadow comes off again

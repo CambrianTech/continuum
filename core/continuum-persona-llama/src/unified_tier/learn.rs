@@ -122,10 +122,8 @@ impl Learns for UnifiedTier<'_, '_> {
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
         let begun = match (run.tile(&mut learner, reply.tile), reply.resume.as_deref()) {
             (Err(untiled), _) => {
-                continuum_base::probe!(class = "learning.reply.untiled", mind = ?mind, tile = reply.tile.get(), refusal = %untiled,
-                    "native code refused the reply's tiles: it drains and restores, nothing learned");
                 run.drain(&mut learner);
-                Begun::Fresh
+                Begun::Untiled(reported(mind, "native code refused the reply's tiles", untiled))
             }
             (Ok(()), None) => Begun::Fresh,
             (Ok(()), Some(kept)) => match run.resume(&mut learner, kept) {

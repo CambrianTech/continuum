@@ -61,6 +61,8 @@ pub enum Begun {
     Fresh,
     /// Continuing a walk a stop kept: its forward is replayed to the kept frontier and its reverse goes on from there.
     Resumed,
+    /// The tier refused its tiles: its units only restore her served tail, and nothing is learned.
+    Untiled(TierRefusal),
     /// It named a kept walk the tier refused (another reply, tile plan, horizon or model): the walk is written off and
     /// the reply learns from its first unit.
     WrittenOff(TierRefusal),
