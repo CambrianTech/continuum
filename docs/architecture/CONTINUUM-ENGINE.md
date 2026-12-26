@@ -1629,6 +1629,107 @@ class (`SlotClass::decode_rank`: foreground for turn, fork and sidecar; backgrou
 probe), and a returned permit goes to a waiting foreground claim first. It converges onto the step loop and is
 deleted with the HTTP lanes.
 
+### Agreement on a persona's working set
+
+**Design contract.** SAGE decides what can fit and where. The persona decides
+whether she can undertake the activity with what fits. A request for less
+memory goes down the component tree. Acknowledgements come back up. The same
+contract applies when capacity returns.
+
+For example, Kimi is discussing a diagram while a lesson runs. She can accept
+a smaller peripheral view if she can still inspect the diagram, hear the
+speaker and use the tool she needs. If that tool depends on a detail the
+smaller view lost, the combination fails even when both parts fit separately.
+She can ask for a crop, defer the inspection, or propose another way to work.
+
+1. The existing placer publishes a proposed change against the persona,
+   activity, stream, current generation and proposal revision. Each component
+   declares the capabilities it needs from its children. Children respond
+   concurrently through their existing workers. A response names the same
+   revision, the capabilities offered, resource cost and dependencies.
+   Unknown cost stays unknown. The placer supplies a decision deadline from
+   the waiting work's service needs, including time to switch or park. Every
+   child inherits this bound. A retry cannot extend it or hold resources
+   for a reply.
+2. Each parent checks the combined offer against its own needs. It can accept,
+   offer a smaller or larger form, or explain what prevents it from proceeding.
+   Optional capabilities may go idle by explicit agreement. A changed offer
+   invalidates the affected approvals. An old reply cannot complete a new proposal.
+3. Only the persona can accept the complete offer. SAGE checks placement
+   and peak transition cost, counting shared blocks once. The existing
+   completion owner publishes the new generation at a safe boundary after
+   its resources are ready. Partial preparation never changes the active
+   view. Supersession, cancellation or failure releases staged references.
+   If the previous generation cannot continue, preserve it and pause the
+   affected work. Other activities keep running.
+
+**Negotiating a tighter fit.** A parent asks for a resource target and names
+the capabilities and quality thresholds the activity must retain. Each
+consumer owns its reduction method and its test for fitness. It can change
+its own representation, divide the request among its children, or do both.
+It checks the combined result before answering. A forecast helps choose
+what to try. Only the consumer can attest that the result works.
+
+Suppose the view must use half the memory and the speaker's diagram must
+remain legible. The camera component can ask its children for a smaller
+background and a full-detail crop. It checks the crop against the required
+region and detail, and reports the actual cost including shared surfaces.
+Halving both dimensions of every image would meet the byte target while
+possibly losing the detail that made the view useful.
+
+If the offer still costs too much, the parent can ask again with a tighter
+target, or ask another child to contribute more of the saving. A consumer
+at its limit returns its least costly verified option and the constraint
+that prevents further reduction. A consumer without evidence reports what
+is still unknown. Neither answer counts as agreement. Reuse valid offers
+from unchanged children. Retry only when a target, offer or relevant fact
+changes. If no feasible combination remains, return that result up the tree
+and let the persona decide whether to change the activity. A resource
+request alone cannot lower her quality requirements.
+
+The persona's component checks the declared thresholds on its worker, with
+no generation needed. Only a change to the activity itself may call for
+deliberation. The existing scheduler owns the deadline event. At that event
+an unanswered child keeps its current form if its prior acceptance still
+applies. Charge its full current cost. Otherwise the combination fails.
+Close the revision, discard late offers and release unused preparations.
+
+Under critical pressure the placer skips negotiation. Use a still valid,
+previously accepted combination immediately, or park a whole recoverable
+mind at the next safe boundary. Preserve active readers and uncommitted
+learning. Count only memory actually released. If no safe action fits,
+return a typed refusal to the waiting owner. The driver revisits parked
+demand on the placer's room callback (RoomChanged) or a changed request
+(NeedsChanged). Compare the current revision before parking so a change
+that arrived while deciding cannot be lost. The existing lane resumes
+the activity after the accepted state has been restored.
+
+The genome budgets active adapters as retrieval budgets active context.
+The persona retains her learned state across changes in residency. Her
+genome component identifies the required basis and can propose fewer
+specialists. A missing selection, an unreadable adapter and a deliberately
+reduced set are distinct outcomes. A gene awaiting a required exam
+still belongs to the persona. It contributes neither capability nor savings
+from reducing the active set until eligible. A cold autonomous turn needs a decision
+even when nobody has spoken. A warm turn may reuse a compatible decision.
+An empty cache cannot authorize removing a required gene.
+
+Keep the fast path local. Reuse an accepted composition while its inputs
+remain valid. No per-token vote, global barrier or new reservation. Record
+the frame, revision, applied forms and observed cost through existing events.
+Use those outcomes to improve the next proposal.
+
+**Validation.** Exercise reduction and expansion during a call with learning
+active. Delay one child, reorder replies, invalidate a dependency after
+approval and fail a transfer. Prove that no turn sees mixed revisions, the
+other resident continues to progress and the same learned identity survives
+restart. Compare the selected and actually applied genome on a cold wake,
+a warm continuation and a change of activity. Withhold one child reply
+entirely while another resident waits. Verify service within the declared
+bound when a feasible move exists, or a timely explicit refusal otherwise.
+Inject critical pressure mid-sentence, measure the audible gap and prove
+resumption even when the room change races the decision.
+
 ## 8. Engine configuration
 
 Configuration was decided in five places, with defaults between them: that is how the GPU matrix units stayed off,
