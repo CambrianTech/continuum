@@ -468,3 +468,30 @@ fn the_mind_who_leads_a_batch_holds_the_core() {
     assert!(h.engine.beside().any(|beside| beside == id(1)), "the mind she took it from waits beside");
     assert_eq!(h.moves.borrow().len(), moves, "no transfer");
 }
+
+impl Perceive for Recording {
+    type Input = ();
+    type Progress = PersonaId;
+    type Failure = DecodeError;
+
+    fn perceive(&mut self, mind: MindId, (): ()) -> Result<(Pending, PersonaId), DecodeError> {
+        Ok((self.submit(mind, ())?, mind.persona))
+    }
+}
+
+#[test]
+fn perception_and_text_share_the_active_minds_completion() {
+    let mut h = with_one_active();
+    assert!(h.engine.stage(mind(2)).is_ok());
+    assert_eq!(h.engine.perceive(()), Ok(id(1)));
+    land_last(&h.moves);
+    assert_eq!(h.engine.submit(()), Err(DecodeError::InFlight { active: id(1) }));
+    assert_eq!(h.engine.handoff(), Err(HandoffError::DecodeInFlight { active: id(1) }));
+    land_last(&h.decodes);
+    assert_eq!(h.engine.submit(()), Ok(()));
+    assert_eq!(h.engine.perceive(()), Err(DecodeError::InFlight { active: id(1) }));
+    assert_eq!(h.decodes.borrow().len(), 2);
+    land_last(&h.decodes);
+    assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
+    assert_eq!(h.engine.perceive(()), Ok(id(2)));
+}
