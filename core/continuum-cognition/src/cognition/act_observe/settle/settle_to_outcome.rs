@@ -609,9 +609,7 @@ pub(super) async fn settle_to_outcome<'c>(
                 let yielded = super::super::perception::chose_to_yield(evidence.as_deref());
                 prior_evidence = evidence;
                 if yielded || (repeated && stateless) {
-                    if yielded {
-                        continuum_base::probe!(class = "persona.settle.yielded", room_id = %room_id, acts = acts, "she chose to finish on this completed act");
-                    } else {
+                    if !yielded {
                         // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
                         // progress). The same calls with the same results as the act before: the next
                         // generation sees the same input and, decoding greedily, makes the same act
