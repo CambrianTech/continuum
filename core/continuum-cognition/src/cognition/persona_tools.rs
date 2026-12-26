@@ -47,6 +47,14 @@ pub fn authorized_tool_specs(trust: TrustLevel) -> Vec<NativeToolSpec> {
     specs_for_hands(trust, None)
 }
 
+/// What a mind sitting an exam may call, by name: what its scores were measured with. Read from the commands themselves,
+/// so no version is there to forget.
+pub fn exam_tools() -> Vec<String> {
+    let mut tools: Vec<String> = specs_for_hands(TrustLevel::Trusted, Some(crate::identity::hands_context::HandsContext::exam())).into_iter().map(|spec| spec.name).collect();
+    tools.sort_unstable();
+    tools
+}
+
 pub(super) fn specs_for_hands(trust: TrustLevel, hands: Option<crate::identity::hands_context::HandsContext>) -> Vec<NativeToolSpec> {
     command_registry_live()
         .iter()
