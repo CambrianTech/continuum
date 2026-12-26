@@ -32,9 +32,11 @@ mod elastic;
 mod lost;
 mod reserve;
 mod tenure;
+mod unsigned;
 
 use reserve::{HeldOff, Short};
 use tenure::{Past, Tenure};
+use unsigned::{Reading, Unsigned, Wanted};
 
 use super::ENGINE_TRAIN;
 
@@ -51,6 +53,9 @@ pub(crate) enum OnEngineError {
     Generations(#[from] super::durable::GenerationsRefused),
     #[error("its memory was not leased: {0}")]
     Lease(SeatRefusal),
+    /// Her competence could not be read, so nothing says whether another gene has it.
+    #[error("her competence was not read: {0}")]
+    Unsigned(#[from] crate::genome::signature::MintRefusal),
     /// The leases do not cover what the engine measured.
     #[error("its leases do not cover the measured memory: {0}")]
     Coverage(&'static str),
@@ -123,6 +128,8 @@ pub(crate) struct OnEngine {
     /// every example, so it is minted again only when the bucket's rows change (Codex on the 5090
     /// replay, 2026-11-25: a bucket decide() answered NotNow was re-embedded on every wake).
     signatures: parking_lot::Mutex<HashMap<BucketKey, (RowsSeen, crate::genome::signature::GeneSignature)>>,
+    /// The buckets whose competence could not be read, and what that waits for (`unsigned`).
+    unsigned: parking_lot::Mutex<HashMap<BucketKey, Unsigned>>,
     /// The pending buckets on a base this engine does not serve, as last said, with the base it
     /// served: said again only when either changes, so a node whose lessons were taken on another
     /// base says so once instead of seating nothing in silence (the M5, 2026-11-26: 1,454 examples
@@ -167,6 +174,18 @@ struct RowsSeen(Vec<(Uuid, u64)>);
 impl RowsSeen {
     fn of(rows: &[Counted]) -> Self {
         Self(rows.iter().map(|row| (row.id, row.examples)).collect())
+    }
+}
+
+/// The memory a mint was refused for want of, if that is why it was refused.
+fn wanted_by(why: &crate::genome::signature::MintRefusal) -> Option<Wanted> {
+    use crate::ai::embedding::EmbedUnavailable;
+    use crate::genome::signature::MintRefusal;
+    match why {
+        MintRefusal::Unembedded { unavailable: EmbedUnavailable::Refused { pool, requested, available }, .. } => {
+            Some(Wanted { kind: *pool, requested: *requested, available: *available })
+        }
+        MintRefusal::Unembedded { .. } | MintRefusal::EmptyCorpus | MintRefusal::Miscounted { .. } | MintRefusal::WrongDimensions { .. } => None,
     }
 }
 
@@ -323,7 +342,7 @@ impl TrainingTriggerState {
     /// The authority said its board changed: a release may have granted the asks of buckets held for
     /// memory (what is free is the authority's to grant, not the trainer's to read).
     pub(crate) async fn heard_free(self: &Arc<Self>, _changed: &Free) {
-        if !self.on_engine.waits_for_memory() {
+        if !self.on_engine.waits_for_memory() && !self.on_engine.signatures_wait_for_memory() {
             return; // nothing held: the engine is not asked what it serves
         }
         let (Some(port), Some(served)) = (port(), served_model().await) else { return };
@@ -362,6 +381,7 @@ impl TrainingTriggerState {
         let rows_read = rows.as_ref().ok().map(Vec::len); // none: the journal could not be read
         let seating = std::time::Instant::now();
         let seated = match rows {
+            Ok(rows) if self.on_engine.still_unsigned(key, &Reading { rows: RowsSeen::of(&rows), port, free: free_now(&self.authority) }) => Ok(()),
             Ok(rows) => self.seat_on_engine(port, key, &rows).await,
             Err(why) => Err(why),
         };
@@ -385,7 +405,21 @@ impl TrainingTriggerState {
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
         // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
         let first = store.arrival_of(first.id).await?;
-        let signature = self.signature_of(key, rows).await;
+        let free = free_now(&self.authority);
+        let signature = match self.signature_of(key, rows).await {
+            Ok(signature) => {
+                self.on_engine.signed(key);
+                signature
+            }
+            Err(OnEngineError::Unsigned(why)) => {
+                let wanted = wanted_by(&why);
+                continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
+                    "her competence could not be read, so this bucket waits and her newest gene stays as it is");
+                self.hold_unsigned(key, Reading { rows: RowsSeen::of(rows), port, free }, wanted);
+                return Ok(());
+            }
+            Err(why) => return Err(why),
+        };
         let in_flight: Vec<(Uuid, crate::genome::signature::GeneSignature)> = {
             let seats = self.on_engine.seats.lock();
             super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
@@ -495,6 +529,11 @@ impl TrainingTriggerState {
         for key in self.on_engine.freed() {
             if key.base_model == served_model {
                 self.seat_again(port, &key).await;
+            }
+        }
+        for key in self.on_engine.woken_by(&free_now(&self.authority)) {
+            if key.base_model == served_model {
+                self.read_apart(port, &key);
             }
         }
     }
@@ -831,33 +870,21 @@ impl TrainingTriggerState {
     /// mint holds one row and her framed texts, never her history: on the 5090 a cold start read Kimi's
     /// whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to mint and hit the host memory guard
     /// at ~42 GiB (Codex, 2026-12-07).
-    async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Option<crate::genome::signature::GeneSignature> {
+    async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Result<crate::genome::signature::GeneSignature, OnEngineError> {
         let seen = RowsSeen::of(counted);
         if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
             if *minted_from == seen {
-                return Some(signature.clone());
+                return Ok(signature.clone());
             }
         }
-        let store = match self.durable.require() {
-            Ok(store) => store,
-            Err(why) => {
-                continuum_base::probe!(class = "training.on_engine.signature_unread", persona = %key.persona_id, reason = %why, "her rows could not be read to mint a signature; the competence routes without one this pass");
-                return None;
-            }
-        };
+        let store = self.durable.require().map_err(OnEngineError::Journal)?;
         let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
         for row in counted {
-            match store.arrival_of(row.id).await {
-                Ok(arrival) => mint.add(arrival.examples.iter()),
-                Err(why) => {
-                    continuum_base::probe!(class = "training.on_engine.signature_unread", persona = %key.persona_id, submission = %row.id, reason = %why, "a row could not be read to mint her signature; the competence routes without one this pass");
-                    return None;
-                }
-            }
+            mint.add(store.arrival_of(row.id).await?.examples.iter());
         }
-        let minted = mint.finish(&key.trait_kind).await?;
+        let minted = mint.finish().await?;
         self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
-        Some(minted)
+        Ok(minted)
     }
 
     /// `key`'s pending rows as counting reads them: no batch decoded (card d1e5675c).
