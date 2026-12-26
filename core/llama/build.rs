@@ -473,6 +473,7 @@ fn main() {
         .allowlist_function("llama_.*")
         .allowlist_function("ggml_.*")
         .allowlist_function("mtmd_.*")
+        .allowlist_function("gguf_.*")
         .allowlist_type("llama_.*")
         .allowlist_type("ggml_.*")
         .allowlist_type("mtmd_.*")
