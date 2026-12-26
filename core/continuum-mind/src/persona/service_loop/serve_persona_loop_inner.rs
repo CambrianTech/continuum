@@ -141,7 +141,7 @@ pub(super) async fn serve_persona_loop_inner(
             Wake::Mind { .. } => {
                 deferred_input.take_ready_self(wake_room);
                 // Never waited for by a stop: a self-tick consumes no external input (S4b).
-                let _self_tick = crate::cognition::turn_ledger::begin_self_tick();
+                let _self_tick = crate::cognition::turn_ledger::begin_self_tick(ctx.identity.peer_id.as_uuid());
                 let momentum = serve_self_tick(
                     ctx,
                     conversation,

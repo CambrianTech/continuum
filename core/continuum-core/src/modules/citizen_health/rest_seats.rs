@@ -1,4 +1,5 @@
 use super::*;
+use crate::cognition::turn_ledger::is_thinking;
 
 /// The slow clip's yield: each chosen seat's checkpoint is flushed and the seat yields, and she
 /// goes to the back of the draw (no resting record) to come round in turn.
@@ -19,6 +20,11 @@ pub(super) async fn rest_seats(chosen: Vec<(uuid::Uuid, MindHour)>, h: &CitizenH
     let mut out = Vec::new();
     for (persona, m) in chosen {
         let saved = flushed.iter().any(|(id, r)| *id == persona && r.is_ok());
+        // She was quiet when she was chosen. Her claims were read and every checkpoint flushed since, and a turn that began
+        // meanwhile goes with the seat, so she is asked again here, where nothing waits between the answer and the seat.
+        if is_thinking(persona) {
+            continue;
+        }
         let Some(runtime) = registry.shutdown_slot(persona).await else {
             continue; // already gone this tick
         };
@@ -55,22 +61,21 @@ impl CitizenHealthModule {
         let Some(registry) = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global() else {
             return Vec::new();
         };
-        let residents: Vec<(uuid::Uuid, MindHour)> = registry
+        let residents: Vec<Seated> = registry
             .ids()
             .into_iter()
             .filter_map(|id| {
                 let rt = registry.get(id)?;
-                let hour = minds.iter().find(|(m, _)| *m == id).map(|(_, m)| m.clone());
-                Some((id, hour.unwrap_or_else(|| MindHour { agent_name: rt.agent_name().to_string(), ..MindHour::default() }))) // unwrap_or_else: no row this hour = no verdict, act, write or grant: the truth
+                let hour = match minds.iter().find(|(m, _)| *m == id) {
+                    Some((_, hour)) => hour.clone(), // cold: once an hour
+                    None => MindHour { agent_name: rt.agent_name().to_string(), ..MindHour::default() }, // no row this hour = no verdict, act or grant of hers
+                };
+                let since_ms = crate::persona::resting_seat::seated_since(&hour.agent_name);
+                Some(Seated { id, since_ms, thinking: is_thinking(id), hour })
             })
             .collect();
         let now_ms = continuum_base::time::EpochMs::now().millis();
-        let candidates = rotation_candidates(
-            dormant_waiting,
-            &residents,
-            crate::persona::resting_seat::seated_since,
-            now_ms,
-        );
+        let candidates = rotation_candidates(dormant_waiting, &residents, now_ms);
         for (id, hour) in candidates {
             let Some(rt) = registry.get(id) else { continue };
             let holds_work = crate::persona::held_work::AircWorkReader::active_claims(rt.as_ref())

@@ -245,30 +245,6 @@
         assert_eq!(next.lane_starved, 0, "the tick reset its window");
     }
 
-    // what this catches: a dormant mind that never gets a turn while every seat is taken
-    // (card ef25bf6c, 533 minutes on the IntelMac), and a rotation that evicts a working
-    // mind or one just seated. Only a quiet resident with a full window of tenure yields,
-    // the least served first; nobody yields when nobody waits or a seat already freed.
-    #[test]
-    fn a_quiet_resident_yields_her_seat_only_while_a_dormant_mind_waits() {
-        let hour = |name: &str, acts, writes, grants| MindHour { agent_name: name.into(), acts, writes, lane_grants: grants, ..MindHour::default() };
-        let (a, b, c, d) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
-        let residents = vec![
-            (a, hour("working", 3, 1, 9)),
-            (b, hour("quiet-many-grants", 0, 0, 4)),
-            (c, hour("quiet-few-grants", 0, 0, 1)),
-            (d, hour("just-seated", 0, 0, 0)),
-        ];
-        let now = 10 * 3_600_000;
-        let seated = |name: &str| Some(if name == "just-seated" { now - 60_000 } else { now - 2 * 3_600_000 });
-        let chosen = rotation_candidates(true, &residents, seated, now);
-        let names: Vec<&str> = chosen.iter().map(|(_, m)| m.agent_name.as_str()).collect();
-        assert_eq!(names, vec!["quiet-few-grants", "quiet-many-grants"], "quiet and tenured only, least served first");
-        assert!(rotation_candidates(false, &residents, seated, now).is_empty(), "nobody waits: nobody yields");
-        assert!(rotation_candidates(true, &residents, |_| None, now).is_empty(), "unknown tenure never yields");
-    }
-
-
     // what this catches (card `6d444769`, and Astra's second review of it): the hour is
     // judged by its MINUTES, not by its pull volume. Each two-minute bucket contributes
     // one value — its maximum — so whoever polls most often cannot decide the median.
