@@ -19,8 +19,10 @@
 //! No engine is a typed [`Unavailable`] that returns the command to the trainer, which still owns its
 //! guards; never a fallback to another path.
 
+mod kept;
 mod memory;
 mod tile_line;
+pub use kept::{Filled, Frontier, Keeping, KeptRefusal, KeptWalk, WalkBinding, Written, WrittenOff};
 pub use memory::LearningMemory;
 pub use tile_line::TileLine;
 
