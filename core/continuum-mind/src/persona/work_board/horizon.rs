@@ -206,10 +206,14 @@ const SHOWN_DIGITS: usize = 8;
 
 fn said_of_alike<'a>(cards: impl Iterator<Item = (String, &'a str)>, requested: &str) -> Option<String> {
     let shown = requested.trim().get(..SHOWN_DIGITS)?;
-    let alike: Vec<String> = cards.filter(|(id, _)| id.get(..SHOWN_DIGITS).is_some_and(|begins| begins.eq_ignore_ascii_case(shown))).map(|(id, title)| format!("{id} \"{title}\"")).collect();
-    (!alike.is_empty()).then(|| {
-        format!("card {requested}: no card has that id. The one on your board that begins with {shown} is {}. {shown} alone is enough", alike.join(", or "))
-    })
+    // by id: a card on two of her boards is one card
+    let alike: std::collections::BTreeMap<String, &str> = cards.filter(|(id, _)| id.get(..SHOWN_DIGITS).is_some_and(|begins| begins.eq_ignore_ascii_case(shown))).collect();
+    let named: Vec<String> = alike.iter().map(|(id, title)| format!("{id} \"{title}\"")).collect();
+    match named.as_slice() {
+        [] => None,
+        [one] => Some(format!("card {requested}: no card has that id. The one on your board that begins with {shown} is {one}. {shown} alone is enough")),
+        several => Some(format!("card {requested}: no card has that id. {} on your boards begin with {shown}: {}. Give the whole id of the one you mean", several.len(), several.join(", or "))),
+    }
 }
 
 /// One sentence per way an id can fail to be found on the boards a citizen can see,
@@ -508,10 +512,15 @@ mod tests {
     // resembles nothing.
     #[test]
     fn an_id_that_begins_like_a_card_is_told_which_card_that_is() {
-        let cards = [("72707ca5-1111-4222-8333-444455556666".to_owned(), "a wake ends"), ("28a2fb40-0000-4000-8000-000000000000".to_owned(), "another")];
+        let wake = ("72707ca5-1111-4222-8333-444455556666".to_owned(), "a wake ends");
+        // on two of her boards; one that shares its beginning with a third card (Codex on #6613)
+        let cards = [wake.clone(), wake.clone(), ("28a2fb40-0000-4000-8000-000000000000".to_owned(), "another"), ("abcdef01-0000-4000-8000-000000000001".to_owned(), "this"), ("abcdef01-0000-4000-8000-000000000002".to_owned(), "that")];
         let said = |requested: &str| said_of_alike(cards.iter().map(|(id, title)| (id.to_owned(), *title)), requested);
         let told = said("72707CA5-6b98-4c3a-b1b9-5f6e7d8c9a0b").expect("one begins so");
         assert!(told.contains(&cards[0].0) && told.contains("a wake ends") && !told.contains("another") && !told.contains("room"), "{told}");
+        assert!(told.matches("a wake ends").count() == 1 && told.contains("alone is enough"), "one card, once: {told}");
+        let told = said("abcdef01-6b98-4c3a-b1b9-5f6e7d8c9a0b").expect("two begin so");
+        assert!(told.contains(&cards[3].0) && told.contains(&cards[4].0) && told.contains("whole id") && !told.contains("alone is enough"), "{told}");
         assert_eq!(said("ffffffff-6b98-4c3a-b1b9-5f6e7d8c9a0b"), None);
         assert_eq!(said("72"), None, "too little to know it by");
     }
