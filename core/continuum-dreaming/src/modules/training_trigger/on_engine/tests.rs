@@ -761,6 +761,30 @@ mod held_off {
             assert_eq!(hosted.ram_free(), 1024, "released: it goes with the seat's other guards");
         }
 
+        // what this catches (Codex and Cormac on 76685f0f0d): a lesson whose host need no lesson's release would
+        // cover (Kimi's 14.93 GB at one row against a 13.88 GB ceiling on the 5090) waiting seated for good with its
+        // device memory held, or told unreserved into an allocation that fails. Its seat is let go, no lesson is
+        // told, and the bucket's ask stands: its Released seats nothing while nothing changed, and the memory coming
+        // free seats it again.
+        #[tokio::test]
+        async fn a_lesson_no_lessons_release_would_cover_lets_its_seat_go_and_its_ask_seats_it_again() {
+            let hosted = Hosted::new().await;
+            let occupied = crate::inference::training_admission::try_training_memory(&hosted.state.authority.resources, Admission::Free(&hosted.state.authority.serving), "occupier", ResourceKind::Ram, mib(600))
+                .expect("test: the authority answers")
+                .expect("test: 600 MiB of the 1 GiB is granted");
+            let seat = hosted.seat(0, mib(600)).await;
+            assert!(matches!(hosted.kept.0.lock().last(), Some(Learning::Release { .. })), "not told and not left seated: the seat is let go");
+            assert!(hosted.state.on_engine.waits_for_memory(), "its ask stands");
+            hosted.state.on_said(&hosted.port, Said::Seat { seat, state: SeatState::Released }).await;
+            let told = hosted.kept.told();
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!(hosted.kept.told(), told, "nothing was freed: nothing is measured again");
+            drop(occupied);
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!(hosted.kept.told(), told + 1, "the memory came free: the bucket seats again");
+            hosted.kept.measured();
+        }
+
         // what this catches: a stop, or a second one, while a lesson is in flight leaving its host memory leased
         // after the lesson was cancelled, or letting it go before the engine answered.
         #[tokio::test]

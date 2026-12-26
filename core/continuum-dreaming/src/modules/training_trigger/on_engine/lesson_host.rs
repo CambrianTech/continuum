@@ -12,8 +12,9 @@
 //! M5, 2026-12-26 21:08Z: 7 asks in 45 s between lessons of 508k and 206k rows). A lesson whose effects are
 //! uncertain keeps it with the seat's other guards until the engine proves its memory released (Codex on #6254).
 //!
-//! Short of host memory the seat stays seated and its bucket asks the authority for it (`reserve::hold_off`); the
-//! grant tells the lesson ([`OnEngine::lessons_freed`]), never a timer. The device rows stay leased with the seat and
+//! Short of host memory another lesson holds, the seat stays seated and its bucket asks the authority for it
+//! (`reserve::hold_off`); the grant tells the lesson ([`OnEngine::lessons_freed`]), never a timer. Short of memory no
+//! lesson here would free, the seat is let go and the same ask seats the bucket again when it is granted. The device rows stay leased with the seat and
 //! elastic at lesson boundaries (`elastic`): the compute buffer keeps what it grew.
 //!
 //! The split is by memory class because a lesson's admission takes one guard a class (`LearningMemory::from_rows`).
@@ -23,9 +24,9 @@
 use std::sync::Arc;
 
 use super::reserve::HeldOff;
-use super::{BucketKey, EngineSeat, Lease, OnEngine, OnEngineError, TrainingTriggerState};
+use super::{free_now, BucketKey, EngineSeat, Lease, OnEngine, OnEngineError, TrainingTriggerState};
 use crate::genome::learner::seat::{LeasedMemory, SeatRefusal};
-use crate::inference::learning::{LearnPort, MemoryRow, SeatId};
+use crate::inference::learning::{leased, LearnPort, MemoryRow, SeatId};
 use crate::inference::training_admission::TrainingWait;
 use crate::modules::training_trigger::seat_run::Heard;
 use crate::resources::ResourceKind;
@@ -98,30 +99,45 @@ impl OnEngine {
 }
 
 impl TrainingTriggerState {
-    /// Lease the host memory `seat`'s next lesson takes. Refused for capacity, the bucket has asked the authority
-    /// (`Self::lease`): granted at once it leases from that grant, otherwise it waits for it.
+    /// Lease the host memory `seat`'s next lesson takes. Short of it, the bucket has asked the authority (`Self::lease`).
+    /// The seat stays seated and waits only for what another lesson's lease holds and will let go. A need that free
+    /// memory and those leases together would not cover (Kimi's 14.93 GB at one row against a 13.88 GB ceiling, the
+    /// 5090, 2026-12-26) is refused here: its seat is let go with its device memory, the lesson stays in the journal,
+    /// and the standing ask seats the bucket again when the authority can grant it. Never told unreserved: with
+    /// physical RAM short the walk's own allocation fails (Codex and Cormac on 76685f0f0d).
     pub(super) fn lesson_host(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<Host, OnEngineError> {
-        let rows = match self.on_engine.seats.lock().get(&seat) {
-            Some(held) if !held.host.is_empty() && !holds_host(held) => held.host.clone(),
-            _ => return Ok(Host::Held(None)), // it takes none, or the lesson told again still holds it
+        let (rows, lessons_hold) = {
+            let seats = self.on_engine.seats.lock();
+            let rows = match seats.get(&seat) {
+                Some(held) if !held.host.is_empty() && !holds_host(held) => held.host.clone(),
+                _ => return Ok(Host::Held(None)), // it takes none, or the lesson told again still holds it
+            };
+            let held_by = |other: &EngineSeat| if holds_host(other) { leased(&other.host, ResourceKind::Ram) } else { Some(0) };
+            (rows, seats.values().try_fold(0u64, |sum, other| sum.checked_add(held_by(other)?)))
         };
         let consumer = format!("learning:{}:{}:workspace", key.persona_id, key.trait_kind);
         let lease = || self.lease(port, key, Lease { consumer: &consumer, rows: &rows, whole: &rows });
         let short = |refused: &OnEngineError| matches!(refused, OnEngineError::Lease(SeatRefusal::AwaitingMemory(TrainingWait::Capacity { .. })));
-        let leased = match lease() {
+        let leased_now = match lease() {
             // the ask was granted as it was made (memory freed between the refusal and the ask): leased from it now
             Err(refused) if short(&refused) && !self.on_engine.holds(key, port) => lease(),
             answered => answered,
         };
-        match leased {
-            Ok(leased) => {
+        let refused = match leased_now {
+            Ok(leased_now) => {
                 self.on_engine.release_reserve(key); // what is left of a grant goes back
-                Ok(Host::Held(Some(leased)))
+                return Ok(Host::Held(Some(leased_now)));
             }
-            // an ask is what it waits on; a need past the whole host is a defect, and the seat is let go for it
-            Err(refused) if short(&refused) && matches!(self.on_engine.held_off.lock().get(key), Some(HeldOff::Asked { .. })) => Ok(Host::Waits),
-            Err(refused) => Err(refused),
+            Err(refused) => refused,
+        };
+        // what a seated wait could be given: free now, and what the lessons in flight let go when they land
+        let free = free_now(&self.authority).kind(ResourceKind::Ram).map_or(0, |governed| governed.available); // map_or: a kind not governed leases nothing
+        let covered = leased(&rows, ResourceKind::Ram).zip(lessons_hold).is_some_and(|(need, held)| need <= free.saturating_add(held));
+        let asked = matches!(self.on_engine.held_off.lock().get(key), Some(HeldOff::Asked { .. }));
+        if short(&refused) && asked && covered {
+            return Ok(Host::Waits);
         }
+        Err(refused)
     }
 
     /// Tell `seat` its next lesson now that the host memory it waited for was granted.
