@@ -12,7 +12,7 @@ use std::num::NonZeroU32;
 use std::time::Duration;
 
 use super::lane::{self, Action, Lane, Seen, Situation};
-use super::lane_history::{LaneHistory, Observation, Views};
+use super::lane_history::{LaneHistory, Observation, UnitCost, Views};
 use crate::decide::{DecisionId, Decided, Decider, Ewma, Fraction, Known, Measured};
 
 /// The decision awaiting its outcome: its id, when it was made, the tokens the mind it stepped had left in her phase
@@ -282,10 +282,19 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// the visit is the one a single arriving mind would trade it for.
     pub fn learning_unit(&self, at: u64, most: NonZeroU32) -> UnitRows {
         let others = self.beside_learning.unwrap_or(NonZeroU32::MIN); // unwrap_or: nobody beside it now is priced as the one mind who may arrive while it runs
-        let cost = self.history.unit_cost(at);
-        let rows = cost.rows_within(self.learning_visit(others, cost.overhead), most.get());
+        let bound = crate::component::Urgency::act_bound();
+        let (cost, visit) = match self.history.unit_cost(at) {
+            UnitCost::Split(cost) | UnitCost::Prompt(cost) => (cost, self.learning_visit(others, cost.overhead)),
+            // The fixed part is inside every row's time, so the visit's own rule would read a switch that costs
+            // nothing and size the unit to a row or two, each paying the whole fixed part, and units of one size
+            // never say otherwise (the M5, 2026-12-26 19:05Z: 2 rows a unit at 0.45 s, 4 rows a second against 28 at
+            // 36 rows). Its time is held to the bound acts are held to: narrower when a unit ran past it, wider
+            // when it ended inside it, and the size that differs is what lets the next be fitted.
+            UnitCost::Whole(row) => (lane::StepCost { step: row, overhead: Duration::ZERO, depth: 0.0 }, bound),
+        };
+        let rows = cost.rows_within(visit, most.get());
         match cost.step.measured() {
-            Some(row) if rows == NonZeroU32::MIN && cost.overhead + row > crate::component::Urgency::act_bound() => UnitRows::OneRowPast(cost.overhead + row),
+            Some(row) if rows == NonZeroU32::MIN && cost.overhead + row > bound => UnitRows::OneRowPast(cost.overhead + row),
             _ => UnitRows::Within(rows),
         }
     }
@@ -690,6 +699,50 @@ mod tests {
         }
     }
 
+    // what this catches: units shrinking to a row or two and staying there. The engine sizes a unit once a lesson, so
+    // a lesson's units are one size and say nothing of their fixed part; read as free, it sized the next lesson's
+    // units at 2 rows, 0.45 s each (the M5 on 71393651ab, 2026-12-26 19:05Z: 86, 36, then 2 rows a unit).
+    #[test]
+    fn units_of_one_size_a_lesson_settle_near_the_bound_and_never_at_a_row_or_two() {
+        let rows = |n: u32| NonZeroU32::new(n).expect("a row count"); // expect: the test's own precondition
+        // a unit's seconds by its rows as the M5 ran them that hour (means of 53, 1, 29, 1 and 10 units), a line between
+        let ran_in = |n: u32| {
+            let live = [(2.0, 0.447), (10.0, 0.834), (36.0, 1.294), (55.0, 2.997), (86.0, 3.522)];
+            let n = f64::from(n);
+            let at = live.windows(2).find(|pair| n <= pair[1].0).unwrap_or(&live[3..]); // unwrap_or: wider than any that ran is on the last line
+            let ((a, took_a), (b, took_b)) = (at[0], at[1]);
+            Duration::from_secs_f64((took_a + (n - a) / (b - a) * (took_b - took_a)).max(live[0].1 * n / live[0].0))
+        };
+        let (context, reply, held) = (11_000u64, 1_000u32, rows(512));
+        let bound = crate::component::Urgency::act_bound();
+        let lesson = |core: &mut LaneCore<u8>| {
+            let unit = core.learning_unit(context, held).rows().get();
+            // the odd short unit first, then the lesson's one size
+            for n in std::iter::once(reply % unit).filter(|odd| *odd > 0).chain(std::iter::repeat_n(unit, (reply / unit) as usize)) {
+                let took = ran_in(n);
+                core.learned(Learned { took, prefill: None, optimizer: Some(UnitsRan { took, trained: u64::from(n), replayed: 0, at: context }) });
+            }
+            unit
+        };
+        // from where the live node stood: the stuck GPU's one unit, then lessons of 86 and 36 rows
+        let mut core = serving_core();
+        core.learned(Learned { took: Duration::from_secs(104), prefill: None, optimizer: Some(UnitsRan { took: Duration::from_secs(104), trained: 403, replayed: 0, at: context }) });
+        let sizes: Vec<u32> = (0..12).map(|_| lesson(&mut core)).collect();
+        let settled = &sizes[6..];
+        for unit in settled {
+            let took = ran_in(*unit);
+            assert!(took >= bound / 2 && took <= bound * 2, "a unit of {unit} rows runs {took:?} against a bound of {bound:?}: {sizes:?}");
+        }
+        // and from the trap itself: a history of 2-row units alone climbs out
+        let mut stuck = serving_core();
+        for _ in 0..50 {
+            stuck.learned(Learned { took: ran_in(2), prefill: None, optimizer: Some(UnitsRan { took: ran_in(2), trained: 2, replayed: 0, at: context }) });
+        }
+        let climb: Vec<u32> = (0..8).map(|_| lesson(&mut stuck)).collect();
+        assert!(climb[0] > 2 && climb.windows(2).take(3).all(|pair| pair[1] >= pair[0]), "it widens from 2 rows: {climb:?}");
+        assert!(ran_in(climb[7]) >= bound / 2, "and reaches units worth their fixed part: {climb:?}");
+    }
+
     // what this catches (the M5, 1b091ba315, 2026-12-26 17:31-17:33Z): a lesson's unit sized by bytes alone. Aiko's
     // first unit learned 403 rows at an 11,520-token context in 103,964 ms with no turn decoded meanwhile. A unit is
     // sized to end within the visit the lane gives learning: its first as wide as a visit of prompt rows, the next
@@ -715,7 +768,10 @@ mod tests {
         let ran = |core: &mut LaneCore<u8>, trained: u32, at: u64, took: Duration| {
             core.learned(Learned { took, prefill: None, optimizer: Some(UnitsRan { took, trained: u64::from(trained), replayed: 0, at }) });
         };
-        let visit = |core: &LaneCore<u8>, at: u64| core.learning_visit(NonZeroU32::MIN, core.history.unit_cost(at).overhead);
+        let visit = |core: &LaneCore<u8>, at: u64| match core.history.unit_cost(at) {
+            UnitCost::Split(cost) | UnitCost::Prompt(cost) => core.learning_visit(NonZeroU32::MIN, cost.overhead),
+            UnitCost::Whole(_) => crate::component::Urgency::act_bound(),
+        };
         let (context, reply, held) = (11_520u64, 915u32, rows(512));
 
         // her whole lesson, unit by unit as the lane sizes each

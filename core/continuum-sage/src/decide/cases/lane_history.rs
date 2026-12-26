@@ -138,6 +138,18 @@ pub struct LaneHistory<K> {
 /// The name the history's saved state is refused under.
 const SAVED: &str = "lane-history";
 
+/// What a unit of a lesson's walk costs, as far as the units that ran say.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum UnitCost {
+    /// Units of two sizes ran and a line with a fixed part fits them: the fixed part and a row's part, apart.
+    Split(super::lane::StepCost),
+    /// Units of one size ran, or of sizes no such line fits: a row's time with the unit's fixed part in it. It says
+    /// what a unit of that size takes and nothing of what a switch costs.
+    Whole(Known<Duration>),
+    /// No unit ran: a trained row priced as a prompt row, so a lesson's first unit is as wide as a visit of its replay.
+    Prompt(super::lane::StepCost),
+}
+
 impl<K: Copy + PartialEq> LaneHistory<K> {
     /// What this Core measured, as learned state: its rate a token by phase, its prefill chunk line, the bytes a move
     /// out copies and its switch-cost fit (with its forgetting span). The minds' own tracks are not kept: each is
@@ -224,20 +236,17 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         super::lane::StepCost { step, overhead: overhead.value(), depth: depth.value() }
     }
 
-    /// What a unit of a lesson's walk costs with its rows at position `at`. Fitted once units of two sizes ran here.
-    /// After one size, that size's time a row with its fixed part in it: the next unit comes out narrower, which is
-    /// the second size. Before any unit, a trained row is priced as a prompt row, so a lesson's first unit is as wide
-    /// as a visit of its replay.
-    pub(super) fn unit_cost(&self, at: u64) -> super::lane::StepCost {
+    /// What a unit of a lesson's walk costs with its rows at position `at`, as far as its samples say ([`UnitCost`]).
+    pub(super) fn unit_cost(&self, at: u64) -> UnitCost {
         let known = |seconds: f64| seconds.seconds().map(|row| Known::new(row, Basis::Core));
         if let Measured::Value(cost) = self.units.fit() {
             if let (Some(step), Some(fixed)) = (known(cost.per_token_at(at)), cost.fixed.seconds()) {
-                return super::lane::StepCost { step, overhead: fixed, depth: cost.depth };
+                return UnitCost::Split(super::lane::StepCost { step, overhead: fixed, depth: cost.depth });
             }
         }
         match self.units.mean_per_token().value().and_then(known) {
-            Some(step) => super::lane::StepCost { step, overhead: Duration::ZERO, depth: 0.0 },
-            None => self.row_cost(at),
+            Some(row) => UnitCost::Whole(row),
+            None => UnitCost::Prompt(self.row_cost(at)),
         }
     }
 
