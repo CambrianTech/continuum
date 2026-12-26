@@ -386,6 +386,28 @@ mod held_off {
         assert!(running <= 2, "a burst of 50 releases left {running} operations: the slow one at its gate, and at most the seated one ending");
     }
 
+    // what this catches (Codex on #6608): a release makes room and starts a reading; demand takes the room before it looks,
+    // so it skips; the room comes back before it ends, and that release, the last, is dropped because it was being read.
+    #[tokio::test]
+    async fn a_release_in_the_last_moment_of_a_reading_still_wakes_the_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let wanted = Some(Wanted { kind: ResourceKind::Vram, requested: 512 << 20, available: 0 });
+        let rows = RowsSeen::of(&state.counts_of(&key).await.expect("test: her rows"));
+        state.on_engine.unsigned(&key, Reading { rows, port: &port, free: Free(Vec::new()) }, wanted);
+        let reading = state.on_engine.begin_reading(&key).expect("test: nothing reads it");
+        let taken = occupy(&state);
+        let told = kept.told();
+        state.seat_bucket(&port, &key).await.expect("test: it looks and skips");
+        assert_eq!(kept.told(), told, "demand took the room");
+        drop(taken);
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "it is still being read");
+        state.end_reading(&port, &key, reading);
+        measured_apart(&kept, told).await;
+    }
+
     // what this catches (Codex on #6608): memory freed between a mint's refusal and its bucket being held is said before
     // anything waits for it, and the bucket then waits for the next release, which may be never.
     #[tokio::test]

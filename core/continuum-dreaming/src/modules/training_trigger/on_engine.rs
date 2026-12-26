@@ -531,7 +531,7 @@ impl TrainingTriggerState {
                 self.seat_again(port, &key).await;
             }
         }
-        for key in self.on_engine.may_be_signed(&free_now(&self.authority)) {
+        for key in self.on_engine.woken_by(&free_now(&self.authority)) {
             if key.base_model == served_model {
                 self.read_apart(port, &key);
             }

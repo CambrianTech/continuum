@@ -64,6 +64,9 @@ pub(super) struct Unsigned {
     short: Option<Short>,
     /// Held by the operation that reads it again, for as long as it runs: a burst of releases starts one.
     reading: Weak<()>,
+    /// A release that would have started one was said while it ran. It may have looked at the board before that and
+    /// found too little, so it looks once more when it ends (Codex on #6608).
+    woken: bool,
 }
 
 impl Unsigned {
@@ -91,12 +94,22 @@ impl TrainingTriggerState {
         let persona = Some(key.persona_id);
         let operation = async move {
             state.seat_again(&port, &key).await;
-            drop(reading);
+            state.end_reading(&port, &key, reading);
         };
         match self.begin_operation(OwnedKind::Replan, persona, operation) {
             Ok(_answer) => {} // seat_again says what came of it
             Err(refused) => continuum_base::probe!(class = "training.on_engine.refused", persona = ?persona, refused = %refused,
                 "a bucket could read its competence again as the trigger stopped; it stays pending for the next start"),
+        }
+    }
+}
+
+impl TrainingTriggerState {
+    /// The reading of `key` that held `reading` is over: begun again only if a release was said meanwhile and the board
+    /// still has what it wants. A board that did not move begins nothing.
+    pub(super) fn end_reading(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey, reading: Arc<()>) {
+        if self.on_engine.woken_while(key, reading) && self.on_engine.may_be_signed(&free_now(&self.authority)).contains(key) {
+            self.read_apart(port, key);
         }
     }
 }
@@ -111,7 +124,7 @@ impl OnEngine {
             Short::of(wanted, began_with, before)
         });
         let (key, engine) = (key.clone(), Arc::downgrade(read.port));
-        held.insert(key, Unsigned { rows: read.rows, engine, short, reading: Weak::new() });
+        held.insert(key, Unsigned { rows: read.rows, engine, short, reading: Weak::new(), woken: false });
     }
 
     /// `key`'s competence was read.
@@ -136,8 +149,24 @@ impl OnEngine {
         ready.map(|(key, _)| key).cloned().collect()
     }
 
+    /// The buckets a release that leaves `free` wakes. One being read is not started again beside itself, and is told.
+    pub(super) fn woken_by(&self, free: &Free) -> Vec<BucketKey> {
+        for refused in self.unsigned.lock().values_mut() {
+            refused.woken |= refused.reading.strong_count() > 0 && refused.short.is_some_and(|short| short.may_have(free));
+        }
+        self.may_be_signed(free)
+    }
+
+    /// End `key`'s `reading`: whether a release was said while it ran and `key` is still held. Under the one lock, so a
+    /// release is either told to it or finds it over.
+    fn woken_while(&self, key: &BucketKey, reading: Arc<()>) -> bool {
+        let mut held = self.unsigned.lock();
+        drop(reading);
+        held.get_mut(key).is_some_and(|refused| std::mem::take(&mut refused.woken))
+    }
+
     /// The one reading of held `key`; `None` while another runs, or when it is held no longer.
-    fn begin_reading(&self, key: &BucketKey) -> Option<Arc<()>> {
+    pub(super) fn begin_reading(&self, key: &BucketKey) -> Option<Arc<()>> {
         let mut held = self.unsigned.lock();
         let refused = held.get_mut(key).filter(|refused| refused.reading.strong_count() == 0)?;
         let reading = Arc::new(());
@@ -242,5 +271,22 @@ mod tests {
         assert!(engine.may_be_signed(&free(900)).is_empty() && engine.begin_reading(&key).is_none(), "one reads it");
         drop(reading); // ended, or cancelled by a stop, without coming to an answer
         assert_eq!(engine.may_be_signed(&free(900)), vec![key], "it may be read again");
+    }
+
+    // what this catches (Codex on #6608): a release said while a bucket is read, dropped as a repeat of the one that
+    // started it; and a reading that begins itself again with nothing said.
+    #[test]
+    fn a_release_said_during_a_reading_is_told_to_it_once() {
+        let (key, engine) = (key(), OnEngine::default());
+        let port: Arc<dyn LearnPort> = Arc::new(Deaf);
+        engine.unsigned(&key, read(3, &port, 100), wanted(100));
+        let reading = engine.begin_reading(&key).expect("test: nothing reads it");
+        assert!(engine.woken_by(&free(300)).is_empty());
+        assert!(!engine.woken_while(&key, reading), "that release had too little for it");
+        let reading = engine.begin_reading(&key).expect("test: the first is over");
+        assert!(engine.woken_by(&free(500)).is_empty() && engine.woken_by(&free(500)).is_empty(), "it is being read");
+        assert!(engine.woken_while(&key, reading), "told");
+        let reading = engine.begin_reading(&key).expect("test: the second is over");
+        assert!(!engine.woken_while(&key, reading), "once: nothing was said during this one");
     }
 }
