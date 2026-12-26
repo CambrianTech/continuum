@@ -381,7 +381,7 @@ impl TrainingTriggerState {
         let rows_read = rows.as_ref().ok().map(Vec::len); // none: the journal could not be read
         let seating = std::time::Instant::now();
         let seated = match rows {
-            Ok(rows) if self.on_engine.still_unsigned(key, &Reading { rows: RowsSeen::of(&rows), port }, &free_now(&self.authority)) => Ok(()),
+            Ok(rows) if self.on_engine.still_unsigned(key, &Reading { rows: RowsSeen::of(&rows), port, free: free_now(&self.authority) }) => Ok(()),
             Ok(rows) => self.seat_on_engine(port, key, &rows).await,
             Err(why) => Err(why),
         };
@@ -405,13 +405,17 @@ impl TrainingTriggerState {
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
         // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
         let first = store.arrival_of(first.id).await?;
+        let free = free_now(&self.authority);
         let signature = match self.signature_of(key, rows).await {
-            Ok(signature) => signature,
+            Ok(signature) => {
+                self.on_engine.signed(key);
+                signature
+            }
             Err(OnEngineError::Unsigned(why)) => {
                 let wanted = wanted_by(&why);
                 continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
                     "her competence could not be read, so this bucket waits and her newest gene stays as it is");
-                self.hold_unsigned(key, Reading { rows: RowsSeen::of(rows), port }, wanted);
+                self.hold_unsigned(key, Reading { rows: RowsSeen::of(rows), port, free }, wanted);
                 return Ok(());
             }
             Err(why) => return Err(why),

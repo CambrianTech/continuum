@@ -374,12 +374,16 @@ mod held_off {
         let port: Arc<dyn LearnPort> = kept.clone();
         let wanted = Some(Wanted { kind: ResourceKind::Vram, requested: 1 << 20, available: 0 });
         for held in [&slow, &key] {
-            state.on_engine.unsigned(held, Reading { rows: RowsSeen(Vec::new()), port: &port }, wanted);
+            state.on_engine.unsigned(held, Reading { rows: RowsSeen(Vec::new()), port: &port, free: Free(Vec::new()) }, wanted);
         }
         let _minting = state.submit_gates.acquire(&slow).await;
         let told = kept.told();
-        state.on_free(&port, "qwen").await; // returns while the slow one still mints
+        for _ in 0..50 {
+            state.on_free(&port, "qwen").await; // returns while the slow one still mints
+        }
         measured_apart(&kept, told).await;
+        let running = state.stop_admitting().await;
+        assert!(running <= 2, "a burst of 50 releases left {running} operations: the slow one at its gate, and at most the seated one ending");
     }
 
     // what this catches (Codex on #6608): memory freed between a mint's refusal and its bucket being held is said before
@@ -390,7 +394,7 @@ mod held_off {
         let kept = Arc::new(Kept::default());
         let port: Arc<dyn LearnPort> = kept.clone();
         let refused = |requested| Some(Wanted { kind: ResourceKind::Vram, requested, available: 0 });
-        let read = || Reading { rows: RowsSeen(Vec::new()), port: &port };
+        let read = || Reading { rows: RowsSeen(Vec::new()), port: &port, free: Free(Vec::new()) };
         let told = kept.told();
         state.hold_unsigned(&key, read(), refused(2 << 30)); // more than the 1 GiB there is
         assert_eq!(kept.told(), told, "what it asked for is not free: it waits");
