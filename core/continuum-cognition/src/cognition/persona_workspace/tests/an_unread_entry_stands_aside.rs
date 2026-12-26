@@ -92,7 +92,9 @@ fn an_entry_of_a_later_build_is_carried_as_written_until_a_build_reads_it() {
 
     let aside = |path: &std::path::Path| {
         let mut rows = serde_json::Value::Null;
-        edited(path, |wm| rows = wm["unread"].clone()); // cold: a test reads her file
+        edited(path, |wm| {
+            rows = wm["unread"].clone(); // cold: a test reads her file
+        });
         rows
     };
     let first = lives(persona, "the life after", room);
