@@ -51,6 +51,13 @@ pub struct Mouthing {
 #[error("what she was given to say before has not begun to be heard yet")]
 pub struct StillUnheard;
 
+/// The manager's text contract with its commands, at its one boundary.
+impl From<StillUnheard> for String {
+    fn from(unheard: StillUnheard) -> Self {
+        unheard.to_string()
+    }
+}
+
 /// An utterance sent and not answered yet.
 pub(super) struct Waiting {
     pub(super) by: Speaking,

@@ -292,7 +292,7 @@ impl LiveKitAgentManager {
     /// Send `samples` for `by` to say, as the one utterance of hers that waits. Its answer comes on [`PLAYOUT`] under the
     /// id returned.
     fn say(&self, by: Speaking, mouthing: Option<Mouthing>, samples: &[i16]) -> Result<Utterance, String> {
-        let utterance = self.unheard.admit(by.clone(), mouthing).map_err(|unheard| unheard.to_string())?;
+        let utterance = self.unheard.admit(by.clone(), mouthing)?;
         let to = MediaOut { call_id: &by.call, user_id: &by.user, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "voice" };
         let sent = self.send_media(to, continuum_bridge_protocol::voice_payload(utterance, samples));
         if sent.is_err() {
