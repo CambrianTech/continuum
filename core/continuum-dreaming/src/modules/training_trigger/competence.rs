@@ -40,7 +40,7 @@ impl SignatureMint {
         self.trace.reached("embedder_resolved", self.texts.len(), bytes);
         let corpus = self.corpus.finish(self.name);
         let minted = GeneSignature::mint(&self.texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;
-        self.trace.reached("embedded", self.texts.len(), bytes);
+        self.trace.reached(if minted.is_ok() { "embedded" } else { "refused" }, self.texts.len(), bytes);
         self.trace.done = true;
         minted
     }
