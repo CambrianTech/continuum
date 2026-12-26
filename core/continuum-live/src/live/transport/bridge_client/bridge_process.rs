@@ -58,19 +58,15 @@ fn own(program: &Path, sockets: &Path, says: &mpsc::Sender<Result<Stream, NoBrid
     };
     let secret = Secret([uuid::Uuid::new_v4().into_bytes(), uuid::Uuid::new_v4().into_bytes()]); // 244 bits from the OS
     runtime.block_on(async {
-        match own_helper::start(&mut std::process::Command::new(program), Outputs::Inherit, sockets, secret).await {
+        match own_helper::start(program, Outputs::Inherited, sockets, secret).await {
             Ok(helper) => {
-                continuum_base::probe!(class = "live.bridge.started", program = %program.display(), ms = began.elapsed().as_millis() as u64,
-                    "this core's bridge has connected");
+                let connect_ms = began.elapsed().as_millis() as u64;
                 tell(says, Ok(helper.stream));
                 let exit = helper.ended.await;
-                continuum_base::probe!(class = "live.bridge.ended", exit = ?exit, ran_ms = began.elapsed().as_millis() as u64,
+                continuum_base::probe!(class = "live.bridge.ended", exit = ?exit, connect_ms, ran_ms = began.elapsed().as_millis() as u64,
                     "this core's bridge has ended; the next command that needs one starts another");
             }
-            Err(why) => {
-                continuum_base::probe!(class = "live.bridge.unstarted", program = %program.display(), why = %why, "no bridge: calls have no media");
-                tell(says, Err(why.into()));
-            }
+            Err(why) => tell(says, Err(why.into())), // whoever asked for it says why there is none
         }
     });
 }

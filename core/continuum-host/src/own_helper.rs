@@ -58,10 +58,14 @@ pub enum Unstarted {
     Handover(#[source] io::Error),
 }
 
-/// Launch `command` and wait for it to connect back, or to end. `dir` is where the owner's socket is made on an OS that
+/// Launch `program` and wait for it to connect back, or to end. `dir` is where the owner's socket is made on an OS that
 /// has them: a directory of this user's own. A connection that does not present `secret` is dropped, however long it
 /// says nothing, and holds up nothing.
-pub async fn start(command: &mut Command, outputs: Outputs, dir: &Path, secret: Secret) -> Result<Helper, Unstarted> {
+pub async fn start(program: &Path, outputs: Outputs, dir: &Path, secret: Secret) -> Result<Helper, Unstarted> {
+    start_as(&mut Command::new(program), outputs, dir, secret).await
+}
+
+async fn start_as(command: &mut Command, outputs: Outputs, dir: &Path, secret: Secret) -> Result<Helper, Unstarted> {
     let listener = os::Listener::bind(dir).await.map_err(Unstarted::Listen)?;
     command.env(OWNER, listener.address()).env(SECRET, secret.words());
     let mut ended: Pin<Box<dyn std::future::Future<Output = io::Result<ExitStatus>> + Send>> = Box::pin(launch(command, outputs).map_err(Unstarted::Launch)?.wait());
@@ -235,7 +239,7 @@ mod tests {
     #[tokio::test]
     async fn a_helper_connects_back_and_ends_with_its_stream() {
         let dir = tempfile::tempdir().expect("test: a dir");
-        let Helper { mut stream, ended } = start(&mut as_helper("connects"), outputs(), dir.path(), SECRET).await.expect("test: started");
+        let Helper { mut stream, ended } = start_as(&mut as_helper("connects"), outputs(), dir.path(), SECRET).await.expect("test: started");
         let mut said = [0; 4];
         stream.read_exact(&mut said).expect("test: it speaks");
         assert_eq!(&said, b"here", "the owner reads the helper's words and not the secret");
@@ -248,7 +252,7 @@ mod tests {
     #[tokio::test]
     async fn a_helper_that_ends_first_is_the_error() {
         let dir = tempfile::tempdir().expect("test: a dir");
-        match start(&mut as_helper("ends first"), outputs(), dir.path(), SECRET).await {
+        match start_as(&mut as_helper("ends first"), outputs(), dir.path(), SECRET).await {
             Err(Unstarted::Ended(exit)) => assert_eq!(exit.code(), Some(7)),
             Err(other) => panic!("test: {other}"),
             Ok(_) => panic!("test: nobody connected"),
@@ -282,7 +286,7 @@ mod tests {
         };
         let mut command = as_helper("waits");
         command.env("OWN_HELPER_WAITS_FOR", &come);
-        let (helper, _strangers) = tokio::join!(start(&mut command, outputs(), dir.path(), SECRET), strangers);
+        let (helper, _strangers) = tokio::join!(start_as(&mut command, outputs(), dir.path(), SECRET), strangers);
         assert!(come.exists(), "both strangers were in first");
         let mut said = [0; 4];
         helper.expect("test: the helper is taken").stream.read_exact(&mut said).expect("test: it speaks");
