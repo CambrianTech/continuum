@@ -128,8 +128,6 @@ pub(crate) struct OnEngine {
     /// base says so once instead of seating nothing in silence (the M5, 2026-11-26: 1,454 examples
     /// keyed to Ornith-1.5-35B, Qwen3.6-35B served, no probe at all).
     unserved: parking_lot::Mutex<Option<(String, Vec<BucketKey>)>>,
-    /// The newest checkpoint's cost on this engine, as the engine timed it: part of what a yield costs.
-    checkpoint_cost: parking_lot::Mutex<Option<std::time::Duration>>,
     /// Said after each engine answer is acted on: what a stop waits on for its checkpoints.
     acted: tokio::sync::Notify,
 }
@@ -458,9 +456,6 @@ impl TrainingTriggerState {
                 Said::Walked { walked, .. } => held.tenure.walked(walked),
                 Said::Worked { work, took, .. } => {
                     held.tenure.worked(*work, *took);
-                    if *work == SeatWork::Checkpoint {
-                        *self.on_engine.checkpoint_cost.lock() = Some(*took);
-                    }
                 }
                 Said::Seat { .. } | Said::Step { .. } | Said::Generation { .. } => {}
             }
@@ -618,12 +613,11 @@ impl TrainingTriggerState {
     /// (IN-PROCESS-LEARNING.md, "The law"), and its lessons stay pending for its next seating.
     async fn advance(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey) -> Result<(), OnEngineError> {
         let free = free_now(&self.authority);
-        let checkpoint_cost = *self.on_engine.checkpoint_cost.lock();
         if let Some(held) = self.on_engine.seats.lock().get_mut(&seat) {
             held.finishing |= self.is_stopping();
             if !held.finishing && held.learned > 0 {
                 // what it learned covers what a yield costs, so no lesson pays a whole seat
-                if let Some(Past { learned, tenure }) = held.tenure.past(checkpoint_cost) {
+                if let Some(Past { learned, tenure }) = held.tenure.past() {
                     if let Some((waiting, kind, needed)) = self.on_engine.covered_waiter(key, &held.seated_rows, &free) {
                         held.finishing = true;
                         continuum_base::probe!(class = "training.on_engine.yielded", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %seat.0, learned = held.learned,

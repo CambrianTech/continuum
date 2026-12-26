@@ -1,9 +1,9 @@
 //! How long a seat keeps the device while another bucket waits for its memory (IN-PROCESS-LEARNING.md, "The law":
 //! learning is time-shared at lesson boundaries).
 //!
-//! A seat may yield once what it learned covers what a yield costs: loading and seating it again, and the checkpoint
-//! it lets go with. All three are the engine's own time on the work, as the engine says it (`Said::Worked`,
-//! `Said::Walked`), never a clock of the trainer's. Between the trainer's clocks lay every wait: a Seat told while
+//! A seat may yield once what it learned covers what a yield costs: loading and seating it again. A checkpoint is no
+//! part of it: every lesson is saved as it lands, whether the seat goes on or lets go. Both are the engine's own time
+//! on the work, as the engine says it (`Said::Worked`, `Said::Walked`), never a clock of the trainer's. Between the trainer's clocks lay every wait: a Seat told while
 //! another lesson's walk was open waited as long as the walk did (1,232 s on the M5, 2026-12-25 21:20Z, for 227 s of
 //! work), which made seating look dear, and that lesson's own seat looked as if it had learned the whole while.
 //!
@@ -31,7 +31,7 @@ pub(super) struct Past {
 }
 
 impl Tenure {
-    /// The engine loaded or seated it. A checkpoint is the engine's cost of letting any seat go, kept beside the seats.
+    /// The engine loaded or seated it. A checkpoint is paid by every lesson, so no yield adds one.
     pub(super) fn worked(&mut self, work: SeatWork, took: Duration) {
         match work {
             SeatWork::Load | SeatWork::Seat => self.seating = self.seating.saturating_add(took),
@@ -43,11 +43,9 @@ impl Tenure {
         self.learned = self.learned.saturating_add(walked.compute);
     }
 
-    /// Whether what it learned covers seating it and `checkpoint`, the newest one measured on this engine. None
-    /// measured yet: seating alone.
-    pub(super) fn past(&self, checkpoint: Option<Duration>) -> Option<Past> {
-        let tenure = checkpoint.map_or(self.seating, |checkpoint| self.seating.saturating_add(checkpoint));
-        (self.learned >= tenure).then_some(Past { learned: self.learned, tenure })
+    /// Whether what it learned covers seating it.
+    pub(super) fn past(&self) -> Option<Past> {
+        (self.learned >= self.seating).then_some(Past { learned: self.learned, tenure: self.seating })
     }
 }
 
@@ -58,7 +56,7 @@ mod tests {
     // what this catches: a refit's second load left out of what seating cost, a checkpoint counted into it, binding her
     // stream counted as learning, or a seat past its tenure one lesson early or late.
     #[test]
-    fn a_seat_is_past_its_tenure_when_its_lessons_cover_seating_it_and_a_checkpoint() {
+    fn a_seat_is_past_its_tenure_when_its_lessons_cover_seating_it() {
         let s = Duration::from_secs;
         let mut tenure = Tenure::default();
         for (work, took) in [(SeatWork::Load, 3), (SeatWork::Load, 2), (SeatWork::Seat, 1), (SeatWork::Checkpoint, 900)] {
@@ -66,11 +64,8 @@ mod tests {
         }
         let lesson = Walked { units: 4, visits: 4, beside: 9, compute: s(3), moving: s(700) };
         tenure.walked(&lesson);
-        assert_eq!(tenure.past(None), None, "3 s learned of a 6 s seating");
+        assert_eq!(tenure.past(), None, "3 s learned of a 6 s seating");
         tenure.walked(&lesson);
-        assert_eq!(tenure.past(None), Some(Past { learned: s(6), tenure: s(6) }), "seating alone, no checkpoint measured yet");
-        assert_eq!(tenure.past(Some(s(1))), None, "the newest checkpoint is part of what a yield costs");
-        tenure.walked(&lesson);
-        assert_eq!(tenure.past(Some(s(1))), Some(Past { learned: s(9), tenure: s(7) }));
+        assert_eq!(tenure.past(), Some(Past { learned: s(6), tenure: s(6) }), "seating alone: every lesson pays its own checkpoint");
     }
 }
