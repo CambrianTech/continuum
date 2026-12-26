@@ -280,7 +280,7 @@ pub async fn embed_tools(
     let model = request
         .model
         .clone()
-        .unwrap_or_else(|| TOOL_EMBEDDING_MODEL.to_string());
+        .unwrap_or_else(|| TOOL_EMBEDDING_MODEL.to_string()); // unwrap_or_else: a request that names no model takes the one tools are embedded with
 
     let inputs: Vec<String> = request
         .tools
@@ -377,8 +377,8 @@ pub async fn semantic_search_tools(
     // — but ALWAYS embed the query through the same path. Passing a
     // different model would compute cosine in an alien embedding
     // space; refuse silent mixing.
-    let model = request.model.clone().unwrap_or(cache_model);
-    let threshold = request.threshold.unwrap_or(SIMILARITY_THRESHOLD);
+    let model = request.model.clone().unwrap_or(cache_model); // unwrap_or: none named means the space the cached vectors are in
+    let threshold = request.threshold.unwrap_or(SIMILARITY_THRESHOLD); // unwrap_or: the threshold the request documents when it names none
     let limit = request.limit as usize; // u32 -> usize is lossless on every supported target
 
     let registry_arc = global_registry();
@@ -423,11 +423,7 @@ pub async fn semantic_search_tools(
         })
         .collect();
 
-    results.sort_by(|a, b| {
-        b.similarity
-            .partial_cmp(&a.similarity)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    results.sort_by(|a, b| b.similarity.total_cmp(&a.similarity));
     results.truncate(limit);
     Ok(results)
 }
