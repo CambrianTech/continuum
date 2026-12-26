@@ -42,12 +42,23 @@ pub struct Observation {
     source: VideoSource,
     surface: continuum_frame::SurfaceDesc,
     admission: continuum_frame_block::Admission,
+    opening: Opening,
 }
 
 impl Observation {
+    /// Subscribe to this exact publication without keeping a decoder slot.
+    pub fn watch_luma(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> Result<super::luma_ring::LumaWatch<'static>, super::rings::RingRefused> {
+        use super::rings::{Ask, Publication, RingRefused};
+        if room.is_nil() || self.source.room != room {
+            return Err(RingRefused::WrongRoom);
+        }
+        let of = Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
+        super::luma_ring::rings().watch(Ask { reader: viewer, of }, self.opening)
+    }
+
     fn at(source: &VideoSource, frame: &MediaFrame) -> Option<Self> {
         let lease = frame.planes()?;
-        Some(Self { source: source.clone(), surface: lease.frame().desc, admission: lease.admission() })
+        Some(Self { source: source.clone(), surface: lease.frame().desc, admission: lease.admission(), opening: lease.opening() })
     }
 
     /// Check current membership before announcing a source. Acquisition checks again.

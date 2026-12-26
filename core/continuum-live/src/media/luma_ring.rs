@@ -285,12 +285,12 @@ mod tests {
         let of = camera();
         rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
         let edge = RingEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
-        let mut notes = Vec::new();
+        let mut notes = VecDeque::new();
         for seq in 1..=3u64 {
             let entry = LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: false };
             let note = writer.push(entry, |luma| luma.fill(seq as u8)).unwrap();
             assert!(rings.note(&of, first, note));
-            notes.push(note);
+            notes.push_back(note);
         }
         assert_eq!(edge.named(), 3);
         // a note of another binding (an earlier one's, arriving late) indexes nothing and moves no edge, and
@@ -311,8 +311,7 @@ mod tests {
             spacing: std::time::Duration::from_millis(300),
             most: 2,
         };
-        let history = VecDeque::from(notes.clone());
-        let picked = window.pick(&history);
+        let picked = window.pick(&notes);
         assert_eq!(picked.iter().map(|note| note.entry.seq.0).collect::<Vec<_>>(), [3, 1]);
         let mut glance = Glance {
             ask: Ask { reader: uuid::Uuid::from_u128(2), of: camera() },
@@ -336,7 +335,7 @@ mod tests {
         });
         rings.open(camera(), OpenedRing { reader: reopened, per_second: 5, opened_by: second });
         assert_eq!(waiting.await.unwrap(), (Some(3), None));
-        for note in &notes[1..] {
+        for note in notes.iter().skip(1) {
             assert!(rings.note(&of, second, *note));
         }
 

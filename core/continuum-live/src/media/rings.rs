@@ -52,6 +52,8 @@ pub struct OpenedRing<K: Kind> {
 /// Why nothing of a publication was handed over.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RingRefused {
+    #[error("the publication is of another activity")]
+    WrongRoom,
     #[error("the publication has no such ring: it closed, or its producer announced none")]
     NoRing,
     #[error("no audience is installed, so nobody can be shown or told anything")]
