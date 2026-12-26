@@ -563,6 +563,17 @@
             let verdict = graded(unseen).await;
             assert!(matches!(&verdict, DodVerdict::InfraError(why) if why.contains(url)), "void, not wrong: {verdict:?}");
         }
+        // the same for a page in a file: hers when it is not there, blank or not text; the grader's when it will not open
+        let dir = tempfile::tempdir().expect("test: a directory");
+        let page = |name: &str, bytes: &[u8]| {
+            let at = dir.path().join(name);
+            std::fs::write(&at, bytes).expect("test: written");
+            written_page(&at)
+        };
+        assert!(matches!(page("page.html", b"<button>Send</button>"), Ok(Some(_))));
+        assert!(matches!((page("blank.html", b" \n"), page("bytes.html", &[0xff, 0xfe]), written_page(&dir.path().join("none.html"))), (Ok(None), Ok(None), Ok(None))));
+        let unopened = written_page(dir.path()).expect_err("test: a directory does not read as a page");
+        assert!(matches!(grade_seen(Err(unopened), url, &checks, 1.0), DodVerdict::InfraError(_)));
         assert!(matches!(grade_seen(observe_page(None, url).await, url, &checks, 1.0), DodVerdict::InfraError(_)));
         let mut faults = Faults::default();
         faults.add("the first");

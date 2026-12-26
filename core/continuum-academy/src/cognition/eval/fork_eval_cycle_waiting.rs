@@ -277,6 +277,8 @@ pub(super) enum NotSeen {
     Refused(String),
     #[error("what was seen did not read: {0}")]
     Unreadable(#[from] serde_json::Error),
+    #[error("her file is there and would not open: {0}")]
+    Unopened(#[from] std::io::Error),
     /// The eye looked and failed, for this reason when it gave one.
     #[error("the eye failed: {0:?}")]
     EyeFailed(Option<String>),
@@ -289,16 +291,24 @@ pub(super) async fn observe_page(core: Option<&crate::runtime::CommandExecutor>,
     let params = crate::perception::ObserveParams { target: url.to_owned(), viewport: None, selector: None };
     let params = serde_json::to_value(params)?; // wire boundary: the eye is another process, which answers this command
     let seen = core.execute_json("perception/observe", params).await.map_err(NotSeen::Refused)?;
-    let seen: crate::perception::ObserveResult = serde_json::from_value(seen)?; // wire boundary: its answer
-    match seen {
-        crate::perception::ObserveResult { success: false, error, .. } => Err(NotSeen::EyeFailed(error)),
-        seen => Ok(seen),
+    Ok(serde_json::from_value(seen)?) // wire boundary: its answer
+}
+
+/// The page she wrote at `path`, or `None` when nothing of hers is there to look at: no file, an empty one, or one that is
+/// not text. A disk that would not give it up is the grader's trouble (Codex on #6612).
+pub(super) fn written_page(path: &std::path::Path) -> Result<Option<String>, NotSeen> {
+    use std::io::ErrorKind;
+    match std::fs::read_to_string(path) {
+        Ok(html) => Ok((!html.trim().is_empty()).then_some(html)),
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::InvalidData) => Ok(None),
+        Err(error) => Err(NotSeen::Unopened(error)),
     }
 }
 
 /// Grade what was seen. A page nobody could look at is not a wrong answer: it voids the sitting, as a definition of done
-/// that could not run does (Codex on card 077200b6).
+/// that could not run does (Codex on card 077200b6). The one place that reads whether an eye succeeded, whichever eye.
 pub(super) fn grade_seen(seen: Result<crate::perception::ObserveResult, NotSeen>, url: &str, checks: &[crate::perception::scoring::UiCheck], threshold: f32) -> DodVerdict {
+    let seen = seen.and_then(|seen| if seen.success { Ok(seen) } else { Err(NotSeen::EyeFailed(seen.error)) });
     match seen {
         Ok(seen) => {
             let grade = crate::perception::scoring::grade_ui(&seen, checks, threshold);
@@ -373,10 +383,12 @@ pub(super) async fn perception_grade(
         // [[beat-oss-agentic-systems-as-whole-beings-never-strip-to-pass]],
         // [[fix-the-substrate-never-rig-the-persona-the-line-between-assist-and-scaffold]],
         // [[execute-dont-narrate]]
-        let wrote_with_hands = std::fs::read_to_string(p)
-            .map(|s| !s.trim().is_empty())
-            .unwrap_or(false); // JUSTIFIED: an absent or unreadable file is exactly what did not get written with her hands
-        if !wrote_with_hands {
+        // read once: what is graded is what was found there
+        let html = match written_page(p) {
+            Ok(html) => html,
+            Err(why) => return grade_seen(Err(why), &target_url, checks, threshold),
+        };
+        let Some(html) = html else {
             let spoke_one = html_artifact_from_answer(answer).is_some();
             return DodVerdict::Fail(
                 if spoke_one {
@@ -394,8 +406,8 @@ pub(super) async fn perception_grade(
                     )
                 },
             );
-        }
-        return grade_seen(Ok(crate::perception::static_html::observe_file(p)), &target_url, checks, threshold);
+        };
+        return grade_seen(Ok(crate::perception::static_html::observe_html(&html, Some(target_url.clone()))), &target_url, checks, threshold); // cold: once a graded page
     }
 
     let core = cycle.acting().and_then(|acting| acting.executor.command_executor());
