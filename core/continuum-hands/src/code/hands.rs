@@ -51,7 +51,7 @@ impl HandsKey {
     /// moves to B) but never into an isolated context (Astra on #5026).
     pub fn reaches(&self, key: &str) -> bool {
         match self.context {
-            Some(context) if context.kind() == ContextKind::Isolated => key == self.map_key(),
+            Some(context) if matches!(context.kind(), ContextKind::Isolated | ContextKind::Exam) => key == self.map_key(),
             _ => {
                 key == self.caller
                     || key.strip_prefix(&self.caller).and_then(|rest| rest.strip_prefix('#')).is_some_and(|rest| {

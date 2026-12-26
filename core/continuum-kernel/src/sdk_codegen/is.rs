@@ -125,6 +125,8 @@ pub trait CommandSpec {
     /// `Undeclared`, which authorizes nothing: such a call is never a repeat and never taken as
     /// observing, and the replay validator counts it.
     const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Undeclared;
+    /// Reach of this command when a measurement acts beside the live resident.
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::LiveOnly;
     /// Where this verb sits in a mind's hands: in her prompt every act (`Core`), one
     /// `commands/help` away (`OnDemand`), or never among her hands (`Withheld`). Declared HERE, by
     /// the command in its own file, like its access level, never a name list the surface keeps
@@ -248,6 +250,22 @@ pub(super) fn module_of(output_path: &Path) -> String {
     }
 }
 
+/// Only commands whose owners explicitly confine them may cross an exam boundary.
+/// A live observer can still see another activity, so ToolEffect alone cannot grant access.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExamAccess {
+    LiveOnly,
+    Workspace,
+    Lifecycle,
+}
+
+impl ExamAccess {
+    /// Discovery and prompt assembly agree on what an acting mind can call.
+    pub fn offered(self, hands: Option<crate::identity::hands_context::HandsContext>) -> bool {
+        !hands.is_some_and(|h| h.is_exam()) || self == Self::Workspace
+    }
+}
+
 /// A runtime-value snapshot of a [`CommandSpec`] the generator walks — captured
 /// from the type level (no instances), via [`CommandDescriptor::of`].
 #[derive(Debug, Clone)]
@@ -274,6 +292,7 @@ pub struct CommandDescriptor {
     /// What its calls do to the world (from [`CommandSpec::EFFECT`]): the effect an executed
     /// call carries into her act, read from the command that actually ran.
     pub effect: continuum_base::tool_effect::ToolEffect,
+    pub exam: ExamAccess,
     /// Where its verb sits in a mind's hands (from [`CommandSpec::DISCLOSURE`]).
     pub disclosure: continuum_base::tool_disclosure::Disclosure,
     /// Why a withheld verb is withheld and what to use instead (from [`CommandSpec::WITHHELD`]).
@@ -320,6 +339,7 @@ impl CommandDescriptor {
             arguments: ArgumentsContract::Typed(check_arguments::<C::Params>),
             aliases: C::ALIASES,
             effect: C::EFFECT,
+            exam: C::EXAM,
             disclosure: C::DISCLOSURE,
             withheld: C::WITHHELD,
             params,

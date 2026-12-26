@@ -44,6 +44,7 @@ pub struct CodeDeleteParams {
 #[async_trait]
 impl ActionCommand for CodeDelete {
     const NAME: &'static str = "code/delete";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const DESCRIPTION: &'static str =
         "Delete a file from the workspace. Tracked in the change history (undoable via code/undo).";
     type Params = CodeDeleteParams;
@@ -74,6 +75,7 @@ pub struct CodeDiffParams {
 #[async_trait]
 impl ActionCommand for CodeDiff {
     const NAME: &'static str = "code/diff";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const DESCRIPTION: &'static str =
         "Preview the unified diff an edit would produce WITHOUT applying it — a dry run before code/edit.";
     type Params = CodeDiffParams;
@@ -111,6 +113,7 @@ pub struct CodeUndoParams {
 #[async_trait]
 impl ActionCommand for CodeUndo {
     const NAME: &'static str = "code/undo";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const DESCRIPTION: &'static str =
         "Undo tracked workspace changes: a specific change by change_id, or the last N (default 1). \
          Returns the reverting WriteResults.";
@@ -165,6 +168,7 @@ pub struct CodeHistoryParams {
 #[async_trait]
 impl ActionCommand for CodeHistory {
     const NAME: &'static str = "code/history";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const DESCRIPTION: &'static str =
         "The change history (most recent first) for one file or the whole workspace — what changed, \
          when, and the change_ids to undo.";
@@ -208,6 +212,7 @@ pub(crate) fn release_confirmed(unconfirmed: &[u32], errors: &[String]) -> bool 
 #[async_trait]
 impl ActionCommand for CodeReleaseHands {
     const NAME: &'static str = "code/release-hands";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Lifecycle;
     // Privileged like create-workspace: it ends a context's sandbox. A persona never calls it
     // as a tool; her fork's own hands send it when the fork is dropped.
     const ACCESS: AccessLevel = AccessLevel::Privileged;
@@ -389,6 +394,7 @@ pub struct CreateWorkspaceResult {
 #[async_trait]
 impl ActionCommand for CodeCreateWorkspace {
     const NAME: &'static str = "code/create-workspace";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Lifecycle;
     // Privileged: this DEFINES the filesystem sandbox boundary (an arbitrary root +
     // read-roots). Operations WITHIN an established sandbox (read/write/edit) are
     // AiSafe; choosing where the sandbox is rooted is infrastructure, not a persona

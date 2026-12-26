@@ -431,13 +431,19 @@ impl ToolExecutor for CommandToolExecutor {
         self.hands
     }
 
-    fn in_fresh_hands(&self, persona: Uuid) -> Option<Arc<dyn ToolExecutor>> {
+    fn open_hands(&self, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
-        Some(Arc::new(Self::for_persona_in(core, persona, Some(crate::identity::hands_context::HandsContext::fresh()))))
+        if self.hands.is_some_and(|own| own.is_exam()) {
+            return None;
+        }
+        Some(Arc::new(Self::for_persona_in(core, persona, Some(context))))
     }
 
     fn in_hands(&self, persona: Uuid, context: crate::identity::hands_context::HandsContext) -> Option<Arc<dyn ToolExecutor>> {
         let core = self.core.clone()?;
+        if self.hands.is_some_and(|own| own.is_exam() && own != context) {
+            return None;
+        }
         Some(Arc::new(Self::for_persona_bound(core, persona, context)))
     }
 

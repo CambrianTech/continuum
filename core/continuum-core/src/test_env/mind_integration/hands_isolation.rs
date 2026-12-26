@@ -329,7 +329,7 @@ async fn a_forks_own_hands_never_move_her_live_hands_and_end_with_the_fork() {
     let live_card = Uuid::new_v4();
     note_acting_card_in(persona, None, live_card);
 
-    let fork_exec = crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona)
+    let fork_exec = crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh())
         .expect("a live persona's hands can open a fork's own");
     let fork = hands_over(fork_exec, persona);
     assert!(fork.context.is_some() && live.context.is_none(), "the fork's hands are a context of their own");
@@ -371,7 +371,7 @@ async fn a_forks_own_hands_never_move_her_live_hands_and_end_with_the_fork() {
 
     // An unclosed fork (an abnormal exit) is still released when its hands drop.
     let dropped = hands_over(
-        crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona).expect("another fork"),
+        crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh()).expect("another fork"),
         persona,
     );
     root(&dropped, exam.path()).await;
@@ -403,7 +403,7 @@ async fn a_cancelled_eval_keeps_its_world_until_its_forks_are_confirmed_ended() 
     let (executor, state) = core_with_code();
     let live_exec = CommandToolExecutor::for_persona(executor, persona);
     let fork = hands_over(
-        crate::cognition::tool_executor::ToolExecutor::in_fresh_hands(&live_exec, persona).expect("a fork's own hands"),
+        crate::cognition::tool_executor::ToolExecutor::open_hands(&live_exec, persona, crate::identity::hands_context::HandsContext::fresh()).expect("a fork's own hands"),
         persona,
     );
     let context = fork.context;
@@ -442,4 +442,43 @@ fn a_handless_cycle_yields_no_hands() {
         Arc::new(crate::cognition::workspace::SalienceArbiter),
     );
     assert!(ActingHands::of(&cycle).is_none());
+}
+
+#[tokio::test]
+async fn exam_dispatch_keeps_workspace_tools_but_cannot_publish_as_the_resident() {
+    use crate::identity::hands_context::HandsContext;
+    use crate::sdk_codegen::command_descriptor;
+    let persona = Uuid::new_v4();
+    let (executor, _state) = core_with_code();
+    let context = HandsContext::exam();
+    let caller = CallerIdentity::local_persona(crate::identity::PeerId::from_uuid(persona))
+        .in_hands(context)
+        .issued_by("exam-step".to_string());
+    for name in ["work/note", "code/shell", "code/create-workspace", "absent/verb"] {
+        let result = executor.execute_classified(name, serde_json::json!({}), Some(caller.clone())).await;
+        let Err(failure) = result else { panic!("exam executed {name}") };
+        assert!(failure.message.contains("exam held"), "{}: {}", name, failure.message);
+    }
+    for name in ["vision/look", "code/list", "code/read", "code/write", "commands/help"] {
+        let command = command_descriptor(name).expect("registered");
+        assert!(command.exam.offered(Some(context)), "{name}");
+    }
+    let allowed = ["vision/look", "code/list"].map(|name| {
+        crate::cognition::persona_tools::descriptor_to_tool_spec(command_descriptor(name).unwrap()).unwrap()
+    });
+    let offers = crate::cognition::persona_tools::native_offers_within(Some(&allowed));
+    assert!(offers.iter().any(|o| o.spec.name == "vision/look"));
+    assert!(offers.iter().any(|o| o.spec.name == "yield_turn"));
+    assert!(!offers.iter().any(|o| matches!(o.spec.name.as_str(), "work/note" | "code/shell")));
+    let note = command_descriptor("work/note").expect("work note");
+    assert!(!note.exam.offered(Some(context)));
+    assert!(note.exam.offered(None));
+    let exam = tempfile::TempDir::new().expect("exam");
+    let hands = hands_over(Arc::new(CommandToolExecutor::for_persona_in(executor, persona, Some(context))), persona);
+    root(&hands, exam.path()).await;
+    let outside = tempfile::NamedTempFile::new().expect("outside file");
+    let (_, refused) = call(&hands, "code/read", serde_json::json!({"file_path": outside.path()})).await;
+    assert!(refused, "a measurement must not inherit the resident's host read authority");
+    let (result, failed) = call(&hands, "code/list", serde_json::json!({"path":"."})).await;
+    assert!(!failed, "{result}");
 }

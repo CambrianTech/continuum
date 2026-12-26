@@ -306,7 +306,7 @@ impl GroundingSource {
 }
 
 /// A fork of a citizen (an eval or a solve) acts with ITS OWN hands: the same persona,
-/// gated the same way, in a fresh acting context (`ToolExecutor::in_fresh_hands`). Before
+/// gated the same way, in a fresh acting context (`ToolExecutor::open_hands`). Before
 /// this a fork cloned her live executor, so its root moved her live tools and its restore
 /// moved them home (docs/architecture/HER-HANDS.md).
 ///
@@ -316,7 +316,7 @@ pub(super) fn give_fork_its_own_hands(cfg: &mut PersonaBrainConfig, persona_id: 
     let Some(live) = cfg.tool_executor.as_ref() else {
         return;
     };
-    match live.in_fresh_hands(persona_id) {
+    match live.open_hands(persona_id, crate::identity::hands_context::HandsContext::exam()) {
         Some(own) => cfg.tool_executor = Some(own),
         None => {
             cfg.tool_executor = None;
@@ -580,8 +580,9 @@ pub(super) fn assemble_workspace_cycle(
         // Owner-gated ops (data/delete, grid/trust). Widening a tier auto-widens
         // this surface (no second list to keep in sync); offer matches the gate so
         // the persona is never shown a tool it can't actually run.
-        deliberation = deliberation.with_tools(super::super::persona_tools::authorized_tool_specs(
+        deliberation = deliberation.with_tools(super::super::persona_tools::specs_for_hands(
             crate::routing::trust_level::TrustLevel::Trusted,
+            tool_executor.as_ref().and_then(|executor| executor.hands_context()),
         ));
     }
 

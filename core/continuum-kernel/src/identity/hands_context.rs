@@ -19,6 +19,8 @@ pub enum ContextKind {
     /// An eval's, a fork's or a replay's own hands: isolated from every other set of the
     /// caller's hands (nothing of hers reaches in, and it reaches nothing of hers).
     Isolated,
+    /// An assessment owns a workspace but cannot exercise the resident’s live authority.
+    Exam,
     /// The hands of one claim of a card: bound once at its checkout, hers across her turns.
     Claim,
     /// The stand-in a card turn acts with when its claim's hands could not be bound: never
@@ -30,6 +32,7 @@ impl ContextKind {
     pub fn tag(self) -> &'static str {
         match self {
             Self::Isolated => "isolated",
+            Self::Exam => "exam",
             Self::Claim => "claim",
             Self::Unbound => "unbound",
         }
@@ -40,6 +43,14 @@ impl HandsContext {
     /// A fresh context, distinct from every other: an eval or a fork opens one.
     pub fn fresh() -> Self {
         Self { id: Uuid::new_v4(), kind: ContextKind::Isolated }
+    }
+
+    pub fn exam() -> Self {
+        Self { id: Uuid::new_v4(), kind: ContextKind::Exam }
+    }
+
+    pub fn is_exam(self) -> bool {
+        self.kind == ContextKind::Exam
     }
 
     pub fn id(&self) -> Uuid {

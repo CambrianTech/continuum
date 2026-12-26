@@ -63,6 +63,7 @@ pub struct CommandsHelp;
 impl ActionCommand for CommandsHelp {
     const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "commands/help";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const ALIASES: &'static [&'static str] = &["help"];
     const NATIVE: bool = true; // discovery pair — the on-demand "how do I call this?" tool
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::Always;
@@ -84,6 +85,7 @@ impl ActionCommand for CommandsHelp {
         let authorized: Vec<_> = command_registry_live()
             .into_iter()
             .filter(|d| is_command_authorized(d.name, trust))
+            .filter(|d| d.exam.offered(ctx.caller.as_ref().and_then(|caller| caller.hands)))
             .collect();
 
         // A query → the commands that best match what she wants to do, ranked, one line each.
