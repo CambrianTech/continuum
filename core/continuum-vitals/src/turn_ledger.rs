@@ -179,26 +179,35 @@ pub(crate) fn confirmed_turns_of(persona: uuid::Uuid) -> usize {
 /// its notices are marked read only after its generation, so a stop that cuts one loses nothing
 /// a restart does not rebuild (Fable on card 161d2590). It holds the turn gate but no turn mark
 /// and no obligation, so the settle counts it here and never waits for it (stop-drain S4b).
-static SELF_TICKS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SELF_TICKS: parking_lot::Mutex<Vec<uuid::Uuid>> = parking_lot::Mutex::new(Vec::new());
 
 /// A self-tick in flight until dropped.
 #[must_use = "the guard IS the self-tick's mark; dropping it ends the mark"]
-pub struct SelfTickInFlight(());
+pub struct SelfTickInFlight(uuid::Uuid);
 
-pub fn begin_self_tick() -> SelfTickInFlight {
-    SELF_TICKS.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-    SelfTickInFlight(())
+pub fn begin_self_tick(persona: uuid::Uuid) -> SelfTickInFlight {
+    SELF_TICKS.lock().push(persona);
+    SelfTickInFlight(persona)
 }
 
 impl Drop for SelfTickInFlight {
     fn drop(&mut self) {
-        SELF_TICKS.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+        let mut ticks = SELF_TICKS.lock();
+        if let Some(at) = ticks.iter().position(|persona| *persona == self.0) {
+            ticks.swap_remove(at);
+        }
     }
 }
 
 /// How many self-ticks are in flight right now.
 pub(crate) fn self_ticks_in_flight() -> u64 {
-    SELF_TICKS.load(std::sync::atomic::Ordering::Acquire)
+    SELF_TICKS.lock().len() as u64 // as: a count of minds
+}
+
+/// Whether `persona` is thinking now, whatever woke her: a turn on someone's message or one of her own. What takes her
+/// seat asks this, since both end with it.
+pub fn is_thinking(persona: uuid::Uuid) -> bool {
+    turn_in_flight(persona) || SELF_TICKS.lock().contains(&persona)
 }
 
 /// Her measured turn shape; `None` until a turn has finished this boot.
@@ -241,11 +250,11 @@ mod tests {
         assert_eq!(hers(&in_flight_starts()), Some(1_000), "her start is the longest-running turn's");
 
         drop(act);
-        assert!(turn_in_flight(persona), "ending the confirmed turn leaves the fork in flight");
+        assert!(is_thinking(persona), "ending the confirmed turn leaves the fork in flight");
         assert_eq!(confirmed_turns_of(persona), 0, "and its confirmation ends with it, not the fork's state");
         assert_eq!(hers(&in_flight_starts()), Some(2_000));
 
         drop(fork);
-        assert!(!turn_in_flight(persona), "both ended: she has none");
+        assert!(!is_thinking(persona), "both ended: she has none");
     }
 }

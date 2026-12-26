@@ -330,9 +330,13 @@ mod tests {
         assert_eq!(outstanding(2, 2), 0, "one confirmed turn and one self-tick: nothing to wait for");
         assert_eq!(outstanding(3, 2), 1, "plus one message turn not yet durable: wait for it");
         let before = crate::turn_ledger::self_ticks_in_flight();
-        let tick = crate::turn_ledger::begin_self_tick();
+        let persona = uuid::Uuid::new_v4();
+        let tick = crate::turn_ledger::begin_self_tick(persona);
+        // what this catches (IntelMac, 2026-12-26): a mind three hours into a turn of her own read as idle, and rested
+        assert!(crate::turn_ledger::is_thinking(persona) && !crate::turn_ledger::is_thinking(uuid::Uuid::new_v4()));
         assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before + 1);
         drop(tick);
         assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before, "the mark ends with the self-tick");
+        assert!(!crate::turn_ledger::is_thinking(persona));
     }
 }

@@ -88,6 +88,7 @@ pub use continuum_engram::recall_ranker;
 pub mod replay;
 pub use continuum_rooms::room_roster;
 pub use continuum_vitals::turn_ledger;
+pub use continuum_vitals::rotation;
 pub use continuum_prompt::response_validator;
 pub mod self_repeat;
 pub mod should_respond;
