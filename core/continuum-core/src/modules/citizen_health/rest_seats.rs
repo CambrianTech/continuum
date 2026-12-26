@@ -1,4 +1,5 @@
 use super::*;
+use crate::cognition::rotation::{rotation_candidates, Seated};
 use crate::cognition::turn_ledger::is_thinking;
 
 /// The slow clip's yield: each chosen seat's checkpoint is flushed and the seat yields, and she
