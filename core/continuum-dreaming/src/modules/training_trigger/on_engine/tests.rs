@@ -171,6 +171,34 @@ mod whole_loop {
         assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "the flattened turn waits no more");
     }
 
+    // what this catches (Codex on #6623): lessons lost with a flattened turn that was submitted beside them. The turn is
+    // passed over where it stands, first or between them, and each of its siblings is found, in order.
+    #[tokio::test]
+    async fn a_flattened_turn_among_lessons_takes_none_of_them_with_it() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let flat = |said: &str| crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), ..ex("a line in a room", said) };
+        let params = serde_json::json!({ "personaId": persona, "personaName": "mixed-fixture", "baseModel": "qwen", "traitKind": "geography", "source": "operator_curated",
+            "examples": [flat("the whole of one turn"), ex("What is the capital of Kansas?", "Topeka."), flat("the whole of another"), ex("What is the capital of Ohio?", "Columbus.")] });
+        assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let store = state.durable.require().expect("test: the journal");
+        let mut rows = state.counts_of(&key).await.expect("test: read");
+        let mut asked = Vec::new();
+        let none = HashMap::new();
+        while let Some((at, lesson)) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+            asked.push((at.learned, lesson.messages[0]["content"].as_str().map(str::to_owned)));
+            store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
+            rows = state.counts_of(&key).await.expect("test: read");
+        }
+        let said = |at: u32, question: &str| (at, Some(question.to_owned()));
+        assert_eq!(asked, [said(1, "What is the capital of Kansas?"), said(3, "What is the capital of Ohio?")]);
+        assert!(rows.is_empty(), "nothing of the submission waits");
+    }
+
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
     /// engine, and the checkpoint it was told.
     async fn stopped_after_one_lesson(executor: &Arc<crate::runtime::CommandExecutor>, state: &Arc<TrainingTriggerState>) -> (Arc<Kept>, Arc<dyn LearnPort>, SeatId, BucketKey) {

@@ -21,7 +21,6 @@ use super::durable::{Counted, Generation, Position};
 use super::in_place::{bucket_stem, decide, start, Decided, Decision, Pending};
 use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
-use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
 use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
@@ -297,13 +296,6 @@ fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &H
     })
 }
 
-/// The lesson at `position`: the one example it names, read from its own row.
-async fn lesson_at(store: &super::durable::DurableStore, position: Position) -> Result<Lesson, OnEngineError> {
-    let row = store.arrival_of(position.submission).await?;
-    let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index));
-    example.map(learn_messages).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))
-}
-
 /// Tell `held` to save what it learned as a new generation in the engine train dir.
 fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngineError> {
     let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
@@ -425,7 +417,6 @@ impl TrainingTriggerState {
             }
             Err(why) => return Err(why),
         };
-        let rows = rows.as_slice();
         // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
         let Some(first) = rows.first() else { return Ok(()) };
         let first = store.arrival_of(first.id).await?;
@@ -438,16 +429,15 @@ impl TrainingTriggerState {
             return Ok(());
         };
         // a generation whose files are gone is lost: its lessons are pending again and she seats fresh (lost.rs)
-        let recounted;
-        let (generation, rows) = match lost::newest(&store, key, generation).await? {
+        let (generation, mut rows) = match lost::newest(&store, key, generation).await? {
             lost::Newest::Kept(generation) => (generation, rows),
-            lost::Newest::Lost => { recounted = self.counts_of(key).await?; (None, recounted.as_slice()) }
+            lost::Newest::Lost => (None, self.counts_of(key).await?),
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
-        let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
+        let next = |rows: &[Counted]| next_lesson(rows, &checkpointed, &HashMap::new());
+        let Some((_, sized_for)) = Self::next_lived(&store, &mut rows, next).await? else {
             return Ok(()); // everything pending is already in her newest generation
         };
-        let sized_for = lesson_at(&store, position).await?;
         let id = Uuid::new_v4();
         let shadow = match &generation {
             Some(generation) => ShadowSource::Generation(PathBuf::from(&generation.path)),
@@ -705,25 +695,17 @@ impl TrainingTriggerState {
             }
         }
         // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
-        let rows = self.counts_of(key).await?;
-        let next = {
-            let mut seats = self.on_engine.seats.lock();
-            let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
-            if !held.run.ready() || held.finishing {
-                None
-            } else {
-                next_lesson(&rows, &held.checkpointed, held.run.progress())
-            }
+        let mut rows = self.counts_of(key).await?;
+        // none for a seat that is gone, busy or finishing: told below
+        let next = |rows: &[Counted]| {
+            let seats = self.on_engine.seats.lock();
+            let held = seats.get(&seat).filter(|held| held.run.ready() && !held.finishing)?;
+            next_lesson(rows, &held.checkpointed, held.run.progress())
         };
         // the one example it names, read outside the seats lock. The bucket's gate is held across
         // both (its caller takes it), so no other answer of this bucket moves the seat in between.
-        let lesson = match next {
-            Some(position) => {
-                let store = self.durable.require().map_err(OnEngineError::Journal)?;
-                Some((position, lesson_at(&store, position).await?))
-            }
-            None => None,
-        };
+        let store = self.durable.require().map_err(OnEngineError::Journal)?;
+        let lesson = Self::next_lived(&store, &mut rows, next).await?;
         // her lesson's host memory is leased as it is told; short of it, the grant tells the lesson (`lesson_host`)
         let host = match lesson {
             Some(_) => match self.lesson_host(port, seat, key)? {

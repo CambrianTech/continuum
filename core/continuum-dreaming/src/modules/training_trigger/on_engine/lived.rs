@@ -5,7 +5,8 @@
 //! act upon act, as one answer. Kimi's oldest pending lesson on the 5090 (2026-09-24, read 2026-12-26 21:46Z) is 211 bytes
 //! of prompt and 351,887 of answer: 87,608 of its 87,734 rows were labelled hers, though nothing in it says what any of
 //! them answered, and its gradient alone took 11.5 GB. Settlement refuses to stage such a row now; these were staged
-//! before it did. They are withdrawn with a receipt as the trainer reads them, and never taught.
+//! before it did. A row of nothing else is withdrawn with a receipt as the trainer reads it. One that holds lessons
+//! beside it keeps them: the flattened turn is passed over where it stands ([`TrainingTriggerState::next_lived`]).
 //!
 //! Lessons nobody lived, a course's question and answer or a peer's teaching, are not claimed to be a turn of hers: they
 //! stay.
@@ -14,10 +15,12 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
-use super::{BucketKey, OnEngineError, RowsSeen, TrainingTriggerState};
+use super::{BucketKey, Lesson, OnEngineError, Position, RowsSeen, TrainingTriggerState};
+use crate::genome::fine_tuning::training_demand::TrainingDemand;
 use crate::genome::fine_tuning::types::TrainingExample;
 use crate::genome::signature::GeneSignature;
-use crate::modules::training_trigger::durable::Counted;
+use crate::genome::learner::example::learn_messages;
+use crate::modules::training_trigger::durable::{Counted, DurableStore};
 
 /// The source a turn credited to a settled card is stamped with (`training_producer`'s card credit).
 const CARD_CREDIT: &str = "card-credit";
@@ -39,8 +42,8 @@ impl TrainingTriggerState {
     /// one, otherwise minted now (every example of every row embedded) and kept for the next pass. The rows are read one
     /// at a time and each is dropped once its examples are framed, so the mint holds one row and her framed texts, never
     /// her history: on the 5090 a cold start read Kimi's whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to
-    /// mint and hit the host memory guard at ~42 GiB (Codex, 2026-12-07). A row that holds a flattened turn is withdrawn
-    /// in this same read. `None` when no row is left.
+    /// mint and hit the host memory guard at ~42 GiB (Codex, 2026-12-07). A row of flattened
+    /// turns alone is withdrawn in this same read. `None` when no row is left.
     pub(super) async fn lived(self: &Arc<Self>, key: &BucketKey, counted: &[Counted]) -> Result<Option<Lived>, OnEngineError> {
         let seen = RowsSeen::of(counted);
         if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
@@ -50,16 +53,16 @@ impl TrainingTriggerState {
         }
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
         let mut mint = crate::modules::training_trigger::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
-        let mut unlived: Vec<Uuid> = Vec::new();
-        for row in counted {
+        let (mut rows, mut unlived): (Vec<Counted>, Vec<Uuid>) = (Vec::with_capacity(counted.len()), Vec::new());
+        for row in counted.iter().cloned() {
             let arrival = store.arrival_of(row.id).await?;
-            if arrival.examples.iter().any(flattened) {
+            if !arrival.examples.is_empty() && arrival.examples.iter().all(flattened) {
                 unlived.push(row.id);
                 continue;
             }
-            mint.add(arrival.examples.iter());
+            mint.add(arrival.examples.iter().filter(|example| !flattened(example)));
+            rows.push(row);
         }
-        let rows: Vec<Counted> = counted.iter().filter(|row| !unlived.contains(&row.id)).cloned().collect();
         if !unlived.is_empty() {
             let why = "a whole turn flattened into one answer, with none of the calls she lived: it would teach her to say it to nothing".to_owned();
             Arc::clone(self).retire_in_bucket(key, None, unlived, why, None).await.map_err(OnEngineError::Journal)?; // its caller holds the bucket's gate
@@ -70,5 +73,29 @@ impl TrainingTriggerState {
         let signature = mint.finish().await?;
         self.on_engine.signatures.lock().insert(key.clone(), (RowsSeen::of(&rows), signature.clone()));
         Ok(Some(Lived { rows, signature }))
+    }
+
+    /// The next lesson of `rows` that `next` finds and she lived, one row decoded at a time. A flattened turn standing
+    /// before it in a row that holds lessons too is passed over in the journal, so it is never found again, and its
+    /// siblings keep their place. `next` is asked again after each.
+    pub(super) async fn next_lived(store: &DurableStore, rows: &mut [Counted], next: impl Fn(&[Counted]) -> Option<Position>) -> Result<Option<(Position, Lesson)>, OnEngineError> {
+        while let Some(position) = next(rows) {
+            let row = store.arrival_of(position.submission).await?;
+            let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?;
+            if !flattened(example) {
+                return Ok(Some((position, learn_messages(example))));
+            }
+            let past = position.learned.saturating_add(1);
+            store.record_learned(position.submission, past).await.map_err(OnEngineError::Journal)?;
+            let owed = TrainingDemand::key_of(example);
+            continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned,
+                "a turn flattened into one answer was passed over, never taught; the lessons beside it stay");
+            if let Some(counted) = rows.iter_mut().find(|counted| counted.id == position.submission) {
+                counted.learned = past;
+                // what it was owed goes with it: a lesson never taught reserves no window
+                TrainingDemand::for_persona(counted.key.persona_id).clear(&[owed]).map_err(|why| OnEngineError::Journal(why.to_string()))?;
+            }
+        }
+        Ok(None)
     }
 }
