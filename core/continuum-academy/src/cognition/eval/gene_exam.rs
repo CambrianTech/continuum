@@ -75,11 +75,8 @@ impl ExamHost for MindExamHost {
             .load()
             .map_err(|e| not_now(format!("her genome could not be read: {e}")))
             .map(|trials| {
-                crate::genome::gene_trial::her_genes(&trials, exam.persona, &exam.base_model_id)
-                    .into_iter()
-                    .filter(|(_, standing)| standing.may_run())
-                    .map(|(gene, _)| gene)
-                    .collect()
+                let pool = crate::genome::gene_trial::her_genes(&trials, exam.persona, &exam.base_model_id);
+                crate::genome::may_run::runnable(&pool).cloned().collect()
             })?;
         let (without, with) = two_genomes(&her_genome, &exam.gene);
 
