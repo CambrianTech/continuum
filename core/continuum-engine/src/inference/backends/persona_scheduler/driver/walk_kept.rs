@@ -37,6 +37,18 @@ pub(super) struct Bound {
     device: Basis,
     lesson: Basis,
     stream: Basis,
+    parity: Parity,
+}
+
+/// Whether a walk resumed on these allocators is proven to land where an uninterrupted one does (gate 10). The CPU
+/// backend is: its adapter digest was equal never stopped, stopped after one, two and three tiles, stopped twice and
+/// parked (sage #225 at f18cd58782 and 930f4e33f6, Cormac on the IntelMac, 2026-12-25). A GPU backend differs between
+/// two uninterrupted runs, so its proof is a spread, and until that receipt exists its kept walks are read, checked and
+/// written off by name, never resumed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Parity {
+    Proven,
+    Unproven,
 }
 
 impl Bound {
@@ -94,9 +106,10 @@ impl Across {
     /// The walk kept before this lesson, when every part it was kept under is `bound`'s; else the part that is not.
     pub(super) fn resumes(&self, bound: &Bound) -> Option<Result<&KeptWalk, WrittenOff>> {
         let Resume { from, shadow } = self.resume.as_ref()?;
-        Some(match bound.under(*shadow).differs(&from.frontier().under) {
-            Some(part) => Err(part),
-            None => Ok(from),
+        Some(match (bound.under(*shadow).differs(&from.frontier().under), bound.parity) {
+            (Some(part), _) => Err(part),
+            (None, Parity::Unproven) => Err(WrittenOff::Unproven { units: from.frontier().units }),
+            (None, Parity::Proven) => Ok(from),
         })
     }
 
@@ -140,9 +153,17 @@ impl Driver<'_, '_> {
     pub(super) fn walk_bound(&self, rendered: &Rendered, tile: NonZeroU32, genes: &str) -> Bound {
         let mut held = llama::Held::default();
         // an unreadable context names no allocator: a walk kept under it resumes only where that is still so
-        let allocators: Vec<u8> = match self.engine.tier().held(&mut held) {
-            Ok(()) => held.buffers().filter(|buffer| buffer.model > 0).flat_map(|buffer| allocator(buffer.buffer)).collect(), // cold: once a lesson that crosses a stop
-            Err(llama::Unaccounted) => Vec::new(),
+        let (allocators, parity) = match self.engine.tier().held(&mut held) {
+            Ok(()) => {
+                let mut named = Vec::new(); // cold: once a lesson that crosses a stop
+                let mut on_cpu = None;
+                for buffer in held.buffers().filter(|buffer| buffer.model > 0) {
+                    named.extend(allocator(buffer.buffer));
+                    on_cpu = Some(on_cpu.is_none_or(|all| all) && buffer.buffer.name().is_ok_and(|name| name == "CPU"));
+                }
+                (named, if on_cpu == Some(true) { Parity::Proven } else { Parity::Unproven })
+            }
+            Err(llama::Unaccounted) => (Vec::new(), Parity::Unproven),
         };
         Bound {
             fork: Basis::of(&[pinned_engine().trim().as_bytes()]),
@@ -150,6 +171,7 @@ impl Driver<'_, '_> {
             device: Basis::of(&[&allocators]),
             lesson: Basis::of(&[bytemuck::cast_slice(&rendered.tokens), &(rendered.reply_from as u64).to_le_bytes(), &tile.get().to_le_bytes()]),
             stream: Basis::of(&[genes.as_bytes()]),
+            parity,
         }
     }
 

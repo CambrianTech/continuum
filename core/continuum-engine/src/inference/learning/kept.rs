@@ -51,6 +51,9 @@ pub enum WrittenOff {
     Block,
     /// Native code refused the block.
     Native,
+    /// Every part is the same, and it would have resumed `units` in: this device has no receipt yet that a resumed
+    /// walk lands where an uninterrupted one does (gate 10), so the lesson is learned from its first unit.
+    Unproven { units: u32 },
 }
 
 impl WalkBinding {
