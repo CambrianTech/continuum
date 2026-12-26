@@ -130,6 +130,31 @@ impl Drop for RootLease {
     }
 }
 
+/// Why a stored root cannot be owned by this build.
+#[derive(Debug, thiserror::Error)]
+enum Unownable {
+    #[error("no cache class here has its name")]
+    Class,
+    #[error("its path does not decode")]
+    Path,
+    #[error("its path is not absolute")]
+    Relative,
+}
+
+async fn forget(store: &OrmStore<RootRecord>, record: &RootRecord) -> Result<(), String> {
+    let id = uuid::Uuid::parse_str(&record.base.id).map_err(|error| error.to_string())?;
+    store.delete(id).await.map(drop).map_err(|error| error.to_string())
+}
+
+/// The physical root `record` names.
+fn root_of(record: &RootRecord) -> Result<std::path::PathBuf, Unownable> {
+    if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
+        return Err(Unownable::Class);
+    }
+    let path = record.path.decode().map_err(|_undecodable| Unownable::Path)?;
+    if path.is_absolute() { Ok(path) } else { Err(Unownable::Relative) }
+}
+
 impl Registry {
     pub(super) async fn new(dirs: Vec<Arc<TrackedDir>>) -> Self {
         let registry = Self(
@@ -431,13 +456,18 @@ impl Registry {
             .map_err(|error| error.to_string())?;
         let mut saved = std::collections::HashMap::new();
         for (_, record) in store.find_all().await.map_err(|error| error.to_string())? { // bounded: one record per tracked cargo root, retired when it empties
-            if !CARGO_TARGET_CLASSES.contains(&record.class.as_str()) {
-                return Err(format!("unknown tracked Cargo class {}", record.class));
-            }
-            let path = record.path.decode()?;
-            if !path.is_absolute() {
-                return Err("stored cache root is not absolute".into());
-            }
+            let path = match root_of(&record) {
+                Ok(path) => path,
+                Err(why) => {
+                    // Refusing here refused every writer on the node, on every tick, for one row (IntelMac, 2026-12-20 to
+                    // 12-26: no resident had a shell). What it recorded is derived: a writer that uses the root is admitted
+                    // and recorded again.
+                    continuum_base::probe!(class = "disk.root_record.dropped", record_class = %record.class, path = ?record.path, why = %why,
+                        "a stored cache root nothing here can own was dropped; the others are restored");
+                    forget(&store, &record).await?;
+                    continue;
+                }
+            };
             // Stored paths already name physical roots. Offline volumes do not
             // need a filesystem probe to recover their durable ownership.
             self.register_resolved(path.clone(), record.citizen)?;
@@ -538,11 +568,7 @@ impl Registry {
                     continue;
                 }
             }
-            records
-                .store
-                .delete(uuid::Uuid::parse_str(&before.base.id).map_err(|error| error.to_string())?)
-                .await
-                .map_err(|error| error.to_string())?;
+            forget(&records.store, &before).await?;
             records.saved.remove(&path);
             let mut state = self.0.lock();
             if let Some(index) = state.dirs.iter().position(|dir| dir.path() == path) {
@@ -757,10 +783,12 @@ pub async fn adopt_discovered_cargo_trees() {
     let known: std::collections::HashSet<std::path::PathBuf> =
         registry.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect();
     for tree in found.into_iter().filter(|tree| !known.contains(tree)) {
-        match registry.adopt(&tree).await {
-            Ok(_) => continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), "a build tree cargo wrote joined the eviction owner"),
-            Err(error) => continuum_base::probe!(class = "disk.cargo.adopt_refused", path = %tree.display(), %error, "a discovered build tree could not be registered; the next scan tries again"),
-        }
+        let refused = match registry.adopt(&tree).await {
+            Ok(_) => None,
+            Err(error) => Some(error),
+        };
+        continuum_base::probe!(class = "disk.cargo.adopted", path = %tree.display(), refused = ?refused,
+            "a build tree cargo wrote joined the eviction owner, or was refused and is tried again by the next scan");
     }
 }
 

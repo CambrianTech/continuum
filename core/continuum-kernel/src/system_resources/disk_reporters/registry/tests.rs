@@ -104,6 +104,28 @@
         );
     }
 
+    // what this catches (IntelMac, 2026-12-20 to 12-26: no resident had a shell): one stored root nothing here can own keeping
+    // every other from being restored, and so every writer on the node refused, on every tick.
+    #[tokio::test]
+    async fn a_stored_root_nothing_can_own_is_dropped_and_blocks_no_writer() {
+        let (adapter, _database) = crate::orm::store::fresh_adapter().await;
+        let (known, stranger, wanted) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let first = Registry::new(Vec::new()).await;
+        let (before, beside) = (adapter.clone(), adapter.clone());
+        first.open_records(before).await.unwrap();
+        drop(first.admit(known.path()).await.unwrap());
+        let store = OrmStore::<RootRecord>::new(beside).await.unwrap();
+        for (class, path) in [("native-build", stranger.path()), ("cargo-target", Path::new("not/absolute"))] {
+            let record = RootRecord::new(class, path);
+            store.save(uuid::Uuid::parse_str(&record.base.id).unwrap(), &record).await.unwrap();
+        }
+        let restarted = Registry::new(Vec::new()).await;
+        restarted.open_records(adapter).await.expect("the readable roots are restored");
+        assert_eq!(restarted.snapshot().iter().map(|dir| dir.path().to_path_buf()).collect::<Vec<_>>(), vec![known.path().canonicalize().unwrap()]);
+        restarted.admit(wanted.path()).await.expect("a writer is admitted");
+        assert_eq!(store.find_all().await.unwrap().len(), 2, "the two unusable rows are gone; the known root and the writer's remain");
+    }
+
     // 5058: retirement must coordinate persistent ownership and the live pool,
     // retain a writer and unknown/replaced volumes, and stay retired on restart.
     #[tokio::test]
