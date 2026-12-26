@@ -79,6 +79,12 @@ test('protected publication configuration, packages and unknown paths require ar
   assert.equal(selectChecks([{ filename: 'docs/moved.md', previous_filename: 'core/lib.rs' }], evidence()).publication, true);
 });
 
+test('each side of the CUDA binding independently requires a binary build', () => {
+  for (const path of ['core/vendor/llama.cpp', 'core/llama/src/cuda_frame.rs']) {
+    assert.equal(publication([path], evidence()), true, path);
+  }
+});
+
 test('missing or malformed publication source cannot prove a skip', () => {
   for (const invalid of [undefined, null, [], {}, { jobs: {} }]) {
     assert.equal(publication([publisher], { ...evidence(), publicationAfter: invalid }), true);
