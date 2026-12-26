@@ -1629,6 +1629,57 @@ class (`SlotClass::decode_rank`: foreground for turn, fork and sidecar; backgrou
 probe), and a returned permit goes to a waiting foreground claim first. It converges onto the step loop and is
 deleted with the HTTP lanes.
 
+### Agreement on a persona's working set
+
+**Design contract.** SAGE decides what can fit and where. The persona decides
+whether she can undertake the activity with what fits. A request for less
+memory goes down the component tree. Acknowledgements come back up. The same
+contract applies when capacity returns.
+
+For example, Kimi is discussing a diagram while a lesson runs. She can accept
+a smaller peripheral view if she can still inspect the diagram, hear the
+speaker and use the tool she needs. If that tool depends on a detail the
+smaller view lost, the combination fails even when both parts fit separately.
+She can ask for a crop, defer the inspection, or propose another way to work.
+
+1. The existing placer publishes a proposed change against the persona,
+   activity, stream, current generation and proposal revision. Each component
+   declares the capabilities it needs from its children. Children respond
+   concurrently through their existing workers. A response names the same
+   revision, the capabilities offered, resource cost and dependencies.
+   Unknown cost stays unknown. A missing reply leaves the proposal pending.
+2. Each parent checks the combined offer against its own needs. It can accept,
+   offer a smaller or larger form, or explain what prevents it from proceeding.
+   Optional capabilities may go idle by explicit agreement. A changed offer
+   invalidates the affected approvals. An old reply cannot complete a new proposal.
+3. Only the persona can accept the complete offer. SAGE checks placement
+   and peak transition cost, counting shared blocks once. The existing
+   completion owner publishes the new generation at a safe boundary after
+   its resources are ready. Partial preparation never changes the active
+   view. Supersession, cancellation or failure releases staged references.
+   If the previous generation cannot continue, preserve it and pause the
+   affected work. Other activities keep running.
+
+The genome budgets active adapters as retrieval budgets active context.
+The persona retains her learned state across changes in residency. Her
+genome component identifies the required basis and can propose fewer
+specialists. A missing selection, an unreadable adapter and a deliberately
+reduced set are distinct outcomes. A cold autonomous turn needs a decision
+even when nobody has spoken. A warm turn may reuse a compatible decision.
+An empty cache cannot authorize removing a required gene.
+
+Keep the fast path local. Reuse an accepted composition while its inputs
+remain valid. No per-token vote, global barrier or new reservation. Record
+the frame, revision, applied forms and observed cost through existing events.
+Use those outcomes to improve the next proposal.
+
+**Validation.** Exercise reduction and expansion during a call with learning
+active. Delay one child, reorder replies, invalidate a dependency after
+approval and fail a transfer. Prove that no turn sees mixed revisions, the
+other resident continues to progress and the same learned identity survives
+restart. Compare the selected and actually applied genome on a cold wake,
+a warm continuation and a change of activity.
+
 ## 8. Engine configuration
 
 Configuration was decided in five places, with defaults between them: that is how the GPU matrix units stayed off,
