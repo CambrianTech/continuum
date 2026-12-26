@@ -52,9 +52,6 @@ pub struct Views {
     pub smoothing: Fraction,
     /// How many of her finished turns her turn-length prediction remembers.
     pub turns: NonZeroUsize,
-    /// The weight of the newest decision in the background class's arrival and served rates: a rate,
-    /// so over many decisions (the lane's replay window, `lane::DECISIONS`, by default).
-    pub rates: Fraction,
 }
 
 /// Sixteen finished turns: a working session's worth, so a prediction follows her current activity.
@@ -67,16 +64,8 @@ impl Default for Views {
     /// The starting views: a quarter weight (about the last four steps) and her last sixteen turns.
     /// The lane's owner may set others; a learned algorithm reads the same history either way.
     fn default() -> Self {
-        Self { smoothing: Fraction::QUARTER, turns: TURNS, rates: Fraction::reciprocal(super::lane::DECISIONS) }
+        Self { smoothing: Fraction::QUARTER, turns: TURNS }
     }
-}
-
-/// The background class's account.
-#[derive(Debug, Clone, Copy)]
-struct Background {
-    backlog: Duration,
-    arrived: Ewma,
-    served: Ewma,
 }
 
 /// One mind's track.
@@ -123,9 +112,6 @@ pub struct LaneHistory<K> {
     /// this Core measured, never by a whole batch (the M5, 2026-11-25 20:39 to 20:49Z: minds whose rate
     /// went unmeasured were stepped a whole batch at a time, 7.9 s waits under a 1 s bound).
     core: [Ewma; 2],
-    /// The background class: its backlog at the last decision, and its arrival and served rates (Core
-    /// seconds a decision), so its guarantee (its queue in check) is a measured comparison.
-    background: Background,
     /// Decoded tokens per finished turn on this Core, every mind's: a mind with no finished turn of her
     /// own (a one-off: a dream, a warmup) is predicted from it, so her remainder is counted.
     turns: Window,
@@ -191,8 +177,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     }
 
     pub fn new(views: Views) -> Self {
-        let rate = || Ewma::new(views.rates);
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], background: Background { backlog: Duration::ZERO, arrived: rate(), served: rate() }, turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
@@ -222,19 +207,10 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         &mut self.tracks[at]
     }
 
-    /// One decision's account of the background class (minds with no per-item bound): `backlog`, the
-    /// Core time its ready minds' remaining work is predicted to take now, and `served`, the Core time
-    /// it got since the last decision. What arrived is what the backlog grew by plus what was served.
-    /// Owed when the served rate has fallen behind the arrival rate: its queue would grow, so it takes
-    /// steps; otherwise it runs only when no act is ready (Joel, 2026-11-25: learning through the day
-    /// at the rate that keeps its queue in check, dreaming in the quiet).
-    pub fn background(&mut self, backlog: Duration, served: Duration) -> bool {
-        let account = &mut self.background;
-        let arrived = backlog.as_secs_f64() - account.backlog.as_secs_f64() + served.as_secs_f64();
-        account.backlog = backlog;
-        account.arrived.observe(arrived);
-        account.served.observe(served.as_secs_f64());
-        matches!((account.served.mean(), account.arrived.mean()), (Measured::Value(served), Measured::Value(arrived)) if served < arrived)
+    /// What a prompt row costs on this Core, whoever's it is: a lesson's context is prefilled as any prompt is.
+    pub(super) fn prefill_cost(&self) -> super::lane::StepCost {
+        let (step, overhead, depth) = self.step_cost(None, Phase::Prefill { remaining: 1, at: 0 });
+        super::lane::StepCost { step, overhead: overhead.value(), depth: depth.value() }
     }
 
     pub fn observe(&mut self, observation: Observation<K>) {

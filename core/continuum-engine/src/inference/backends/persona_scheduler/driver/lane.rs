@@ -105,6 +105,8 @@ pub(super) struct Lanes {
     core: LaneCore<PersonaId>,
     /// Ready slot `i` is turn `slots[i]`.
     slots: Vec<usize>,
+    /// The most prompt rows the step just picked may prefill (`lane_core::Step::rows`).
+    rows: Option<std::num::NonZeroU32>,
     /// The lane's clock: every time it reads is a `Duration` since this.
     origin: Instant,
     /// Where what the algorithm learned is kept, once the node's home is known, and under what.
@@ -127,6 +129,7 @@ impl Lanes {
         Ok(Self {
             core: LaneCore::new(decider),
             slots: Vec::new(), // cold: built once; refilled in place
+            rows: None,
             origin: Instant::now(),
             learned: None,
             kept_verdicts: 0,
@@ -174,21 +177,28 @@ impl Lanes {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
-    /// A learning job may run now (the background class is owed and the queue has room for one).
+    /// The most prompt rows the step just picked may prefill: a background turn's share while acts wait. `None`: the
+    /// whole batch.
+    pub(super) fn prefill_rows(&self) -> Option<std::num::NonZeroU32> {
+        self.rows
+    }
+
+    /// The learning jobs' share of the Core has paid for one: it runs before the next step.
     pub(super) fn learning_owed(&self) -> bool {
         self.core.learning_owed()
     }
 
-    /// The rows one decode of a learning job may take: the background class's share now, by rows.
+    /// The context rows a lesson's visit carries while turns wait.
     pub(super) fn learning_rows(&self) -> std::num::NonZeroU32 {
         self.core.learning_rows()
     }
 
-    pub(super) fn learned_in_work(&mut self, added: Duration) {
-        self.core.learned_in_work(added);
+    /// No turn is left on the Core: the lane closes its last decision, and nobody owes anybody until the next.
+    pub(super) fn rest(&mut self) {
+        self.core.rest(self.origin.elapsed());
     }
 
-    /// A learning job ran: the background class's service, its measured cost, and what the time went to.
+    /// A learning job ran, and what the time went to.
     pub(super) fn learned(&mut self, job: Learned) {
         self.core.learned(job);
     }
@@ -326,8 +336,12 @@ impl Driver<'_, '_> {
         }
         let step = match closed {
             Closed::Decided(step) => step,
-            Closed::Undecided => return running.or_else(|| lanes.slots.first().copied()),
+            Closed::Undecided => {
+                lanes.rows = None;
+                return running.or_else(|| lanes.slots.first().copied());
+            }
         };
+        lanes.rows = step.rows;
         match step.action {
             lane::Action::Switch(slot) => lanes.slots.get(slot).copied(),
             lane::Action::Continue => running,

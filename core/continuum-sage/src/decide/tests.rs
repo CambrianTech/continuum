@@ -741,31 +741,30 @@ fn a_less_urgent_mind_steps_only_when_no_more_urgent_one_is_ready_or_her_bound_f
 
 // what this catches (the M5, 2026-11-25 21:24 to 21:34Z: twenty dreams each held to a 1 s bound,
 // 2,509 violations): background work held to a per-item wait instead of its class's queue staying in
-// check. It steps in slack; when what arrives outruns what it is served, it is owed steps above acts
-// that still have room; and acts near their own bound still come first.
+// check. It steps in slack, and once its share has paid for a step (`lane_core::Debt`) the head of its queue leads it.
 #[test]
-fn background_work_keeps_its_queue_in_check_instead_of_a_wait_bound() {
-    use super::cases::lane_history::{LaneHistory, Views};
-    let mut history = LaneHistory::<u8>::new(Views::default());
-    assert!(history.background(Duration::from_secs(10), Duration::ZERO), "work arrived and none was served: owed");
-    let mut steady = LaneHistory::<u8>::new(Views::default());
-    assert!(!steady.background(Duration::ZERO, Duration::ZERO), "nothing waiting: nothing owed");
+fn background_work_takes_its_share_of_the_core_instead_of_a_wait_bound() {
     let dream = Mind { urgency: Urgency::Content, deadline: Urgency::Content.wait_bound(), ..mind(3, 30_000) };
     let quiet = lane::Situation { running: Some(mind(1, 0)), ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&quiet).0, Gate::Forced(lane::Action::Continue), "a dream waits as long as its queue keeps up: no per-item bound");
-    // what this catches (the M5 on 5ebf95e665, 08:08-08:14Z: a boot's 13 dreams took 160 s of 201 s decoding and the
-    // residents' first turns took 292 s and 393 s): a dream in an act's way. Owed, it rides her decoding step as a
-    // batch and never takes her step; running, it yields at once to a ready act; with no act it takes the Core.
+    // Owed, she leads one step, ahead of an act at her bound too: a crowd is always at its bound, so ranked under it her
+    // class starved (the M5, 2026-12-25: 15,423 s). That she takes no more than her share, where a boot's 13 dreams once
+    // took 160 s of 201 s (5ebf95e665), is the debt's to hold: `every_dream_finishes_in_its_turn_while_residents_never_stop`.
     let owed = lane::Situation { background_owed: true, ..quiet.clone() };
-    assert_ne!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "owed, it never takes her step from her");
-    let batched = lane::Situation { batch_width: 2, ..owed.clone() };
-    assert_eq!(envelope::<Lane<u8>>(&batched).0, Gate::Forced(lane::Action::Batch(lane::Batch::With(0))), "owed, it rides her decoding step: both advance");
+    assert_eq!(envelope::<Lane<u8>>(&owed).0, Gate::Forced(lane::Action::Switch(0)), "owed, she leads the next step");
+    let pressed = lane::Situation { ready: vec![mind(2, 990), dream], background_owed: true, ..quiet.clone() };
+    assert_eq!(envelope::<Lane<u8>>(&pressed).0, Gate::Forced(lane::Action::Switch(1)), "an act at her bound does not take a step already owed");
+    let unowed = lane::Situation { background_owed: false, ..pressed };
+    assert_eq!(envelope::<Lane<u8>>(&unowed).0, Gate::Forced(lane::Action::Switch(0)), "not owed, the act at her bound goes first");
+    // a dream who decodes on a stream rides every step: she needs no lead, and the next one who does is served
+    let riding = Mind { unserved: Measured::Value(1), phase: lane::Phase::Decode, ..dream };
+    let waiting = Mind { mind: 4, phase: lane::Phase::Prefill { remaining: 9, at: 0 }, ..dream };
+    let queue = lane::Situation { ready: vec![riding, waiting], background_owed: true, ..quiet };
+    assert_eq!(envelope::<Lane<u8>>(&queue).0, Gate::Forced(lane::Action::Switch(1)), "the one who needs the lead");
     let alone = lane::Situation { running: None, ready: vec![dream], batch_width: 1, batch_tokens: 2_048, background_owed: true };
     assert_eq!(envelope::<Lane<u8>>(&alone).0, Gate::Forced(lane::Action::Switch(0)), "with no act waiting it takes the Core");
     let dreaming = lane::Situation { running: Some(dream), ready: vec![mind(2, 10)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     assert_eq!(envelope::<Lane<u8>>(&dreaming).0, Gate::Forced(lane::Action::Switch(0)), "a running dream yields at once to a ready act");
-    let pressed = lane::Situation { ready: vec![dream, mind(2, 990)], background_owed: true, ..quiet };
-    assert_eq!(envelope::<Lane<u8>>(&pressed).0, Gate::Forced(lane::Action::Switch(1)), "an act at her bound still comes first");
 }
 
 // what this catches (Codex, 2026-11-28): an exploring learner whose choices depend on the units its value is measured

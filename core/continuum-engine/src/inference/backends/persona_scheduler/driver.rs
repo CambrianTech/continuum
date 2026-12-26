@@ -498,14 +498,21 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         // while deferred, the thread waits for EITHER a submission (a turn, or the stop's suspend) or
         // the stage's space: a wake on both, never a poll, and a stalled caller never blocks a stop.
         let holding = driver.holding();
-        // Learning between generations: on a Core with no turn and none arriving, or when the lane owed the background
-        // class a step at its last choice and no generation is running. A running generation is never stepped around.
-        // Beside turns (one admitted, or one arriving) it is one unit of the lesson's walk, which stays open for its
-        // next visit (`walk`): nothing it did is lost, and a request that arrived is admitted before its next unit.
-        let idle = turns.is_empty() && requests.is_empty();
-        if !holding && driver.learning.waiting() && (idle || (!turns.is_empty() && driver.lane.learning_owed() && driver.generating(&turns).is_none())) {
+        // Learning between two steps, as `walk::Beside::takes` decides: until a request arrives on a Core with no turn,
+        // one unit of the lesson's walk beside turns once the lane's share has paid for it (`LaneCore::learning_owed`).
+        // The walk stays open for its next visit (`walk`): nothing it did is lost.
+        let waiting = match (requests.is_empty(), turns.is_empty()) {
+            (false, _) => walk::Waiting::Arriving,
+            (true, true) => walk::Waiting::Nobody,
+            (true, false) => walk::Waiting::Turns,
+        };
+        if turns.is_empty() {
+            driver.lane.rest(); // no turn on the Core: what runs until the next decision is nobody's cost
+        }
+        let takes = walk::Beside { waiting, owed: driver.lane.learning_owed() }.takes();
+        if !holding && driver.learning.waiting() && takes != walk::Takes::Nothing {
             busy.begin(Doing::Learning);
-            driver.learn_next(&mut || requests.is_empty(), !idle);
+            driver.learn_next(&mut || requests.is_empty(), takes == walk::Takes::OneUnit);
             continue;
         }
         if holding || turns.is_empty() || std::mem::take(&mut driver.arrival.asleep) {
