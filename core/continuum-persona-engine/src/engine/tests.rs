@@ -468,3 +468,41 @@ fn the_mind_who_leads_a_batch_holds_the_core() {
     assert!(h.engine.beside().any(|beside| beside == id(1)), "the mind she took it from waits beside");
     assert_eq!(h.moves.borrow().len(), moves, "no transfer");
 }
+
+impl Perceive for Recording {
+    type Input = ();
+    type Progress = PersonaId;
+    type Failure = DecodeError;
+
+    fn perceive(&mut self, mind: MindId, (): ()) -> Result<(Pending, PersonaId), DecodeError> {
+        Ok((self.submit(mind, ())?, mind.persona))
+    }
+}
+
+// What this catches: a visual unit bypassing the active mind's fence or service clock,
+// or an overlapping request charging her for a unit the tier never received.
+#[test]
+fn perception_and_text_share_the_active_minds_completion() {
+    let mut h = with_one_active();
+    assert!(h.engine.stage(mind(2)).is_ok());
+    let inside = std::time::Duration::from_millis(5);
+    h.engine.tier().submit_takes.set(inside);
+    assert_eq!(h.engine.perceive(()), Ok(id(1)));
+    h.engine.tier().submit_takes.set(std::time::Duration::ZERO);
+    land_last(&h.moves);
+    assert_eq!(h.engine.submit(()), Err(DecodeError::InFlight { active: id(1) }));
+    assert_eq!(h.engine.handoff(), Err(HandoffError::DecodeInFlight { active: id(1) }));
+    land_last(&h.decodes);
+    assert_eq!(h.engine.settle(), Ok(()));
+    assert_eq!(h.engine.submit(()), Ok(()));
+    let charged = h.engine.holding();
+    assert!(charged.is_some_and(|(owner, served)| owner == id(1) && served >= inside));
+    let started = h.engine.submitted;
+    assert_eq!(h.engine.perceive(()), Err(DecodeError::InFlight { active: id(1) }));
+    assert_eq!(h.engine.holding(), charged, "refusal adds no service");
+    assert_eq!(h.engine.submitted, started, "refusal cannot replace the step's clock");
+    assert_eq!(h.decodes.borrow().len(), 2);
+    land_last(&h.decodes);
+    assert_eq!(h.engine.handoff(), Ok(Some(id(1))));
+    assert_eq!(h.engine.perceive(()), Ok(id(2)));
+}

@@ -92,3 +92,15 @@ pub trait Execute: Tier {
     /// starts. Her token record is checked against it, never trusted alone. Refused when she is not bound here.
     fn holds(&self, mind: MindId) -> Result<u32, TierRefusal>;
 }
+
+/// Native perception shares the decode completion and service accounting.
+/// Success returns the fence covering all work submitted for the bound mind.
+/// On error nothing may remain in flight and the tier must retain no input.
+pub trait Perceive: Execute {
+    type Input;
+    type Progress;
+    type Failure;
+
+    fn perceive(&mut self, mind: MindId, input: Self::Input)
+        -> Result<(Self::Done, Self::Progress), Self::Failure>;
+}
