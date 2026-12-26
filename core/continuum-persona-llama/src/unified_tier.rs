@@ -259,6 +259,27 @@ struct Timed {
     profiled: bool,
 }
 
+/// One graph run a kernel at a time, as its probe names it: whose, a turn's step or a learning unit, and its rows.
+pub(super) struct Profiled {
+    pub(super) mind: MindId,
+    pub(super) work: &'static str,
+    pub(super) nth_after_bind: u8,
+    /// A turn's step: its tokens and where they start. A learning unit: the rows it decoded and, of them, trained.
+    pub(super) tokens: u64,
+    pub(super) from: u64,
+}
+
+impl Profiled {
+    /// Say the device time of each kind of op in the graph `synced` last computed.
+    pub(super) fn say(&self, synced: &Context<'_>) {
+        for op in synced.last_graph_ops() {
+            continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, work = self.work, nth_after_bind = u64::from(self.nth_after_bind),
+                tokens = self.tokens, from = self.from, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = u64::from(op.kernels),
+                "a profiled graph's device time for one kind of op");
+        }
+    }
+}
+
 /// The engine's part name for SAGE's observe switch (`sage/observe`): `Kernels` profiles its timed steps per op.
 pub const ENGINE_PART: &str = "persona.engine";
 
@@ -273,10 +294,8 @@ impl InFlight {
         if let Some(t) = &self.timed {
             let device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64;
             if t.profiled {
-                for op in synced.map(Context::last_graph_ops).unwrap_or_default() { // a failed step measured no ops
-                    continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
-                        tokens = t.tokens as u64, from = t.from as u64, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = op.kernels as u64,
-                        "a profiled step's device time for one kind of op");
+                if let Some(synced) = synced { // a failed step measured no ops
+                    Profiled { mind: self.mind, work: "turn", nth_after_bind: t.nth_after_bind, tokens: t.tokens as u64, from: u64::from(t.from) }.say(synced);
                 }
                 return;
             }
