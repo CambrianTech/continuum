@@ -46,14 +46,28 @@ fn beside(core: &Path) -> Result<PathBuf, NoBridge> {
 /// Start the bridge on a thread that owns it for as long as it runs, and tell `owned` what came of that: connected, or
 /// why not. Given up before it connects, the bridge is ended.
 pub(super) fn start(owned: Owned, changed: Arc<Changed>) -> Result<(), NoBridge> {
-    let core = std::env::current_exe().map_err(NoBridge::Placeless)?;
-    let program = beside(&core)?;
-    let home = continuum_base::home::continuum_home().map_err(NoBridge::Homeless)?;
     std::thread::Builder::new()
         .name("livekit-bridge-owner".into())
-        .spawn(move || own(&program, &home.join("sockets"), owned, changed))
+        .spawn(move || match place() {
+            Ok(Place { program, sockets }) => own(&program, &sockets, owned, changed),
+            Err(why) => {
+                owned.tell(Err(why));
+            }
+        })
         .map_err(NoBridge::Owner)?;
     Ok(())
+}
+
+/// Where a bridge is started from, and where it connects back.
+struct Place {
+    program: PathBuf,
+    sockets: PathBuf,
+}
+
+fn place() -> Result<Place, NoBridge> {
+    let core = std::env::current_exe().map_err(NoBridge::Placeless)?;
+    let home = continuum_base::home::continuum_home().map_err(NoBridge::Homeless)?;
+    Ok(Place { program: beside(&core)?, sockets: home.join("sockets") })
 }
 
 /// The owner's thread: start it, hand its connection over, and hear its end. What it writes goes where the core's own

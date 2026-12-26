@@ -77,6 +77,20 @@ impl Owned {
     }
 }
 
+impl Drop for Owned {
+    /// An owner gone without a word leaves no start under way: what asks next begins its own, and only then do those who
+    /// waited hear (Codex on #6601: every later command joined the dead start until the last call ended).
+    fn drop(&mut self) {
+        let Some(link) = self.link.upgrade() else { return };
+        let mut state = link.lock();
+        if matches!(&*state, State::Starting(start) if self.says.subscribe().same_channel(&start.came)) {
+            let ended = std::mem::take(&mut *state);
+            drop(state);
+            drop(ended); // outside the lock: what it wakes may take it
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Link(Arc<Mutex<State>>);
 
@@ -94,21 +108,23 @@ impl Link {
     /// A bridge that ended before it answered any command would end so again, and its end is itself what asks for it
     /// next (`Changed`): it is not started again until a call's session begins or ends ([`Self::forget_ended`]).
     pub(super) async fn connected(&self, begin: impl FnOnce(Owned) -> Result<(), NoBridge>) -> Came {
-        let mut came = {
+        let (mut came, owned) = {
             let mut state = self.0.lock();
             match &*state {
                 State::Connected(live) if live.alive() => return Ok(Arc::clone(live)),
                 State::Connected(last) if !last.answered.load(Ordering::Acquire) => return Err(Arc::new(NoBridge::Unanswering)),
-                State::Starting(start) => start.came.clone(),
+                State::Starting(start) => (start.came.clone(), None),
                 State::Connected(_) | State::Nothing => {
                     let (says, came) = watch::channel(None);
                     let (wanted, given_up) = oneshot::channel();
-                    begin(Owned { given_up, says, link: Arc::downgrade(&self.0) }).map_err(Arc::new)?;
                     *state = State::Starting(Start { came: came.clone(), _wanted: wanted });
-                    came
+                    (came, Some(Owned { given_up, says, link: Arc::downgrade(&self.0) }))
                 }
             }
         };
+        if let Some(owned) = owned {
+            begin(owned).map_err(Arc::new)?; // off the lock: it starts a thread
+        }
         let told = came.wait_for(Option::is_some).await;
         match told.as_deref() {
             Ok(Some(came)) => came.clone(),
@@ -142,10 +158,10 @@ mod tests {
 
     /// A start whose bridge stays up and never connects: its owner waits to be told it is given up.
     fn never_connects(owned: Owned) -> Result<(), NoBridge> {
+        let mut owned = owned;
         std::thread::spawn(move || {
-            let Owned { mut given_up, says, link } = owned;
-            let _ = futures::executor::block_on(&mut given_up);
-            Owned { given_up, says, link }.tell(Err(NoBridge::GivenUp))
+            let _ = futures::executor::block_on(&mut owned.given_up);
+            owned.tell(Err(NoBridge::GivenUp))
         });
         Ok(())
     }
@@ -193,6 +209,35 @@ mod tests {
         manager.session_ended("b", &std::collections::HashSet::new());
         assert!(!shared());
         assert!(waiting.await.is_err(), "nobody does now");
+    }
+
+    // what this catches (Codex on #6601): an owner that ends without a word, its dead start joined by everyone who asks
+    // after; or one that ends late and takes the start made since with it.
+    #[tokio::test]
+    async fn an_owner_gone_without_a_word_leaves_the_next_to_begin_afresh() {
+        let link = Link::default();
+        for _ in 0..2 {
+            let gone = link.connected(|owned| {
+                drop(owned);
+                Ok(())
+            }).await;
+            assert!(matches!(gone, Err(why) if matches!(*why, NoBridge::OwnerGone)));
+        }
+        let held = std::cell::RefCell::new(Vec::new());
+        let hold = |owned| {
+            held.borrow_mut().push(owned);
+            Ok(())
+        };
+        let mut first = Box::pin(link.connected(hold));
+        assert!(futures::poll!(&mut first).is_pending());
+        link.give_up();
+        let mut second = Box::pin(link.connected(hold));
+        assert!(futures::poll!(&mut second).is_pending());
+        drop(held.borrow_mut().remove(0));
+        assert!(first.await.is_err());
+        let opened = Connection::unconnected().0;
+        assert!(held.borrow_mut().remove(0).tell(Ok(Arc::clone(&opened))), "the late one took nothing of the next's");
+        assert!(second.await.is_ok());
     }
 
     // what this catches: a bridge that connects just as its start is given up, kept though nobody wants it, or taking the
