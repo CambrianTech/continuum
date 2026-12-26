@@ -3,35 +3,21 @@ use super::*;
 impl LiveKitAgentManager {
     pub fn new() -> Self {
         Self {
-            connection: Mutex::new(None),
+            link: super::one_start::Link::default(),
             media_dropped: Arc::new(AtomicU64::new(0)),
             enqueue_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
             drop_tally: Mutex::new(super::super::pump_tally::PumpTally::new(std::time::Duration::from_secs(1))),
-            bridge_socket_path: continuum_base::home::continuum_home()
-                .map(|home| home.join("sockets").join("livekit-bridge.sock")),
             transcription_buffer: Arc::new(tokio::sync::Mutex::new(VecDeque::new())),
             changed: Arc::default(),
+            unheard: Unheard::default(),
         }
     }
 
-    /// The live connection, opening one if there is none or the last one ended.
-    fn connected(&self) -> Result<Arc<Connection>, String> {
-        let mut current = self.connection.lock();
-        if let Some(live) = current.as_ref().filter(|connection| connection.alive()) {
-            return Ok(Arc::clone(live));
-        }
-        let address = continuum_host::helper_stream::Endpoint {
-            socket: self.bridge_socket_path.as_ref().map_err(Clone::clone)?,
-            loopback: continuum_bridge_protocol::WINDOWS_BRIDGE_ADDRESS,
-        };
-        let opened = Connection::open(&address, Arc::clone(&self.changed))
-            .map_err(|e| format!("Bridge not available at {address}: {e}"))?;
-        clog_info!("🌉 Connected to livekit-bridge at {address}");
-        *current = Some(Arc::clone(&opened));
-        drop(current);
-        // The bridge behind a new connection is in no room: every wanted one is owed on it.
-        self.changed.say();
-        Ok(opened)
+    /// The live connection, starting this core's bridge if there is none. Callers that come together share one start,
+    /// and wait for it without holding a thread.
+    async fn connected(&self) -> super::one_start::Came {
+        let changed = Arc::clone(&self.changed);
+        self.link.connected(move |owned| bridge_process::start(owned, changed)).await
     }
 
     /// Fire-and-forget media-plane send to `(call, user)`: bind the stream's outbound channel on the live
@@ -42,15 +28,17 @@ impl LiveKitAgentManager {
     /// Grid contract: this is the LOCAL media plane. A remote node never speaks this socket: it acquires a
     /// media handle via a command (grid calls are commands) and its bytes arrive through that handle's plane.
     pub(super) fn send_media(&self, to: MediaOut<'_>, payload: Vec<u8>) -> Result<(), String> {
-        let connection = self.connected()?;
+        // A frame starts no bridge: whoever it is for joined on the one that ended, and is in no room of another.
+        let connection = self.link.live().ok_or("no bridge: the one this stream was joined on has ended")?;
         let channel = connection.out_channel(to.call_id, to.user_id, to.kind)?;
         let item = MediaFrame::new(to.kind, channel, to.dims, payload, to.label);
         let frame_bytes = item.wire_len();
         let kind = to.label;
-        // video is latest-wins per channel; everything else keeps its order
+        // video is latest-wins per channel; a voice is owed whole and in order
         let offered = match to.kind {
             continuum_bridge_protocol::MediaKind::VideoRgba => connection.queue.offer_latest(channel, item),
-            _ => connection.queue.offer(item),
+            _ if connection.queue.owe(item) => Offer::Queued,
+            _ => Offer::Closed,
         };
         match offered {
             Offer::Queued => {
@@ -98,12 +86,12 @@ impl LiveKitAgentManager {
     }
 
     /// Send a command on the live connection and wait for its response (up to 30s).
-    pub(super) fn send_command(
+    pub(super) async fn send_command(
         &self,
         command: BridgeCommand,
         binary: Option<&[u8]>,
     ) -> Result<BridgeResponse, String> {
-        self.connected()?.command(command, binary)
+        self.connected().await.map_err(|why| why.to_string())?.command(command, binary)
     }
 
     // =========================================================================
@@ -118,16 +106,27 @@ impl LiveKitAgentManager {
     /// `call`'s session was registered or ended. Registered, its listener room is asked for, whatever ended
     /// its last one; ended, the room it has is left.
     pub fn session_changed(&self, call: &str) {
-        if let Some(live) = self.connection.lock().as_ref() {
-            live.rooms.lock().session_changed(call);
+        match self.link.live() {
+            Some(live) => live.rooms.lock().session_changed(call),
+            None => self.link.forget_ended(), // nothing is held against the next bridge
         }
         self.changed.say();
+    }
+
+    /// `call`'s session ended, and the calls in `live` have one still. A bridge being started is started for the
+    /// calls there are: with none left that start is given up, so a bridge that never connects lasts no longer than
+    /// the last call that met it, and one call's end takes no start from another.
+    pub fn session_ended(&self, call: &str, live: &std::collections::HashSet<String>) {
+        if live.is_empty() {
+            self.link.give_up();
+        }
+        self.session_changed(call);
     }
 
     /// What the bridge is owed for the calls in `wanted`. With no live connection no bridge has said anything,
     /// and every wanted room is owed.
     pub fn owed(&self, wanted: &std::collections::HashSet<String>) -> Vec<Step> {
-        match self.connection.lock().as_ref().filter(|connection| connection.alive()) {
+        match self.link.live() {
             Some(live) => live.rooms.lock().owed(wanted),
             None => Heard::default().owed(wanted),
         }
@@ -138,7 +137,7 @@ impl LiveKitAgentManager {
     /// reader writes what a bridge says in the order it came, so a room that ends as it is joined is not left
     /// marked as held, and a room joined as its last one closes is not taken for closed.
     pub fn settle(&self, step: &Step) -> Result<(), Refused> {
-        let connection = self.connected().map_err(Refused::NoBridge)?;
+        let connection = futures::executor::block_on(self.connected()).map_err(|why| Refused::NoBridge(why.to_string()))?; // the rooms' asker calls this off its worker
         let command = match step {
             Step::Join(call) => BridgeCommand::StartListener { call_id: call.clone() },
             Step::Leave(call) => BridgeCommand::StopListener { call_id: call.clone() },
@@ -179,7 +178,7 @@ impl LiveKitAgentManager {
                 display_name: display_name.unwrap_or(user_id).to_string(), // unwrap_or: a participant given no display name is shown by its id, which the room already shows
             },
             None,
-        )?;
+        ).await?;
         if resp.success {
             let sid = resp
                 .data
@@ -199,7 +198,8 @@ impl LiveKitAgentManager {
     }
 
     pub async fn remove_agent(&self, call_id: &str, user_id: &str) {
-        let _ = self.send_command(
+        let Some(live) = self.link.live() else { return }; // no bridge, so in no room
+        let _ = live.command(
             BridgeCommand::LeaveRoom {
                 call_id: call_id.to_string(),
                 user_id: user_id.to_string(),
@@ -209,7 +209,8 @@ impl LiveKitAgentManager {
     }
 
     pub async fn remove_agents_for_call(&self, call_id: &str) {
-        let _ = self.send_command(
+        let Some(live) = self.link.live() else { return }; // no bridge, so in no room
+        let _ = live.command(
             BridgeCommand::LeaveAllAgents {
                 call_id: call_id.to_string(),
             },
@@ -225,7 +226,7 @@ impl LiveKitAgentManager {
         voice: Option<&str>,
         adapter: Option<&str>,
         display_name: Option<&str>,
-    ) -> Result<(Vec<i16>, u64, u32), String> {
+    ) -> Result<Voiced, String> {
         use crate::live::audio::tts_service;
         use crate::live::avatar::gender::gender_from_identity;
         use crate::live::avatar::types::AvatarGender;
@@ -265,7 +266,6 @@ impl LiveKitAgentManager {
                 .await
                 .map_err(|e| format!("TTS synthesis failed: {}", e))?;
 
-        let num_samples = synthesis.samples.len();
         let duration_ms = synthesis.duration_ms;
         let sample_rate = synthesis.sample_rate;
 
@@ -279,25 +279,25 @@ impl LiveKitAgentManager {
                 r#final: true,
             },
             None,
-        );
+        ).await;
 
-        // Bevy animation (stays in core). No renderer without `avatar-3d` — nothing
-        // to animate, so the call compiles away with it.
-        #[cfg(feature = "avatar-3d")]
-        self.trigger_speech_animation(user_id, text, &synthesis.samples, sample_rate, duration_ms);
+        // Her face moves as this is heard, not as it is sent (`began`).
+        let mouthing = Mouthing { text: text.to_owned(), samples: synthesis.samples.clone(), sample_rate, duration_ms };
+        let utterance = self.say(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, Some(mouthing), &synthesis.samples)?;
+        // the samples go back so the caller can tee the same voice into the native call plane (#193 audio convergence)
+        Ok(Voiced { utterance, samples: synthesis.samples, duration_ms, sample_rate })
+    }
 
-        // Send PCM audio to bridge for LiveKit publishing — BINARY media
-        // plane, fire-and-forget: identity bound once, payload moved (never
-        // copied), the speak turn never blocks behind the bridge.
-        let _ = num_samples;
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "speak-pcm" },
-            pcm_le_bytes(&synthesis.samples),
-        )?;
-
-        // Return the synthesized PCM so the caller can tee it into the native call
-        // plane (#193 audio convergence) — the same samples that just went to LiveKit.
-        Ok((synthesis.samples, duration_ms, sample_rate))
+    /// Send `samples` for `by` to say, as the one utterance of hers that waits. Its answer comes on [`PLAYOUT`] under the
+    /// id returned.
+    fn say(&self, by: Speaking, mouthing: Option<Mouthing>, samples: &[i16]) -> Result<Utterance, String> {
+        let utterance = self.unheard.admit(by.clone(), mouthing)?;
+        let to = MediaOut { call_id: &by.call, user_id: &by.user, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "voice" };
+        let sent = self.send_media(to, continuum_bridge_protocol::voice_payload(utterance, samples));
+        if sent.is_err() {
+            self.unheard.answered(utterance);
+        }
+        sent.map(|()| utterance)
     }
 
     pub async fn inject_audio(
@@ -306,10 +306,7 @@ impl LiveKitAgentManager {
         user_id: &str,
         samples: Vec<i16>,
     ) -> Result<(), String> {
-        self.send_media(
-            MediaOut { call_id, user_id, kind: continuum_bridge_protocol::MediaKind::AudioPcm, dims: None, label: "inject-audio" },
-            pcm_le_bytes(&samples),
-        )
+        self.say(Speaking { call: call_id.to_owned(), user: user_id.to_owned() }, None, &samples).map(|_| ())
     }
 
     /// Publish an RGBA avatar frame through a persona's LiveKit video track.
@@ -348,7 +345,7 @@ impl LiveKitAgentManager {
                 source_name: source_name.to_string(),
             },
             None,
-        )?;
+        ).await?;
         if resp.success {
             Ok(resp
                 .data
@@ -381,7 +378,7 @@ impl LiveKitAgentManager {
                 sample_count: samples.len() as u32,
             },
             Some(&pcm_bytes),
-        )
+        ).await
         .map(|_| ())
     }
 
@@ -392,7 +389,7 @@ impl LiveKitAgentManager {
                 handle: handle.to_string(),
             },
             None,
-        )?;
+        ).await?;
         if resp.success {
             Ok(())
         } else {
@@ -407,7 +404,7 @@ impl LiveKitAgentManager {
                 source_name: "rain".to_string(),
             },
             None,
-        )?;
+        ).await?;
         if resp.success {
             Ok(())
         } else {
@@ -425,6 +422,28 @@ impl LiveKitAgentManager {
         } else {
             buf.drain(..).collect()
         }
+    }
+
+    /// `utterance` begins to be heard: the face of whoever says it moves with it. No renderer without `avatar-3d`, so
+    /// there it is only taken.
+    pub fn began(&self, utterance: Utterance) {
+        let waiting = self.unheard.answered(utterance);
+        #[cfg(feature = "avatar-3d")]
+        if let Some(super::playout::Waiting { by, mouthing: Some(mouthing) }) = waiting {
+            self.trigger_speech_animation(&by.user, &mouthing.text, &mouthing.samples, mouthing.sample_rate, mouthing.duration_ms);
+        }
+        #[cfg(not(feature = "avatar-3d"))]
+        drop(waiting);
+    }
+
+    /// `utterance`, or the rest of it, is not heard.
+    pub fn failed(&self, utterance: Utterance) {
+        self.unheard.answered(utterance);
+    }
+
+    /// The bridge's connection ended: nothing sent before it is heard.
+    pub fn unheard(&self) {
+        self.unheard.clear();
     }
 
     #[cfg(feature = "avatar-3d")]
@@ -482,6 +501,14 @@ pub struct AgentHandle {
 
 // =============================================================================
 // Reader thread — receives responses + pushed events from bridge
+/// What a mind was given to say in a call: sent, and answered under `utterance`.
+pub struct Voiced {
+    pub utterance: Utterance,
+    pub samples: Vec<i16>,
+    pub duration_ms: u64,
+    pub sample_rate: u32,
+}
+
 /// Where a media frame goes and what it is: the stream's identity (bound to a channel once per connection),
 /// its kind, a video frame's dimensions, and the name its probes carry.
 pub(super) struct MediaOut<'a> {

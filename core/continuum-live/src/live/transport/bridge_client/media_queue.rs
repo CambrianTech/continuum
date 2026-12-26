@@ -1,29 +1,19 @@
 //! One connection's queue onto the bridge's socket, drained by its one pump.
 //!
-//! Three kinds of entry, in arrival order:
-//! - audio and other FIFO media: refused while the oldest waiting one has waited [`MEDIA_STALE_AFTER`], and shed
-//!   at the pump if it grew that old in the queue, so a stalled bridge shows as counted drops and nothing stale
-//!   is ever written;
+//! Two kinds of entry, in arrival order:
 //! - video, latest-wins per channel: at most one frame waits for a channel, and a newer one replaces it, so
 //!   waiting video is bounded to one frame a channel whatever the bridge does;
-//! - what the bridge is OWED (a frame's release, a block's answer): never refused and never shed, because a
-//!   dropped release is a slot the bridge can never write again.
+//! - what the bridge is OWED (a mind's voice, a frame's release, a block's answer): never refused and never shed. A
+//!   dropped release is a slot the bridge can never write again, and a dropped sentence is a reply with a hole in it.
+//!   Voice is bounded at its source: the reply speaker sends one sentence ahead of the one being heard.
 
 use super::MediaFrame;
 use parking_lot::Mutex;
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// How long FIFO media may wait for the socket before newer media is dropped instead of queued behind it. The
-/// bound is the staleness itself: the count it replaces (32 frames) was sized as "about a second of mixed PCM
-/// chunks and video frames", and a count is a different wait for an audio chunk than for a video frame.
-// event-exempt: the bridge process, which can stay connected and stop reading its socket; a dead bridge is the pump's write error, watched first, and only a stalled one reaches this bound
-pub(super) const MEDIA_STALE_AFTER: Duration = Duration::from_secs(1);
 
 enum Item {
-    Fifo { frame: MediaFrame, queued_at: Instant },
     /// The frame waiting for this channel in the latest table, if a newer one has not been taken already.
     Latest(u16),
     Owed(MediaFrame),
@@ -31,49 +21,34 @@ enum Item {
     End,
 }
 
-#[derive(Default)]
-struct Shared {
-    /// When each waiting FIFO frame was queued, oldest first.
-    waiting: Mutex<VecDeque<Instant>>,
-    /// The one waiting video frame of each channel.
-    latest: Mutex<HashMap<u16, MediaFrame>>,
-}
+/// The one waiting video frame of each channel.
+type Newest = Arc<Mutex<HashMap<u16, MediaFrame>>>;
 
 pub(super) struct MediaQueue {
     tx: Sender<Item>,
-    shared: Arc<Shared>,
-    stale_after: Duration,
+    latest: Newest,
 }
 
 /// The pump's end of a [`MediaQueue`].
 pub(super) struct Queued {
     rx: Receiver<Item>,
-    shared: Arc<Shared>,
-    stale_after: Duration,
+    latest: Newest,
 }
 
 /// What became of an offered media frame.
 pub(super) enum Offer {
     Queued,
-    /// One frame was dropped, and the caller counts it: this one behind a stale queue, or the older frame of its
-    /// channel that it replaced.
+    /// The older frame of its channel that it replaced was dropped, and the caller counts it.
     Dropped,
     /// The connection ended.
     Closed,
 }
 
-/// The next frame to write, and how many stale ones were shed before it.
-pub(super) struct Taken {
-    pub(super) frame: MediaFrame,
-    pub(super) shed: u64,
-}
-
 impl MediaQueue {
-    /// A queue whose FIFO media may wait `stale_after` ([`MEDIA_STALE_AFTER`] on a connection).
-    pub(super) fn new(stale_after: Duration) -> (Self, Queued) {
+    pub(super) fn new() -> (Self, Queued) {
         let (tx, rx) = channel();
-        let shared = Arc::new(Shared::default());
-        (Self { tx, shared: Arc::clone(&shared), stale_after }, Queued { rx, shared, stale_after })
+        let latest = Newest::default();
+        (Self { tx, latest: Arc::clone(&latest) }, Queued { rx, latest })
     }
 
     fn send(&self, item: Item) -> Offer {
@@ -83,22 +58,9 @@ impl MediaQueue {
         }
     }
 
-    /// Queue a media frame in order, unless the oldest one waiting has already waited the bound.
-    pub(super) fn offer(&self, frame: MediaFrame) -> Offer {
-        let queued_at = Instant::now();
-        {
-            let mut waiting = self.shared.waiting.lock();
-            if waiting.front().is_some_and(|oldest| queued_at.duration_since(*oldest) >= self.stale_after) {
-                return Offer::Dropped;
-            }
-            waiting.push_back(queued_at);
-        }
-        self.send(Item::Fifo { frame, queued_at })
-    }
-
     /// Queue `channel`'s newest video frame in place of the one still waiting for it, if any.
     pub(super) fn offer_latest(&self, channel: u16, frame: MediaFrame) -> Offer {
-        let replaced = self.shared.latest.lock().insert(channel, frame).is_some();
+        let replaced = self.latest.lock().insert(channel, frame).is_some();
         if replaced {
             // its place in the order is the replaced frame's, already queued
             return Offer::Dropped;
@@ -120,34 +82,27 @@ impl MediaQueue {
 
 impl Queued {
     /// The next frame to write, waiting for one. `None` when the connection ended.
-    pub(super) fn recv(&self) -> Option<Taken> {
-        let mut shed = 0;
+    pub(super) fn recv(&self) -> Option<MediaFrame> {
         loop {
             let frame = match self.rx.recv().ok()? {
                 Item::End => return None,
                 Item::Owed(frame) => Some(frame),
-                Item::Latest(channel) => self.shared.latest.lock().remove(&channel),
-                Item::Fifo { frame, queued_at } => {
-                    self.shared.waiting.lock().pop_front();
-                    let fresh = queued_at.elapsed() < self.stale_after;
-                    shed += u64::from(!fresh);
-                    fresh.then_some(frame)
-                }
+                Item::Latest(channel) => self.latest.lock().remove(&channel),
             };
-            if let Some(frame) = frame {
-                return Some(Taken { frame, shed });
+            if frame.is_some() {
+                return frame;
             }
         }
     }
 
-    /// Every frame queued so far, stale or not, without waiting.
+    /// Every frame queued so far, without waiting.
     #[cfg(test)]
     pub(super) fn drain(&self) -> Vec<MediaFrame> {
         self.rx
             .try_iter()
             .filter_map(|item| match item {
-                Item::Fifo { frame, .. } | Item::Owed(frame) => Some(frame),
-                Item::Latest(channel) => self.shared.latest.lock().remove(&channel),
+                Item::Owed(frame) => Some(frame),
+                Item::Latest(channel) => self.latest.lock().remove(&channel),
                 Item::End => None,
             })
             .collect()
@@ -163,25 +118,23 @@ mod tests {
         MediaFrame::new(kind, 1, None, vec![mark], "test")
     }
 
-    // what this catches: a release lost because media filled the queue (a slot the bridge could never write
-    // again), stale media written late, or media no longer bounded. With a frame already waiting its bound
-    // (zero here) a new media frame is refused; what the bridge is owed still queues and is what the pump
-    // takes next, the stale frame shed before it and counted; after `close` nothing more is taken or queued.
+    // what this catches: a sentence or a release lost, or out of its order, behind media that waits; and anything taken or
+    // queued after the connection ended.
     #[test]
-    fn stale_media_is_refused_and_shed_and_what_the_bridge_is_owed_is_neither() {
-        let (queue, queued) = MediaQueue::new(Duration::ZERO);
-        assert!(matches!(queue.offer(frame(MediaKind::AudioPcm, 1)), Offer::Queued));
-        assert!(matches!(queue.offer(frame(MediaKind::AudioPcm, 2)), Offer::Dropped));
-        assert!(queue.owe(frame(MediaKind::VideoBlockRelease, 3)));
+    fn what_the_bridge_is_owed_is_written_in_order_and_never_shed() {
+        let (queue, queued) = MediaQueue::new();
+        assert!(queue.owe(frame(MediaKind::AudioPcm, 1)));
+        assert!(matches!(queue.offer_latest(1, frame(MediaKind::VideoRgba, 2)), Offer::Queued));
+        assert!(queue.owe(frame(MediaKind::AudioPcm, 3)));
+        assert!(queue.owe(frame(MediaKind::VideoBlockRelease, 4)));
+        let written: Vec<u8> = (0..4).filter_map(|_| queued.recv()).flat_map(|frame| frame.payload).collect();
+        assert_eq!(written, [1, 2, 3, 4]);
 
-        let taken = queued.recv().map(|taken| (taken.frame.payload, taken.shed));
-        assert_eq!(taken, Some((vec![3], 1)), "the stale frame is shed, the release is written");
-        assert!(matches!(queue.offer(frame(MediaKind::AudioPcm, 4)), Offer::Queued), "the shed frame no longer waits");
-
+        queue.owe(frame(MediaKind::AudioPcm, 5));
         queue.close();
-        assert!(queued.recv().is_none(), "the frame queued before the end is not written");
+        assert!(queued.recv().is_some(), "queued before the end: written");
+        assert!(queued.recv().is_none(), "the connection ended");
         drop(queued);
-        assert!(matches!(queue.offer(frame(MediaKind::AudioPcm, 5)), Offer::Closed));
         assert!(!queue.owe(frame(MediaKind::VideoBlockRelease, 6)));
     }
 
@@ -190,7 +143,7 @@ mod tests {
     // the newest once; another channel's frame is its own.
     #[test]
     fn a_channel_has_one_waiting_video_frame_and_it_is_the_newest() {
-        let (queue, queued) = MediaQueue::new(MEDIA_STALE_AFTER);
+        let (queue, queued) = MediaQueue::new();
         assert!(matches!(queue.offer_latest(1, frame(MediaKind::VideoRgba, 1)), Offer::Queued));
         assert!(matches!(queue.offer_latest(1, frame(MediaKind::VideoRgba, 2)), Offer::Dropped));
         assert!(matches!(queue.offer_latest(2, frame(MediaKind::VideoRgba, 3)), Offer::Queued));

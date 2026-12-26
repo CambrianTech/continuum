@@ -10,34 +10,21 @@ use crate::agent::{AgentManager, EventWithPayload};
 use continuum_bridge_protocol::{BridgeCommand, BridgeResponse};
 
 use std::io::{Read, Write};
-#[cfg(windows)]
-use std::net::{TcpListener as UnixListener, TcpStream as UnixStream};
-#[cfg(unix)]
-use std::os::unix::net::{UnixListener, UnixStream};
+use continuum_host::own_helper::{owner, Stream};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
-/// Run the bridge IPC server.
-pub async fn run(socket_path: &str, livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
+/// Connect to the core that launched this bridge and serve it until it is gone.
+pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
     // Its place for frame names comes first: a bridge that can name no frame can show no camera, so it does
-    // not listen as if it could.
+    // not connect as if it could.
     let frames = continuum_base::home::frames_under(&continuum_base::home::continuum_home()?);
     let (cameras, gone) = crate::camera::Cameras::join(&frames)
         .map_err(|e| format!("frame names under {}: {e}", frames.display()))?;
-    #[cfg(unix)]
-    let _ = std::fs::remove_file(socket_path);
-    #[cfg(windows)]
-    {
-        let address: std::net::SocketAddr = socket_path.parse()?;
-        if !address.ip().is_loopback() {
-            return Err("bridge IPC must bind a loopback address".into());
-        }
-    }
-    let listener = UnixListener::bind(socket_path)?;
+    let stream = owner().await.ok_or("a core starts its own bridge and tells it where to connect: nothing told this one")??;
     info!(
-        "🌉 Bridge IPC listening on {}; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
-        socket_path,
+        "🌉 Connected to the core that started this bridge; server {livekit_url}; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
         frames.display(),
         gone.instances,
         gone.bytes,
@@ -58,109 +45,67 @@ pub async fn run(socket_path: &str, livekit_url: &str) -> Result<(), Box<dyn std
         cameras,
     ));
 
-    let rt = tokio::runtime::Handle::current();
+    let handle = tokio::runtime::Handle::current();
+    // The command handler and the forwarder below write whole frames under this one lock.
+    // parking_lot: no poison state, so a writer is never refused for a panic elsewhere.
+    let writer = Arc::new(parking_lot::Mutex::new(stream.try_clone()?));
 
-    for incoming in listener.incoming() {
-        match incoming {
-            Ok(stream) => {
-                let mgr = manager.clone();
-                let handle = rt.clone();
-                info!("🌉 Core connected");
+    // The event forwarder: control events and binary media frames to the core over one socket, two planes. One
+    // reused encode buffer: the media hot path allocates nothing once warm.
+    let (events_to, forwarding) = (writer.clone(), handle.clone());
+    std::thread::spawn(move || forwarding.block_on(forward(event_rx, media_rx, &events_to)));
 
-                // Clone stream for the event writer (OS-level dup)
-                let write_stream = match stream.try_clone() {
-                    Ok(s) => s,
+    // Commands are handled on a std thread, not a runtime worker: `dispatch_command` is driven by `block_on`,
+    // which panics on a thread that has the runtime entered. The core this bridge belongs to is its only client.
+    let (over, gone) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = over.send(handle_client(stream, manager, handle, writer)); // the wait below is this process's life
+    });
+    gone.await?.map_err(|why| why as Box<dyn std::error::Error>)
+}
+
+/// Send what the bridge says and what its rooms hear, until the core is gone.
+async fn forward(
+    mut events: mpsc::UnboundedReceiver<EventWithPayload>,
+    mut media: mpsc::UnboundedReceiver<crate::publication::Outbound>,
+    writer: &parking_lot::Mutex<Stream>,
+) {
+    let mut media_buf: Vec<u8> = Vec::new();
+    loop {
+        let written = tokio::select! {
+            // Media opens, samples and closes travel in one FIFO.
+            payload = events.recv() => {
+                let Some(payload) = payload else { break };
+                let json = match serde_json::to_vec(&payload.event) {
+                    Ok(j) => j,
                     Err(e) => {
-                        error!("🌉 Failed to clone socket: {}", e);
+                        warn!("🌉 Event serialize error: {}", e);
                         continue;
                     }
                 };
-
-                // Share write access between command handler and event forwarder
-                // parking_lot: no poison state, so a writer is never refused for a panic elsewhere.
-                let writer = Arc::new(parking_lot::Mutex::new(write_stream));
-                let writer_for_events = writer.clone();
-
-                // Spawn event forwarder — pushes bridge events AND binary media
-                // frames to core over one socket, two planes. One reused encode
-                // buffer: the media hot path allocates nothing once warm.
-                let mut event_rx_moved = event_rx;
-                let mut media_rx_moved = media_rx;
-                let event_handle = handle.clone();
-                std::thread::spawn(move || {
-                    event_handle.block_on(async move {
-                        let mut media_buf: Vec<u8> = Vec::new();
-                        loop {
-                            tokio::select! {
-                                // Media opens, samples and closes now travel in one FIFO.
-                                payload = event_rx_moved.recv() => {
-                                    let Some(payload) = payload else { break };
-                                    let json = match serde_json::to_vec(&payload.event) {
-                                        Ok(j) => j,
-                                        Err(e) => {
-                                            warn!("🌉 Event serialize error: {}", e);
-                                            continue;
-                                        }
-                                    };
-                                    let frame = continuum_bridge_protocol::encode_frame(
-                                        &json,
-                                        payload.binary.as_deref(),
-                                    );
-                                    let mut w = writer_for_events.lock();
-                                    if let Err(e) = w.write_all(&frame) {
-                                        warn!("🌉 Event write error (core disconnected?): {}", e);
-                                        break;
-                                    }
-                                }
-                                media = media_rx_moved.recv() => {
-                                    let Some(item) = media else { break };
-                                    item.encode_into(&mut media_buf);
-                                    let mut w = writer_for_events.lock();
-                                    if let Err(e) = w.write_all(&media_buf) {
-                                        warn!("🌉 Media write error (core disconnected?): {}", e);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    });
-                });
-
-                // Handle commands on a DEDICATED std thread — NOT a runtime
-                // worker. `dispatch_command` is driven via `rt.block_on(...)`,
-                // and `block_on` panics ("Cannot start a runtime from within a
-                // runtime") if called from a thread that already has the runtime
-                // context entered (i.e. a tokio worker). `run` is an `async fn`
-                // awaited by `#[tokio::main]`, so this loop body executes ON a
-                // worker; calling `handle_client` inline would panic on the
-                // first command. The event forwarder above already sidesteps
-                // this with a plain `std::thread` — mirror it here.
-                let client = std::thread::spawn(move || {
-                    if let Err(e) = handle_client(stream, mgr, handle, writer) {
-                        error!("🌉 Client error: {}", e);
-                    }
-                });
-                // Single-client server — one core per bridge. Block until this
-                // core disconnects, then stop accepting.
-                let _ = client.join();
-                break;
+                let frame = continuum_bridge_protocol::encode_frame(&json, payload.binary.as_deref());
+                writer.lock().write_all(&frame)
             }
-            Err(e) => {
-                error!("🌉 Accept error: {}", e);
+            item = media.recv() => {
+                let Some(item) = item else { break };
+                item.encode_into(&mut media_buf);
+                writer.lock().write_all(&media_buf)
             }
+        };
+        if let Err(e) = written {
+            warn!("🌉 Write error (core disconnected?): {}", e);
+            break;
         }
     }
-
-    Ok(())
 }
 
 /// Handle commands from core — read, dispatch, respond.
 fn handle_client(
-    mut read_stream: UnixStream,
+    mut read_stream: Stream,
     manager: Arc<AgentManager>,
     rt: tokio::runtime::Handle,
-    writer: Arc<parking_lot::Mutex<UnixStream>>,
-) -> Result<(), Box<dyn std::error::Error>> {
+    writer: Arc<parking_lot::Mutex<Stream>>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let mut buf = vec![0u8; 4 * 1024 * 1024]; // 4MB read buffer (video frames can be large)
     let mut pending = Vec::new();
     // Core-assigned OUTBOUND media channels (binary plane): channel →
@@ -219,15 +164,10 @@ fn handle_client(
                 }
                 match out_channels.get(&channel) {
                     Some((_, call_id, user_id)) => match kind {
-                        continuum_bridge_protocol::MediaKind::AudioPcm => {
-                            let samples: Vec<i16> = payload
-                                .chunks_exact(2)
-                                .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                                .collect();
-                            if let Err(e) = rt.block_on(manager.speak(call_id, user_id, samples)) {
-                                warn!("🌉 media speak failed on ch {}: {}", channel, e);
-                            }
-                        }
+                        continuum_bridge_protocol::MediaKind::AudioPcm => match continuum_bridge_protocol::parse_voice_payload(payload) {
+                            Some((utterance, samples)) => rt.block_on(manager.speak(call_id, user_id, crate::voice::Say { utterance, samples })),
+                            None => warn!("🌉 audio on ch {} is not an utterance — dropped", channel),
+                        },
                         continuum_bridge_protocol::MediaKind::VideoRgba => {
                             if let Some((w, h, rgba)) =
                                 continuum_bridge_protocol::parse_video_payload(payload)
@@ -247,12 +187,9 @@ fn handle_client(
                             warn!("🌉 VideoBlock is an inbound-only kind — dropped");
                         }
                     },
-                    None => {
-                        warn!(
-                            "🌉 media frame on unbound out-channel {} — dropped",
-                            channel
-                        )
-                    }
+                    // The core binds a channel before it sends on it, so a frame here is from a core that speaks otherwise. What
+                    // it carried was to be answered and cannot be: the connection ends, which answers all of it.
+                    None => return Err(format!("a media frame ({kind:?}) came on out-channel {channel}, which nothing bound").into()),
                 }
                 pending.drain(..4 + frame_len);
                 continue;
@@ -269,25 +206,27 @@ fn handle_client(
                     // Channel binding is a CONTROL act, handled here where the
                     // out-channel map lives (once per stream, never per frame).
                     if let BridgeCommand::OpenMediaOut {
+                        protocol,
                         channel,
                         kind,
                         call_id,
                         user_id,
                     } = envelope.command
                     {
-                        info!(
-                            "🌉 out-channel {} bound: {:?} for {}/{}",
-                            channel,
-                            kind,
-                            &call_id[..8.min(call_id.len())],
-                            &user_id[..8.min(user_id.len())]
-                        );
-                        out_channels.insert(channel, (kind, call_id, user_id));
+                        let agreed = continuum_bridge_protocol::agrees(protocol);
+                        match agreed {
+                            Ok(()) => {
+                                info!("🌉 out-channel {} bound: {:?} for {}/{}", channel, kind, call_id, user_id);
+                                out_channels.insert(channel, (kind, call_id, user_id));
+                            }
+                            Err(mismatch) => error!("🌉 out-channel {} ({:?}) refused: {}", channel, kind, mismatch),
+                        }
+                        let opened = continuum_bridge_protocol::Opened { protocol: Some(continuum_bridge_protocol::PROTOCOL) };
                         let response = BridgeResponse {
                             request_id: envelope.request_id,
-                            success: true,
-                            error: None,
-                            data: Some(serde_json::json!({ "opened": true })),
+                            success: agreed.is_ok(),
+                            error: agreed.err().map(|mismatch| mismatch.to_string()),
+                            data: Some(serde_json::json!(opened)),
                             join_refused: None,
                         };
                         let resp_json = serde_json::to_vec(&response).unwrap_or_default();
@@ -368,28 +307,6 @@ async fn dispatch_command(
             manager.stop_listener(&call_id).await;
             Ok(serde_json::json!({ "stopped": true }))
         }
-        BridgeCommand::Speak {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "spoken": true }))
-        }
-        BridgeCommand::InjectAudio {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "injected": true }))
-        }
         BridgeCommand::PublishVideoFrame {
             call_id,
             user_id,
@@ -443,18 +360,5 @@ async fn dispatch_command(
             data: None,
             join_refused: None,
         },
-    }
-}
-
-fn decode_i16_samples(binary: Option<&[u8]>, expected_count: u32) -> Vec<i16> {
-    match binary {
-        Some(bytes) => {
-            let mut samples = Vec::with_capacity(expected_count as usize);
-            for chunk in bytes.chunks_exact(2) {
-                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-            }
-            samples
-        }
-        None => Vec::new(),
     }
 }

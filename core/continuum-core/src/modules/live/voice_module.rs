@@ -33,7 +33,8 @@ impl ServiceModule for VoiceModule {
         self.state.resource_lifecycle.spawn_idle_watcher();
         // A hosted persona's room line becomes her VOICE while the room has a
         // live call (Joel, 2026-09-05: "they say they're talking … no output").
-        super::super::voice_reply_speaker::spawn(ctx.bus.clone(), self.state.clone());
+        let speaker = super::super::voice_reply_speaker::speaking(ctx.bus.clone(), self.state.clone()).await;
+        *self.speaker.lock() = Some(speaker);
         // Safety net: detect orphaned sessions (browser crash, lost WebSocket, deploy)
         self.state.resource_lifecycle.spawn_orphan_watchdog();
 

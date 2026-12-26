@@ -1048,30 +1048,32 @@ if [ "${CONTINUUM_BUILD_ONLY:-}" = "1" ]; then
   exit 0
 fi
 
-# ── LiveKit avatar rail (voice/video calls) ──────────────────────────
-# The persona's talking avatar is Bevy-rendered and published to a LiveKit room via
-# the livekit-bridge sidecar; the browser's "Go live" subscribes to that room. Neither
-# the SFU nor the bridge was started with the core, so "Go live" produced no avatar —
-# glass-boxed 2026-07-28: LiveKit :7880 down → get_or_create_agent fails → no video pump,
-# and only a native test-pattern reached clients. Bring the rail up here, idempotently
-# and NON-FATALLY: a missing rail leaves the core fully functional (chat/cognition/
-# serving); only live A/V is unavailable. Sidecar because it links webrtc-sys, which we
-# keep OUT of the core process ([[gpu-is-non-negotiable...]] resource isolation).
+# ── Live calls (voice/video) ─────────────────────────────────────────
+# The media server (livekit-server) runs beside the core. The bridge into it does not start here: the core starts
+# its own when a call first needs one, from the program beside it, and it ends with the core
+# (continuum-live bridge_process). This puts a current one there. Non-fatal: without either the core is whole
+# (chat, cognition, serving) and calls have no media. The bridge is a program of its own because it links
+# webrtc-sys, which stays out of the core process.
+# $1: the bridge to put beside the core. Renamed into place: one that is running keeps its own file.
+place_bridge() {
+  local beside; beside="$(dirname "$CORE_BIN")/$(basename "$1")"
+  cmp -s "$1" "$beside" && return 0
+  { cp "$1" "$beside.new" && mv -f "$beside.new" "$beside"; } \
+    || { echo "⚠ the bridge could not be put beside the core ($beside): calls have no media"; return 1; }
+}
 start_livekit_rail() {
   case "$(uname -s)" in
     MINGW*|MSYS*|CYGWIN*)
       bash "$SCRIPT_DIR/install-livekit.sh" || return 1
       cargo build --manifest-path "$REPO_ROOT/core/livekit-bridge/Cargo.toml" --bin livekit-bridge --release || return 1
-      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$SCRIPT_DIR/start-livekit-windows.ps1")" \
-        -BridgeBinary "$(cygpath -w "$CARGO_TARGET_DIR/release/livekit-bridge.exe")"
+      powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$(cygpath -w "$SCRIPT_DIR/start-livekit-windows.ps1")" || return 1
+      place_bridge "$CARGO_TARGET_DIR/release/livekit-bridge.exe"
       return $?
       ;;
     Darwin|Linux) ;;
     *) return 0 ;;
   esac
   local LK_LOG_DIR="$HOME/.continuum/logs"; mkdir -p "$LK_LOG_DIR"
-  local SOCK="$HOME/.continuum/sockets/livekit-bridge.sock"; mkdir -p "$(dirname "$SOCK")"
-  local LK_URL="${LIVEKIT_URL:-ws://localhost:7880}"
   # 1) SFU. Dev creds (devkey/secret) match the bridge's defaults. Missing binary = warn+skip.
   if command -v livekit-server >/dev/null 2>&1; then
     if ! nc -z 127.0.0.1 7880 2>/dev/null; then
@@ -1083,16 +1085,12 @@ start_livekit_rail() {
     echo "⚠ livekit-server not installed — live avatar/voice unavailable (tools/scripts/install-livekit.sh)"
     return 0
   fi
-  # 2) livekit-bridge sidecar — ALWAYS release (a stable, rarely-changing sidecar that
-  #    benefits from optimization and only builds once, independent of the core's debug/
-  #    release profile). Started BEFORE the core so the socket its bridge_client dials
-  #    exists at boot.
+  # 2) The bridge, always a release build: it changes rarely and is slow to build.
   local BRIDGE_BIN="$CARGO_TARGET_DIR/release/livekit-bridge"
   # Rebuild when STALE, not just when missing (2026-09-01: an Aug 5 bridge ran
   # against a core speaking the new binary media plane — "rarely-changing
   # sidecar" is an assumption, not a contract; the deploy path must verify it
-  # like everything else, #194). Any source newer than the binary → rebuild +
-  # restart the running sidecar.
+  # like everything else, #194). Any source newer than the binary → rebuild.
   local BRIDGE_STALE=""
   if [ -x "$BRIDGE_BIN" ]; then
     BRIDGE_STALE=$(find "$REPO_ROOT/core/livekit-bridge" "$REPO_ROOT/core/livekit-protocol" \
@@ -1109,21 +1107,11 @@ start_livekit_rail() {
       echo "⚠ livekit-bridge still missing at $BRIDGE_BIN after rebuild (swept cache?) — live avatar/voice unavailable"
       return 0
     fi
-    # A stale sidecar may still be running the OLD wire — stop it so the spawn
-    # block below relaunches the fresh binary (core's bridge_client redials).
-    if [ -n "$BRIDGE_STALE" ] && pgrep -f "livekit-bridge .*${SOCK}" >/dev/null 2>&1; then
-      echo "▶ restarting livekit-bridge with fresh binary"
-      pkill -f "livekit-bridge .*${SOCK}" 2>/dev/null || true
-      sleep 0.5
-    fi
   fi
-  if ! pgrep -f "livekit-bridge .*${SOCK}" >/dev/null 2>&1; then
-    echo "▶ livekit-bridge sidecar starting ($SOCK → $LK_URL)"
-    rm -f "$SOCK"
-    LIVEKIT_API_KEY="${LIVEKIT_API_KEY:-devkey}" LIVEKIT_API_SECRET="${LIVEKIT_API_SECRET:-secret}" \
-      nohup "$BRIDGE_BIN" "$SOCK" --livekit-url "$LK_URL" >"$LK_LOG_DIR/livekit-bridge.log" 2>&1 &
-    for _ in $(seq 1 20); do [ -S "$SOCK" ] && break; sleep 0.3; done
-  fi
+  # One an older version of this script started waits on a socket no core dials now. A core's own is started with no
+  # arguments, so this never matches it.
+  pkill -f "livekit-bridge .*/livekit-bridge.sock" 2>/dev/null || true # none running is the usual case
+  place_bridge "$BRIDGE_BIN"
 }
 start_livekit_rail
 

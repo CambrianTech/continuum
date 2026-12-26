@@ -22,8 +22,7 @@ try {
         # Prebuilt handoff bypasses start-server.sh. Use this release's media
         # artifacts so normal boot and Scheduler recovery start the same rail.
         $mediaScript = Join-Path $PSScriptRoot 'start-livekit-windows.ps1'
-        $mediaBridge = Join-Path $PSScriptRoot 'livekit-bridge.exe'
-        if ((Test-Path -LiteralPath $mediaScript) -and (Test-Path -LiteralPath $mediaBridge)) {
+        if (Test-Path -LiteralPath $mediaScript) {
             try {
                 # Installed slots carry the same payload resolver as the installer.
                 # A source invocation uses its original lib location; neither path
@@ -34,7 +33,7 @@ try {
                 }
                 . $payloadPaths
                 $payloadRoot = Get-ManagedPayloadRoot -HomeRoot (Join-Path $env:USERPROFILE '.continuum')
-                & $mediaScript -BridgeBinary $mediaBridge -LivekitServerBinary (Join-Path $payloadRoot 'bin/livekit-server.exe')
+                & $mediaScript -LivekitServerBinary (Join-Path $payloadRoot 'bin/livekit-server.exe')
             }
             catch { Write-Warning "Live media startup failed: $_" }
         } else {

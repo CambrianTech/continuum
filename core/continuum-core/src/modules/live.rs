@@ -14,7 +14,7 @@
 use crate::live::audio::buffer::AudioBufferPool;
 use crate::live::audio::resource_lifecycle::AudioResourceLifecycle;
 use crate::live::session::voice_service::VoiceService;
-use crate::live::transport::bridge_client::LiveKitAgentManager;
+use crate::live::transport::bridge_client::{LiveKitAgentManager, Utterance, Voiced};
 use crate::live::{UtteranceEvent, VoiceParticipant};
 use crate::logging::TimingGuard;
 use crate::runtime::{CommandExecutor, CommandResult, LateBound, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};

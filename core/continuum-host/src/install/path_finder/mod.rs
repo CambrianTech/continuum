@@ -1,4 +1,4 @@
-//! Finding a binary on PATH: "where" (Windows) vs "which" (Unix/macOS).
+//! Finding a binary on PATH: `where` on Windows, its directories read on Unix.
 
 #[cfg_attr(unix, path = "unix.rs")]
 #[cfg_attr(windows, path = "windows.rs")]

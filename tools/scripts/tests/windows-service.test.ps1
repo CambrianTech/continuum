@@ -502,8 +502,8 @@ if (-not $FirewallOnly -or -not (Test-Path -LiteralPath $AircPath) -or $env:CAMB
         }
         Write-Output 'PASS: corrupt PDF decoder reports drift for installer repair'
     }
-    # Actual media script honors an explicit relocated server, while its old
-    # one-argument caller keeps the legacy default. No process/listener is created.
+    # Actual media script honors an explicit relocated server and, told none, uses the home layout's. It starts the
+    # server alone: the bridge is the core's own process. No process/listener is created.
     & {
         $mediaTest = [PowerShell]::Create()
         try {
@@ -517,11 +517,11 @@ if (-not $FirewallOnly -or -not (Test-Path -LiteralPath $AircPath) -or $env:CAMB
                     function Get-Process { [pscustomobject]@{ Path=$global:mediaResolvedPath } }
                     $global:mediaObservedPaths = @()
                     function Write-Output { param($InputObject) $global:mediaObservedPaths += $global:mediaResolvedPath }
-                    & $mediaScript -BridgeBinary 'fixture-bridge.exe' -LivekitServerBinary 'Q:/fixture-payload/bin/livekit-server.exe'
-                    if ($global:mediaObservedPaths.Count -ne 2 -or $global:mediaObservedPaths[0] -cne 'Q:/fixture-payload/bin/livekit-server.exe' -or $global:mediaObservedPaths[1] -cne 'fixture-bridge.exe') { throw ("Explicit media server selection was lost: count={0}, paths={1}" -f $global:mediaObservedPaths.Count, ($global:mediaObservedPaths -join '|')) }
+                    & $mediaScript -LivekitServerBinary 'Q:/fixture-payload/bin/livekit-server.exe'
+                    if ($global:mediaObservedPaths.Count -ne 1 -or $global:mediaObservedPaths[0] -cne 'Q:/fixture-payload/bin/livekit-server.exe') { throw ("Explicit media server selection was lost: count={0}, paths={1}" -f $global:mediaObservedPaths.Count, ($global:mediaObservedPaths -join '|')) }
                     $global:mediaObservedPaths = @()
-                    & $mediaScript -BridgeBinary 'legacy-bridge.exe'
-                    if ($global:mediaObservedPaths[0] -cne (Join-Path $env:USERPROFILE '.continuum/bin/livekit-server.exe')) { throw 'Legacy media caller changed layout.' }
+                    & $mediaScript
+                    if ($global:mediaObservedPaths[0] -cne (Join-Path $env:USERPROFILE '.continuum/bin/livekit-server.exe')) { throw 'A source checkout''s media server is not the home layout''s.' }
                 } finally { $env:LIVEKIT_URL = $savedUrl }
             }).AddArgument((Join-Path $repo 'tools/scripts/start-livekit-windows.ps1'))
             $null = $mediaTest.Invoke()
@@ -536,8 +536,7 @@ if (-not $FirewallOnly -or -not (Test-Path -LiteralPath $AircPath) -or $env:CAMB
         Copy-Item (Join-Path $repo 'tools/scripts/run-service-hidden.ps1') $launcherRoot
         Copy-Item (Join-Path $repo 'tools/scripts/lib/payload-paths.ps1') $launcherRoot
         [IO.File]::WriteAllText((Join-Path $mediaHome '.continuum/payload-root'), $mediaPayload)
-        [IO.File]::WriteAllText((Join-Path $launcherRoot 'livekit-bridge.exe'), 'fixture only')
-        [IO.File]::WriteAllText((Join-Path $launcherRoot 'start-livekit-windows.ps1'), 'param($BridgeBinary,$LivekitServerBinary) [IO.File]::WriteAllText((Join-Path $PSScriptRoot "observed-server.txt"), $LivekitServerBinary)')
+        [IO.File]::WriteAllText((Join-Path $launcherRoot 'start-livekit-windows.ps1'), 'param($LivekitServerBinary) [IO.File]::WriteAllText((Join-Path $PSScriptRoot "observed-server.txt"), $LivekitServerBinary)')
         $launcherTest = [PowerShell]::Create()
         $savedProfile = $env:USERPROFILE
         try {
@@ -2450,7 +2449,7 @@ function Mod-LlamaServer {
     Copy-Item -LiteralPath (Join-Path $repo 'tools\scripts\run-service-hidden.ps1') -Destination $runner
     Copy-Item -LiteralPath (Join-Path $repo 'tools/scripts/lib/payload-paths.ps1') -Destination (Join-Path $scratch 'payload-paths.ps1')
     Copy-Item -LiteralPath $child -Destination (Join-Path $scratch 'livekit-bridge.exe')
-    Set-Content -LiteralPath (Join-Path $scratch 'start-livekit-windows.ps1') -Value 'param([string]$BridgeBinary,[string]$LivekitServerBinary); Set-Content -LiteralPath (Join-Path $PSScriptRoot "media-started") -Value $BridgeBinary'
+    Set-Content -LiteralPath (Join-Path $scratch 'start-livekit-windows.ps1') -Value 'param([string]$LivekitServerBinary); Set-Content -LiteralPath (Join-Path $PSScriptRoot "media-started") -Value $LivekitServerBinary'
     $core = Join-Path $scratch 'core with spaces.exe'
     $socket = Join-Path $scratch 'socket with spaces.sock'
     # A surviving daemon can hold the previous launcher's stderr across an upgrade.
@@ -2462,7 +2461,7 @@ function Mod-LlamaServer {
     } finally { $heldLog.Dispose() }
     if ((Get-Content -LiteralPath $legacyLog -Raw).Trim() -ne 'previous failure') { throw 'Launch changed inherited stderr' }
     if ($LASTEXITCODE -ne 7) { throw "Hidden host lost child exit code: $LASTEXITCODE" }
-    if ((Get-Content -LiteralPath (Join-Path $scratch 'media-started') -Raw).Trim() -ne (Join-Path $scratch 'livekit-bridge.exe')) { throw 'Prebuilt supervisor did not start its staged media bundle' }
+    if (-not (Get-Content -LiteralPath (Join-Path $scratch 'media-started') -Raw).Trim().EndsWith('livekit-server.exe')) { throw 'Prebuilt supervisor did not start its staged media bundle' }
     $firstAttempt = (Get-ChildItem -LiteralPath (Join-Path $logs 'service-attempts') -Directory -ErrorAction Stop).FullName
     if ((Get-Content (Join-Path $firstAttempt 'service.out.log') -Raw).Trim() -ne "service-host|$core|$socket|$child") { throw 'Hidden host changed argument boundaries' }
     if ((Get-Content (Join-Path $firstAttempt 'service.err.log') -Raw).Trim() -ne 'child failure receipt') { throw 'Hidden host lost stderr' }
