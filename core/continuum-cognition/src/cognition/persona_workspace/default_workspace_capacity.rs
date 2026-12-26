@@ -405,6 +405,7 @@ pub(super) fn assemble_workspace_cycle(
     // recall runs inline or deferred. Constructing a fork grants no disk access.
     if let Some(mut persisted) = restored {
         let n = persisted.wm.entries.len();
+        let unread = persisted.wm.unread.len();
         // Results restored from a snapshot written before results were saved (#4963) carry no
         // handle: they predate custody, they are not failed saves. Save them now, so they
         // collapse within the share like any saved result and the "save failed" probe names
@@ -431,6 +432,7 @@ pub(super) fn assemble_workspace_cycle(
             class = "persona.volatile.restored",
             persona = %cfg.persona_name,
             entries = n,
+            unread = unread, // kept as written; no reason is said, since one would quote her
             "volatile tier restored — waking mid-work, not blank"
         );
     }

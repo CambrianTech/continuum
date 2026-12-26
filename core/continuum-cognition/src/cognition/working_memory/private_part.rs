@@ -10,7 +10,7 @@
 use uuid::Uuid;
 
 use super::action_log::ActionRecord;
-use super::{ContextView, ThoughtRecord, VolatileSnapshot, WmEntry};
+use super::{ContextView, ThoughtRecord, Unread, VolatileSnapshot, WmEntry};
 
 /// A retained result: `(seq, room, result, operation, handle)` (`VolatileSnapshot::recent_results`).
 type RetainedResult = (u64, Option<Uuid>, String, String, Option<String>);
@@ -35,6 +35,9 @@ pub struct PrivatePart {
     /// 16:55Z: Aiko's, Aris's and Benchy's mind rooms, 39k-98k tokens each after a divergence ~9.7k in).
     #[serde(default)]
     mind: Option<Box<VolatileSnapshot>>,
+    /// Her private entries this build cannot read ([`super::unread`]), written back in their own lists.
+    #[serde(skip)]
+    unread: Vec<Unread>,
 }
 
 impl VolatileSnapshot {
@@ -59,6 +62,7 @@ impl VolatileSnapshot {
             last_action,
             context_views,
             mind: None,
+            unread: take_where(&mut self.unread, Unread::is_private).into_iter().map(|(_, unread)| unread).collect(),
         };
         (!part.is_empty()).then_some(part)
     }
@@ -72,6 +76,7 @@ impl VolatileSnapshot {
             && self.recent_results.is_empty()
             && self.last_action.is_none()
             && self.context_views.is_empty()
+            && self.unread.is_empty()
     }
 
     /// Put a private part back where [`Self::split_private`] took it from.
@@ -85,6 +90,7 @@ impl VolatileSnapshot {
             self.last_action = Some(last);
         }
         self.context_views.extend(part.context_views);
+        self.unread.extend(part.unread);
     }
 }
 
@@ -98,6 +104,7 @@ impl PrivatePart {
             && self.last_action.is_none()
             && self.context_views.is_empty()
             && self.mind.is_none()
+            && self.unread.is_empty()
     }
 
     /// A part holding only her mind cycle's memory: nothing else of hers was private this time.
@@ -165,12 +172,27 @@ impl<'de> serde::Deserialize<'de> for SealedPrivate {
 
 impl PrivatePart {
     /// Her private part as bytes to seal: MessagePack, named fields (so skipped fields stay skipped).
-    pub(crate) fn encode(&self) -> Result<Vec<u8>, rmp_serde::encode::Error> {
-        rmp_serde::to_vec_named(self)
+    pub(crate) fn encode(&self) -> std::io::Result<Vec<u8>> {
+        super::unread::write_private(self)
     }
 
-    pub(crate) fn decode(bytes: &[u8]) -> Result<Self, rmp_serde::decode::Error> {
-        rmp_serde::from_slice(bytes)
+    /// What of this part, and of her mind cycle's memory in it, this build could not read.
+    pub(super) fn stand_aside(&mut self, aside: super::unread::Aside) {
+        let super::unread::Aside { own, mind } = aside;
+        self.unread = own;
+        if let Some(memory) = self.mind.as_mut() {
+            memory.unread = mind;
+        }
+    }
+
+    /// What stands aside from this part, and from the memory in it.
+    pub(super) fn aside(&self) -> (&[Unread], &[Unread]) {
+        (&self.unread, self.mind.as_ref().map_or(&[], |mind| &mind.unread))
+    }
+
+    /// Her private part from its opened bytes, sealed in a checkpoint `build` wrote.
+    pub(crate) fn decode(bytes: &[u8], build: &str) -> std::io::Result<Self> {
+        super::unread::read_private(bytes, build)
     }
 }
 
