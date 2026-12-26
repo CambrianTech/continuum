@@ -253,7 +253,7 @@ pub enum ToolEmbeddingError {
     /// The string carries the raw provider message — caller logs +
     /// surfaces, never silently defaults.
     #[error("embedding generation failed: {0}")]
-    EmbeddingFailed(String),
+    EmbeddingFailed(crate::ai::embedding::EmbedUnavailable),
     /// `semantic_search_tools` was called before any `embed_tools` —
     /// the cache is empty. Caller should run embed_tools first OR
     /// register tools so embed_tools can populate the cache.
@@ -403,7 +403,7 @@ pub async fn semantic_search_tools(
         .map_err(ToolEmbeddingError::EmbeddingFailed)?;
 
     let query_vector = response.embeddings.into_iter().next().ok_or_else(|| {
-        ToolEmbeddingError::EmbeddingFailed("provider returned no query embedding".to_string())
+        ToolEmbeddingError::EmbeddingFailed(crate::ai::embedding::EmbedUnavailable::Miscounted { asked: 1, got: 0 })
     })?;
 
     let mut results: Vec<SemanticSearchResult> = cached_embeddings

@@ -302,7 +302,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     async fn create_embedding(
         &self,
         request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
         let start = Instant::now();
 
         // The model is the embedding SPACE identity — no silent default among
@@ -345,7 +345,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
             return Err(format!(
                 "{} /v1/embeddings {status}: {err_body}",
                 self.config.name
-            ));
+            ).into());
         }
 
         let json: Value = response
