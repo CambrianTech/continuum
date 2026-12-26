@@ -217,7 +217,7 @@ impl LlmDeliberationFaculty {
         }
         let gen_result = {
             let _admission = self
-                .admit_generation(ws, &request, planned.expected, adapter.generation_admission(), &mut capture)
+                .admit_generation(super::admission::Asked { ws, request: &request, expected: planned.expected }, adapter.generation_admission(), &mut capture)
                 .await?;
             // COGNITION PULSE per generation, not only per turn start. The claim-renewal
             // gate reads this stamp, and a single service-loop turn can run many acts: on

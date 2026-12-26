@@ -25,7 +25,7 @@ fn pageable(whole: u32, least: u32) -> Newest {
     Newest::Pageable { whole, least }
 }
 
-pub(super) fn claims(window_newest: Newest, view: Vec<FlexClaim>, reply_priority: u8) -> ActClaims {
+fn claims(window_newest: Newest, view: Vec<FlexClaim>, reply_priority: u8) -> ActClaims {
     ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(4_000))),
         required: Leveled::one(Rungs::whole(500)),
@@ -395,4 +395,36 @@ fn held_head_levels_stay_while_they_fit_are_lost_loudly_and_rise_at_the_next_epo
     let whole = allocate(5_800, act(vec![0, 0, 0, 0]));
     assert!(whole.lost(id::TOOLS), "2,000 of whole verbs beside 5,500 of other hard limits cannot fit 5,800");
     assert!(whole.chosen(id::TOOLS).is_some_and(|c| c.cost <= 300), "re-chosen within the window: {:?}", whole.chosen(id::TOOLS));
+}
+
+/// Delia's newest result on the IntelMac, 2026-12-26 11:14Z, in tokens.
+const DELIAS: Newest = Newest::Pageable { whole: 86_000, least: 600 };
+
+// what this catches (Delia, the IntelMac, 2026-12-26 11:14Z): a result her window holds and her engine needs over
+// two hours to read, shown whole; the page she gets is what she can read; and a fast engine's act changed by it.
+#[test]
+fn a_result_she_cannot_read_in_an_act_is_its_first_page_and_a_fast_engines_is_whole() {
+    let at = |reads: Option<u32>| allocate(262_144, ActClaims { reads, ..claims(DELIAS, Vec::new(), 9) });
+    let seconds = 4_500.0;
+    let slow = at(Some((9.5 * seconds) as u32));
+    let NewestShown::Page { tokens } = slow.newest_shown() else { panic!("test: paged, not {:?}", slow.newest_shown()) };
+    // beside it this act reads its input 500, her last move 200, grounding's handles 300 and an unheld head 5,000
+    assert_eq!(tokens, 42_750 - 6_000);
+    let whole = at(None);
+    assert_eq!((whole.newest_shown(), whole.granted(id::NEWEST)), (NewestShown::Whole, 86_000), "unmeasured: the window alone");
+    assert_eq!(at(Some((175.0 * seconds) as u32)), whole, "a fast engine's plan is the plan it was");
+}
+
+// what this catches: tokens the engine has already read charged against her time, so a mind with a long view could
+// read nothing new; or a page below its least when time leaves none.
+#[test]
+fn only_what_is_new_to_the_engine_spends_her_time_and_a_page_keeps_its_least() {
+    let mut held = claims(DELIAS, Vec::new(), 9);
+    held.view_held = 150_000;
+    held.framing.held = Some(vec![0]);
+    held.tools.held = Some(vec![0]);
+    held.reads = Some(10_000);
+    assert_eq!(reading::left_for_newest(&held), reading::TimeLeft::Tokens(9_000), "her view and her held head are read already");
+    held.reads = Some(100);
+    assert_eq!(allocate(262_144, held).newest_shown(), NewestShown::Page { tokens: 600 });
 }
