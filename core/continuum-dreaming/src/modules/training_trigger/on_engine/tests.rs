@@ -140,6 +140,37 @@ mod whole_loop {
         assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "checkpoint", "learn", "checkpoint", "release"]);
     }
 
+    // what this catches (Joel, 2026-12-26; Kimi on the 5090: 87,608 of 87,734 rows of a lesson labelled hers): a turn of
+    // hers flattened into one answer, taught as her own words to nothing she was shown. It is withdrawn with a receipt
+    // before anything is measured for it, and the lesson beside it, which claims no turn of hers, is taught.
+    #[tokio::test]
+    async fn a_turn_flattened_into_one_answer_is_withdrawn_and_never_taught() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let submit = |example: crate::genome::fine_tuning::types::TrainingExample| {
+            let params = serde_json::json!({ "personaId": persona, "personaName": "lived-fixture", "baseModel": "qwen", "traitKind": "geography", "examples": [example], "source": "operator_curated" });
+            executor.execute_json("genome/training-trigger/submit", params)
+        };
+        let mut flat = ex("a line in a room", "act one, act two, act three, all of the turn");
+        flat.metadata = Some(serde_json::json!({ "source": "card-credit" }));
+        for example in [flat, ex("What is the capital of Ohio?", "Columbus.")] {
+            assert_eq!(submit(example).await.expect("test: submit routes")["success"], true);
+        }
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone(); // the engine the test plays
+        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
+        match kept.0.lock().first() {
+            Some(Learning::Measure(measure)) => assert_eq!(measure.sized_for.messages[0]["content"], "What is the capital of Ohio?", "sized for the lesson that is one"),
+            _ => panic!("test: measured"),
+        }
+        assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "the flattened turn waits no more");
+    }
+
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
     /// engine, and the checkpoint it was told.
     async fn stopped_after_one_lesson(executor: &Arc<crate::runtime::CommandExecutor>, state: &Arc<TrainingTriggerState>) -> (Arc<Kept>, Arc<dyn LearnPort>, SeatId, BucketKey) {

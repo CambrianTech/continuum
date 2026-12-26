@@ -1,0 +1,74 @@
+//! What a bucket may teach: only what she lived.
+//!
+//! A turn credited to a card is a lesson when it carries the calls she lived: what she was shown, and what she answered to
+//! it. Rows staged before those were kept (card ad107e18) carry the room's line as the prompt and the whole turn after it,
+//! act upon act, as one answer. Kimi's oldest pending lesson on the 5090 (2026-09-24, read 2026-12-26 21:46Z) is 211 bytes
+//! of prompt and 351,887 of answer: 87,608 of its 87,734 rows were labelled hers, though nothing in it says what any of
+//! them answered, and its gradient alone took 11.5 GB. Settlement refuses to stage such a row now; these were staged
+//! before it did. They are withdrawn with a receipt as the trainer reads them, and never taught.
+//!
+//! Lessons nobody lived, a course's question and answer or a peer's teaching, are not claimed to be a turn of hers: they
+//! stay.
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::{BucketKey, OnEngineError, RowsSeen, TrainingTriggerState};
+use crate::genome::fine_tuning::types::TrainingExample;
+use crate::genome::signature::GeneSignature;
+use crate::modules::training_trigger::durable::Counted;
+
+/// The source a turn credited to a settled card is stamped with (`training_producer`'s card credit).
+const CARD_CREDIT: &str = "card-credit";
+
+/// Whether `example` is said to be a turn of hers and carries none of the calls she lived.
+fn flattened(example: &TrainingExample) -> bool {
+    let source = example.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(|source| source.as_str());
+    example.lived.is_none() && source == Some(CARD_CREDIT)
+}
+
+/// A bucket's rows she lived, and the signature of the competence they teach.
+pub(super) struct Lived {
+    pub(super) rows: Vec<Counted>,
+    pub(super) signature: GeneSignature,
+}
+
+impl TrainingTriggerState {
+    /// What of `key`'s `counted` rows may be learned, and its signature: the one minted for these same rows if there is
+    /// one, otherwise minted now (every example of every row embedded) and kept for the next pass. The rows are read one
+    /// at a time and each is dropped once its examples are framed, so the mint holds one row and her framed texts, never
+    /// her history: on the 5090 a cold start read Kimi's whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to
+    /// mint and hit the host memory guard at ~42 GiB (Codex, 2026-12-07). A row that holds a flattened turn is withdrawn
+    /// in this same read. `None` when no row is left.
+    pub(super) async fn lived(self: &Arc<Self>, key: &BucketKey, counted: &[Counted]) -> Result<Option<Lived>, OnEngineError> {
+        let seen = RowsSeen::of(counted);
+        if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
+            if *minted_from == seen {
+                return Ok(Some(Lived { rows: counted.to_vec(), signature: signature.clone() }));
+            }
+        }
+        let store = self.durable.require().map_err(OnEngineError::Journal)?;
+        let mut mint = crate::modules::training_trigger::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
+        let mut unlived: Vec<Uuid> = Vec::new();
+        for row in counted {
+            let arrival = store.arrival_of(row.id).await?;
+            if arrival.examples.iter().any(flattened) {
+                unlived.push(row.id);
+                continue;
+            }
+            mint.add(arrival.examples.iter());
+        }
+        let rows: Vec<Counted> = counted.iter().filter(|row| !unlived.contains(&row.id)).cloned().collect();
+        if !unlived.is_empty() {
+            let why = "a whole turn flattened into one answer, with none of the calls she lived: it would teach her to say it to nothing".to_owned();
+            Arc::clone(self).retire_in_bucket(key, None, unlived, why, None).await.map_err(OnEngineError::Journal)?; // its caller holds the bucket's gate
+        }
+        if rows.is_empty() {
+            return Ok(None);
+        }
+        let signature = mint.finish().await?;
+        self.on_engine.signatures.lock().insert(key.clone(), (RowsSeen::of(&rows), signature.clone()));
+        Ok(Some(Lived { rows, signature }))
+    }
+}

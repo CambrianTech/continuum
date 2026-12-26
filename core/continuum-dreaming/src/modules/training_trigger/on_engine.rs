@@ -30,6 +30,7 @@ use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
 mod lesson_host;
+mod lived;
 mod lost;
 mod reserve;
 mod tenure;
@@ -404,16 +405,17 @@ impl TrainingTriggerState {
 
     /// Decide and measure `key`'s seat, sized for her next lesson.
     async fn seat_on_engine(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey, rows: &[Counted]) -> Result<(), OnEngineError> {
-        let Some(first) = rows.first() else { return Ok(()) };
+        if rows.is_empty() {
+            return Ok(());
+        }
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
-        let first = store.arrival_of(first.id).await?;
         let free = free_now(&self.authority);
-        let signature = match self.signature_of(key, rows).await {
-            Ok(signature) => {
+        let lived::Lived { rows, signature } = match self.lived(key, rows).await {
+            Ok(Some(lived)) => {
                 self.on_engine.signed(key);
-                signature
+                lived
             }
+            Ok(None) => return Ok(()), // nothing in it was lived
             Err(OnEngineError::Unsigned(why)) => {
                 let wanted = wanted_by(&why);
                 continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
@@ -423,6 +425,10 @@ impl TrainingTriggerState {
             }
             Err(why) => return Err(why),
         };
+        let rows = rows.as_slice();
+        // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
+        let Some(first) = rows.first() else { return Ok(()) };
+        let first = store.arrival_of(first.id).await?;
         let in_flight: Vec<(Uuid, crate::genome::signature::GeneSignature)> = {
             let seats = self.on_engine.seats.lock();
             super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
@@ -897,29 +903,6 @@ impl TrainingTriggerState {
                 Ok(LeasedMemory { rows: Vec::new(), leases: Vec::new(), held: Vec::new() }) // no row reserved: each allocation is said as growth
             }
         }
-    }
-
-    /// `key`'s competence signature over the rows `counted`: the one minted for these same rows if there
-    /// is one, otherwise minted now (every example of every pending row embedded) and kept for the next
-    /// pass. The rows are read one at a time and each is dropped once its examples are framed, so the
-    /// mint holds one row and her framed texts, never her history: on the 5090 a cold start read Kimi's
-    /// whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to mint and hit the host memory guard
-    /// at ~42 GiB (Codex, 2026-12-07).
-    async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Result<crate::genome::signature::GeneSignature, OnEngineError> {
-        let seen = RowsSeen::of(counted);
-        if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
-            if *minted_from == seen {
-                return Ok(signature.clone());
-            }
-        }
-        let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
-        for row in counted {
-            mint.add(store.arrival_of(row.id).await?.examples.iter());
-        }
-        let minted = mint.finish().await?;
-        self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
-        Ok(minted)
     }
 
     /// `key`'s pending rows as counting reads them: no batch decoded (card d1e5675c).
