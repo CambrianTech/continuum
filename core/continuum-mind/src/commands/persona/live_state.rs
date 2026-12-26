@@ -37,7 +37,7 @@ use ts_rs::TS;
 use airc_core::RoomId;
 
 use crate::identity::PeerId;
-use crate::probe_query::{scan_ledger, ProbeRow, MAX_LIMIT};
+use crate::probe_query::{scan_ledger, ProbeRow};
 use crate::routing::probe_file_sink::ENV_PROBE_DIR;
 use crate::sdk_codegen::CommandError;
 
@@ -352,7 +352,7 @@ crate::action_command! {
             needles
                 .iter()
                 .flatten()
-                .map(|needle| scan_ledger(&dir, &classes, Some(since_ms), Some(needle.as_str()), None, MAX_LIMIT))
+                .map(|needle| scan_ledger(&dir, &classes, Some(since_ms), Some(needle.as_str()), None, 2_000))
                 .collect::<Vec<_>>()
         })
         .await
