@@ -29,7 +29,8 @@ use uuid::Uuid;
 use crate::ipc::positron_source::parse_chat_posted;
 use crate::modules::live::VoiceState;
 use crate::live::audio::utterances::Utterances;
-use crate::live::transport::bridge_client::{Playout, Speaking, VoiceHeard, PLAYOUT};
+use crate::live::transport::bridge_client::{Playout, Speaking, Utterance, VoiceHeard, PLAYOUT};
+use crate::modules::live::Said;
 use crate::runtime::message_bus::{BusEvent, MessageBus};
 
 /// A reply older than this when it is due is not begun: it stays on screen as text. Replies are heard one after another, so
@@ -64,24 +65,33 @@ struct Reply {
     /// When its newest line was posted, in epoch ms.
     posted: u64,
     says: Utterances,
-    /// When the call last fell quiet inside this reply: the gap to its next sentence is measured from here.
-    quiet: Option<Instant>,
-    /// The sentence sent and not heard yet.
+    call: Hears,
+    /// Its newest sentence as sent, and as heard: said together once both are known, in either order.
     sent: Option<Sent>,
-    /// When the newest sentence began to be heard, if its send was not answered yet: its row waits for that.
-    heard_first: Option<Heard>,
-    /// A sentence of it has been sent.
-    started: bool,
+    began: Option<Heard>,
+}
+
+/// What the call hears of a reply.
+#[derive(Debug, Clone, Copy)]
+enum Hears {
+    /// None of it yet.
+    Nothing,
+    /// A sentence of it, now.
+    Her,
+    /// It fell quiet after a sentence of it, then: the gap to the next is measured from there.
+    QuietSince(Instant),
 }
 
 /// A sentence as the call heard it begin.
 struct Heard {
+    utterance: Utterance,
     since_posted: u64,
     gap: Option<u64>,
 }
 
 /// A sentence as it was voiced and sent.
 struct Sent {
+    utterance: Utterance,
     chars: usize,
     synthesis: Duration,
     audio_ms: u64,
@@ -103,36 +113,38 @@ impl Reply {
         continuum_base::probe!(class = "live.tts.failed", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), error = %why, "a sentence was not heard — it stays text-only");
     }
 
-    /// Its next sentence begins to be heard.
-    fn began(&mut self) {
-        self.says.began();
-        let gap = self.quiet.take().map(|quiet| quiet.elapsed().as_millis() as u64);
-        let heard = Heard { since_posted: EpochMs::now().millis().saturating_sub(self.posted), gap };
-        match self.sent.take() {
-            Some(sent) => self.spoken(&sent, &heard),
-            None => self.heard_first = Some(heard),
-        }
+    /// `utterance` begins to be heard in the call.
+    fn began(&mut self, utterance: Utterance) {
+        self.says.answered(utterance);
+        let gap = match std::mem::replace(&mut self.call, Hears::Her) {
+            Hears::QuietSince(then) => Some(then.elapsed().as_millis() as u64),
+            Hears::Nothing | Hears::Her => None,
+        };
+        self.began = Some(Heard { utterance, since_posted: EpochMs::now().millis().saturating_sub(self.posted), gap });
+        self.spoken();
     }
 
     /// Its newest sentence was sent.
     fn sent(&mut self, sent: Sent) {
-        self.started = true;
-        match self.heard_first.take() {
-            Some(heard) => self.spoken(&sent, &heard),
-            None => self.sent = Some(sent),
-        }
+        self.sent = Some(sent);
+        self.spoken();
     }
 
     /// since_posted_ms on a reply's first sentence is what the listener waited after she had finished writing; gap_ms is
     /// the silence between two sentences, absent when the next was ready in time.
-    fn spoken(&self, sent: &Sent, heard: &Heard) {
+    fn spoken(&mut self) {
+        let (Some(sent), Some(heard)) = (&self.sent, &self.began) else { return };
+        if sent.utterance != heard.utterance {
+            return;
+        }
         continuum_base::probe!(class = "live.tts.spoken", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), chars = sent.chars as u64, audio_ms = sent.audio_ms,
             synth_ms = sent.synthesis.as_millis() as u64, since_posted_ms = heard.since_posted, gap_ms = ?heard.gap, "a sentence of a room line is heard in the call");
+        (self.sent, self.began) = (None, None);
     }
 
-    /// Everything of it was heard, and the call has gone quiet after it (or none of it was ever sent).
+    /// Everything of it was answered, and nothing of it is being heard.
     fn is_over(&self) -> bool {
-        self.says.is_done() && (self.quiet.is_some() || !self.started)
+        self.says.is_done() && !matches!(self.call, Hears::Her)
     }
 }
 
@@ -189,7 +201,7 @@ impl ReplySpeaker {
             None => {
                 let mut says = Utterances::default();
                 says.post(&text);
-                replies.push_back(Reply { by, name, posted: posted.timestamp, says, quiet: None, sent: None, heard_first: None, started: false });
+                replies.push_back(Reply { by, name, posted: posted.timestamp, says, call: Hears::Nothing, sent: None, began: None });
             }
         }
         Some(room)
@@ -203,7 +215,7 @@ impl ReplySpeaker {
                 return;
             }
             let now = EpochMs::now().millis();
-            if !reply.started && reply.says.is_idle() && !fresh_enough(reply.posted, now) {
+            if matches!(reply.call, Hears::Nothing) && reply.says.is_idle() && !fresh_enough(reply.posted, now) {
                 continuum_base::probe!(class = "live.tts.stale_dropped", module = "live", room = reply.by.call.as_str(), persona = reply.name.as_str(), age_ms = now.saturating_sub(reply.posted),
                     "a reply older than MAX_LINE_AGE_MS reached the speaker — stays text-only (backlog, not silence)");
                 self.next_reply(room);
@@ -214,7 +226,7 @@ impl ReplySpeaker {
             let voicing = async move { state.speak_in_room(&by.call, &by.user, &sentence, None, None, Some(&name)).await.map_err(Unsaid::Refused) };
             ctx.run(voicing, move |ended| {
                 let sent = ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced);
-                Input::Voiced(room, sent.map(|(_, audio_ms, _)| Sent { chars, synthesis: began.elapsed(), audio_ms }))
+                Input::Voiced(room, sent.map(|said: Said| Sent { utterance: said.utterance, chars, synthesis: began.elapsed(), audio_ms: said.duration_ms }))
             });
             return;
         }
@@ -222,7 +234,7 @@ impl ReplySpeaker {
 
     fn voiced(&mut self, room: Uuid, sent: Result<Sent, Unsaid>, ctx: &mut Ctx<Self>) {
         let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut) else { return };
-        reply.says.voiced(sent.is_ok());
+        reply.says.voiced(sent.as_ref().ok().map(|sent| sent.utterance));
         match sent {
             Ok(sent) => reply.sent(sent),
             Err(why) => reply.unsaid(&why),
@@ -248,20 +260,23 @@ impl ReplySpeaker {
                 return;
             }
         };
-        if let Playout::Began { .. } = playout {
-            self.state.livekit_manager.began(by);
+        match playout {
+            Playout::Began { utterance } => self.state.livekit_manager.began(*utterance),
+            Playout::Failed { utterance, .. } => self.state.livekit_manager.failed(*utterance),
+            Playout::Quiet { .. } => {}
         }
         let Ok(room) = Uuid::parse_str(&by.call) else { return }; // a call that is no room has no lines to say
         let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut).filter(|reply| reply.by == *by) else { return };
         match playout {
-            Playout::Began { .. } => reply.began(),
-            Playout::Quiet { .. } => {
-                reply.quiet = Some(Instant::now());
-                if reply.is_over() {
-                    self.next_reply(room);
-                }
+            Playout::Began { utterance } => reply.began(*utterance),
+            Playout::Quiet { .. } => reply.call = Hears::QuietSince(Instant::now()),
+            Playout::Failed { utterance, why } => {
+                reply.says.answered(*utterance);
+                reply.unsaid(&Unsaid::Unplayed(why.clone()));
             }
-            Playout::Failed { why, .. } => reply.unsaid(&Unsaid::Unplayed(why.clone())),
+        }
+        if reply.is_over() {
+            self.next_reply(room);
         }
         self.step(room, ctx);
     }

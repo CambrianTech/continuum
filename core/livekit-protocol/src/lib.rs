@@ -71,23 +71,6 @@ pub enum BridgeCommand {
         call_id: String,
     },
 
-    /// Publish TTS audio through a persona's LiveKit track.
-    /// Binary payload: i16 PCM samples (little-endian).
-    Speak {
-        call_id: String,
-        user_id: String,
-        /// Number of i16 samples in the binary payload.
-        sample_count: u32,
-    },
-
-    /// Inject raw audio through a persona's track (non-TTS).
-    /// Binary payload: i16 PCM samples (little-endian).
-    InjectAudio {
-        call_id: String,
-        user_id: String,
-        sample_count: u32,
-    },
-
     /// Publish a video frame for a persona's avatar.
     /// Binary payload: RGBA pixel data.
     PublishVideoFrame {
@@ -156,15 +139,21 @@ pub enum BridgeCommand {
 // Bridge → Core events
 // =============================================================================
 
-/// One moment of an agent's voice, as its call hears it.
+/// One audio payload the core sends an agent to say. Minted by the core and never used twice, so what is said of it can
+/// never be taken for another's, whatever agent or bridge has come and gone since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Utterance(pub u64);
+
+/// One moment of an agent's voice, as its call hears it. Every utterance sent is answered once with [`Playout::Began`] or
+/// [`Playout::Failed`]; one that began can fail after.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Playout {
-    /// `utterance` begins to be heard.
-    Began { utterance: u64 },
-    /// Nothing of hers is queued behind `after`, which is about to end.
-    Quiet { after: u64 },
-    /// The rest of `utterance` could not be played.
-    Failed { utterance: u64, why: String },
+    /// `utterance` begins to be heard: the room took its first frame.
+    Began { utterance: Utterance },
+    /// Nothing of hers is queued behind `after`, which is about to end or was not heard.
+    Quiet { after: Utterance },
+    /// `utterance`, or the rest of it, is not heard.
+    Failed { utterance: Utterance, why: String },
 }
 
 /// Events sent from livekit-bridge to continuum-core.
@@ -216,8 +205,7 @@ pub enum BridgeEvent {
     /// Human participant disconnected from the LiveKit room.
     ParticipantLeft { call_id: String, identity: String },
 
-    /// What a call hears of an agent's voice, said as it is played: an utterance is one audio payload the core sent
-    /// her, counted from 0 in the order sent since she joined.
+    /// What a call hears of an agent's voice, said as it is played.
     AgentPlayout { call_id: String, user_id: String, playout: Playout },
 
     /// A call's listener is in its room: said when it joins, and again when the core asks for a room the
@@ -459,6 +447,21 @@ pub fn encode_video_payload_into(buf: &mut Vec<u8>, width: u16, height: u16, pix
     buf.extend_from_slice(pixels);
 }
 
+/// An utterance as an [`MediaKind::AudioPcm`] payload: its id, then its samples (i16 PCM, little-endian).
+pub fn voice_payload(utterance: Utterance, samples: &[i16]) -> Vec<u8> {
+    let mut payload = Vec::with_capacity(size_of::<u64>() + size_of_val(samples));
+    payload.extend_from_slice(&utterance.0.to_le_bytes());
+    payload.extend(samples.iter().flat_map(|sample| sample.to_le_bytes()));
+    payload
+}
+
+/// The utterance in an [`MediaKind::AudioPcm`] payload; `None` when it is not one.
+pub fn parse_voice_payload(payload: &[u8]) -> Option<(Utterance, Vec<i16>)> {
+    let (id, pcm) = payload.split_first_chunk::<8>()?;
+    let samples = pcm.chunks_exact(2).map(|sample| i16::from_le_bytes([sample[0], sample[1]])).collect();
+    (pcm.len() % 2 == 0).then_some((Utterance(u64::from_le_bytes(*id)), samples))
+}
+
 /// Split a video payload into `(width, height, pixels)`.
 pub fn parse_video_payload(payload: &[u8]) -> Option<(u16, u16, &[u8])> {
     if payload.len() < 4 {
@@ -540,6 +543,16 @@ impl ParticipantMetadata {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: an utterance that reads back as another's, a sample lost or swapped, or half a sample taken.
+    #[test]
+    fn an_utterance_reads_back_as_it_was_sent() {
+        let (id, samples) = (Utterance(u64::MAX - 1), [0, -1, i16::MAX, i16::MIN]);
+        let payload = voice_payload(id, &samples);
+        assert_eq!(parse_voice_payload(&payload), Some((id, samples.to_vec())));
+        assert_eq!(parse_voice_payload(&payload[..payload.len() - 1]), None);
+        assert_eq!(parse_voice_payload(&payload[..7]), None);
+    }
 
     // what this catches: a `CallId` that hashes or compares differently from the text it was made from (a
     // second field, a hand-written `Hash`), so a map of calls looked up by a command's `call_id` finds nothing

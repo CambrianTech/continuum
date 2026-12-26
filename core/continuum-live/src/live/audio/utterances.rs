@@ -5,6 +5,7 @@
 //! nothing she has not begun to say is far down a queue when the call has moved on. What is heard comes from the
 //! bridge (`Playout`), never from a duration.
 
+use continuum_bridge_protocol::Utterance;
 use std::collections::VecDeque;
 
 /// `text` as the sentences a voice says, in order, none empty: each ends where a reader would breathe, at a `.`, `!`,
@@ -43,19 +44,18 @@ pub struct Utterances {
     newest: Newest,
 }
 
-/// The way of one sentence from her to the call. That it was sent and that it began to be heard are said by two parties,
-/// and either may be heard first (Fable on #6600: a bridge with nothing to play says it began before the send is back).
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+/// The way of one sentence from her to the call. Its send is answered by one party and the call's by another, and either
+/// may be heard first (Fable on #6600: a bridge with nothing to play says it began before the send is back).
+#[derive(Debug, Default, PartialEq, Eq)]
 enum Newest {
-    /// It began to be heard, or was not sent, or there is none: the next is due.
+    /// The call has answered it, or it was not sent, or there is none: the next is due.
     #[default]
     Behind,
-    /// With the synthesizer, or its send not answered yet.
-    Voicing,
-    /// It began to be heard, and its send is not answered yet.
-    HeardFirst,
-    /// Sent, and not begun yet.
-    Sent,
+    /// With the synthesizer, or its send not answered yet; what the call answered meanwhile is kept, since one of them can
+    /// be this one's.
+    Voicing { answered: Vec<Utterance> },
+    /// Sent, and not answered by the call yet.
+    Sent(Utterance),
 }
 
 impl Utterances {
@@ -70,24 +70,25 @@ impl Utterances {
             return None;
         }
         let sentence = self.waiting.pop_front()?;
-        self.newest = Newest::Voicing;
+        self.newest = Newest::Voicing { answered: Vec::new() };
         Some(sentence)
     }
 
-    /// The sentence [`Self::next`] gave was voiced, and sent to the bridge or not: one that was not is skipped.
-    pub fn voiced(&mut self, sent: bool) {
-        self.newest = match (self.newest, sent) {
-            (Newest::Voicing, true) => Newest::Sent,
-            (_, _) => Newest::Behind, // not sent, or already heard
+    /// The sentence [`Self::next`] gave was sent as `sent`, or was not sent and is skipped.
+    pub fn voiced(&mut self, sent: Option<Utterance>) {
+        self.newest = match (std::mem::take(&mut self.newest), sent) {
+            (Newest::Voicing { answered }, Some(sent)) if !answered.contains(&sent) => Newest::Sent(sent),
+            (_, _) => Newest::Behind,
         };
     }
 
-    /// The bridge says one of hers began to be heard.
-    pub fn began(&mut self) {
-        self.newest = match self.newest {
-            Newest::Voicing | Newest::HeardFirst => Newest::HeardFirst,
-            Newest::Sent | Newest::Behind => Newest::Behind,
-        };
+    /// The call answered `utterance`: it began to be heard, or never will.
+    pub fn answered(&mut self, utterance: Utterance) {
+        match &mut self.newest {
+            Newest::Voicing { answered } => answered.push(utterance),
+            Newest::Sent(sent) if *sent == utterance => self.newest = Newest::Behind,
+            Newest::Sent(_) | Newest::Behind => {} // another's, or answered already
+        }
     }
 
     /// None of hers is with the synthesizer or on its way to be heard.
@@ -104,6 +105,9 @@ impl Utterances {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every sentence's id here: one is on its way at a time.
+    const SENT: Utterance = Utterance(7);
 
     // what this catches: a voice that stops inside a number or an abbreviation, drops the last sentence when it has no
     // full stop, loses its closing quote, or says an empty breath.
@@ -128,16 +132,17 @@ mod tests {
         assert_eq!(hers.next().as_deref(), Some("One."));
         assert_eq!(hers.next(), None, "one at a time with the synthesizer");
         assert!(!hers.is_idle(), "on its way: a reply this old is not dropped under it");
-        hers.voiced(true);
-        assert_eq!(hers.next(), None, "sent, not heard yet");
-        hers.began();
+        hers.voiced(Some(SENT));
+        hers.answered(Utterance(3));
+        assert_eq!(hers.next(), None, "sent, and what the call answered is another's");
+        hers.answered(SENT);
         assert_eq!(hers.next().as_deref(), Some("Two."), "the first is heard: the second has its length to be voiced in");
-        hers.voiced(true);
-        hers.began();
+        hers.voiced(Some(SENT));
+        hers.answered(SENT);
         assert_eq!(hers.next().as_deref(), Some("Three."));
-        hers.voiced(true);
+        hers.voiced(Some(SENT));
         assert!(!hers.is_done());
-        hers.began();
+        hers.answered(SENT);
         assert!(hers.is_done());
     }
 
@@ -149,13 +154,13 @@ mod tests {
         let mut hers = Utterances::default();
         hers.post("One. Two.");
         hers.next();
-        hers.began();
+        hers.answered(SENT);
         assert_eq!(hers.next(), None, "still with the synthesizer, as far as she knows");
         assert!(!hers.is_done());
-        hers.voiced(true);
+        hers.voiced(Some(SENT));
         assert_eq!(hers.next().as_deref(), Some("Two."));
-        hers.began();
-        hers.voiced(true);
+        hers.answered(SENT);
+        hers.voiced(Some(SENT));
         assert!(hers.is_done());
     }
 
@@ -165,7 +170,7 @@ mod tests {
         let mut hers = Utterances::default();
         hers.post("One. Two.");
         hers.next();
-        hers.voiced(false);
+        hers.voiced(None);
         assert_eq!(hers.next().as_deref(), Some("Two."));
     }
 }

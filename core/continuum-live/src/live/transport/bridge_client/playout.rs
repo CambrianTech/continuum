@@ -1,9 +1,10 @@
 //! What a call hears of the minds in it, as the bridge plays it, said on the node's bus (card 0878ec5d).
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use continuum_bridge_protocol::Playout;
+use continuum_bridge_protocol::{Playout, Utterance};
 use continuum_flow::dataflow::{Emitter, TopicName};
 use parking_lot::Mutex;
 
@@ -45,30 +46,42 @@ pub struct Mouthing {
     pub(super) duration_ms: u64,
 }
 
-/// Each mind's utterances sent and not heard yet, in the order sent: with its mouthing, or `None` for audio that is not
-/// speech. Taken as each begins, so her lips move with what is heard and never with what was queued.
+/// She has an utterance sent and not begun yet: another is not taken until it is.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("what she was given to say before has not begun to be heard yet")]
+pub struct StillUnheard;
+
+/// An utterance sent and not answered yet.
+pub(super) struct Waiting {
+    pub(super) by: Speaking,
+    /// `None` for audio that is not speech.
+    pub(super) mouthing: Option<Mouthing>,
+}
+
+/// The utterances sent and not answered yet, by their ids: whose, and what her face does with each. The one door to a
+/// voice, whoever asks (a reply, a command), so what waits in the bridge is at most one utterance a mind.
 #[derive(Default)]
-pub(super) struct Mouths(Mutex<HashMap<Speaking, VecDeque<Option<Mouthing>>>>);
+pub(super) struct Unheard(Mutex<HashMap<Utterance, Waiting>>);
 
-impl Mouths {
-    /// Put `mouthing` behind what was sent before it and send it, as one act: two sends of one mind never swap.
-    pub(super) fn sent<E>(&self, by: Speaking, mouthing: Option<Mouthing>, send: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
-        let mut held = self.0.lock();
-        let queue = held.entry(by).or_default();
-        queue.push_back(mouthing);
-        let sent = send();
-        if sent.is_err() {
-            queue.pop_back();
+impl Unheard {
+    /// Take an utterance of `by`'s, to be sent now.
+    pub(super) fn admit(&self, by: Speaking, mouthing: Option<Mouthing>) -> Result<Utterance, StillUnheard> {
+        static MINTED: AtomicU64 = AtomicU64::new(1);
+        let mut waiting = self.0.lock();
+        if waiting.values().any(|held| held.by == by) {
+            return Err(StillUnheard);
         }
-        sent
+        let utterance = Utterance(MINTED.fetch_add(1, Ordering::Relaxed)); // an id only: it orders nothing
+        waiting.insert(utterance, Waiting { by, mouthing });
+        Ok(utterance)
     }
 
-    /// Her next utterance begins to be heard: what her face does with it.
-    pub(super) fn began(&self, by: &Speaking) -> Option<Mouthing> {
-        self.0.lock().get_mut(by)?.pop_front()?
+    /// `utterance` was answered, or never sent: whose it was, and what her face was to do with it.
+    pub(super) fn answered(&self, utterance: Utterance) -> Option<Waiting> {
+        self.0.lock().remove(&utterance)
     }
 
-    /// The bridge that was to play them is gone.
+    /// The bridge that was to answer them is gone.
     pub(super) fn clear(&self) {
         self.0.lock().clear();
     }
@@ -78,30 +91,24 @@ impl Mouths {
 mod tests {
     use super::*;
 
-    fn mouthing(text: &str) -> Mouthing {
-        Mouthing { text: text.into(), samples: Vec::new(), sample_rate: 16_000, duration_ms: 1 }
-    }
-
     fn by(user: &str) -> Speaking {
         Speaking { call: "call".into(), user: user.into() }
     }
 
-    // what this catches: lips that move with the wrong sentence, after audio that is not speech, a send the bridge refused,
-    // or another mind's voice in between.
+    // what this catches: lips that move with another utterance's words, a second one queued behind one nobody has heard
+    // (whoever sent it), one mind's voice held back by another's, or an answer of an older call taking a newer utterance.
     #[test]
-    fn each_utterance_is_mouthed_as_it_begins_and_only_then() {
-        let mouths = Mouths::default();
-        let ok = || Ok::<(), ()>(());
-        mouths.sent(by("her"), Some(mouthing("one")), ok).expect("test: sent");
-        mouths.sent(by("her"), None, ok).expect("test: sent");
-        mouths.sent(by("him"), Some(mouthing("his")), ok).expect("test: sent");
-        assert!(mouths.sent(by("her"), Some(mouthing("lost")), || Err(())).is_err());
-        mouths.sent(by("her"), Some(mouthing("two")), ok).expect("test: sent");
-        let next = |user| mouths.began(&by(user)).map(|mouthing| mouthing.text);
-        assert_eq!(next("her").as_deref(), Some("one"));
-        assert_eq!(next("her"), None, "a sound that is not speech moves no lips");
-        assert_eq!(next("her").as_deref(), Some("two"), "the refused one is not heard");
-        assert_eq!(next("him").as_deref(), Some("his"));
-        assert_eq!(next("nobody"), None);
+    fn a_mind_has_one_utterance_unheard_and_each_is_answered_by_its_own_id() {
+        let unheard = Unheard::default();
+        let mouthing = |text: &str| Some(Mouthing { text: text.into(), samples: Vec::new(), sample_rate: 16_000, duration_ms: 1 });
+        let words = |utterance| unheard.answered(utterance).and_then(|waiting| waiting.mouthing).map(|mouthing| mouthing.text);
+        let one = unheard.admit(by("her"), mouthing("one")).expect("test: nothing waits");
+        assert_eq!(unheard.admit(by("her"), None), Err(StillUnheard));
+        let his = unheard.admit(by("him"), None).expect("test: his own");
+        assert_eq!(words(his), None, "a sound that is not speech moves no lips");
+        assert_eq!(words(one).as_deref(), Some("one"));
+        let two = unheard.admit(by("her"), mouthing("two")).expect("test: the first was answered");
+        assert_eq!(words(one), None, "answered again: it is nobody's");
+        assert_eq!(words(two).as_deref(), Some("two"));
     }
 }

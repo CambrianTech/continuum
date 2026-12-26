@@ -57,7 +57,7 @@ impl VoiceModule {
         // TODO: Use for Rust-side TTS output scheduling (ordering + stale detection).
         let _timeline_seq = p.u64_opt("timeline_seq");
 
-        let (num_samples, duration_ms, sample_rate) = self
+        let Said { samples: num_samples, duration_ms, sample_rate, .. } = self
             .state
             .speak_in_room(&call_id, user_id, text, voice, adapter, display_name)
             .await
@@ -102,7 +102,7 @@ impl VoiceModule {
                 format!("TTS synthesis failed: {}", e)
             })?;
 
-        let adapter_name = adapter.unwrap_or("default");
+        let adapter_name = adapter.unwrap_or("default"); // unwrap_or: the caller named none, so the registry's own choice spoke; a label, never looked up
         let info = self.state.audio_pool.store(
             synthesis.samples,
             synthesis.sample_rate,
@@ -114,7 +114,7 @@ impl VoiceModule {
             "module",
             "voice_synthesize_handle",
             "Stored handle {} ({} samples, {}ms, {})",
-            &info.handle[..8],
+            info.handle,
             info.sample_count,
             info.duration_ms,
             info.adapter
@@ -142,7 +142,7 @@ impl VoiceModule {
         let samples = self.state.audio_pool.get(&voice_handle).ok_or_else(|| {
             format!(
                 "Audio handle not found or expired: {}",
-                &handle[..8.min(handle.len())]
+                handle
             )
         })?;
 
@@ -168,7 +168,7 @@ impl VoiceModule {
             "module",
             "voice_play_handle",
             "Played handle {} into call {} for user {} ({} samples, {}ms)",
-            &handle[..8],
+            handle,
             call_id,
             user_id,
             sample_count,

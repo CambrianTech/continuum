@@ -19,7 +19,7 @@ use std::sync::Arc;
 use crate::{clog_info, clog_warn};
 
 /// Re-export for compatibility.
-pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole, Playout};
+pub use continuum_bridge_protocol::{ParticipantMetadata, ParticipantRole, Playout, Utterance};
 
 mod connection;
 use connection::{refusal, Connection};
@@ -36,4 +36,4 @@ mod reader_loop;
 pub use reader_loop::*;
 mod playout;
 pub use playout::{Mouthing, Speaking, VoiceHeard, PLAYOUT};
-use playout::Mouths;
+use playout::Unheard;

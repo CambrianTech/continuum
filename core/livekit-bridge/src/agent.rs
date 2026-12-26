@@ -122,9 +122,10 @@ impl Agent {
         })
     }
 
-    /// Queue `samples` (i16 PCM 16 kHz mono) behind what she is saying. Never waits: the room is told what is heard.
-    pub fn speak(&self, samples: Vec<i16>) -> Result<(), String> {
-        self.voice.say(samples).map_err(|crate::voice::Silent| "the agent's voice has ended".to_owned())
+    /// Queue `say` behind what she is saying. Never waits: the core is told what is heard. Handed back when her voice has
+    /// ended.
+    fn speak(&self, say: crate::voice::Say) -> Result<(), crate::voice::Say> {
+        self.voice.say(say)
     }
 
     /// Publish RGBA video frame as avatar.
@@ -295,17 +296,18 @@ impl AgentManager {
         }
     }
 
-    /// Feed TTS audio to an agent.
-    pub async fn speak(
-        &self,
-        call_id: &str,
-        user_id: &str,
-        samples: Vec<i16>,
-    ) -> Result<(), String> {
+    /// Have an agent say `say`. Always answered: an agent that is not in the call says nothing, and the core is told so.
+    pub(crate) async fn speak(&self, call_id: &str, user_id: &str, say: crate::voice::Say) {
         let key = (call_id.to_string(), user_id.to_string());
-        let agents = self.agents.read().await;
-        let agent = agents.get(&key).ok_or("Agent not found")?;
-        agent.speak(samples)
+        let unsaid = match self.agents.read().await.get(&key) {
+            Some(agent) => agent.speak(say).err(),
+            None => Some(say),
+        };
+        if let Some(crate::voice::Say { utterance, .. }) = unsaid {
+            let playout = continuum_bridge_protocol::Playout::Failed { utterance, why: "no agent of hers is in the call".to_owned() };
+            let event = continuum_bridge_protocol::BridgeEvent::AgentPlayout { call_id: key.0, user_id: key.1, playout };
+            let _ = self.audio_tx.send(EventWithPayload { event, binary: None }); // the core is gone: nobody waits for it
+        }
     }
 
     /// Publish transcription subtitle for an agent.

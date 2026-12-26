@@ -219,15 +219,10 @@ fn handle_client(
                 }
                 match out_channels.get(&channel) {
                     Some((_, call_id, user_id)) => match kind {
-                        continuum_bridge_protocol::MediaKind::AudioPcm => {
-                            let samples: Vec<i16> = payload
-                                .chunks_exact(2)
-                                .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                                .collect();
-                            if let Err(e) = rt.block_on(manager.speak(call_id, user_id, samples)) {
-                                warn!("🌉 media speak failed on ch {}: {}", channel, e);
-                            }
-                        }
+                        continuum_bridge_protocol::MediaKind::AudioPcm => match continuum_bridge_protocol::parse_voice_payload(payload) {
+                            Some((utterance, samples)) => rt.block_on(manager.speak(call_id, user_id, crate::voice::Say { utterance, samples })),
+                            None => warn!("🌉 audio on ch {} is not an utterance — dropped", channel),
+                        },
                         continuum_bridge_protocol::MediaKind::VideoRgba => {
                             if let Some((w, h, rgba)) =
                                 continuum_bridge_protocol::parse_video_payload(payload)
@@ -368,28 +363,6 @@ async fn dispatch_command(
             manager.stop_listener(&call_id).await;
             Ok(serde_json::json!({ "stopped": true }))
         }
-        BridgeCommand::Speak {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "spoken": true }))
-        }
-        BridgeCommand::InjectAudio {
-            call_id,
-            user_id,
-            sample_count,
-        } => {
-            let samples = decode_i16_samples(binary, sample_count);
-            manager
-                .speak(&call_id, &user_id, samples)
-                .await
-                .map(|_| serde_json::json!({ "injected": true }))
-        }
         BridgeCommand::PublishVideoFrame {
             call_id,
             user_id,
@@ -443,18 +416,5 @@ async fn dispatch_command(
             data: None,
             join_refused: None,
         },
-    }
-}
-
-fn decode_i16_samples(binary: Option<&[u8]>, expected_count: u32) -> Vec<i16> {
-    match binary {
-        Some(bytes) => {
-            let mut samples = Vec::with_capacity(expected_count as usize);
-            for chunk in bytes.chunks_exact(2) {
-                samples.push(i16::from_le_bytes([chunk[0], chunk[1]]));
-            }
-            samples
-        }
-        None => Vec::new(),
     }
 }
