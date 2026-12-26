@@ -220,6 +220,7 @@ pub(super) async fn room_of_card(
             match named {
                 Some(asked) => crate::persona::room_resolve::resolve_room(airc, Some(asked)).await,
                 None if !horizon.unreadable.is_empty() => Err(horizon.not_found("card", raw_card)),
+                None if horizon.begins_like(raw_card).is_some() => Err(horizon.not_found("card", raw_card)),
                 None => Err(CommandError::Invalid(format!(
                     "{verb}: the card you named is on no board of a room you are in, so it cannot say its room: \
                      name its room with room=..., or join that room first"
