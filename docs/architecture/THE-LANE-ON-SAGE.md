@@ -25,7 +25,9 @@ interface is SAGE's `decide` ([SAGE.md](SAGE.md)).
 - **Minds outnumber the Core.** A node serves a society (three to six residents is normal) on one engine; the
   steady state is many minds and one Core, so sharing it is the design, never an exception.
 - **No ready mind waits past her bound.** `Urgency::act_bound`: one second for `Want` and `Urgent`. `Content` work
-  has no per-item bound, and is never starved. Learning jobs are guaranteed their queue kept in check. A background turn
+  has no per-item bound, and is never starved. Learning jobs are guaranteed their queue kept in check: as one party they
+  earn the same member's share beside every act, whatever her urgency, and pay the measured time of each unit they run
+  (a rule that banked nothing beside an `Urgent` turn ran no unit of a lesson in 15 minutes: the M5, 2026-12-26). A background turn
   (a dream) is guaranteed an equal member's share of the Core while acts wait: every moment the Core gives to others
   pays it `1 / (acts + 1)` of that time, and once that buys a step worth taking (`visit`, the rule that sizes every
   stay) the first admitted leads one, ahead of any bound, with only the rows it has been paid. It is charged the time
