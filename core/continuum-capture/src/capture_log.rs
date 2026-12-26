@@ -260,7 +260,7 @@ pub fn frame_at(writer: &ClassWriter, generation: u64, entry: &Entry) -> io::Res
 }
 
 /// One record to capture: its owner, its kind, its header already encoded (`frame` keeps it as given)
-/// and its bulk as shared byte runs (handed over, never copied on the turn path).
+/// and its bulk as shared runs (handed over, never copied on the turn path).
 #[derive(Debug, Clone)]
 pub struct CaptureRecord {
     pub owner: Uuid,
@@ -268,7 +268,7 @@ pub struct CaptureRecord {
     pub origin: crate::origin::Origin,
     pub kind: FrameKind,
     pub header: Vec<u8>,
-    pub runs: Vec<Arc<[u8]>>,
+    pub runs: Vec<crate::bulk::Bulk>,
     pub captured_at_ms: u64,
 }
 
@@ -399,7 +399,7 @@ mod tests {
         let class = TrackedDir::new("captures-test", dir.path().to_path_buf()).writer();
         let owner = uuid::Uuid::new_v4();
         let logs = OpenLogs::default();
-        let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+        let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![b"bytes".into()], captured_at_ms: 1 };
 
         logs.append(&class, &record(FrameKind::Submitted)).expect("test: the first frame");
         FAIL_NEXT_INDEX.with(|fail| fail.set(true));
@@ -423,7 +423,7 @@ mod tests {
             let outside = TrackedDir::new("external-test", b.path().to_path_buf()).writer();
             let owner = uuid::Uuid::new_v4();
             let logs = OpenLogs::default();
-            let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![std::sync::Arc::from(&b"bytes"[..])], captured_at_ms: 1 };
+            let record = |kind| CaptureRecord { owner, origin: crate::origin::Origin::Node, kind, header: vec![0x90], runs: vec![b"bytes".into()], captured_at_ms: 1 };
             let kinds = |class: &ClassWriter| {
                 let mut kinds = Vec::new();
                 scan(&class.owned_by(owner), |_, frame| kinds.push(frame.kind)).expect("test: the owner's log reads");

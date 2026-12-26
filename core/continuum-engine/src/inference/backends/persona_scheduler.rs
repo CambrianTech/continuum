@@ -246,8 +246,9 @@ pub struct GenerationRequest {
 /// tokenizes.
 pub enum Prompt {
     /// Her whole prompt, and its seams: where her prompt is expected to stay unchanged. The engine checkpoints her at
-    /// each, so a next act that keeps a seam prefills only what follows it.
-    Whole { tokens: Vec<i32>, seams: Seams },
+    /// each, so a next act that keeps a seam prefills only what follows it. One array from here on: her turn, and a
+    /// capture that watches it, hold this one.
+    Whole { tokens: std::sync::Arc<[i32]>, seams: Seams },
     /// Only the tail after a generation of hers: the engine appends it to her blocks while they end with that
     /// generation (`History::follows`), or refuses her turn (`TokenEvent::ContinuationLost`), never prefilling it whole.
     After { generation: crate::ai::RequestId, tail: Vec<i32> },

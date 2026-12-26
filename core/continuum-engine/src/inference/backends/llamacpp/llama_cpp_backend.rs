@@ -564,7 +564,7 @@ impl LlamaCppBackend {
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
                 let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
@@ -576,7 +576,7 @@ impl LlamaCppBackend {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
                 let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.resident().map(|stream| stream.id()), parts, frame)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
         let living = self.living(stream, turn.request, &worn, &prompt)?;
@@ -623,8 +623,8 @@ impl LlamaCppBackend {
         let (Some(stream), Some(keep)) = (stream.resident(), crate::inference::wire_tap::keeps(request)) else { return Ok(None) };
         let sent = match (keep, prompt) {
             (Keep::WithoutPrompt, _) => Sent::Withheld,
-            (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(tokens.as_slice().into()), // cold: once for a captured act, on its own thread; the engine takes the prompt
-            (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: as above, the tail alone
+            (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(Arc::clone(tokens)),
+            (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for a captured act, on its own thread, the tail alone
         };
         let served = Served {
             stream: stream.id(),

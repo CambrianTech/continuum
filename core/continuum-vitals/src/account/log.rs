@@ -3,7 +3,6 @@
 //! compared with the build before it. A record is its tag, its time, then fixed little-endian fields: nothing is
 //! encoded field by field by name (Joel, 2026-11-29: bytes stay bytes).
 
-use std::sync::Arc;
 
 use continuum_capture::capture_log::{self, CaptureRecord};
 use continuum_capture::capture_writer::Delivery;
@@ -388,7 +387,7 @@ pub(super) fn say(record: &Record<RequestId>) -> Result<(), Unrecorded> {
             if bytes.is_empty() {
                 return Ok(()); // the unspent slot frees itself
             }
-            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(bytes)], captured_at_ms: record.at() }, slot);
+            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![bytes.into()], captured_at_ms: record.at() }, slot);
             Ok(())
         }
         Err(continuum_capture::capture_room::Unreserved::NoWriter) => Err(Unrecorded::NoWriterYet),
@@ -509,7 +508,7 @@ mod tests {
         ];
         for record in &said {
             let Ok([slot]) = delivery.reserve::<1>() else { panic!("an inline place") };
-            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![Arc::from(encode(record))], captured_at_ms: record.at() }, slot);
+            delivery.deliver(CaptureRecord { owner: ACCOUNT_OWNER, origin: continuum_capture::origin::Origin::Node, kind: FrameKind::AccountRecord, header: Vec::new(), runs: vec![encode(record).into()], captured_at_ms: record.at() }, slot);
         }
         let mut next = Store::new_for_test();
         assert!(matches!(next.load(&class, 120_000), Ok(0)), "every record reads");

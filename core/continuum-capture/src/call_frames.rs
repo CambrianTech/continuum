@@ -22,6 +22,7 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
+use crate::bulk::Bulk;
 use crate::capture_log::CaptureRecord;
 use crate::frame::{FrameError, FrameKind, FrameRef};
 
@@ -171,10 +172,6 @@ enum SentAs {
     Withheld,
 }
 
-fn ids_run(ids: &[i32]) -> Arc<[u8]> {
-    ids.iter().flat_map(|id| id.to_le_bytes()).collect()
-}
-
 fn ids_of(bytes: &[u8]) -> Result<Arc<[i32]>, FrameError> {
     let (ids, rest) = bytes.as_chunks::<4>();
     if !rest.is_empty() {
@@ -184,14 +181,14 @@ fn ids_of(bytes: &[u8]) -> Result<Arc<[i32]>, FrameError> {
 }
 
 /// The runs a turn in tokens is kept as: its head, then the ids she was sent and the ids she wrote.
-fn lived_runs(lived: Option<&Lived>) -> Result<Vec<Arc<[u8]>>, FrameError> {
+fn lived_runs(lived: Option<&Lived>) -> Result<Vec<Bulk>, FrameError> {
     let Some(Lived { served, sent, wrote }) = lived else { return Ok(vec![run(&None::<LivedHead>)?]) };
-    let (sent, ids): (_, &[i32]) = match sent {
-        Sent::Whole(ids) => (SentAs::Whole, ids),
-        Sent::After { generation, tail } => (SentAs::After { generation: *generation }, tail),
-        Sent::Withheld => (SentAs::Withheld, &[]),
+    let (sent, ids) = match sent {
+        Sent::Whole(ids) => (SentAs::Whole, ids.into()),
+        Sent::After { generation, tail } => (SentAs::After { generation: *generation }, tail.into()),
+        Sent::Withheld => (SentAs::Withheld, Bulk::from(&[])),
     };
-    Ok(vec![run(&Some(LivedHead { served: served.clone(), sent }))?, ids_run(ids), ids_run(wrote)])
+    Ok(vec![run(&Some(LivedHead { served: served.clone(), sent }))?, ids, wrote.into()])
 }
 
 /// Read back from the runs after the first two. No run there is a frame from before they were kept.
@@ -227,7 +224,7 @@ impl CallFrame {
     }
 }
 
-fn run(value: &impl Serialize) -> Result<Arc<[u8]>, FrameError> {
+fn run(value: &impl Serialize) -> Result<Bulk, FrameError> {
     Ok(rmp_serde::to_vec_named(value)?.into())
 }
 
