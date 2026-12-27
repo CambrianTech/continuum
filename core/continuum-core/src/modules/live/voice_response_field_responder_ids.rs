@@ -85,8 +85,9 @@ impl VoiceState {
         // native call plane so native clients (positron web, glass-box harness)
         // HEAR her instead of the hold-music the lonely-listener mixer plays.
         // Sibling of the avatar-video tee. No-op if no native client is on the call.
+        let native = samples.clone();
         self.call_manager
-            .push_persona_audio(call_id, user_id, display_name.unwrap_or(user_id), &samples) // unwrap_or: no display name → the identity string labels the audio, honest and unique
+            .push_persona_audio(call_id, user_id, display_name.unwrap_or(user_id), native) // unwrap_or: no display name → the identity string labels the audio, honest and unique
             .await;
         Ok(Said { utterance, samples, duration_ms, sample_rate })
     }

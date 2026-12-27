@@ -109,27 +109,28 @@ mod tests {
     use super::*;
     use crate::media::perception_registry::audience;
     use crate::media::rings::Ask;
-    use crate::media::voice_ring::{Listen, Listened};
+    use crate::media::voice_ring::{Heeded, Listened, Listening};
     use continuum_blocks::{fixtures::Pages, TierKind};
     use continuum_bridge_protocol::Utterance;
-    use std::time::Duration;
+    use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
     /// `ms` of `value` at 16 kHz.
     fn line(id: u64, text: &str, value: i16, ms: usize) -> Line {
         Line { utterance: Utterance(id), text: text.into(), samples: vec![value; 16 * ms], tells: true }
     }
 
-    async fn words(ear: &mut Listen) -> (String, i16) {
-        loop {
-            match ear.next().expect("test: she may hear it") {
-                Some(Listened { span, words, .. }) => {
-                    if let Some(said) = words.first() {
-                        return (said.sentence.text.to_string(), span.samples()[0]);
-                    }
+    /// What `reader` hears of `of`, a sentence at a time with its last sample, as a part of hers is told it.
+    fn ear(rings: &VoiceRings, reader: Uuid, of: &Publication) -> (Running<Listening<impl FnMut(Heeded) + Send + 'static>>, UnboundedReceiver<(String, i16)>) {
+        let (hears, heard) = unbounded_channel();
+        let listen = rings.listen(Ask { reader, of: of.clone() }, CaptureTime(0)).expect("test: she may listen");
+        let heeded = move |heeded| {
+            if let Heeded::Span(Listened { span, words, .. }) = heeded {
+                for said in words {
+                    hears.send((said.sentence.text.to_string(), span.samples()[0])).expect("test: heard");
                 }
-                None => tokio::time::sleep(Duration::from_millis(2)).await,
             }
-        }
+        };
+        (start(Listening { listen, heeded }, node(), OwnerId(reader), 0), heard)
     }
 
     // what this catches (card f2252e5e): two minds in one room who cannot hear each other without a person's browser or a
@@ -146,17 +147,14 @@ mod tests {
             (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
         };
         let ((ashas, of_asha), (benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
-        let ear = |reader, of| rings.listen(Ask { reader, of }, CaptureTime(0)).expect("test: she may listen");
-        let (mut benchys_ear, mut ashas_ear) = (ear(benchy, of_asha.clone()), ear(asha, of_benchy));
+        let ((_benchys_ear, mut to_benchy), (_ashas_ear, mut to_asha)) = (ear(rings, benchy, &of_asha), ear(rings, asha, &of_benchy));
         assert!(ashas.say(line(1, "It is up, and it took the whole night.", 7, 800)).await && benchys.say(line(2, "I see it.", 9, 60)).await);
-        let long = words(&mut benchys_ear);
-        tokio::pin!(long);
-        let short = tokio::select! {
-            short = words(&mut ashas_ear) => short,
-            _ = &mut long => panic!("benchy was heard only once asha had finished"),
+        let first = tokio::select! {
+            short = to_asha.recv() => short,
+            long = to_benchy.recv() => panic!("benchy was heard only once asha had finished: {long:?}"),
         };
-        assert_eq!(short, ("I see it.".to_owned(), 9));
-        assert_eq!(long.await, ("It is up, and it took the whole night.".to_owned(), 7));
+        assert_eq!(first, Some(("I see it.".to_owned(), 9)));
+        assert_eq!(to_benchy.recv().await, Some(("It is up, and it took the whole night.".to_owned(), 7)));
         drop(ashas);
         assert!(rings.listen(Ask { reader: benchy, of: of_asha }, CaptureTime(0)).is_err(), "she closed her voice");
     }

@@ -622,7 +622,7 @@ impl CallManager {
         call_id: &str,
         user_id: &str,
         display_name: &str,
-        samples: &[i16],
+        samples: Vec<i16>,
     ) {
         let call = {
             let calls = self.calls.read().await;
@@ -649,7 +649,7 @@ impl CallManager {
                 ));
         }
         // Dump the whole utterance; the audio loop drains it frame-by-frame at cadence.
-        let _ = call.push_audio(&handle, samples.to_vec());
+        let _ = call.push_audio(&handle, samples);
     }
 
     /// Bridge-fed HUMAN audio (the LiveKit media lane): route a remote
