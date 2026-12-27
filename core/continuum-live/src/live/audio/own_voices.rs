@@ -76,7 +76,8 @@ mod tests {
 
     // what this catches (Codex on #6627): a voice whose last listener closed it after her last line, open for as long as the
     // node runs because she says nothing more to notice it by; the change never told to whoever holds it; and a listener
-    // who comes back given the ring that was closed.
+    // who comes back given the ring that was closed. And
+    // one who closes and opens again before anyone looked cut off from a voice that is wanted throughout.
     #[tokio::test]
     async fn a_voice_closes_as_its_last_listener_does_though_she_says_no_more() {
         let channels = Channels { voices: Box::leak(Box::<VoiceRings>::default()), cameras: Box::leak(Box::<LumaRings>::default()), asked: Box::leak(Box::<Asked>::default()) };
@@ -97,6 +98,12 @@ mod tests {
         let first = opening().expect("test: her voice is open");
         voices.keep_wanted();
         assert_eq!(opening(), Some(first), "while someone hears it");
+        hers.close(room, &every).unwrap();
+        channels.asked.says(benchy, &hers);
+        hers.open(room, Wanted::Every(ChannelKind::Voice)).unwrap();
+        channels.asked.says(benchy, &hers);
+        voices.keep_wanted();
+        assert_eq!(opening(), Some(first), "closed and opened again before it was looked at: the same voice");
 
         let (moved, before) = (channels.asked.moved(), channels.asked.moved().latest().map(|told| told.revision));
         hers.close(room, &every).unwrap();
