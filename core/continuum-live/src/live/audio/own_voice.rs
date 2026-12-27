@@ -108,6 +108,7 @@ impl Drop for OwnVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::hearing::{HeardVoice, Said};
     use crate::media::perception_registry::audience;
     use crate::media::rings::Ask;
     use crate::media::voice_ring::{Heeded, Listened, Listening};
@@ -118,6 +119,14 @@ mod tests {
     /// `ms` of `value` at 16 kHz.
     fn line(id: u64, text: &str, value: i16, ms: usize) -> Line {
         Line { utterance: Utterance(id), text: text.into(), line: None, samples: vec![value; 16 * ms], tells: true }
+    }
+
+    /// `mind`'s voice in `room`, and what it is published as.
+    fn voice(rings: &'static VoiceRings, room: Uuid, mind: Uuid, name: &str) -> (OwnVoice, Publication) {
+        let of = Publication { activity: room, channel: name.into() };
+        let by = Speaking { call: room.to_string(), user: mind.to_string() };
+        let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
+        (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
     }
 
     /// What `reader` hears of `of`, a sentence at a time with its last sample, as a part of hers is told it.
@@ -141,13 +150,7 @@ mod tests {
         let rings: &'static VoiceRings = Box::leak(Box::default());
         let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [asha, benchy].map(|mind| audience::enters(room, mind));
-        let voice = |mind: Uuid, name: &str| {
-            let of = Publication { activity: room, channel: name.into() };
-            let by = Speaking { call: room.to_string(), user: mind.to_string() };
-            let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
-            (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
-        };
-        let ((mut ashas, of_asha), (mut benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
+        let ((mut ashas, of_asha), (mut benchys, of_benchy)) = (voice(rings, room, asha, "asha"), voice(rings, room, benchy, "benchy"));
         let ((_benchys_ear, mut to_benchy), (_ashas_ear, mut to_asha)) = (ear(rings, benchy, &of_asha), ear(rings, asha, &of_benchy));
         ashas.say(line(1, "It is up, and it took the whole night.", 7, 800));
         benchys.say(line(2, "I see it.", 9, 60));
@@ -159,5 +162,33 @@ mod tests {
         assert_eq!(to_benchy.recv().await, Some(("It is up, and it took the whole night.".to_owned(), 7)));
         drop(ashas);
         assert!(rings.listen(Ask { reader: benchy, of: of_asha }, CaptureTime(0)).is_err(), "she closed her voice");
+    }
+
+    // what this catches (Codex, card 922a0d94): one who closes a voice and opens it again mid-sentence given its beginning as
+    // if she had never turned away; what went by while it was closed counted as heard, or as not said yet; and a line of the
+    // room said to her a second time.
+    #[tokio::test]
+    async fn one_who_turns_back_mid_sentence_hears_the_rest_and_knows_what_went_by() {
+        let rings: &'static VoiceRings = Box::leak(Box::default());
+        let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        [asha, benchy].map(|mind| audience::enters(room, mind));
+        let (mut ashas, of) = voice(rings, room, asha, "asha");
+        let opening = ashas.opening;
+        let turns_to = |since: CaptureTime| {
+            let (hears, heard) = tokio::sync::watch::channel(HeardVoice::of(&of, opening));
+            let listen = rings.listen(Ask { reader: benchy, of: of.clone() }, since).expect("test: she may listen");
+            (start(Listening { listen, heeded: move |heeded| hears.send_modify(|voice| voice.heeds(&heeded)) }, node(), OwnerId(benchy), 0), heard)
+        };
+        ashas.say(Line { line: Some(5), ..line(1, "It is up, and it took the whole night.", 7, 800) });
+        let (ear, mut before) = turns_to(CaptureTime(0));
+        before.wait_for(|voice| voice.line.as_ref().is_some_and(|line| line.heard > 1_600)).await.expect("test: she heard a tenth of a second");
+        drop(ear);
+        let newest = rings.channels().into_iter().find(|channel| channel.of == of).and_then(|channel| channel.newest).expect("test: it speaks");
+
+        let (_ear, mut after) = turns_to(newest);
+        let voice = after.wait_for(|voice| voice.line.as_ref().is_some_and(|line| line.said == Said::Whole)).await.expect("test: to its end").clone();
+        let heard = voice.line.as_ref().expect("test: a line");
+        assert!(heard.heard > 0 && heard.missed > 0, "{heard:?}");
+        assert_eq!((heard.heard + heard.missed, heard.line, voice.told()), (heard.frames, Some(5), None), "{heard:?}");
     }
 }
