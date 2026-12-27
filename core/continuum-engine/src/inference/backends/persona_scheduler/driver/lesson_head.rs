@@ -38,10 +38,11 @@ impl Driver<'_, '_> {
         }
         // each asked once, a handful of ids: one that will not empty stays on the list and says so where it was refused
         // (`empty_lesson_stream`), and the fork refuses her cut by name
-        let mut at = 0;
-        while let Some(head) = self.heads.iter().copied().skip(at).find(|head| head.donor == donor) {
+        // how many of hers would not empty and so stay listed: the next one asked is the one after them
+        let mut stay = 0;
+        while let Some(head) = self.heads.iter().copied().filter(|head| head.donor == donor).nth(stay) {
             if self.empty_lesson_stream(head.lesson).is_err() {
-                at = self.heads.iter().position(|kept| *kept == head).map_or(self.heads.len(), |here| here + 1); // map_or: a head no longer listed ends the pass
+                stay += 1;
             }
         }
     }
