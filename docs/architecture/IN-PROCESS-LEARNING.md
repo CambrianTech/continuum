@@ -267,7 +267,7 @@ inside an indexer pool, the donor moved on, cut below the head, a regroup pendin
 K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
 before and after, on the 35B.
 
-**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; not built). The borrow above is
+**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; the fork side and caller 1 are written, neither is on canary). The borrow above is
 not a lesson's own mechanism. Three things need a stream that begins as a copy of a resident stream's past and then
 goes its own way, and each was about to build it: a lesson (above); a replay arm, which asks what she would have
 answered had an earlier item of her view been different; and a one-off of hers (a review, a dream) whose prompt opens
@@ -306,6 +306,21 @@ fork(parent: stream, at: a checkpoint of the parent's, basis) -> child stream | 
 The callers, in the order they are built:
 1. *A lesson*: `lesson_stream` forks the stream its turn was served on (step 0) in place of prefilling. Gate: prefilled
    context rows per lesson and time to the first trained row on the M5's 35B, before and after.
+   Its states (`driver/lesson_head.rs`, written 2026-12-27 against sage #228 and Cormac's `Rendered.lived_on`; not
+   yet run on the 35B). *Taken*: a lived lesson whose stream holds nothing asks for the head of `lived_on.stream`
+   when that stream is bound on this Core under the genes the lesson is told under. `at` is her deepest kept point
+   at or below the tokens the lesson's context shares with what she holds now, taken under that basis; a sealed
+   point's recurrent rows are read where they lie (`llama_persona_share_from`), a warm one's from its blocks. The
+   lesson's record becomes her tokens to `at`, and its prefill reads only what follows. *Not taken* is typed
+   (`NoHead`: not seated, other genes, no point, unproven, refused, misplaced) and rides
+   `learning.lesson.own_stream`'s `head`; the lesson then reads its context as before. Coursework and a stream that
+   already holds some of its context ask for nothing. *Lent*: while a lesson reads her pages the fork refuses any
+   cut of hers that reaches them, so the driver lets her lessons go before each one (a rewind to a checkpoint, a
+   clear, a failed step's recovery, her handover at a stop, child before parent): a walk open on such a stream ends
+   where it stands and the stream is emptied, so its lesson told again reads its context itself, and her turn
+   never waits. A lender that parks keeps lending; the pager's relief skips her lent pages and reads back fewer
+   given. *Ended*: a seat's lesson stream is emptied when its lesson ends, which returns her pages. Not built: a
+   let-go counted as rows the lesson must read again, and letting go only the lessons whose head lies past the cut.
 2. *A replay arm* (`cognition/replay-request`): a third identity beside `isolated` and `resident`, forked from her
    stream, with typed edits bound to the captured turn. A resident's captured call is a continuation: its messages are
    only that turn's tail (Atlas, the M5, 2026-12-27 07:13Z: 32 tail messages of a 519-message view, 90,142 input
