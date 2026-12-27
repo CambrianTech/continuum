@@ -14,15 +14,20 @@ use metal::{
     MTLPipelineOption, MTLResourceOptions, MTLSize,
 };
 
-use crate::{Access, Device, Lands, NotAddressable, On, Queues, Ran, Read, Refused, Scope, Slot, Step};
+use crate::{Access, Device, Lands, NotAddressable, On, Queues, Ran, Read, Refused, Scope, Slot, Step, Writable};
 
 mod fit;
+mod registered;
+
+use registered::Bound;
 
 /// The system's default Metal device, where its memory is the host's, and one queue on it.
 pub struct Metal {
     device: metal::Device,
     queue: CommandQueue,
     page: usize,
+    /// The buffers it has wrapped over host memory: what a kept registration saves is counted here.
+    wraps: std::sync::atomic::AtomicU64,
 }
 
 impl Metal {
@@ -34,7 +39,7 @@ impl Metal {
             return Err(Refused::NotUnified);
         }
         let page = continuum_host::page::size().map_err(|_| Refused::NotAddressable(NotAddressable::PageUnknown))?;
-        Ok(Self { queue: device.new_command_queue(), device, page })
+        Ok(Self { queue: device.new_command_queue(), device, page, wraps: std::sync::atomic::AtomicU64::new(0) })
     }
 
     /// The `len` bytes at `at` as a buffer over those bytes themselves.
@@ -46,7 +51,13 @@ impl Metal {
             return Err(Refused::NotAddressable(NotAddressable::PartialPage));
         }
         let length = len as u64; // usize to u64: lossless on every target Metal runs on
+        self.wraps.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         Ok(self.device.new_buffer_with_bytes_no_copy(at.as_ptr().cast(), length, MTLResourceOptions::StorageModeShared, None))
+    }
+
+    /// How many buffers it has wrapped over host memory since it was made.
+    pub fn wraps(&self) -> u64 {
+        self.wraps.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// `len` bytes of this device's own, as another owner (an engine) holds its buffers: what a range is lent from.
@@ -171,27 +182,37 @@ impl Metal {
     /// `steps` over `scope` encoded into one command buffer, not yet committed. Every bind is found before the
     /// encoder exists, so a refusal leaves nothing half encoded. The buffer keeps what it binds until its work ends.
     fn encode(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<&CommandBufferRef, Refused> {
-        // a region is its buffer from its first byte; a view is its mapping's buffer from where the view starts
+        // What an opening or a plan keeps is bound where it is kept (`metal/registered.rs`): a held view at its offset in
+        // its mapping's buffer, a plan's tables, a fitting's scratch. Only what belongs to this run alone is wrapped here:
+        // a bare region, a view with no opening, the caller's output.
         let shared = (scope.shared.iter())
             .map(|read| match read {
-                Read::Region(region) => Ok((self.view(region.as_ptr(), region.len())?, 0)),
+                Read::Region(region) => Ok((Bound::Run(self.view(region.as_ptr(), region.len())?), 0)),
+                Read::Tables(plan) => Ok((Bound::Kept(plan.on(self)?), 0)),
                 Read::View(view) => {
                     let (base, mapped_len, start) = view.mapping();
-                    Ok((self.view(base, mapped_len)?, start as u64)) // usize to u64: lossless on every target Metal runs on
+                    let bound = match view.registration(self)? {
+                        Some(kept) => Bound::Kept(kept),
+                        None => Bound::Run(self.view(base, mapped_len)?),
+                    };
+                    Ok((bound, start as u64)) // usize to u64: lossless on every target Metal runs on
                 }
             })
             .collect::<Result<Vec<_>, Refused>>()?;
         let held = (scope.held.iter_mut())
-            .map(|region| {
-                let bytes = region.as_mut_slice();
-                self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
+            .map(|writable| match writable {
+                Writable::Scratch(owner) => Ok(Bound::Kept(owner.registration(self)?)),
+                Writable::Output(region) => {
+                    let bytes = region.as_mut_slice();
+                    Ok(Bound::Run(self.view(NonNull::from(&mut *bytes).cast(), bytes.len())?))
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?;
+            .collect::<Result<Vec<_>, Refused>>()?;
         // a lent range is its owner's buffer at its offset
         let buffer = |slot: &Slot| {
             let found = match *slot {
-                Slot::Shared(at) => shared.get(at).map(|(buffer, offset)| (&**buffer, *offset)),
-                Slot::Held(at) => held.get(at).map(|buffer| (&**buffer, 0)),
+                Slot::Shared(at) => shared.get(at).map(|(bound, offset)| (bound.buffer(), *offset)),
+                Slot::Held(at) => held.get(at).map(|bound| (bound.buffer(), 0)),
                 Slot::Lent(at) => scope.lent.get(at).map(|lent| (lent.buffer, lent.offset)),
             };
             found.ok_or(Refused::NoSuchSlot { slot: *slot })
@@ -338,6 +359,37 @@ mod tests {
         assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
         assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
         assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
+    }
+
+    // what this catches: a fit wrapping its plan's tables and its own scratch again on every run, as it did before an
+    // opening and a plan kept their device bindings (`Registers`). The frame and the output here are bare regions, this
+    // run's alone, so each run wraps exactly those two; a second fitting of the same plan adds its scratch and nothing
+    // for the tables they share.
+    #[test]
+    fn a_plans_tables_and_a_fittings_scratch_are_wrapped_once_however_many_frames_are_fitted() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::fit::{proof::CASES, Fits, Plan};
+        use continuum_blocks::{fixtures::Pages, Regions, TierKind};
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let pages = Pages(TierKind::Unified);
+        let case = &CASES[6];
+        let (framed, target) = case.layout()?;
+        let (frame, plan) = (case.frame(&pages)?, std::sync::Arc::new(Plan::new(&pages, framed, target)?));
+        let (mut first, mut second) = (plan.working(&pages)?, plan.working(&pages)?);
+        let mut out = pages.region(first.fitted_bytes())?;
+        let fit = metal.fit()?;
+        let before = metal.wraps();
+        fit.run(&metal, &frame, &mut first, &mut out)?;
+        assert_eq!(metal.wraps() - before, 4, "the first run wraps its frame, the tables, its scratch and its output");
+        for _ in 0..7 {
+            fit.run(&metal, &frame, &mut first, &mut out)?;
+        }
+        assert_eq!(metal.wraps() - before, 4 + 7 * 2, "each later run wraps only its frame and its output");
+        fit.run(&metal, &frame, &mut second, &mut out)?;
+        assert_eq!(metal.wraps() - before, 4 + 7 * 2 + 3, "a second fitting of the plan wraps its own scratch and shares the tables");
+        Ok(())
     }
 
     // what this catches: a range lent at an offset a kernel's float pointer cannot address, or reaching past its
