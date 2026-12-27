@@ -87,7 +87,7 @@ impl Component for Chooser {
             Choosing::Offered => {}
         }
         if asks {
-            self.channels.asked.says(self.persona, self.wants.asks()); // a voice is made only while it is asked for
+            self.channels.asked.says(self.persona, &self.wants); // a voice is made only while it is asked for
         }
         let open = self.wants.of(&self.channels.offered());
         if open != *self.open {
@@ -104,7 +104,7 @@ impl Component for Chooser {
 impl Drop for Chooser {
     /// She stopped: nothing is made for her.
     fn drop(&mut self) {
-        self.channels.asked.says(self.persona, Vec::new());
+        self.channels.asked.stopped(self.persona);
     }
 }
 

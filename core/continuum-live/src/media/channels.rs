@@ -8,7 +8,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::luma_ring::{self, LumaRings};
-use super::openings::{ChannelKind, Offered, Wanted};
+use super::openings::{ChannelKind, Offered, Wanted, Wants};
 use super::perception_registry::in_audience;
 use super::rings::Publication;
 use super::voice_ring::{self, VoiceRings};
@@ -18,10 +18,14 @@ use super::voice_ring::{self, VoiceRings};
 pub struct Asked(Mutex<HashMap<Uuid, Vec<(Uuid, Wanted)>>>);
 
 impl Asked {
-    /// All `mind` asks now; nothing once she has stopped.
-    pub fn says(&self, mind: Uuid, asks: Vec<(Uuid, Wanted)>) {
-        let mut asked = self.0.lock();
-        if asks.is_empty() { asked.remove(&mind); } else { asked.insert(mind, asks); }
+    /// All `mind` asks now.
+    pub fn says(&self, mind: Uuid, wants: &Wants) {
+        self.0.lock().insert(mind, wants.asks());
+    }
+
+    /// `mind` stopped: nothing is made for her.
+    pub fn stopped(&self, mind: Uuid) {
+        self.0.lock().remove(&mind);
     }
 
     /// Whether a mind other than `speaker`, in the activity now, asks for the voice or camera `of`.
@@ -52,7 +56,7 @@ impl Channels {
 /// This node's.
 pub fn node() -> Channels {
     static ASKED: LazyLock<Asked> = LazyLock::new(Asked::default);
-    Channels { voices: voice_ring::rings(), cameras: luma_ring::rings(), asked: &ASKED }
+    Channels { voices: voice_ring::voices(), cameras: luma_ring::rings(), asked: &ASKED }
 }
 
 #[cfg(test)]
@@ -68,19 +72,27 @@ mod tests {
         [asha, benchy].map(|mind| audience::enters(meeting, mind));
         let (asked, voice) = (Asked::default(), Publication { activity: meeting, channel: "asha".into() });
         let wanted = || asked.wanted(&voice, ChannelKind::Voice, asha);
-        let every = |kind| vec![(meeting, Wanted::Every(kind))];
+        let says = |mind, asks: &[Wanted]| {
+            let mut wants = Wants::default();
+            wants.members(&[meeting]);
+            for wanted in asks {
+                wants.open(meeting, wanted.clone()).unwrap();
+            }
+            asked.says(mind, &wants);
+        };
+        let one = |name: &str| Wanted::One(ChannelKind::Voice, name.into());
         assert!(!wanted());
-        asked.says(asha, every(ChannelKind::Voice));
-        asked.says(benchy, vec![(meeting, Wanted::One(ChannelKind::Voice, "eitan".into())), (meeting, Wanted::Every(ChannelKind::Camera))]);
+        says(asha, &[Wanted::Every(ChannelKind::Voice)]);
+        says(benchy, &[one("eitan"), Wanted::Every(ChannelKind::Camera)]);
         assert!(!wanted(), "her own ear, another's voice, and the cameras");
-        asked.says(benchy, vec![(meeting, Wanted::One(ChannelKind::Voice, "asha".into()))]);
+        says(benchy, &[one("asha")]);
         assert!(wanted());
-        asked.says(benchy, every(ChannelKind::Voice));
+        says(benchy, &[Wanted::Every(ChannelKind::Voice)]);
         assert!(wanted());
         audience::leaves(meeting, benchy);
         assert!(!wanted(), "she left the room");
         audience::enters(meeting, benchy);
-        asked.says(benchy, Vec::new());
+        asked.stopped(benchy);
         assert!(!wanted(), "she stopped");
     }
 }

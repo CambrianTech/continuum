@@ -207,12 +207,6 @@ pub fn voices() -> &'static VoiceRings {
     GLOBAL.get_or_init(VoiceRings::default)
 }
 
-/// The process's one index of voice rings: whoever speaks here writes it, whoever listens reads it.
-pub fn rings() -> &'static VoiceRings {
-    static GLOBAL: OnceLock<VoiceRings> = OnceLock::new();
-    GLOBAL.get_or_init(VoiceRings::default)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
