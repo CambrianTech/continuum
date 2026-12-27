@@ -31,12 +31,14 @@
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
 pub mod header;
+mod hold;
 pub mod luma;
 mod opening;
 mod reader;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
+pub use hold::Unheld;
 pub use opening::{Close, Opening};
 pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
@@ -129,6 +131,25 @@ mod tests {
     fn as_written(seq: u8, lease: &Lease) -> bool {
         let wrote = planes(seq);
         [lease.plane(0), lease.plane(1), lease.plane(2)] == [Some(&wrote[0][..30]), Some(&wrote[1][..7]), Some(&wrote[2][..7])]
+    }
+
+    // what this catches: a queued pass whose frame is given back to the producer while the device still reads it,
+    // or which is handed more than the frame's own range. The hold a pass takes IS the lease: the slot comes back
+    // only when the hold is let go, and its view is the lease's binding.
+    #[test]
+    fn a_pass_holds_a_frame_by_its_lease_and_the_slot_comes_back_only_when_it_lets_go() {
+        use continuum_pass::Hold;
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (reader, released) = reader(&writer);
+        let lease = reader.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(9)).unwrap();
+        let held = lease.binding().map(|binding| binding.held.len());
+        let Ok(kept) = lease.hold() else { panic!("test: a bound lease is held") };
+        assert_eq!(Some(kept.view().len()), held, "exactly the frame's planes");
+        assert!(as_written(5, kept.keeper()), "read where the producer wrote it");
+        assert!(released.lock().unwrap().is_empty(), "the pass holds the only lease: nothing is given back");
+        drop(kept);
+        assert_eq!(released.lock().unwrap().len(), 1, "let go once, when the hold is");
     }
 
     // what this catches: the consumer reading anything but the producer's bytes, or the slot coming back while
