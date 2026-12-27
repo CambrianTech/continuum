@@ -423,10 +423,10 @@ where
     U: Identified + Carries<T::Blocks>,
     T: Learns,
 {
-    /// Attach `shadow` alone for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
-    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<(), TierRefusal> {
+    /// Attach `shadow` over the served mixture for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
+    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow, mixture: &T::Mixture) -> Result<(), TierRefusal> {
         self.decoding = None;
-        self.tier.attach(mind, shadow)
+        self.tier.attach(mind, shadow, mixture)
     }
 
     /// Take every adapter off the context; until this succeeds, an attached shadow is referenced.

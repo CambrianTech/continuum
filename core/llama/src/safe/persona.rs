@@ -73,6 +73,12 @@ impl std::fmt::Display for RecordSaid<'_> {
 }
 
 impl PersonaRefusal {
+    /// Another sequence still reads a page of this one. Only its return
+    /// changes that dependency. Evicting or rebuilding the lender cannot.
+    pub fn lent(&self) -> bool {
+        i64::from(self.status) == i64::from(sys::llama_persona_status_LLAMA_PERSONA_STATUS_LENT)
+    }
+
     /// A load into a unified pool found fewer free cells than her rows (or no free recurrent cell): nothing changed,
     /// and she loads once there is room (`LLAMA_PERSONA_STATUS_NO_FREE_CELL`, the fork's value, never its name).
     pub fn no_free_cell(&self) -> bool {
@@ -614,6 +620,15 @@ impl PersonaCheckpoint {
     pub fn rewind(&self, ctx: &mut Context<'_>, seq: i32, owner: PersonaOwner) -> Result<(), PersonaRefusal> {
         // SAFETY: both pointers are live; the fork checks before writing and refuses whole.
         status(unsafe { sys::llama_persona_checkpoint_rewind(ctx.as_ptr(), seq, owner.persona, owner.epoch, self.ptr.as_ptr()) })
+    }
+
+    /// Like [`Self::share`], with the recurrent rows that went with this kept
+    /// checkpoint. The caller verifies the saved header, owner and row digest
+    /// together. The fork checks alignment and exact length before borrowing.
+    pub fn share_from(&mut self, ctx: &mut Context<'_>, donor: i32, her: i32, rows: &[u8]) -> Result<(), PersonaRefusal> {
+        // SAFETY: exclusive access to the checkpoint while the fork binds and
+        // unbinds the borrowed slice. It finishes reading before returning.
+        status(unsafe { sys::llama_persona_share_from(ctx.as_ptr(), donor, her, self.ptr.as_ptr(), rows.as_ptr(), rows.len()) })
     }
 
     /// Sequence `her`, holding nothing, takes sequence `donor`'s state as it stood at this checkpoint, which the donor

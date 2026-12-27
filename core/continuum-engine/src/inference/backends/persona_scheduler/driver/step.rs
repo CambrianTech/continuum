@@ -243,7 +243,7 @@ impl Driver<'_, '_> {
         // in 17 min at 190 tok/s of prefill while no other turn ended).
         let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
         let learns = match turn.owner() {
-            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
+            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner, &turn.genes),
             Some(_) | None => None,
         };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from

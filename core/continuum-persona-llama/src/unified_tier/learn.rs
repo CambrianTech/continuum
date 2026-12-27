@@ -5,8 +5,8 @@
 //!
 //! Native code trains (and measures) only a shadow attached at a non-zero scale (`opt_untrainable`).
 //! Attaching and detaching are the caller's: it holds the shadow until a detach is confirmed, so the
-//! context never references a freed adapter (Codex on L2). The shadow is attached alone: it learns
-//! against the base weights, never another mind's genes left applied.
+//! context never references a freed adapter (Codex on L2). The stream keeps the served genes. Only labelled rows
+//! receive the selected shadow. A parked walk carries its mixture to whichever stream resumes it.
 
 use std::num::NonZeroU32;
 use std::path::Path;
@@ -37,8 +37,59 @@ fn reported(mind: MindId, reason: &'static str, refusal: impl std::fmt::Display)
     TierRefusal { tier: TIER, mind, reason, native: Native::Reported(refusal.to_string()) } // cold: refusal path
 }
 
+#[derive(Debug, PartialEq)]
+enum Parent<T> {
+    Private,
+    Replaces(T, f32),
+}
+
+// Only fresh writers mint ids and every descendant carries the same one. A
+// legacy served gene cannot descend from a newly minted shadow. A legacy
+// shadow, on the other hand, cannot tell us what it would replace.
+fn parent_in<T>(source: Option<uuid::Uuid>, route: impl Iterator<Item = (Option<uuid::Uuid>, T, f32)>) -> Result<Parent<T>, &'static str> {
+    let source = source.ok_or("the learning shadow has no verified lineage")?;
+    let mut parent = Parent::Private;
+    for (key, handle, scale) in route {
+        if key != Some(source) {
+            continue;
+        }
+        if matches!(parent, Parent::Replaces(..)) {
+            return Err("the mixture names the same lineage twice");
+        }
+        if !scale.is_finite() || scale == 0.0 {
+            return Err("the parent has no active scale");
+        }
+        parent = Parent::Replaces(handle, scale);
+    }
+    Ok(parent)
+}
+
+impl super::Learns {
+    /// Check before splitting a served chunk or charging its rows to learning.
+    pub fn check_route(shadow: &Shadow, genes: &super::Genes) -> Result<(), &'static str> {
+        parent_in(shadow.adapter.lineage(), genes.iter().map(|(gene, scale)| (gene.lineage(), (), *scale))).map(|_| ())
+    }
+}
+
+impl UnifiedTier<'_, '_> {
+    /// Shared by walk measurement, walk execution and learning during ordinary prefill.
+    pub(super) fn apply_shadow(&mut self, mind: MindId, shadow: &Shadow, genes: &super::Genes) -> Result<(), TierRefusal> {
+        let route = genes.iter().map(|(gene, scale)| (gene.lineage(), gene, *scale));
+        let parent = parent_in(shadow.adapter.lineage(), route).map_err(|why| refused(mind, why))?;
+        let (replacement, scale) = match parent {
+            Parent::Replaces(gene, scale) => (Some(Arc::clone(gene)), scale),
+            Parent::Private => (None, 1.0),
+        };
+        self.training = None;
+        self.ctx.set_loras(&[(shadow.adapter.as_ref(), scale)]).map_err(|message| reported(mind, "the engine refused the shadow", message))?;
+        self.replacement = replacement;
+        Ok(())
+    }
+}
+
 impl Learns for UnifiedTier<'_, '_> {
     type Shadow = Shadow;
+    type Mixture = super::Genes;
     type Lease = Box<dyn OptimizerLease>;
     type Reply = LearnReply;
     type Admission = Box<dyn ReplyAdmission>;
@@ -46,21 +97,17 @@ impl Learns for UnifiedTier<'_, '_> {
     type Row = MemoryRow;
     type Demoted = Demoted;
 
-    fn attach(&mut self, mind: MindId, shadow: &Shadow) -> Result<(), TierRefusal> {
+    fn attach(&mut self, mind: MindId, shadow: &Shadow, mixture: &super::Genes) -> Result<(), TierRefusal> {
         self.settle()?;
-        // The shadow is the context's set, added to the labelled rows. Her lesson runs on her own stream under that
-        // set alone, as it did when one set served every row: her stream gives up the genes it named, and her next
-        // serving step names them again. Every other stream keeps its own (fork #172), so a mind served beside a
-        // lesson keeps her genes and the shadow stays on.
-        if let Some(stream) = self.stream_of(mind) {
-            self.forget_stream_genes(stream);
-        }
-        self.ctx.set_loras(&[(shadow.adapter.as_ref(), 1.0)]).map_err(|message| reported(mind, "the engine refused the shadow", message))
+        let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        self.wear(mind, stream, mixture)?;
+        self.apply_shadow(mind, shadow, mixture)
     }
 
     fn detach(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         self.settle()?;
-        self.training = None; // off the context: her labelled rows train nothing until a lesson selects a shadow again
+        self.training = None;
+        self.replacement = None;
         self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take the shadow off", message))
     }
 
@@ -69,7 +116,8 @@ impl Learns for UnifiedTier<'_, '_> {
         // a unit of the walk is one step of the context, so its tile is one ubatch at most
         let step = NonZeroU32::new(self.ctx.n_ubatch()).ok_or_else(|| refused(mind, "a context with no ubatch learns nothing"))?;
         let tile = tile.min(step).min(rows.reply());
-        let measured = Learner::new(self.ctx).cost(shadow, tile, rows.reply(), rows.whole()).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
+        let seq = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?.seq();
+        let measured = Learner::new(self.ctx).replacing(self.replacement.as_deref()).cost(shadow, llama::WalkGeometry { seq, tile, reply: rows.reply(), lesson: rows.whole() }).map_err(|refusal| reported(mind, "the engine could not price her shadow learning", refusal))?;
         Ok(Price { tile, optimizer: measured.optimizer, workspace: measured.workspace })
     }
 
@@ -93,10 +141,11 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 
     fn release(&mut self, mind: MindId, shadow: &Shadow) -> Result<Box<dyn OptimizerLease>, TierRefusal> {
-        if self.training.as_ref().is_some_and(|training| std::ptr::eq(Arc::as_ptr(training), shadow)) {
+        if self.training.as_ref().is_some_and(|training| std::ptr::eq(Arc::as_ptr(&training.0), shadow)) {
             self.settle()?;
             self.ctx.clear_loras().map_err(|message| reported(mind, "the engine could not take her shadow off", message))?;
             self.training = None;
+            self.replacement = None;
         }
         Learner::new(self.ctx).release_shadow(&shadow.adapter).map_err(|refusal| reported(mind, "the engine kept her shadow's optimizer", refusal))
     }
@@ -112,8 +161,11 @@ impl Learns for UnifiedTier<'_, '_> {
         if let Err(unsettled) = self.settle() {
             return Err((unsettled, admission));
         }
+        let Some(genes) = self.worn(stream).and_then(|set| set.clone()) else {
+            return Err((refused(mind, "the lesson has no applied mixture"), admission));
+        };
         let native = Reply { seq: stream.seq(), n_cached: reply.n_cached, tokens: &reply.tokens, labels: &reply.labels, restore: &reply.restore };
-        let mut learner = Learner::new(self.ctx);
+        let mut learner = Learner::new(self.ctx).replacing(self.replacement.as_deref());
         let mut run = learner.begin(shadow, admission, &native).map_err(|refused| (reported(mind, "the reply did not begin", refused.refusal), refused.admission))?;
         // a reply native code cannot tile learns nothing and is said: drained, it only restores her served tail
         if let Err(untiled) = run.tile(&mut learner, reply.tile) {
@@ -121,7 +173,7 @@ impl Learns for UnifiedTier<'_, '_> {
                 "native code refused the reply's tiles: it drains and restores, nothing learned");
             run.drain(&mut learner);
         }
-        self.learning = Some(Open { mind, run });
+        self.learning = Some(Open { mind, run, genes });
         Ok(())
     }
 
@@ -174,8 +226,43 @@ impl Learns for UnifiedTier<'_, '_> {
     }
 }
 
+impl Open {
+    pub(super) fn genes_for(&self, owner: MindId) -> Option<super::Genes> {
+        (self.mind == owner).then(|| Arc::clone(&self.genes))
+    }
+}
+
 /// A reply open on the tier's context between two of its units: whose it is, and its run, lent the context per unit.
 pub(super) struct Open {
     mind: MindId,
     run: LearnRun,
+    genes: super::Genes,
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::{parent_in, Parent};
+
+    #[test]
+    fn replacement_follows_lineage_and_signed_scale_across_generations_and_permutations() {
+        let p = Some(uuid::Uuid::from_u128(1));
+        let b = Some(uuid::Uuid::from_u128(2));
+        let mut route = [(p, 3, -0.25), (b, 4, 0.75)];
+        for _ in 0..2 {
+            assert_eq!(parent_in(p, route.into_iter()), Ok(Parent::Replaces(3, -0.25)));
+            assert_eq!(parent_in(Some(uuid::Uuid::from_u128(3)), route.into_iter()), Ok(Parent::Private));
+            assert!(parent_in(None, route.into_iter()).is_err());
+            route.reverse();
+        }
+    }
+
+    #[test]
+    fn uncertain_or_inactive_parent_cannot_be_applied_twice() {
+        let p = Some(uuid::Uuid::from_u128(1));
+        for scale in [0.0, f32::NAN, f32::INFINITY] {
+            assert!(parent_in(p, [(p, 1, scale)].into_iter()).is_err());
+        }
+        assert!(parent_in(p, [(p, 1, 0.2), (p, 2, 0.3)].into_iter()).is_err());
+        assert_eq!(parent_in(p, [(None, 1, 1.0)].into_iter()), Ok(Parent::Private));
+    }
 }

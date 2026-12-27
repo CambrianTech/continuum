@@ -435,12 +435,29 @@ impl Driver<'_, '_> {
         self.measure_seat(seat, Unmeasured { mind: entry.mind, optimizer: entry.optimizer, rows: entry.rows }, shadow, fit);
     }
 
+    /// Both measurement and execution must start from an activity she actually owns.
+    /// A resident can have several streams and can be parked between the two calls.
+    fn bind_learning_owner(&mut self, owner: PersonaId) -> Result<PersonaId, String> {
+        let stream = self.hosted.on(owner).ok_or_else(|| "the lesson owner has no hosted stream".to_owned())?;
+        self.switch_to(stream, Tenure::Resident).map_err(|why| format!("she could not be bound to learn: {why}"))?;
+        Ok(stream)
+    }
+
     /// Measure a loaded `shadow` within `fit` and say it Loaded: on its first load, and again when the trainer tells
     /// a smaller fit because what it measured no longer leases beside what others took since.
     fn measure_seat(&mut self, seat: SeatId, entry: Unmeasured, shadow: Arc<Shadow>, fit: Fit) {
         let Unmeasured { mind: persona, optimizer: rate, rows: entry_rows } = entry;
-        let mind = mind_of(persona);
-        let measured = self.engine.attach_shadow(mind, &shadow).and_then(|()| self.measure_within(mind, &shadow, entry_rows, fit));
+        let bound = self.bind_learning_owner(persona).and_then(|stream| {
+            let unit = self.engine.active_mut().filter(|unit| unit.id() == stream)
+                .ok_or_else(|| "the hosted stream is not active".to_owned())?;
+            let genes = unit.parts_mut().genome.held_or_loaded(self.model, &self.genes)?;
+            Ok((mind_of(stream), genes))
+        });
+        let (mind, mixture) = match bound {
+            Ok(bound) => bound,
+            Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
+        };
+        let measured = self.engine.attach_shadow(mind, &shadow, &mixture).and_then(|()| self.measure_within(mind, &shadow, entry_rows, fit));
         // Off the context before the shadow can be dropped; if that is not confirmed, the engine
         // holds it until a release proves it off.
         if let Err(attached) = self.engine.detach_shadow(mind) {
@@ -626,16 +643,8 @@ impl Driver<'_, '_> {
     /// turn between two batches of its prefill (`Unchanged`: told again, it starts where it stopped).
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> Placed {
         let refused = |why: String| Placed::Ended(StepOutcome::Refused { why: why.into() });
-        // A lesson names the resident, and her genes and what she holds are a stream's: each activity of hers has its
-        // own. She is bound on the one she is on, where `place_of` reads whether it holds the lesson's context. Nothing
-        // is ever bound under her own id (IN-PROCESS-LEARNING.md, "One shadow for all of her streams"): that made a
-        // stream no turn of hers continues. A seat is measured only once a turn of hers was admitted
-        // (`measure_placed`), so she is on none here only when her hosting ended since: the lesson is refused.
-        let Some(hers) = self.hosted.on(seated.mind) else {
-            return refused("she is hosted on no stream of this Core: her hosting ended after her seat was measured".into());
-        };
-        if let Err(unbound) = self.switch_to(hers, Tenure::Resident) {
-            return refused(format!("she could not be bound to learn: {unbound}"));
+        if let Err(why) = self.bind_learning_owner(seated.mind) {
+            return refused(why);
         }
         // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again
         // from the files kept with her blocks, so she learns whether or not a turn of hers has handed them back
@@ -661,13 +670,13 @@ impl Driver<'_, '_> {
         let basis = her.parts().genome.clone();
         let brought = match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
             Ok(genes) => match self.bind_lesson_stream(seated.seat) {
-                Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream),
+                Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| (stream, genes)),
                 Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
             },
             Err(why) => Err(Unbrought::Refused(why)),
         };
-        let mind = match brought {
-            Ok(bound) => mind_of(bound),
+        let (mind, genes) = match brought {
+            Ok((bound, genes)) => (mind_of(bound), genes),
             // a turn waits: what was prefilled stays on the lesson's stream, so the lesson told again starts there
             Err(Unbrought::Yielded) => return Placed::Ended(StepOutcome::Unchanged),
             Err(Unbrought::Refused(why)) => return refused(format!("the lesson's context could not be reached: {why}")),
@@ -693,7 +702,7 @@ impl Driver<'_, '_> {
         if lesson.whole() > seated.rows.whole() {
             return Placed::Ended(StepOutcome::TooLong { need: lesson.whole() });
         }
-        if let Err(refusal) = self.engine.attach_shadow(mind, seated.shadow) {
+        if let Err(refusal) = self.engine.attach_shadow(mind, seated.shadow, &genes) {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
         match self.engine.learn_begin(seated.shadow, &reply, admission) {

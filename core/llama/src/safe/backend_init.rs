@@ -568,7 +568,7 @@ impl Model {
 
     /// What native code loaded against this model, holding it; `None` when it loaded nothing.
     pub(super) fn adapter(&self, raw: *mut sys::llama_adapter_lora) -> Option<LoraAdapter> {
-        NonNull::new(raw).map(|ptr| LoraAdapter { ptr, _model: std::sync::Arc::clone(&self.loaded) })
+        NonNull::new(raw).map(|ptr| LoraAdapter { ptr, lineage: read_lineage(ptr), _model: std::sync::Arc::clone(&self.loaded) })
     }
 
     /// Tokenize a string.
@@ -815,6 +815,7 @@ impl Model {
 ///
 /// It holds the native model it was loaded against, freed only after it.
 pub struct LoraAdapter {
+    lineage: Option<uuid::Uuid>,
     pub(super) ptr: NonNull<sys::llama_adapter_lora>,
     _model: std::sync::Arc<Loaded>, // a field drops after `Drop::drop` has freed the adapter
 }
@@ -822,6 +823,39 @@ pub struct LoraAdapter {
 unsafe impl Send for LoraAdapter {}
 
 unsafe impl Sync for LoraAdapter {}
+
+// Read once from the loaded adapter. A checkpoint changes bytes on every save,
+// while the identity of the learned layer survives publication and reseating.
+fn read_lineage(ptr: NonNull<sys::llama_adapter_lora>) -> Option<uuid::Uuid> {
+    let mut value = [0_u8; 33];
+    // SAFETY: the caller holds the newly loaded adapter and the buffer includes its terminator.
+    let len = unsafe { sys::llama_adapter_meta_val_str(ptr.as_ptr(), c"adapter.lineage".as_ptr(), value.as_mut_ptr().cast(), value.len()) };
+    parse_lineage(value.get(..usize::try_from(len).ok()?)?)
+}
+
+fn parse_lineage(value: &[u8]) -> Option<uuid::Uuid> {
+    if value.len() != 32 {
+        return None;
+    }
+    let id = uuid::Uuid::try_parse_ascii(value).ok()?;
+    (!id.is_nil()).then_some(id)
+}
+
+impl LoraAdapter {
+    /// Absent on older weights, which can still be served.
+    pub fn lineage(&self) -> Option<uuid::Uuid> {
+        self.lineage
+    }
+}
+
+#[test]
+fn only_a_valid_non_nil_lineage_can_identify_a_parent() {
+    let id = uuid::Uuid::new_v4();
+    assert_eq!(parse_lineage(id.simple().to_string().as_bytes()), Some(id));
+    for invalid in ["", "00000000000000000000000000000000", "invalid", "c0ffee"] {
+        assert_eq!(parse_lineage(invalid.as_bytes()), None);
+    }
+}
 
 impl Drop for LoraAdapter {
     fn drop(&mut self) {

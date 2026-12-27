@@ -22,7 +22,7 @@ impl Learner<'_, '_> {
             holder.optimizer = optimizer_params(shadow.optimizer);
             std::ptr::from_mut(holder).cast::<c_void>()
         };
-        let mut params = shadow_params(shadow, data);
+        let mut params = shadow_params(shadow, data, self.replaces);
         // Only the serving arena is shared. Native optimizer growth still asks this shadow's lease.
         params.workspace_admission = None;
         params.workspace_admission_data = std::ptr::null_mut();

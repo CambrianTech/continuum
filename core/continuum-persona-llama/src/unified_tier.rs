@@ -233,7 +233,8 @@ pub struct UnifiedTier<'c, 'm> {
     /// How closely the engine part is observed (`ENGINE_PART` on the node's bus): `Kernels` profiles its timed steps.
     observe: continuum_flow::dataflow::Reader<continuum_sage::component::Observe>,
     /// The shadow the context trains (the fork selects one): the last lesson.s, kept selected across steps.
-    training: Option<Arc<llama::Shadow>>,
+    training: Option<(Arc<llama::Shadow>, Genes)>,
+    replacement: Option<Arc<llama::LoraAdapter>>,
     /// The reply open on the context between two of its units (`Learns::learn_begin`), if one is.
     learning: Option<learn::Open>,
 }
@@ -326,7 +327,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let views = PersonaBlocks::storage_viewable(ctx);
         let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
         let page_rows = PersonaBlocks::page_rows(ctx);
-        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None }
+        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None, replacement: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -492,7 +493,18 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
                 continuum_base::probe!(class = "persona.kv_pager.missed", key = ?mind.persona, bytes = bytes, pages = pages, reached = blocks.reached, unread = ?why,
                     "a mind bound before the KV pager brought her pages back: her bind requests them");
             }
-            blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)).map_err(|e| bind_refused(mind, e))?;
+            // A parked walk can resume on another sequence. The native bind moves KV only.
+            // Name its mixture before any quote, replay or drain, even without a prefill.
+            let route = self.learning.as_ref().and_then(|open| open.genes_for(mind));
+            if let Some(genes) = &route {
+                self.wear(mind, stream, genes)?;
+            }
+            if let Err(error) = blocks.native.bind(self.ctx, stream.seq(), owner_of(mind)) {
+                if route.is_some() {
+                    self.forget_stream_genes(stream);
+                }
+                return Err(bind_refused(mind, error));
+            }
             self.last_rebind = Some(match blocks.saved {
                 Saved::From(from) if from == stream => Rebind::SameSequence,
                 Saved::Restored => Rebind::FromFile,
