@@ -408,7 +408,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.offer_of(faculty.hands(ws), &charge);
-    let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
+    let held_menu = faculty.head.lock().tools.as_ref().map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
