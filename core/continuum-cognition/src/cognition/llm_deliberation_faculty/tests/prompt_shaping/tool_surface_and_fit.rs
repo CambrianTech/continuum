@@ -721,7 +721,7 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     let (changed, removed) = (held.names[0].clone(), held.names[1].clone());
     let mut after = asha_with_hands().with_working_memory(resumed);
     let wire = after.surface.offered(&changed).expect("test: her surface offers it").name.clone();
-    after.surface = after.surface.rebuilt_for_test(&changed, &removed);
+    after.surface = after.surface.rebuilt_for_test(&changed, Some(&removed), crate::cognition::tool_surface::AddedByBuild::Optional);
     let next = served_tools_view(&after, &ws, 200_000);
     assert_eq!(next.system, first.system, "her system message as it was sent");
     assert_eq!(next.tools.specs, first.tools.specs, "her tools as they were sent, the removed one too");
@@ -735,6 +735,35 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     let names = after.surface.names_of(&adopted);
     assert!(names.contains(&changed) && !names.contains(&removed), "{names:?}");
     assert_eq!(after.head_changes(), None, "nothing is left to say");
+}
+
+// what this catches (Aris on the M5, 2026-12-27): a head kept byte for byte through a build that made one of its verbs
+// REQUIRE a parameter the held text never declared. Her tool list did not have it, so every `work/note` she wrote for
+// hours was refused. Such a head is sent as this build renders it, at once.
+#[test]
+fn a_build_that_makes_a_held_verb_uncallable_turns_her_head_over() {
+    use crate::cognition::working_memory::WorkingMemory;
+    let memory = Arc::new(WorkingMemory::new(8));
+    let ws = Workspace::new("what changed on the board?");
+    let before = asha_with_hands().with_working_memory(Arc::clone(&memory));
+    let mut first = served_tools_view(&before, &ws, 200_000);
+    if let Some(head) = first.pending_tools.take() {
+        before.commit_tools(head);
+    }
+    let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
+    let resumed = Arc::new(WorkingMemory::new(8));
+    resumed.restore(serde_json::from_str(&encoded).expect("decode"));
+    let held = resumed.held_tools().expect("her first act held a head");
+    let changed = &held.names[0];
+    let mut after = asha_with_hands().with_working_memory(resumed);
+    after.surface = after.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
+    let next = served_tools_view(&after, &ws, 200_000);
+    let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
+    let now = after.surface.offered(changed).expect("test: her surface offers it");
+    // every level of a verb keeps its required list (`tool_surface::levels`), whatever detail her head holds it at
+    assert!(sent.iter().any(|spec| spec.name == now.name && spec.input_schema.required == now.input_schema.required),
+        "her head declares the verb as it must now be called");
+    assert_ne!(next.tools.specs, first.tools.specs, "the head she held is not sent again");
 }
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone

@@ -369,23 +369,26 @@ impl ToolSurface {
                     let levels = VerbLevels::of(now, name, finder, self.floor_of(name));
                     level < levels.len() && levels.spec(level) == was
                 };
-                (!same).then(|| VerbChange::Changed { now: now.clone() })
+                (!same).then(|| VerbChange::of(was, now))
             })
             .collect()
     }
 
-    /// This surface as a later build would offer it: `changed` with one more optional parameter, `removed` gone.
+    /// This surface as a later build would offer it: `changed` with one more parameter (`added`), `removed` gone.
     #[cfg(test)]
-    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: &str) -> Self {
+    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: Option<&str>, added: AddedByBuild) -> Self {
         let rebuild = |names: &[String], offer: &Offer| {
             let kept: Vec<(String, NativeToolSpec)> = names
                 .iter()
                 .zip(offer.specs.iter())
-                .filter(|(name, _)| name.as_str() != removed)
+                .filter(|(name, _)| Some(name.as_str()) != removed)
                 .map(|(name, spec)| {
                     let mut spec = spec.clone();
                     if name == changed {
                         spec.input_schema.properties["added_by_this_build"] = serde_json::json!({ "type": "string" });
+                        if added == AddedByBuild::Required {
+                            spec.input_schema.required.get_or_insert_with(Vec::new).push("added_by_this_build".into());
+                        }
                     }
                     (name.clone(), spec)
                 })
@@ -530,11 +533,36 @@ impl SelectedSurface {
     }
 }
 
+/// What a later build's new parameter is to a call ([`ToolSurface::rebuilt_for_test`]).
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddedByBuild {
+    Optional,
+    Required,
+}
+
 /// One verb of her held head this build changed ([`ToolSurface::changes_since`]).
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VerbChange {
     Changed { now: NativeToolSpec },
+    /// It now requires a parameter the text she holds never declared: a call written from her head is refused every
+    /// time (Aris on the M5, 2026-12-27: her head held `work/note` from before `after` was required, and every note
+    /// she wrote for hours was refused, the refusal naming a parameter her tool list did not have).
+    Uncallable { now: NativeToolSpec },
     Withdrawn { verb: String },
+}
+
+impl VerbChange {
+    /// `was` as her head holds it, changed to `now`: every level keeps every parameter's name (`tool_surface::levels`),
+    /// so a required name the held text lacks is one she was never shown, at whatever level she holds it.
+    fn of(was: &NativeToolSpec, now: &NativeToolSpec) -> Self {
+        let undeclared = now.input_schema.required.iter().flatten().any(|name| was.input_schema.properties.get(name).is_none());
+        if undeclared {
+            Self::Uncallable { now: now.clone() }
+        } else {
+            Self::Changed { now: now.clone() }
+        }
+    }
 }
 
 /// One natively offered verb and where its command declares it sits in her hands
