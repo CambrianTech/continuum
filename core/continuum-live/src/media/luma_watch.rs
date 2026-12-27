@@ -131,7 +131,7 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
 }
 
 // What this catches: 196 subscriptions must not become 196 surfaces, a slow reader
-// must not hold a producer slot and revoking one viewer must leave the rest running.
+// holding one slot must not stall production and revoking one viewer must leave the rest running.
 #[tokio::test]
 async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
     let call = Uuid::new_v4();
@@ -193,6 +193,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
     let mut delivered = [0; 14];
     let mut revoked = 0;
     let mut changed = 0;
+    let mut oldest = None;
     let mut cx = Context::from_waker(Waker::noop());
     for seq in 1..=30u64 {
         if seq == 16 {
@@ -247,6 +248,9 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
                     assert_eq!(seen.luma()[321], i as u8);
                 }
                 delivered[j] += 1;
+                if (i, j, seq) == (4, 13, 1) {
+                    oldest = Some(seen);
+                }
             }
         }
     }
@@ -256,7 +260,13 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
         delivered,
         [420, 210, 140, 420, 210, 140, 420, 210, 140, 420, 210, 140, 210, 28]
     );
-    assert!(mapped >= 14 * 160 * 90 * 3);
+    let oldest = oldest.unwrap();
+    assert_eq!(oldest.entry().seq, CaptureSeq(1));
+    assert!(oldest.luma().iter().all(|&y| y == 4));
+    assert_eq!(channels[4].2.skipped_held(), 0);
+    let layout =
+        continuum_frame::LumaLayout::new(geometry, continuum_host::page::size().unwrap()).unwrap();
+    assert_eq!(mapped, 14 * layout.len() as u64);
     assert_eq!(changed, 94);
 
     for viewer in viewers {
