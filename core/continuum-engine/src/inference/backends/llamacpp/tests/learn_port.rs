@@ -89,7 +89,7 @@ async fn a_resident_learns_between_her_turns_through_the_learn_port() {
     let her = uuid::Uuid::new_v4(); // only her turn says where she is, as in production
     let turn = |text: &'static str| {
         let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler");
-        backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
+        backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(her, uuid::Uuid::nil())), TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text, stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() }, 8, sampler, &[], Vec::new())
     };
     let prompt = "<|im_start|>system\nYou are Benchy.<|im_end|>\n<|im_start|>user\nWhat is the capital of Kansas?<|im_end|>\n<|im_start|>assistant\n";
     asked(&backend, allocation, her, prompt).await;
@@ -204,7 +204,7 @@ async fn an_older_lesson_learned_under_her_genes_leaves_her_answering_as_a_mind_
     let gene_dir = std::env::temp_dir().join(format!("served-gene-{}", uuid::Uuid::new_v4()));
     let throwaway = uuid::Uuid::new_v4();
     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-    let hello = TurnPrompt { text: super::PromptText::Whole { text: "<|im_start|>user\nHello.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+    let hello = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text: "<|im_start|>user\nHello.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
     backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(throwaway, uuid::Uuid::nil())), hello, 4, sampler, &[], Vec::new())
         .expect("test: the throwaway mind's turn submits").collect().await.expect("test: the throwaway mind's turn answers"); // cold: awaits the fixture's one turn, no copy
     learned(port, &mut heard, Learns { mind: throwaway, steps: 3, into: Some(&gene_dir) }).await;
@@ -218,7 +218,7 @@ async fn an_older_lesson_learned_under_her_genes_leaves_her_answering_as_a_mind_
         // greedy, under the gene, her view kept as a checkpoint at its end
         let turn = |who: uuid::Uuid, text: &str| {
             let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::code(), None).expect("test: a sampler");
-            let prompt = TurnPrompt { text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+            let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text: super::PromptText::Whole { text, stable_prefix: Some(view), settled_prefix: None }, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
             backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 16, sampler, &[], vec![served.clone()]).expect("test: the turn submits")
         };
         let (her, never) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
@@ -275,7 +275,7 @@ async fn a_seat_learns_beside_minds_who_never_stop_generating() {
     let turn = |who: uuid::Uuid| {
         let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
         let text = super::PromptText::Whole { text: "<|im_start|>user\nTell me about rivers.<|im_end|>\n<|im_start|>assistant\n", stable_prefix: None, settled_prefix: None };
-        let prompt = TurnPrompt { text, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
+        let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text, urgency: continuum_sage::component::Urgency::Want, request: crate::ai::RequestId::mint() };
         backend.submit_for_persona(allocation, crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil())), prompt, 64, sampler, &[], Vec::new()).expect("test: the turn submits") // expect: the test's own precondition
     };
     answered(turn(one), "her first turn").await;
@@ -455,7 +455,7 @@ async fn put(backend: &Serving, allocation: GenerationAllocation, ask: Ask<'_>) 
     let Ask { who, text, most } = ask;
     let sampler = backend.turn_sampler(None, &crate::inference::backends::SamplingConfig::chat(), None).expect("test: a sampler"); // expect: the test's own precondition
     let request = crate::ai::RequestId::mint();
-    let prompt = TurnPrompt { text, urgency: continuum_sage::component::Urgency::Want, request };
+    let prompt = TurnPrompt { privacy: crate::inference::kept_turns::Privacy::Private, text, urgency: continuum_sage::component::Urgency::Want, request };
     let stream = crate::inference::backends::persona_scheduler::TurnStream::Resident(continuum_base::mind_room::Stream::of(who, uuid::Uuid::nil()));
     let turn = backend.submit_for_persona(allocation, stream, prompt, most, sampler, &[], Vec::new()).expect("test: the turn submits"); // expect: the test's own precondition
     turn.collect().await.expect("test: the turn is answered"); // expect: the test's own precondition

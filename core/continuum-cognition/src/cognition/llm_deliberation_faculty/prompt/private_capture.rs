@@ -12,21 +12,43 @@ use continuum_context::epoch::SourceId;
 
 use super::super::LlmDeliberationFaculty;
 
-impl LlmDeliberationFaculty {
-    /// `request` as a capture may keep it: every message her view rendered from a private block
-    /// replaced by a marker. Unchanged when her view holds nothing private.
-    pub(in super::super) fn projected_for_capture<'r>(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &'r TextGenerationRequest) -> std::borrow::Cow<'r, TextGenerationRequest> {
-        let private: Vec<(ChatMessage, String)> = self.views.with(activity, |view| match view {
-            Some(view) => view
-                .private_blocks()
-                .map(|(message, source)| (message.to_chat(), kind_of(source)))
-                .collect(),
-            None => Vec::new(),
-        });
-        match private.is_empty() {
-            true => std::borrow::Cow::Borrowed(request),
-            false => std::borrow::Cow::Owned(project(request, &private)),
+/// What her view of an activity holds that is hers alone, read once as her request leaves: whether its prompt is open
+/// and what a capture may keep are both said from this one read, so they cannot disagree (Codex on #6653).
+pub(in super::super) enum HersInView {
+    /// No view of the activity: nothing says what the prompt carries, so it is hers alone. Its messages are kept as
+    /// they are (no block names one to withhold), and none of its ids.
+    Unseen,
+    /// Her view's private blocks as rendered, each with its kind; empty when it holds none.
+    Blocks(Vec<(ChatMessage, String)>),
+}
+
+impl HersInView {
+    /// Whether a prompt rendered from this view carries what only she may keep.
+    pub(in super::super) fn privacy(&self) -> crate::inference::kept_turns::Privacy {
+        use crate::inference::kept_turns::Privacy;
+        match self {
+            Self::Blocks(private) if private.is_empty() => Privacy::Open,
+            Self::Blocks(_) | Self::Unseen => Privacy::Private,
         }
+    }
+
+    /// `request` as a capture may keep it: every message rendered from a private block replaced by a marker.
+    /// Unchanged when the view holds nothing private.
+    pub(in super::super) fn projected<'r>(&self, request: &'r TextGenerationRequest) -> std::borrow::Cow<'r, TextGenerationRequest> {
+        match self {
+            Self::Blocks(private) if !private.is_empty() => std::borrow::Cow::Owned(project(request, private)),
+            Self::Blocks(_) | Self::Unseen => std::borrow::Cow::Borrowed(request),
+        }
+    }
+}
+
+impl LlmDeliberationFaculty {
+    /// Her view of `activity`, read once for what in it is hers alone.
+    pub(in super::super) fn hers_in_view(&self, activity: continuum_persona_engine::protocol::ActivityId) -> HersInView {
+        self.views.with(activity, |view| match view {
+            Some(view) => HersInView::Blocks(view.private_blocks().map(|(message, source)| (message.to_chat(), kind_of(source))).collect()), // cold: her private blocks alone, once as her request leaves
+            None => HersInView::Unseen,
+        })
     }
 }
 
@@ -96,5 +118,21 @@ mod tests {
         assert_eq!(project(&request, &[]).messages.len(), 3, "nothing private, nothing changes");
         assert_eq!(kind_of(&SourceId::new("work", "review:6f1c")), "work/review", "the kind its key begins with, and no id");
         assert_eq!(kind_of(&SourceId::new("work", "6f1c")), "work");
+    }
+
+    // what this catches: her journal being told a prompt is open while its capture withholds a block of it (or the
+    // reverse), which two reads of a view that changed between them would allow; and a prompt no view rendered
+    // being called open
+    #[test]
+    fn whether_a_prompt_is_open_and_what_its_capture_keeps_are_one_reading() {
+        use crate::inference::kept_turns::Privacy;
+        let request = TextGenerationRequest { messages: vec![text("user", "- a thought")], ..TextGenerationRequest::mint(Vec::new()) };
+        let private = HersInView::Blocks(vec![(text("user", "- a thought"), "thoughts".into())]);
+        assert_eq!(private.privacy(), Privacy::Private);
+        assert!(matches!(private.projected(&request), std::borrow::Cow::Owned(_)), "and its capture withholds the block");
+        let open = HersInView::Blocks(Vec::new());
+        assert_eq!(open.privacy(), Privacy::Open);
+        assert!(matches!(open.projected(&request), std::borrow::Cow::Borrowed(_)));
+        assert_eq!(HersInView::Unseen.privacy(), Privacy::Private, "what nobody said is hers alone");
     }
 }

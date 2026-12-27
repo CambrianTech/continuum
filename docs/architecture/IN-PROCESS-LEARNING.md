@@ -395,6 +395,12 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 1. **Taken at the turn's end, in the node.** The engine already says a turn in ids as it ends (`Lived`: `Served`, `Sent`,
    `wrote`; built, #6619). Her training journal takes it there, beside the capture and never through it. Nothing is
    rendered, and nothing is read back from a log.
+   The hand-over is `inference::kept_turns` (built; a keeper is seated by the journal's component, not yet): the keeper
+   the node seats once is told every turn of a resident stream as it ends, captured or not, with whether the owner of its
+   prompt said it carried a private block (`DispatchTerms::privacy`; her mind room's stream is always private), and is told
+   once, before a restored stream's first turn, what it holds through its last answered generation. A turn it is not told
+   of (a prompt with an image's rows, a replay arm) ends that stream's chain by itself: the next act names a generation
+   the chain does not end with.
 2. **Kept as bytes, by her journal, until learned or withdrawn** (`continuum-lived`, built; nothing writes it yet). A chain
    is a stream's turns since a whole prompt, one append-only file of native `i32`, a frame to a turn. A row holds the turn's
    name (stream, file, place, where her reply begins, its end), so a file begun after a rewind or a new start names nothing
