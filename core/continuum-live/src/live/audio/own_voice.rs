@@ -12,7 +12,7 @@ use continuum_flow::dataflow::OwnerId;
 use continuum_frame::{CaptureTime, Generation, SourceId, VoiceGeometry};
 use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
 use continuum_frame_block::RingError;
-use continuum_sage::component::{node, start, Running, Sayer};
+use continuum_sage::component::{node, start, Running};
 use uuid::Uuid;
 
 use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
@@ -37,16 +37,13 @@ pub enum Voiceless {
     Unheld(#[from] Unheld),
 }
 
-type Told = Box<dyn FnMut(Said) + Send>;
-
 pub struct OwnVoice {
     of: Publication,
     opening: Opening,
     rate: u32,
     path: PathBuf,
     rings: &'static VoiceRings,
-    lines: Sayer<Mouthing<Told>>,
-    _mouth: Running<Mouthing<Told>>,
+    mouth: Running<Mouthing>,
 }
 
 /// Where a voice is opened, and whose.
@@ -75,15 +72,15 @@ impl OwnVoice {
         let mouth = Mouth::new(writer, Anchor { at: now, captured: CaptureTime(0) }); // her clock starts as her voice opens
         let told = {
             let of = of.clone();
-            Box::new(move |said| match said {
+            Box::new(move |said: Said| match said {
                 Said::Begins(sentence) => drop(rings.begins(&of, opening, sentence)), // false once she closed: nobody is left to tell
                 Said::Span(note) => drop(rings.note(&of, opening, note)),
                 Said::Lost(_) => {} // the next span's own count tells every listener what it missed
                 Said::Playout(playout) => heard(VoiceHeard::Played { by: by.clone(), playout }),
-            }) as Told
+            })
         };
         let mouth = start(Mouthing { mouth, said: told }, node(), OwnerId(Uuid::nil()), 0);
-        Ok(Self { of, opening, rate, path, rings, lines: mouth.teller().sayer(), _mouth: mouth })
+        Ok(Self { of, opening, rate, path, rings, mouth })
     }
 
     /// What her samples must be at to be said here.
@@ -91,9 +88,11 @@ impl OwnVoice {
         self.rate
     }
 
-    /// Say `line` after what she is saying.
-    pub fn say(&mut self, line: Line) {
-        self.lines.say(Input::Say(line));
+    /// Say `line` after what she is saying. Ends once her mouth has it, or false when this voice closed first and it was
+    /// never taken. It is the caller's to run, apart from any voice but hers; her next line follows its end.
+    pub fn say(&self, line: Line) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let mouth = self.mouth.teller();
+        async move { mouth.tell(Input::Say(line)).await }
     }
 }
 
@@ -147,10 +146,10 @@ mod tests {
             let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
             (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
         };
-        let ((mut ashas, of_asha), (mut benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
+        let ((ashas, of_asha), (benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
         let ((_benchys_ear, mut to_benchy), (_ashas_ear, mut to_asha)) = (ear(rings, benchy, &of_asha), ear(rings, asha, &of_benchy));
-        ashas.say(line(1, "It is up, and it took the whole night.", 7, 800));
-        benchys.say(line(2, "I see it.", 9, 60));
+        assert!(ashas.say(line(1, "It is up, and it took the whole night.", 7, 800)).await);
+        assert!(benchys.say(line(2, "I see it.", 9, 60)).await);
         let first = tokio::select! {
             short = to_asha.recv() => short,
             long = to_benchy.recv() => panic!("benchy was heard only once asha had finished: {long:?}"),
@@ -159,5 +158,29 @@ mod tests {
         assert_eq!(to_benchy.recv().await, Some(("It is up, and it took the whole night.".to_owned(), 7)));
         drop(ashas);
         assert!(rings.listen(Ask { reader: benchy, of: of_asha }, CaptureTime(0)).is_err(), "she closed her voice");
+    }
+
+    // what this catches (Codex on #6627): her last line left waiting until she speaks again when her mouth has no room for it,
+    // said twice, or reported said once her voice had closed with it untaken.
+    #[tokio::test]
+    async fn every_line_is_taken_once_and_one_her_closed_voice_never_took_says_so() {
+        let rings: &'static VoiceRings = Box::leak(Box::default());
+        let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        [asha, benchy].map(|mind| audience::enters(room, mind));
+        let of = Publication { activity: room, channel: "asha".into() };
+        let opens = Opens { by: Speaking { call: room.to_string(), user: asha.to_string() }, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
+        let voice = OwnVoice::open(opens, 16_000).expect("test: her voice");
+        let (_ear, mut heard) = ear(rings, benchy, &of);
+        // all but the first find her mouth full, and after the last she says nothing more
+        for id in 1..=8 {
+            assert!(voice.say(line(id, &id.to_string(), 7, 5)).await);
+        }
+        for id in 1..=8 {
+            assert_eq!(heard.recv().await, Some((id.to_string(), 7)));
+        }
+        assert!(heard.try_recv().is_err(), "each once");
+        let untaken = voice.say(line(9, "too late", 7, 5));
+        drop(voice);
+        assert!(!untaken.await);
     }
 }
