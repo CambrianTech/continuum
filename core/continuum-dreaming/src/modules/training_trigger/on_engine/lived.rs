@@ -153,7 +153,7 @@ impl TrainingTriggerState {
             let persona = rows.iter().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?.key.persona_id;
             let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.into_iter().nth(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?; // the one example: the rest of the row goes here
             let Some(why) = not_taught(persona, &example).await? else {
-                let lesson = learn_messages(&example);
+                let lesson = Lesson::Told(learn_messages(&example));
                 return Ok(Some(Found { at: position, lesson, accepted_at: row.accepted_at, capture: example.lived.map(|call| call.capture) }));
             };
             let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(&example));

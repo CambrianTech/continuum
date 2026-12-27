@@ -1,7 +1,7 @@
 #![cfg(test)]
 use super::*;
 use crate::inference::learning::{
-    Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, LEARNING_SAID,
+    Fit, GenerationOutcome, LearnPort, Learning, Lesson, Measure, Said, Seat, SeatId, SeatState, ShadowSource, StepId, StepOutcome, Told, LEARNING_SAID,
 };
 use continuum_flow::dataflow::Event;
 use continuum_flow::{Qos, Stage};
@@ -64,12 +64,12 @@ fn lesson() -> Lesson {
 
 /// Her lesson with `answer` as the reply it teaches.
 fn lesson_answering(answer: &str) -> Lesson {
-    Lesson {
+    Lesson::Told(Told {
         // her framing is the system message her prompt carries: with none, the template adds its own default
         // and the lesson would share one token with what she holds
         messages: vec![serde_json::json!({"role": "system", "content": "You are Benchy."}), serde_json::json!({"role": "user", "content": "What is the capital of Kansas?"}), serde_json::json!({"role": "assistant", "content": answer})],
         tools: None,
-    }
+    })
 }
 
 // what this catches: in-place learning that never reaches the engine serving her (the M5 and
@@ -165,7 +165,7 @@ async fn a_resident_learns_between_her_turns_through_the_learn_port() {
         other => panic!("expected Loaded, heard {other:?}"),
     }
     // A repeated Measure whose lesson cannot render (no reply of hers) on that loaded seat keeps it.
-    let unrenderable = Lesson { messages: vec![serde_json::json!({"role": "user", "content": "no reply"})], tools: None };
+    let unrenderable = Lesson::Told(Told { messages: vec![serde_json::json!({"role": "user", "content": "no reply"})], tools: None });
     let refit = crate::inference::learning::FreshShadow { name: "loaded".into(), rank: 4, alpha: 8.0, targets: vec!["attn_q".into()], top_layers: 0, seed: 7 };
     assert!(port.tell(Learning::Measure(Measure { seat: loaded, mind: continuum_persona_engine::persona::PersonaId(her), shadow: ShadowSource::Fresh(refit), optimizer, sized_for: unrenderable })).is_ok());
     assert!(matches!(next(&mut heard).await, Said::Seat { state: SeatState::Kept { .. }, .. }), "a malformed repeat Measure on a loaded seat keeps it, never ends it");

@@ -14,7 +14,7 @@ use std::sync::Arc;
 use continuum_flow::dataflow::{Event, Snapshot};
 use continuum_flow::Qos;
 use continuum_sage::component::{node, start, Component, Ctx, Running, Wiring};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -22,7 +22,7 @@ use uuid::Uuid;
 
 use crate::ipc::positron_source::parse_chat_posted;
 use crate::modules::live::VoiceState;
-use crate::live::audio::utterances::{Moment, Utterances};
+use crate::live::audio::utterances::{sentences, Moment, Utterances};
 use crate::live::audio::her_voice::{synthesize, Words};
 use crate::live::audio::mouth::Line;
 use crate::live::audio::own_voices::{OwnVoices, Speaks};
@@ -75,6 +75,8 @@ struct Reply {
     /// When its newest line was posted, in epoch ms.
     posted: u64,
     says: Utterances,
+    /// The room lines its sentences not voiced yet are of, in order, and how many each has left.
+    lines: VecDeque<(u128, usize)>,
     /// Its newest sentence as sent, until it is heard.
     sent: Option<Sent>,
     /// Whether a call is to say when that is.
@@ -93,6 +95,7 @@ pub(crate) struct Sent {
 pub(crate) struct Voicing {
     sent: Sent,
     words: String,
+    line: Option<u128>,
     samples: Vec<i16>,
     rate: u32,
     called: bool,
@@ -114,6 +117,17 @@ pub(crate) enum Unsaid {
 }
 
 impl Reply {
+    /// The room line the sentence taken now is of.
+    fn next_line(&mut self) -> Option<u128> {
+        let (line, left) = self.lines.front_mut()?;
+        let line = *line;
+        *left = left.saturating_sub(1);
+        if *left == 0 {
+            self.lines.pop_front();
+        }
+        Some(line)
+    }
+
     fn unsaid(&self, why: &Unsaid) {
         continuum_base::probe!(class = "live.tts.failed", module = "live", room = self.by.call.as_str(), persona = &*self.of.channel, error = %why, "a sentence was not heard — it stays text-only");
     }
@@ -213,10 +227,11 @@ impl ReplySpeaker {
         let begun = &mut self.begun;
         let begins = |by: &Speaking| {
             *begun += 1;
-            Reply { id: *begun, by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false }
+            Reply { id: *begun, by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), lines: VecDeque::new(), sent: None, called: false }
         };
         let hers = self.replies.entry(by).or_insert_with_key(begins);
         hers.says.post(&text);
+        hers.lines.push_back((posted.message_id.as_u128(), sentences(&text).len()));
         hers.posted = posted.timestamp;
         Some(hers.by.clone())
     }
@@ -237,6 +252,7 @@ impl ReplySpeaker {
             return;
         }
         let Some(words) = reply.says.next() else { return };
+        let line = reply.next_line();
         reply.called = called;
         let (state, hers, name, began) = (Arc::clone(&self.state), by.clone(), Arc::clone(&reply.of.channel), Instant::now());
         let voicing = async move {
@@ -247,7 +263,7 @@ impl ReplySpeaker {
                 let sound = synthesize(Words { user_id: &hers.user, text: &words, voice: None, adapter: None }).await.map_err(Unsaid::Refused)?;
                 (mint(), sound.samples, sound.duration_ms, sound.sample_rate)
             };
-            Ok(Voicing { sent: Sent { utterance, chars: words.chars().count(), synthesis: began.elapsed(), audio_ms }, words, samples, rate, called })
+            Ok(Voicing { sent: Sent { utterance, chars: words.chars().count(), synthesis: began.elapsed(), audio_ms }, words, line, samples, rate, called })
         };
         let turn = Turn { by: by.clone(), reply: reply.id };
         ctx.run(voicing, move |ended| Input::Voiced(turn, ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced)));
@@ -256,7 +272,7 @@ impl ReplySpeaker {
     /// A sentence of `by` is sound: her own channel says it to every mind who wants it, beside the call that has it already.
     fn voiced(&mut self, by: &Speaking, voicing: Result<Voicing, Unsaid>, ctx: &mut Ctx<Self>) {
         let Some(reply) = self.replies.get(by) else { return };
-        let Voicing { sent, words, samples, rate, called } = match voicing {
+        let Voicing { sent, words, line, samples, rate, called } = match voicing {
             Ok(voicing) => voicing,
             Err(why) => return self.taken(by, Err(why), ctx),
         };
@@ -264,7 +280,7 @@ impl ReplySpeaker {
             return self.taken(by, if called { Ok(sent) } else { Err(Unsaid::Untaken) }, ctx);
         }
         let (turn, speaks) = (Turn { by: by.clone(), reply: reply.id }, Speaks { by: by.clone(), speaker: reply.persona, of: reply.of.clone() });
-        let line = Line { utterance: sent.utterance, text: words.into(), samples, tells: !called };
+        let line = Line { utterance: sent.utterance, text: words.into(), line, samples, tells: !called };
         let taking = match self.voices.at(speaks, rate) {
             Ok(voice) => voice.say(line),
             Err(why) => {

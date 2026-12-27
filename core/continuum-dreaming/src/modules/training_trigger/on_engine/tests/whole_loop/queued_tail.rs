@@ -52,7 +52,7 @@ async fn a_queued_tail_is_withdrawn_and_a_whole_call_is_taught() {
     let port: Arc<dyn LearnPort> = kept.clone(); // the engine the test plays
     state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
     match kept.0.lock().first() {
-        Some(Learning::Measure(measure)) => assert_eq!(measure.sized_for.messages.last().map(|reply| &reply["content"]), Some(&serde_json::json!("whole"))),
+        Some(Learning::Measure(measure)) => assert_eq!(told(&measure.sized_for).and_then(<[_]>::last).map(|reply| &reply["content"]), Some(&serde_json::json!("whole"))),
         _ => panic!("test: measured"),
     }
     assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "the three nothing shows to be whole are withdrawn");

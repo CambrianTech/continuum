@@ -83,10 +83,15 @@ impl RagSource for AwarenessRagSource {
         if ctx.persona_id != self.persona_id {
             return RagDelivery::empty(AWARENESS);
         }
-        let Some(snapshot) = crate::persona::senses::of(self.persona_id).and_then(|senses| senses.awareness(ctx.now_ms)) else {
+        let Some(senses) = crate::persona::senses::of(self.persona_id) else {
             return RagDelivery::empty(AWARENESS);
         };
-        let lines = self.lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid())).await;
+        let Some(snapshot) = senses.awareness(ctx.now_ms) else {
+            return RagDelivery::empty(AWARENESS);
+        };
+        let mut lines = self.lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid())).await;
+        // who is speaking aloud now, of the voices she opened: what to do about it is hers
+        lines.extend(senses.hearing().0.iter().filter_map(|voice| Some((format!("voice:{}:{}", voice.of.activity, voice.of.channel), voice.told()?))));
         if lines.is_empty() {
             return RagDelivery::empty(AWARENESS);
         }
