@@ -332,8 +332,8 @@
     /// regression that widened the scope would erase real memories; one that narrowed it would
     /// leak exam answers into what she carries forward.
     /// See [[benchmarks-are-proctored-exams-of-the-natural-living-persona]].
-    #[test]
-    pub(super) fn forget_context_wipes_only_the_tagged_episode() {
+    #[tokio::test]
+    pub(super) async fn forget_context_wipes_only_the_tagged_episode() {
         let state = AdmissionState::new(Arc::new(
             crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
         ));
@@ -352,7 +352,7 @@
             let mut engrams = state.engrams.lock();
             engrams[1].context_id = Some(exam_ctx);
         }
-        let forgotten = state.forget_context(exam_ctx);
+        let forgotten = state.forget_context(exam_ctx).await.expect("no disk to refuse");
         assert_eq!(forgotten, 1, "exactly the one exam engram is neuralyzed");
         let remaining = state.recall_recent(10);
         assert_eq!(remaining.len(), 2, "her two real memories survive");
@@ -361,7 +361,7 @@
             "no exam-tagged engram remains"
         );
         // Flashing an unrelated context wipes nothing (scope safety).
-        assert_eq!(state.forget_context(Uuid::new_v4()), 0);
+        assert_eq!(state.forget_context(Uuid::new_v4()).await.expect("no disk to refuse"), 0);
     }
 
     /// What this catches: recall_recent honors the limit, never exceeds
@@ -601,8 +601,8 @@
     /// while KEEPING the engram and the experience of having answered. The
     /// proctored-exam integrity guarantee at the store level: she can't
     /// memorize the crib sheet, but her autobiography of struggling stays.
-    #[test]
-    pub(super) fn redact_scrubs_exam_key_from_memory_keeping_the_experience() {
+    #[tokio::test]
+    pub(super) async fn redact_scrubs_exam_key_from_memory_keeping_the_experience() {
         use crate::cognition::redaction::{HeldOutAnswerDetector, RedactionClass, RedactionPolicy};
         let state = AdmissionState::new(Arc::new(
             crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
@@ -617,7 +617,7 @@
             ["service_loop.rs".to_string()],
             HeldOutAnswerDetector::DEFAULT_MIN_LEN,
         ))]);
-        let report = state.redact(&policy);
+        let report = state.redact(&policy).await.expect("no disk to refuse");
         assert_eq!(report.count(RedactionClass::HeldOutAnswer), 1);
 
         let recalled = state.recall_recent(1);
@@ -631,15 +631,15 @@
 
     /// What this catches: a noop policy (no detectors) short-circuits to an
     /// empty report and mutates nothing — the hot path when no exam is in play.
-    #[test]
-    pub(super) fn redact_with_noop_policy_changes_nothing() {
+    #[tokio::test]
+    pub(super) async fn redact_with_noop_policy_changes_nothing() {
         use crate::cognition::redaction::RedactionPolicy;
         let state = AdmissionState::new(Arc::new(
             crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
         ));
         let mem = semantic_reflection("plain memory, nothing sensitive", Uuid::new_v4());
         state.admit_reflection(mem).expect("admits");
-        let report = state.redact(&RedactionPolicy::new(vec![]));
+        let report = state.redact(&RedactionPolicy::new(vec![])).await.expect("no disk to refuse");
         assert!(report.is_empty());
         assert_eq!(
             state.recall_recent(1)[0].content,
@@ -723,3 +723,4 @@
 
 mod part_2;
 mod part_3;
+mod letting_go;

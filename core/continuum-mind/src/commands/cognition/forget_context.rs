@@ -16,6 +16,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::store_refused_letting_go::StoreRefusedLettingGo;
 use crate::modules::cognition::CognitionState;
 use crate::sdk_codegen::CommandError;
 
@@ -83,7 +84,7 @@ crate::action_command! {
                 })?,
         };
 
-        let forgotten = admission.forget_context(p.episode_id);
+        let forgotten = admission.forget_context(p.episode_id).await.map_err(StoreRefusedLettingGo)?;
 
         Ok(ForgetContextResult {
             forgotten,
