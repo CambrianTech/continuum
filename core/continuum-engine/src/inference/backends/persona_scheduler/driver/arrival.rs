@@ -26,16 +26,16 @@ use crate::resources::{Free, ResourceKind, FREE};
 pub(super) type RoomWake = Box<dyn Fn() -> bool + Send>;
 
 /// The part that hears the room and wakes the engine's queue: a watch, so many changes before it runs are one wake. The
-/// board of the node's memory moves for everyone, so it wakes the engine only past what a walk was refused in, once.
+/// board of the node's memory moves for everyone, so it wakes the engine only past what a waiting walk was refused in.
 pub(super) struct Waker {
     wake: RoomWake,
     free: Option<u64>,
-    past: Option<Option<u64>>,
+    waits: Wait,
 }
 
 impl Waker {
     fn new(wake: RoomWake) -> Self {
-        Self { wake, free: None, past: None }
+        Self { wake, free: None, waits: Wait::Nobody }
     }
 
     fn takes(&mut self, said: RoomSaid) {
@@ -45,10 +45,11 @@ impl Waker {
                 return;
             }
             RoomSaid::Free(free) => self.free = free,
-            RoomSaid::Past(seen) => self.past = Some(seen), // what was freed while it was being told is seen just below
+            RoomSaid::Waits(waits) => self.waits = waits, // what was freed while it was being told is seen just below
         }
-        if self.past.is_some_and(|seen| self.free > seen) {
-            self.past = None;
+        // Every word of more room than that, until the engine says the walk goes on: the board can fall again before the
+        // engine reads it, and a fall and the rise after it can reach this part as one, so no wake is the last one owed.
+        if matches!(self.waits, Wait::Past(seen) if self.free > seen) {
             (self.wake)();
         }
     }
@@ -59,7 +60,14 @@ pub(super) enum RoomSaid {
     Pager,
     /// The device memory free now; none on a node that does not govern it.
     Free(Option<u64>),
-    /// A walk waits for more free than this.
+    Waits(Wait),
+}
+
+/// Whether a walk waits for more of the device to be free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Wait {
+    Nobody,
+    /// More than this, what was free when it was refused.
     Past(Option<u64>),
 }
 
@@ -112,7 +120,8 @@ pub(super) struct Arrivals {
     attempts: u64,
     /// Every turn is waiting for room: the loop sleeps on its queue until the room changes (driver.rs).
     pub(super) asleep: bool,
-    past: Sayer<Waker>,
+    tells: Sayer<Waker>,
+    waits: Wait,
     _waker: Running<Waker>,
 }
 
@@ -179,7 +188,7 @@ impl Arrivals {
     fn on(bus: &Bus, wake: RoomWake) -> Self {
         let waker = start(Waker::new(wake), bus, OwnerId(uuid::Uuid::nil()), 0);
         let (room, free) = (bus.reader::<KvRoom>(KV_ROOM, Key::ONE), bus.reader::<Free>(FREE, Key::ONE));
-        Self { room, free, said: None, attempts: 0, asleep: false, past: waker.teller().sayer(), _waker: waker }
+        Self { room, free, said: None, attempts: 0, asleep: false, tells: waker.teller().sayer(), waits: Wait::Nobody, _waker: waker }
     }
 
     /// The room as it stands: what an open walk no unit of which fits waits to see change.
@@ -187,9 +196,12 @@ impl Arrivals {
         super::walk::Room { pager: self.revision(), free: self.free.latest().and_then(|said| device_free(&said.value)) }
     }
 
-    /// Wake the engine once when more of the device is free than `seen`.
-    pub(super) fn wake_past(&mut self, seen: Option<u64>) {
-        self.past.say(RoomSaid::Past(seen));
+    /// Whether the engine is to be woken for more free memory, and past what: from a walk's refusal until it goes on or ends.
+    pub(super) fn wakes(&mut self, waits: Wait) {
+        if self.waits != waits {
+            self.waits = waits;
+            self.tells.say(RoomSaid::Waits(waits));
+        }
     }
 
     fn revision(&self) -> Option<u64> {
@@ -360,10 +372,11 @@ mod tests {
     }
 
     // what this catches (Codex on 96c71a6633): an idle engine asleep on a lesson that would fit now, since the pager says
-    // nothing when another holder of the device lets go; woken for every move of the board with nobody waiting, for less
-    // memory, or again and again by one gain; and a gain that came before the engine finished telling it was waiting, missed.
+    // nothing when another holder of the device lets go; woken for every move of the board with nobody waiting, or for less
+    // memory; and a gain missed for good (Codex on e61307429b): one that came before the engine finished telling it was
+    // waiting, or one after a gain that was gone again before the engine read it, whether or not the fall was seen here.
     #[test]
-    fn the_engine_is_woken_once_for_more_free_than_a_walk_was_refused_in() {
+    fn the_engine_is_woken_for_more_free_than_a_walk_was_refused_in_until_it_goes_on() {
         let (woke, mut wakes) = tokio::sync::mpsc::unbounded_channel();
         let mut waker = Waker::new(Box::new(move || woke.send(()).is_ok()));
         let mut said = |said| {
@@ -371,10 +384,13 @@ mod tests {
             std::iter::from_fn(|| wakes.try_recv().ok()).count()
         };
         assert_eq!([said(RoomSaid::Free(Some(80))), said(RoomSaid::Free(Some(100)))], [0, 0], "nobody waits");
-        assert_eq!(said(RoomSaid::Past(Some(100))), 0);
+        assert_eq!(said(RoomSaid::Waits(Wait::Past(Some(100)))), 0);
         assert_eq!([said(RoomSaid::Free(Some(60))), said(RoomSaid::Free(Some(100)))], [0, 0], "less, then no more than it was refused in");
-        assert_eq!([said(RoomSaid::Free(Some(140))), said(RoomSaid::Free(Some(200)))], [1, 0], "once");
-        assert_eq!(said(RoomSaid::Past(Some(140))), 1, "it was already more when the engine said it waits");
+        assert_eq!([101, 99, 110].map(|free| said(RoomSaid::Free(Some(free)))), [1, 0, 1], "a gain gone before it was read, and the next");
+        assert_eq!([101, 120].map(|free| said(RoomSaid::Free(Some(free)))), [1, 1], "the fall between two gains never reached it");
+        assert_eq!(said(RoomSaid::Waits(Wait::Past(Some(120)))), 0, "asked at 120 and refused");
+        assert_eq!(said(RoomSaid::Waits(Wait::Past(Some(110)))), 1, "it was already more when the engine said it waits");
+        assert_eq!([said(RoomSaid::Waits(Wait::Nobody)), said(RoomSaid::Free(Some(500)))], [0, 0], "it goes on, or was cancelled");
         assert_eq!(said(RoomSaid::Pager), 1);
     }
 

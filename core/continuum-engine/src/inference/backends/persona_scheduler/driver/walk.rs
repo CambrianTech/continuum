@@ -30,6 +30,7 @@ use continuum_persona_engine::residency::{LessonRows, Unit, UnitFit};
 use continuum_sage::decide::cases::lane_core::Trained;
 use llama::{Finished, Optimizer, Shadow};
 
+use super::arrival::Wait;
 use super::learning::{Job, Optimized};
 use super::Driver;
 use crate::inference::learning::{say, Learning as Told, Said, SeatId, SeatState, StepId, StepOutcome, Walked};
@@ -168,6 +169,7 @@ impl Driver<'_, '_> {
         if self.learning.releases(walk.seat()) {
             return self.cancel_walk(walk);
         }
+        self.arrival.wakes(Wait::Nobody); // it is asked now, and says so again if it is refused
         let visiting = Instant::now();
         let mut units = Duration::ZERO;
         let before = (walk.units, walk.decoded, walk.trained);
@@ -175,7 +177,7 @@ impl Driver<'_, '_> {
             match self.walk_unit(&mut walk) {
                 Ok(Next::NoRoom(room)) => {
                     walk.waits = Some(room);
-                    self.arrival.wake_past(room.free);
+                    self.arrival.wakes(Wait::Past(room.free));
                     continuum_base::probe!(class = "learning.walk.no_room", seat = %walk.walker.seat.0, trained = walk.trained, units = walk.units,
                         "no unit of the open walk fits the device now: it stays open, what it learned kept, until the room changes or a turn has stepped");
                     break Visit::Open;
@@ -231,6 +233,7 @@ impl Driver<'_, '_> {
 
     /// End `walk` where its stream is, without binding it: its seat is released, or the engine is ending.
     fn cancel_walk(&mut self, walk: Walk) {
+        self.arrival.wakes(Wait::Nobody);
         let cancelling = Instant::now();
         let visit = match self.engine.learn_cancel() {
             Some(finished) => ended(finished),
