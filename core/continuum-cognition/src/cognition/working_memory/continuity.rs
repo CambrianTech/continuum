@@ -284,6 +284,7 @@ impl WorkingMemory {
     }
 
     /// The text her held head was sent with, as last kept (or restored).
+    #[cfg(test)]
     pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
         self.head.lock().sent.clone()
     }
@@ -291,6 +292,7 @@ impl WorkingMemory {
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
     /// `replace_head` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
+    #[cfg(test)]
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
         self.head.lock().tools.clone()
     }

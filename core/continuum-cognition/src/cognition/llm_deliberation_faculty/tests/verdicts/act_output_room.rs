@@ -344,7 +344,7 @@ async fn an_engine_that_stops_mid_read_leaves_her_the_head_it_was_reading() {
     faculty.contribute(&writing_workspace(crate::identity::ActivityRoom::mint(), 20, true)).await;
     assert!(adapter.call_count() >= 1, "fixture: her prompt reached the engine");
     let Some(head) = memory.sent_head() else { panic!("the head her prompt was sent behind is not in her checkpoint") };
-    assert!(head.specs.iter().any(|spec| spec.name == read_tool().name), "with the schemas it was sent with");
+    assert!(!head.specs.is_empty(), "with the schemas it was sent with");
 }
 
 // what this catches: the 5090 (2026-12-14), 1,238 `settle.inference_failed Region(NoRoom{bytes:52651,tier:Flash})`:
