@@ -1,7 +1,7 @@
 //! Reply speaker: a hosted mind's room line becomes her VOICE while someone is there to hear it.
 //!
 //! Every `chat:posted` from a persona this node hosts is said where it was posted, to whoever asked: another mind who opened
-//! her voice ([`Channels::asked`]) hears it on her own channel ([`OwnVoice`]), with no call and no person needed; a person's
+//! her voice ([`Channels::asked`]) hears it on her own channel ([`OwnVoices`]), with no call and no person needed; a person's
 //! call hears it through [`VoiceState::speak_in_room`]. The words are synthesized once for both, and not at all for nobody.
 //!
 //! She speaks sentence by sentence (`utterances`, card 0878ec5d): the next is voiced as the one before it begins to be
@@ -11,7 +11,7 @@
 use continuum_base::time::EpochMs;
 use std::sync::Arc;
 
-use continuum_flow::dataflow::Event;
+use continuum_flow::dataflow::{Event, Snapshot};
 use continuum_flow::Qos;
 use continuum_sage::component::{node, start, Component, Ctx, Running, Wiring};
 use std::collections::HashMap;
@@ -25,10 +25,9 @@ use crate::modules::live::VoiceState;
 use crate::live::audio::utterances::{Moment, Utterances};
 use crate::live::audio::her_voice::{synthesize, Words};
 use crate::live::audio::mouth::Line;
-use crate::live::audio::own_voice::{Opens, OwnVoice};
+use crate::live::audio::own_voices::{OwnVoices, Speaks};
 use crate::live::transport::bridge_client::{mint, Playout, Speaking, Utterance, VoiceHeard, PLAYOUT};
-use crate::media::channels::{node as channels, Channels};
-use crate::media::openings::ChannelKind;
+use crate::media::channels::{node as channels, Channels, Moved};
 use crate::media::rings::Publication;
 use crate::modules::live::Said;
 use crate::runtime::message_bus::{BusEvent, MessageBus};
@@ -51,14 +50,24 @@ pub(crate) type SpeakerAtWork = Running<ReplySpeaker>;
 
 /// Speak the room lines of `bus` into the calls of `state`, for as long as what is returned is held.
 pub(crate) async fn speaking(bus: Arc<MessageBus>, state: Arc<VoiceState>) -> SpeakerAtWork {
-    let speaker = ReplySpeaker { state, bus, replies: HashMap::new(), voices: HashMap::new(), channels: channels() };
+    let channels = channels();
+    let voices = OwnVoices::new(channels, crate::media::frame_block::node);
+    let speaker = ReplySpeaker { state, bus, replies: HashMap::new(), begun: 0, voices, channels };
     let speaking = start(speaker, node(), continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
     speaking.teller().tell(Input::Begin).await; // told before anything it hears can stop it
     speaking
 }
 
+/// One reply of one mind: what comes back late of a reply that was let go is never taken for the next one's.
+#[derive(Clone)]
+pub(crate) struct Turn {
+    by: Speaking,
+    reply: u64,
+}
+
 /// One mind's reply in an activity.
 struct Reply {
+    id: u64,
     by: Speaking,
     persona: Uuid,
     /// Her voice's channel there.
@@ -146,8 +155,10 @@ pub(crate) struct ReplySpeaker {
     bus: Arc<MessageBus>,
     /// What each mind has still to say, by where.
     replies: HashMap<Speaking, Reply>,
+    /// How many replies were begun: the next one's id.
+    begun: u64,
     /// The voices open now, each while someone wants to hear it.
-    voices: HashMap<Speaking, OwnVoice>,
+    voices: OwnVoices,
     channels: Channels,
 }
 
@@ -157,16 +168,24 @@ pub(crate) enum Input {
     Posted(Receiver<BusEvent>, Result<BusEvent, RecvError>),
     Heard(Arc<VoiceHeard>),
     /// The sentence being voiced for a mind is sound, or not.
-    Voiced(Speaking, Result<Voicing, Unsaid>),
+    Voiced(Turn, Result<Voicing, Unsaid>),
     /// Her own voice has it.
-    Taken(Speaking, Sent),
+    Taken(Turn, Sent),
     /// Her own voice closed before it took it; whether a call has it.
-    Untaken(Speaking, Sent, bool),
+    Untaken(Turn, Sent, bool),
+    /// What the minds here ask for changed.
+    Asked,
 }
 
 impl From<Event<VoiceHeard>> for Input {
     fn from(heard: Event<VoiceHeard>) -> Self {
         Self::Heard(heard.value)
+    }
+}
+
+impl From<Snapshot<Moved>> for Input {
+    fn from(_: Snapshot<Moved>) -> Self {
+        Self::Asked
     }
 }
 
@@ -187,11 +206,16 @@ impl ReplySpeaker {
         let name = crate::persona::PersonaAircRuntimeRegistry::try_global()?.get(posted.sender_id)?.agent_name().to_string();
         let of = Publication { activity: posted.room_id, channel: name.into() };
         let by = Speaking { call: posted.room_id.to_string(), user: posted.sender_id.to_string() };
-        if !self.state.has_active_session(&by.call) && !self.channels.asked.wanted(&of, ChannelKind::Voice, posted.sender_id) {
+        if !self.state.has_active_session(&by.call) && !self.voices.wanted(&of, posted.sender_id) {
             return None;
         }
         let text = speakable_text(&posted.content)?;
-        let hers = self.replies.entry(by).or_insert_with_key(|by| Reply { by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false });
+        let begun = &mut self.begun;
+        let begins = |by: &Speaking| {
+            *begun += 1;
+            Reply { id: *begun, by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false }
+        };
+        let hers = self.replies.entry(by).or_insert_with_key(begins);
         hers.says.post(&text);
         hers.posted = posted.timestamp;
         Some(hers.by.clone())
@@ -201,11 +225,7 @@ impl ReplySpeaker {
     fn step(&mut self, by: &Speaking, ctx: &mut Ctx<Self>) {
         let Some(reply) = self.replies.get_mut(by) else { return };
         let called = self.state.has_active_session(&by.call);
-        let wanted = self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona);
-        if !wanted {
-            self.voices.remove(by);
-        }
-        if !called && !wanted {
+        if !called && !self.voices.wanted(&reply.of, reply.persona) {
             self.replies.remove(by); // nobody is left to hear it: what was not said stays text
             return;
         }
@@ -229,8 +249,8 @@ impl ReplySpeaker {
             };
             Ok(Voicing { sent: Sent { utterance, chars: words.chars().count(), synthesis: began.elapsed(), audio_ms }, words, samples, rate, called })
         };
-        let by = by.clone();
-        ctx.run(voicing, move |ended| Input::Voiced(by, ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced)));
+        let turn = Turn { by: by.clone(), reply: reply.id };
+        ctx.run(voicing, move |ended| Input::Voiced(turn, ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced)));
     }
 
     /// A sentence of `by` is sound: her own channel says it to every mind who wants it, beside the call that has it already.
@@ -240,12 +260,12 @@ impl ReplySpeaker {
             Ok(voicing) => voicing,
             Err(why) => return self.taken(by, Err(why), ctx),
         };
-        if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
+        if !self.voices.wanted(&reply.of, reply.persona) {
             return self.taken(by, if called { Ok(sent) } else { Err(Unsaid::Untaken) }, ctx);
         }
-        let of = reply.of.clone();
+        let (turn, speaks) = (Turn { by: by.clone(), reply: reply.id }, Speaks { by: by.clone(), speaker: reply.persona, of: reply.of.clone() });
         let line = Line { utterance: sent.utterance, text: words.into(), samples, tells: !called };
-        let taking = match self.own_voice(by, of, rate) {
+        let taking = match self.voices.at(speaks, rate) {
             Ok(voice) => voice.say(line),
             Err(why) => {
                 let sent = self.unheard(by, sent, called, why.into());
@@ -253,10 +273,9 @@ impl ReplySpeaker {
             }
         };
         // waited for apart: a mouth that is full holds up her next sentence, and nobody else's
-        let by = by.clone();
         ctx.run(taking, move |ended| match ended {
-            Ok(true) => Input::Taken(by, sent),
-            Ok(false) | Err(_) => Input::Untaken(by, sent, called),
+            Ok(true) => Input::Taken(turn, sent),
+            Ok(false) | Err(_) => Input::Untaken(turn, sent, called),
         });
     }
 
@@ -277,14 +296,16 @@ impl ReplySpeaker {
         self.after(by, ctx);
     }
 
-    /// Her voice there, at the rate she speaks at now.
-    fn own_voice(&mut self, by: &Speaking, of: Publication, rate: u32) -> Result<&mut OwnVoice, crate::live::audio::own_voice::Voiceless> {
-        if self.voices.get(by).is_none_or(|voice| voice.rate() != rate) {
-            let hers = by.clone();
-            let opens = Opens { by: by.clone(), of, rings: self.channels.voices, regions: crate::media::frame_block::node };
-            self.voices.insert(hers, OwnVoice::open(opens, rate)?);
-        }
-        self.voices.get_mut(by).ok_or(crate::live::audio::own_voice::Voiceless::Rate(rate))
+    /// Who asks to hear whom has changed: a voice nobody asks for closes now, though she says nothing more, and so does what
+    /// she had still to say there, unless a call hears it.
+    fn asked(&mut self) {
+        self.voices.keep_wanted();
+        let (state, voices) = (&self.state, &self.voices);
+        self.replies.retain(|by, reply| state.has_active_session(&by.call) || voices.wanted(&reply.of, reply.persona));
+    }
+
+    fn stands(&self, turn: &Turn) -> bool {
+        self.replies.get(&turn.by).is_some_and(|reply| reply.id == turn.reply)
     }
 
     /// Something came of `by`'s newest sentence: her reply is over, or its next is due.
@@ -324,6 +345,7 @@ impl Component for ReplySpeaker {
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
         wiring.hear::<VoiceHeard>(PLAYOUT, HEARD_WINDOW);
+        wiring.watch_reader(self.channels.asked.moved());
     }
 
     async fn handle(&mut self, input: Input, ctx: &mut Ctx<Self>) {
@@ -344,12 +366,14 @@ impl Component for ReplySpeaker {
                 }
             }
             Input::Heard(heard) => self.heard(&heard, ctx),
-            Input::Voiced(by, voicing) => self.voiced(&by, voicing, ctx),
-            Input::Taken(by, sent) => self.taken(&by, Ok(sent), ctx),
-            Input::Untaken(by, sent, called) => {
-                let sent = self.unheard(&by, sent, called, Unsaid::Untaken);
-                self.taken(&by, sent, ctx);
+            Input::Asked => self.asked(),
+            Input::Voiced(turn, voicing) if self.stands(&turn) => self.voiced(&turn.by, voicing, ctx),
+            Input::Taken(turn, sent) if self.stands(&turn) => self.taken(&turn.by, Ok(sent), ctx),
+            Input::Untaken(turn, sent, called) if self.stands(&turn) => {
+                let sent = self.unheard(&turn.by, sent, called, Unsaid::Untaken);
+                self.taken(&turn.by, sent, ctx);
             }
+            Input::Voiced(..) | Input::Taken(..) | Input::Untaken(..) => {} // of a reply let go: nobody was left to hear it
         }
     }
 }

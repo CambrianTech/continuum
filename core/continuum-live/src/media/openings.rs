@@ -81,7 +81,7 @@ pub enum Wanted {
 }
 
 /// Which channels of one kind she chose, by name.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Chosen {
     Only(HashSet<Arc<str>>),
     /// Every one, those that begin later too, but these: closed by name since.
@@ -104,15 +104,19 @@ impl Chosen {
 
     fn choose(&mut self, name: Arc<str>, wanted: bool) {
         match (self, wanted) {
-            (Self::Only(these), true) | (Self::AllBut(these), false) => drop(these.insert(name)),
-            (Self::Only(these), false) | (Self::AllBut(these), true) => drop(these.remove(&name)),
+            (Self::Only(these), true) | (Self::AllBut(these), false) => {
+                these.insert(name);
+            }
+            (Self::Only(these), false) | (Self::AllBut(these), true) => {
+                these.remove(&name);
+            }
         }
     }
 }
 
 /// What she asks of one activity: the one answer to whether a channel there is wanted, for what she is given
 /// ([`Wants::of`]) and for what is made at all (`channels::Asked`).
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Asks {
     voices: Chosen,
     cameras: Chosen,
@@ -180,7 +184,7 @@ impl Wants {
     }
 
     /// Everything she asks, by activity.
-    pub fn asks(&self) -> Vec<(Uuid, Asks)> {
+    pub fn asks(&self) -> HashMap<Uuid, Asks> {
         self.0.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
     }
 
@@ -287,7 +291,7 @@ mod tests {
             wants.members(&[meeting, other]);
             let door = || Wanted::One(kind, "door".into());
             let (yard, both) = ([offered(meeting, "yard", kind)], [offered(meeting, "door", kind), offered(meeting, "yard", kind)]);
-            let asked = |wants: &Wants, name: &str| wants.asks().iter().any(|(activity, asks)| *activity == meeting && asks.takes(kind, name));
+            let asked = |wants: &Wants, name: &str| wants.asks().get(&meeting).is_some_and(|asks| asks.takes(kind, name));
             wants.open(meeting, Wanted::Every(kind)).unwrap();
             assert_eq!(names(&wants.of(&yard)), ["yard"]);
             wants.close(meeting, &door()).unwrap();

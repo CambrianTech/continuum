@@ -4,6 +4,8 @@
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
+use continuum_flow::dataflow::{Reader, TopicName};
+use continuum_sage::component::Source;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -13,26 +15,56 @@ use super::perception_registry::in_audience;
 use super::rings::Publication;
 use super::voice_ring::{self, VoiceRings};
 
+const MOVED: TopicName = TopicName("live/channels/asked");
+
+/// What is asked for is not what it was: who makes it looks again.
+#[derive(Clone, Copy, Debug)]
+pub struct Moved;
+
+struct Hers {
+    asks: HashMap<Uuid, HashMap<Uuid, Asks>>,
+    moved: Source<Moved>,
+}
+
 /// What each mind asks of the activities she is in.
-#[derive(Default)]
-pub struct Asked(Mutex<HashMap<Uuid, Vec<(Uuid, Asks)>>>);
+pub struct Asked(Mutex<Hers>);
+
+impl Default for Asked {
+    fn default() -> Self {
+        let mut moved = Source::unnamed(MOVED, "live.channels.asked");
+        moved.say(Moved); // whoever reads it finds it said
+        Self(Mutex::new(Hers { asks: HashMap::new(), moved }))
+    }
+}
 
 impl Asked {
     /// All `mind` asks now.
     pub fn says(&self, mind: Uuid, wants: &Wants) {
-        self.0.lock().insert(mind, wants.asks());
+        let (mut hers, asks) = (self.0.lock(), wants.asks());
+        if hers.asks.get(&mind) != Some(&asks) {
+            hers.asks.insert(mind, asks);
+            hers.moved.say(Moved);
+        }
     }
 
     /// `mind` stopped: nothing is made for her.
     pub fn stopped(&self, mind: Uuid) {
-        self.0.lock().remove(&mind);
+        let mut hers = self.0.lock();
+        if hers.asks.remove(&mind).is_some() {
+            hers.moved.say(Moved);
+        }
+    }
+
+    /// Told at every change of what is asked, for a component to be woken by.
+    pub fn moved(&self) -> Reader<Moved> {
+        self.0.lock().moved.reader()
     }
 
     /// Whether a mind other than `speaker`, in the activity now, asks for the voice or camera `of`.
     pub fn wanted(&self, of: &Publication, kind: ChannelKind, speaker: Uuid) -> bool {
-        let asks = |hers: &[(Uuid, Asks)]| hers.iter().any(|(activity, asks)| *activity == of.activity && asks.takes(kind, &of.channel));
-        let asked = self.0.lock();
-        asked.iter().any(|(mind, hers)| *mind != speaker && asks(hers) && in_audience(of.activity, *mind) == Some(true))
+        let hers = self.0.lock();
+        let asks = |asks: &HashMap<Uuid, Asks>| asks.get(&of.activity).is_some_and(|asks| asks.takes(kind, &of.channel));
+        hers.asks.iter().any(|(mind, hers)| *mind != speaker && asks(hers) && in_audience(of.activity, *mind) == Some(true))
     }
 }
 

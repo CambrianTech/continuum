@@ -6,6 +6,7 @@ pub mod model_root;
 pub mod her_voice;
 pub mod mouth;
 pub mod own_voice;
+pub mod own_voices;
 pub mod reloadable;
 pub mod resource_lifecycle;
 pub mod router;
