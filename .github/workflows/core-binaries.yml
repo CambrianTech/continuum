@@ -24,10 +24,13 @@
 # GPU flavor is named per leg ("Windows-NVIDIA x86_64"), because cargo-features.sh probes the
 # machine it runs on and a CI runner has no GPU. A Linux leg follows the same way.
 #
-# Hourly admission dispatches the latest unpublished canary. Active publication is
-# never cancelled by a newer tip. Old canary releases are pruned to the newest 20.
+# Hourly admission dispatches, for each platform alone, the latest canary not yet published for
+# it (one run per platform: tools/scripts/publication-legs.mjs). Active publication is never
+# cancelled by a newer tip. Old canary releases are pruned to the newest 20.
 
 name: core-binaries
+# Admission reads the platform and key back from this name (publication-legs.mjs, runName).
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('core-binaries {0} {1}', inputs.platform, inputs.build_key) || format('core-binaries PR {0}', github.head_ref) }}
 
 on:
   # A PR that changes HOW the binaries are built proves both legs before merge (build and
@@ -39,6 +42,7 @@ on:
       - '.github/workflows/core-binaries.yml'
       - '.github/actions/build-revision/**'
       - 'tools/scripts/tests/publish-core-package.test.sh'
+      - 'tools/scripts/publication-legs.mjs'
       - 'tools/scripts/ci-change-scope.cjs'
       - 'tools/scripts/tests/ci-change-scope.test.cjs'
       # livekit-bridge is compiled by no other pull-request check (bin-only crate),
@@ -57,15 +61,22 @@ on:
         description: 'Immutable lifecycle build key selected by publication admission'
         required: true
         type: string
+      platform:
+        description: 'The one platform this run builds and publishes'
+        required: true
+        type: choice
+        options: [macos-arm64, macos-x86_64, windows-x86_64]
 
 # A canary dispatch must never cancel the canary build in progress. Each canary tip's core is what
 # the deploy consumers download (card 50ca737e); the build takes 45-73 min and canary merges land
 # every 15-30 min, so cancel-in-progress cancelled EVERY build after b6ddc0d0e on 2026-10-04 and
 # no node could download anything. Without cancellation GitHub keeps one run going and only the
 # NEWEST dispatch queued behind it (older queued dispatches are dropped), so a build always finishes and
-# the queue cannot grow. Pull requests still cancel their own superseded runs.
+# the queue cannot grow. Pull requests still cancel their own superseded runs. Each platform has a
+# group of its own: with one for all three, a Mac's next build (45-81 min) waited for the Windows
+# leg of the last (113-166 min): 174 and 204 min end to end on 2026-12-27.
 concurrency:
-  group: core-binaries-${{ github.head_ref || github.ref }}
+  group: core-binaries-${{ github.head_ref || github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -79,6 +90,7 @@ jobs:
       pull-requests: read
     outputs:
       publication: ${{ steps.select.outputs.publication }}
+      matrix: ${{ steps.legs.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -120,6 +132,10 @@ jobs:
               core.warning(`Cannot prove publication unchanged; running build: ${error.message}`);
             }
             core.setOutput('publication', String(publication));
+      - id: legs
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: node tools/scripts/publication-legs.mjs >> "$GITHUB_OUTPUT"
   build:
     needs: publication-scope
     # Only proven equivalence skips compilation; a failed/missing selector retains it.
@@ -142,18 +158,7 @@ jobs:
     strategy:
       # Every leg runs even when one fails: a broken Intel leg must not hide a good arm64 one.
       fail-fast: false
-      matrix:
-        include:
-          - platform: macos-arm64
-            runner: macos-latest
-            uname: Darwin arm64
-          - platform: macos-x86_64
-            runner: macos-15-intel
-            uname: Darwin x86_64
-          # VS2022 (14.4x) is nvcc 12.x's host compiler; windows-build-env.sh selects it.
-          - platform: windows-x86_64
-            runner: windows-2022
-            uname: Windows-NVIDIA x86_64
+      matrix: ${{ fromJSON(needs.publication-scope.outputs.matrix) }}
     env:
       # The canary profile: no LTO, for a fast link (#4687). main keeps LTO.
       CARGO_PROFILE_RELEASE_LTO: 'false'
@@ -562,7 +567,7 @@ jobs:
   # On its own runner it overlaps the leg's core build; the leg's Package step receives it.
   windows-cli:
     needs: publication-scope
-    if: ${{ !cancelled() && needs.publication-scope.outputs.publication != 'false' }}
+    if: ${{ !cancelled() && needs.publication-scope.outputs.publication != 'false' && (github.event_name == 'pull_request' || inputs.platform == 'windows-x86_64') }}
     name: core CLI (windows-x86_64)
     runs-on: windows-2022
     # 30m43s of compile on run 49782199952, plus checkout and the CUDA tree restore.
@@ -666,7 +671,8 @@ jobs:
   prune:
     name: prune old canary releases
     needs: publish-check
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # One platform's run prunes for all: two at once would each delete what the other just did.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && inputs.platform == 'macos-arm64' }}
     runs-on: ubuntu-latest
     env:
       GH_TOKEN: ${{ github.token }}
@@ -696,7 +702,7 @@ jobs:
 
   admit-next:
     name: admit latest canary after publication
-    needs: [build, publish-check, publish-script-test, prune]
+    needs: [build, publish-check, publish-script-test]
     if: >-
       success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/canary' &&
       vars.CORE_BINARIES_HOURLY_ENABLED == 'true'
@@ -705,7 +711,7 @@ jobs:
       contents: read
       actions: write
     # Same admission mutex as cron/check completion. The next build remains queued
-    # behind this workflow's existing canary concurrency group until we finish.
+    # behind this platform's canary concurrency group until we finish.
     concurrency:
       group: core-binaries-hourly-dispatch
       cancel-in-progress: false
@@ -722,3 +728,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: 'false'
           PUBLICATION_COMPLETION_KEY: ${{ inputs.build_key }}
+          PUBLICATION_COMPLETION_PLATFORM: ${{ inputs.platform }}
