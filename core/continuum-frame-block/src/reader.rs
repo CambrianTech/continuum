@@ -20,6 +20,8 @@ pub struct Announced {
     pub len: u64,
     /// How long each of its slots is: slot `n` is the bytes from `n * slot_len`, and a frame's planes lie in the one it names.
     pub slot_len: u64,
+    /// How many slots it has.
+    pub slots: u8,
     pub source: SourceId,
     pub generation: Generation,
 }
@@ -30,10 +32,10 @@ pub struct Announced {
 pub enum Refused {
     #[error("the frame is of binding {given:?}, this block is binding {block:?}")]
     Binding { given: (SourceId, Generation), block: (SourceId, Generation) },
-    #[error("the frame's planes are not inside the block: {0}")]
+    #[error("the frame's planes do not end inside the slot it names: {0}")]
     Planes(PlanesError),
-    /// Its planes are in the block and not all in the slot it names: what holds that slot unwritten does not hold them.
-    #[error("the frame's planes are not inside the slot {0:?} it names")]
+    /// The block has no such slot, or a plane starts before it: what holds that slot unwritten does not hold them.
+    #[error("the frame's planes are not in slot {0:?}, which it names")]
     OutsideSlot(Slot),
     /// The header of a frame already given back: its slot may hold another frame by now. Nothing is released.
     #[error("frame {0:?} was already given back")]
@@ -52,6 +54,7 @@ enum Seat<M> {
 struct Block<M> {
     region: M,
     slot_len: u64,
+    slots: u8,
     source: SourceId,
     generation: Generation,
     opening: Opening,
@@ -109,6 +112,7 @@ impl<M: Mapping> Reader<M> {
         Self(Arc::new(Block {
             region: mapping,
             slot_len: announced.slot_len,
+            slots: announced.slots,
             source: announced.source,
             generation: announced.generation,
             opening: Opening::next(),
@@ -121,17 +125,19 @@ impl<M: Mapping> Reader<M> {
         self.0.region.mapped_len() as u64
     }
 
-    /// The frame's planes, when every one lies in the block and in the slot it names: a lease keeps that slot unwritten,
-    /// and nothing else.
+    /// The frame's planes, when every one lies in the slot it names: a lease keeps that slot unwritten, and nothing else.
+    /// The slot is one the block has, so the padding past the last (the mapping is whole pages) is nobody's.
     fn planes_of(&self, frame: &BlockFrame) -> Result<HostPlanes, Refused> {
-        let planes = HostPlanes::new(&frame.desc, frame.spans(), self.mapped_len()).map_err(Refused::Planes)?;
         let outside = Refused::OutsideSlot(frame.slot);
-        let start = self.0.slot_len.checked_mul(u64::from(frame.slot.0)).ok_or(outside)?;
-        let end = start.checked_add(self.0.slot_len).ok_or(outside)?;
-        if frame.spans().iter().any(|span| span.offset < start) || HostPlanes::new(&frame.desc, frame.spans(), end).is_err() {
+        if frame.slot.0 >= self.0.slots {
             return Err(outside);
         }
-        Ok(planes)
+        let start = self.0.slot_len.checked_mul(u64::from(frame.slot.0)).ok_or(outside)?;
+        let end = start.checked_add(self.0.slot_len).filter(|end| *end <= self.mapped_len()).ok_or(outside)?;
+        if frame.spans().iter().any(|span| span.offset < start) {
+            return Err(outside);
+        }
+        HostPlanes::new(&frame.desc, frame.spans(), end).map_err(Refused::Planes)
     }
 
     /// Take the frame a header names. Its spans are checked against the slot it names here, once, before any

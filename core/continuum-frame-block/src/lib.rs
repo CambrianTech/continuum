@@ -398,18 +398,24 @@ mod tests {
         let moved = |frame: &BlockFrame, slot: u8, by: [u64; 3]| {
             let mut spans = [PlaneSpan { offset: 0, stride: 0, rows: 0 }; 3];
             spans.copy_from_slice(frame.spans());
-            spans.iter_mut().zip(by).for_each(|(span, by)| span.offset += by);
+            spans.iter_mut().zip(by).for_each(|(span, by)| span.offset = span.offset.wrapping_add(by));
             BlockFrame::new(frame.desc, Slot(slot), &spans).unwrap()
         };
         let in_the_next = moved(&first, 0, [slot_len; 3]);
         let straddling = moved(&first, 0, [0, 0, slot_len]);
-        let in_the_one_before = moved(&second, 1, [0; 3]);
-        assert_eq!(reader.admit(sent(&in_the_next), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(0))));
-        assert_eq!(reader.admit(sent(&straddling), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(0))));
+        let as_it_was = moved(&second, 1, [0; 3]);
+        assert!(matches!(reader.admit(sent(&in_the_next), ArrivalTime(0)), Err(Refused::Planes(_))));
+        assert!(matches!(reader.admit(sent(&straddling), ArrivalTime(0)), Err(Refused::Planes(_))));
         assert_eq!(released.lock().unwrap().len(), 1, "one frame, however often its header is refused");
-        assert!(reader.admit(sent(&in_the_one_before), ArrivalTime(0)).is_ok(), "fixture: the second frame, as it was written");
-        let nowhere = moved(&write_after(&mut writer, &released, 3), 9, [0; 3]);
-        assert_eq!(reader.admit(sent(&nowhere), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(9))));
+        assert!(reader.admit(sent(&as_it_was), ArrivalTime(0)).is_ok(), "fixture: the second frame, as it was written");
+        let in_the_one_before = moved(&second, 1, [0u64.wrapping_sub(slot_len); 3]);
+        assert_eq!(reader.admit(sent(&in_the_one_before), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(1))));
+        // the mapping is whole pages: a whole frame fits in the padding past the last slot, which no slot is
+        assert!(writer.mapped_len() >= 3 * slot_len, "fixture: the padding holds a frame");
+        let in_the_padding = moved(&write_after(&mut writer, &released, 3), 2, [2 * slot_len; 3]);
+        assert_eq!(reader.admit(sent(&in_the_padding), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(2))));
+        let given_back = |seq: u64| released.lock().unwrap().iter().filter(|release| release.frame.seq.0 == seq).count();
+        assert_eq!((given_back(1), given_back(2), given_back(3)), (1, 1, 1), "each once");
     }
 
     /// Frame `seq`, written once the first release the reader emitted has freed its slot.

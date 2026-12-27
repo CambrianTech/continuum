@@ -372,6 +372,8 @@ pub struct MappedBlock {
     pub len: u64,
     /// How long each of the block's slots is: a frame's planes lie inside the slot its header names.
     pub slot_len: u64,
+    /// How many slots it has.
+    pub slots: u8,
     pub generation: u32,
 }
 

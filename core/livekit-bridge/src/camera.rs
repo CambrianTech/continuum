@@ -236,6 +236,7 @@ impl Camera {
             .to_str()
             .ok_or_else(|| io::Error::other("camera path is not UTF-8"))?
             .to_owned();
+        let told = w.announced();
         let open = BridgeEvent::MediaChannelOpened {
             channel: self.channel,
             kind: MediaKind::VideoBlock,
@@ -245,8 +246,9 @@ impl Camera {
             track_sid: self.track.track_sid.clone(),
             block: Some(MappedBlock {
                 path,
-                len: w.mapped_len(),
-                slot_len: w.announced().slot_len,
+                len: told.len,
+                slot_len: told.slot_len,
+                slots: told.slots,
                 generation,
             }),
         };

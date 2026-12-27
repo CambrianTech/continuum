@@ -137,7 +137,7 @@ impl Writer {
 
     /// This block as a reader is told of it.
     pub fn announced(&self) -> Announced {
-        Announced { path: self.path.clone(), len: self.mapped_len(), slot_len: self.slot_len, source: self.source, generation: self.generation }
+        Announced { path: self.path.clone(), len: self.mapped_len(), slot_len: self.slot_len, slots: self.held.len() as u8, source: self.source, generation: self.generation } // as many as `NewBlock::slots`, a u8
     }
 
     pub fn counts(&self) -> Counts {
