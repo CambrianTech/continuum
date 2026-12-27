@@ -161,7 +161,7 @@ impl Driver<'_, '_> {
         let (stream, owner) = (PersonaId(hers.id()), PersonaId(hers.owner()));
         let Some(epoch) = self.engine.active_mut().filter(|her| her.id() == stream).map(|her| her.epoch()) else { return };
         let mind = MindId { persona: stream, epoch };
-        let Some(InWork { now: Growth::Learning { shadow, pace, said, .. } }) = self.shadows.get_mut(&owner) else { return };
+        let Some(InWork { now: Growth::Learning { shadow, pace, said, .. }, .. }) = self.shadows.get_mut(&owner) else { return };
         let Some(labelled) = labelled else {
             pace.served(rows, took);
             return;
@@ -172,7 +172,7 @@ impl Driver<'_, '_> {
         let (shadow, said_before) = (Arc::clone(shadow), *said);
         match self.engine.shadow_committed(mind, &shadow) {
             Ok(steps) if steps > said_before => {
-                if let Some(InWork { now: Growth::Learning { said, .. } }) = self.shadows.get_mut(&owner) {
+                if let Some(InWork { now: Growth::Learning { said, .. }, .. }) = self.shadows.get_mut(&owner) {
                     *said = steps;
                 }
                 continuum_base::probe!(class = "learning.in_work.committed", persona = %owner.0, stream = %stream.0, steps, rows, labelled = labelled.get(),
@@ -256,7 +256,7 @@ impl Driver<'_, '_> {
         self.store = Some(custody);
         match written {
             Ok(()) => {
-                if let Some(InWork { now: Growth::Learning { kept, .. } }) = self.shadows.get_mut(&persona) {
+                if let Some(InWork { now: Growth::Learning { kept, .. }, .. }) = self.shadows.get_mut(&persona) {
                     *kept = steps;
                 }
                 continuum_base::probe!(class = "learning.in_work.commit_kept", persona = %persona.0, steps, took_ms = started.elapsed().as_millis() as u64,
