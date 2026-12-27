@@ -85,7 +85,7 @@ impl ActionCommand for ActivityClose {
     const NATIVE: bool = true;
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "Stop hearing or seeing them. You stay in the activity.";
+    const DESCRIPTION: &'static str = "Stop hearing the voices or seeing the cameras of an activity. You stay in it.";
     type Params = ActivityChannelParams;
     type Output = ActivityChannelsResult;
 

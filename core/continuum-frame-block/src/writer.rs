@@ -5,6 +5,7 @@
 //! exact frame in it is released.
 
 use crate::header::{BlockFrame, Release, Slot};
+use crate::reader::Announced;
 use continuum_frame::{
     CaptureSeq, CaptureTime, Device, FrameId, Generation, HostPlanes, Pixels, PlaneSpan, PlanesError, Rotation,
     SourceId, SurfaceDesc,
@@ -132,6 +133,11 @@ impl Writer {
     /// The block's whole length: what its owner accounts for, written or not.
     pub fn mapped_len(&self) -> u64 {
         self.region.len() as u64
+    }
+
+    /// This block as a reader is told of it.
+    pub fn announced(&self) -> Announced {
+        Announced { path: self.path.clone(), len: self.mapped_len(), slot_len: self.slot_len, slots: self.held.len() as u8, source: self.source, generation: self.generation } // as many as `NewBlock::slots`, a u8
     }
 
     pub fn counts(&self) -> Counts {

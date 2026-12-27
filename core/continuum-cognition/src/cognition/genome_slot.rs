@@ -17,7 +17,7 @@ use continuum_base::mind_room::Stream;
 use parking_lot::Mutex;
 
 use crate::ai::types::ActiveAdapterRequest;
-use crate::genome::composer::Composed;
+use crate::genome::composer::{Composed, Unread};
 
 /// The shared slot: the cycle proposes into it and pages genes in for exams; the faculty reads what
 /// a request carries and adopts the proposal at her view's start.
@@ -50,6 +50,8 @@ struct Waiting {
     /// nothing is adopted: what waits may have been retired since.
     turn: Option<Stream>,
     sets: HashMap<Stream, Vec<ActiveAdapterRequest>>,
+    /// Why this turn's genes are not known, when they could not be read: what the slot carries is another turn's.
+    unread: Option<Unread>,
 }
 
 /// What a turn asks of her genes. Each activity of hers continues its own stream (`mind_room::Stream::of`) whose
@@ -110,14 +112,23 @@ impl GenomeSlot {
         self.settle(&mut self.pending.lock(), composed)
     }
 
-    /// Her genes could not be read for this turn: its request carries what it carried, and its view's start adopts nothing.
-    pub fn unread(&self) {
-        self.pending.lock().turn = None;
+    /// Her genes could not be read for this turn, for `why`: it is not sent ([`Self::why_unread`]), and adopts nothing.
+    pub fn unread(&self, why: Unread) {
+        let mut guard = self.pending.lock();
+        guard.turn = None;
+        guard.unread = Some(why);
+    }
+
+    /// Why this turn may not be sent: what the slot carries was chosen for another, or, after a restart, by nobody.
+    /// `None` when her genes were read, though she may have none.
+    pub fn why_unread(&self) -> Option<Unread> {
+        self.pending.lock().unread.clone()
     }
 
     fn settle(&self, guard: &mut PendingGuard<'_>, composed: Composed) -> Proposed {
         let Composed { blocks, proposed, held, .. } = composed;
         guard.turn = Some(blocks);
+        guard.unread = None;
         match held {
             Some(held) if !same_basis(&held.genes, &proposed.genes) => {
                 guard.sets.insert(blocks, proposed.genes);

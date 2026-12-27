@@ -12,6 +12,7 @@ pub mod concurrency;
 pub mod docker_tier;
 pub mod docker_tier_pool;
 pub mod entity_schemas;
+pub mod file_changes;
 pub mod governor;
 pub mod gpu;
 pub mod identity;
