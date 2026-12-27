@@ -35,7 +35,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::any::Any;
 use std::collections::HashMap;
-use std::sync::{Arc, RwLock};
+use parking_lot::RwLock;
+use std::sync::Arc;
 use ts_rs::TS;
 
 // ============================================================================
@@ -47,16 +48,16 @@ use ts_rs::TS;
 struct CachedDescription {
     /// The description text
     description: String,
-    /// Model that generated it (e.g., "candle/llava:7b")
-    model: String,
-    /// Provider (e.g., "candle", "anthropic")
-    provider: String,
-    /// Inference time in ms
-    processing_time_ms: u64,
-    /// Confidence score (0.0-1.0)
-    confidence: f64,
-    /// When this was cached (unix ms)
-    cached_at: u64,
+    /// Model that generated it (e.g., "candle/llava:7b"), when its producer said.
+    model: Option<String>,
+    /// Provider (e.g., "candle", "anthropic"), when its producer said.
+    provider: Option<String>,
+    /// Inference time in ms, when measured.
+    processing_time_ms: Option<u64>,
+    /// Confidence score (0.0-1.0), when its producer gave one.
+    confidence: Option<f64>,
+    /// When this was cached (unix ms), when known (a restored row may not say).
+    cached_at: Option<u64>,
     /// Last time this was accessed (unix ms) — for LRU eviction
     last_accessed_at: u64,
 }
@@ -97,11 +98,11 @@ pub struct VisionPutParams {
     #[serde(default)]
     #[ts(optional)]
     pub provider: Option<String>,
-    /// Inference time in ms (default 0).
+    /// Inference time in ms, when measured.
     #[serde(default)]
     #[ts(optional, type = "number")]
     pub processing_time_ms: Option<u64>,
-    /// Confidence score 0.0–1.0 (default 0.85).
+    /// Confidence score 0.0–1.0, when the producer gave one.
     #[serde(default)]
     #[ts(optional)]
     pub confidence: Option<f64>,
@@ -307,27 +308,27 @@ impl VisionCache {
 
     /// Wire the event bus in (called from `VisionModule::initialize`).
     fn set_bus(&self, bus: Arc<MessageBus>) {
-        *self.bus.write().unwrap_or_else(|e| e.into_inner()) = Some(bus);
+        *self.bus.write() = Some(bus);
     }
 
     /// Get a description by content key. Bumps last_accessed_at on hit.
     pub fn get(&self, content_key: &str) -> VisionGetResult {
-        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.write();
 
         if let Some(entry) = cache.get_mut(content_key) {
             entry.last_accessed_at = EpochMs::now().millis();
             let result = VisionGetResult {
                 found: true,
                 description: Some(entry.description.clone()),
-                model: Some(entry.model.clone()),
-                provider: Some(entry.provider.clone()),
-                processing_time_ms: Some(entry.processing_time_ms),
-                confidence: Some(entry.confidence),
+                model: entry.model.clone(),
+                provider: entry.provider.clone(),
+                processing_time_ms: entry.processing_time_ms,
+                confidence: entry.confidence,
             };
-            *self.hits.write().unwrap_or_else(|e| e.into_inner()) += 1;
+            *self.hits.write() += 1;
             result
         } else {
-            *self.misses.write().unwrap_or_else(|e| e.into_inner()) += 1;
+            *self.misses.write() += 1;
             VisionGetResult {
                 found: false,
                 description: None,
@@ -341,23 +342,18 @@ impl VisionCache {
 
     /// Store a description. Publishes vision:description:ready event.
     pub fn put(&self, p: &VisionPutParams) -> VisionPutResult {
-        let model = p.model.clone().unwrap_or_else(|| "unknown".to_string());
-        let provider = p.provider.clone().unwrap_or_else(|| "unknown".to_string());
-        let processing_time_ms = p.processing_time_ms.unwrap_or(0);
-        let confidence = p.confidence.unwrap_or(0.85);
-
         let now = EpochMs::now().millis();
         let entry = CachedDescription {
             description: p.description.clone(),
-            model: model.clone(),
-            provider: provider.clone(),
-            processing_time_ms,
-            confidence,
-            cached_at: now,
+            model: p.model.clone(),
+            provider: p.provider.clone(),
+            processing_time_ms: p.processing_time_ms,
+            confidence: p.confidence,
+            cached_at: Some(now),
             last_accessed_at: now,
         };
 
-        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.write();
 
         // LRU eviction if at capacity
         if cache.len() >= MAX_CACHE_ENTRIES && !cache.contains_key(&p.content_key) {
@@ -367,15 +363,15 @@ impl VisionCache {
         cache.insert(p.content_key.clone(), entry);
 
         // Publish event — any TS consumer watching for this key gets notified
-        let bus_guard = self.bus.read().unwrap_or_else(|e| e.into_inner());
+        let bus_guard = self.bus.read();
         if let Some(bus) = bus_guard.as_ref() {
             bus.publish_async_only(
                 "vision:description:ready",
                 json!({
                     "content_key": p.content_key,
                     "description": p.description,
-                    "model": model,
-                    "provider": provider,
+                    "model": p.model,
+                    "provider": p.provider,
                 }),
             );
         }
@@ -385,7 +381,7 @@ impl VisionCache {
 
     /// Check status of a content key: "cached", "none"
     pub fn status(&self, content_key: &str) -> VisionStatusResult {
-        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        let cache = self.cache.read();
         let status = if cache.contains_key(content_key) {
             "cached"
         } else {
@@ -398,10 +394,10 @@ impl VisionCache {
 
     /// Cache statistics
     pub fn stats(&self) -> VisionCacheStatsResult {
-        let cache = self.cache.read().unwrap_or_else(|e| e.into_inner());
-        let hits = *self.hits.read().unwrap_or_else(|e| e.into_inner());
-        let misses = *self.misses.read().unwrap_or_else(|e| e.into_inner());
-        let evictions = *self.evictions.read().unwrap_or_else(|e| e.into_inner());
+        let cache = self.cache.read();
+        let hits = *self.hits.read();
+        let misses = *self.misses.read();
+        let evictions = *self.evictions.read();
         let total = hits + misses;
         let hit_rate = if total > 0 {
             hits as f64 / total as f64
@@ -422,7 +418,7 @@ impl VisionCache {
     /// Bulk warm cache from persisted L2 data.
     /// Called by TS on startup to restore descriptions from ORM.
     pub fn warm(&self, entries: &[VisionWarmEntry]) -> VisionWarmResult {
-        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.write();
         let now = EpochMs::now().millis();
         let mut loaded = 0u64;
 
@@ -442,14 +438,11 @@ impl VisionCache {
                 content_key,
                 CachedDescription {
                     description,
-                    model: entry.model.clone().unwrap_or_else(|| "unknown".to_string()),
-                    provider: entry
-                        .provider
-                        .clone()
-                        .unwrap_or_else(|| "unknown".to_string()),
-                    processing_time_ms: entry.processing_time_ms.unwrap_or(0),
-                    confidence: entry.confidence.unwrap_or(0.85),
-                    cached_at: entry.cached_at.unwrap_or(now),
+                    model: entry.model.clone(),
+                    provider: entry.provider.clone(),
+                    processing_time_ms: entry.processing_time_ms,
+                    confidence: entry.confidence,
+                    cached_at: entry.cached_at,
                     last_accessed_at: now,
                 },
             );
@@ -474,14 +467,14 @@ impl VisionCache {
     pub fn evict(&self, idle_ms: u64) -> VisionEvictResult {
         let cutoff = EpochMs::now().millis().saturating_sub(idle_ms);
 
-        let mut cache = self.cache.write().unwrap_or_else(|e| e.into_inner());
+        let mut cache = self.cache.write();
         let before = cache.len();
 
         cache.retain(|_, entry| entry.last_accessed_at >= cutoff);
 
         let evicted = before - cache.len();
         if evicted > 0 {
-            *self.evictions.write().unwrap_or_else(|e| e.into_inner()) += evicted as u64;
+            *self.evictions.write() += evicted as u64;
         }
 
         log_info!(
@@ -508,7 +501,7 @@ impl VisionCache {
 
         if let Some(key) = oldest_key {
             cache.remove(&key);
-            *self.evictions.write().unwrap_or_else(|e| e.into_inner()) += 1;
+            *self.evictions.write() += 1;
         }
     }
 }
@@ -688,16 +681,16 @@ mod tests {
     fn eviction_drops_idle_entries() {
         let cache = VisionCache::new();
         {
-            let mut c = cache.cache.write().unwrap();
+            let mut c = cache.cache.write();
             c.insert(
                 "old_key".to_string(),
                 CachedDescription {
                     description: "old".to_string(),
-                    model: "test".to_string(),
-                    provider: "test".to_string(),
-                    processing_time_ms: 0,
-                    confidence: 0.5,
-                    cached_at: 0,
+                    model: None,
+                    provider: None,
+                    processing_time_ms: None,
+                    confidence: None,
+                    cached_at: None,
                     last_accessed_at: 0, // Very old
                 },
             );
@@ -705,11 +698,11 @@ mod tests {
                 "new_key".to_string(),
                 CachedDescription {
                     description: "new".to_string(),
-                    model: "test".to_string(),
-                    provider: "test".to_string(),
-                    processing_time_ms: 0,
-                    confidence: 0.5,
-                    cached_at: EpochMs::now().millis(),
+                    model: None,
+                    provider: None,
+                    processing_time_ms: None,
+                    confidence: None,
+                    cached_at: Some(EpochMs::now().millis()),
                     last_accessed_at: EpochMs::now().millis(),
                 },
             );
@@ -733,10 +726,7 @@ mod tests {
             tokio::runtime::Handle::current(),
             Arc::new(crate::modules::acting_provider::CoreActing),
         )));
-        let err = module
-            .handle_command("vision/cache-stats", json!({}))
-            .await
-            .unwrap_err();
-        assert!(err.contains("migrated to the typed registry"), "got: {err}");
+        let refused = module.handle_command("vision/cache-stats", json!({})).await;
+        assert!(refused.as_ref().is_err_and(|err| err.contains("migrated to the typed registry")), "got: {:?}", refused.err());
     }
 }

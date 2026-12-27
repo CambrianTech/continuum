@@ -91,7 +91,11 @@ impl VoiceState {
         let aliases = self
             .legacy_call_aliases
             .lock();
-        aliases.get(id).cloned().unwrap_or_else(|| id.to_string())
+        match aliases.get(id) {
+            Some(room) => room.clone(),
+            // An id with no legacy alias is already the canonical call id (its airc room).
+            None => id.to_string(),
+        }
     }
 }
 

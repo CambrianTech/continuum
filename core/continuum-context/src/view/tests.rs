@@ -351,8 +351,7 @@ fn the_largest_admitted_whole_is_what_readmit_keeps_whole() -> Result<(), GrantM
         results.push("frame", &"f".repeat(size));
         view.advance(&[&results]);
         assert!(view.readmit(&crate::cost::Chars, &[&results], limit, oversized).is_some());
-        let last = view.render().last().cloned().unwrap_or_default();
-        assert_eq!(last.len() == size, whole, "an arrival of {size} chars against an answer of {largest}");
+        assert_eq!(view.render().last().map(|last| last.len() == size), Some(whole), "an arrival of {size} chars against an answer of {largest}");
     }
     // A full view still admits whole anything a start would not reduce.
     assert_eq!(view.largest_admitted_whole(&crate::cost::Chars, 0, oversized), oversized);

@@ -23,7 +23,12 @@ struct Rooms {
 impl Rooms {
     /// `mind`'s latest answer; a zero answer (no room at all) withdraws hers.
     fn publish(&mut self, mind: Mind, tokens: usize) {
-        match NonZeroU32::new(u32::try_from(tokens).unwrap_or(u32::MAX)) { // unwrap_or: an answer past u32 is the most a room can say
+        // An answer past u32 is the most a room can say: it saturates, never wraps.
+        let room = match u32::try_from(tokens) {
+            Ok(tokens) => NonZeroU32::new(tokens),
+            Err(_) => Some(NonZeroU32::MAX),
+        };
+        match room {
             Some(room) => self.rooms.insert(mind, room),
             None => self.rooms.remove(&mind),
         };

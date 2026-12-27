@@ -51,7 +51,8 @@ fn retains() -> NonZeroUsize {
 /// One model's admitted needs and the admissions still waiting on the sidecar.
 struct ModelDemand {
     windows: Window,
-    floors: Window,
+    /// The floors of a non-causal projector's needs; `None` for a model whose projector is causal.
+    floors: Option<Window>,
     /// The same samples in arrival order: what a restart replays.
     samples: VecDeque<VisionNeed>,
     in_flight: BTreeMap<u64, VisionNeed>,
@@ -59,13 +60,15 @@ struct ModelDemand {
 
 impl ModelDemand {
     fn new() -> Self {
-        Self { windows: Window::new(retains()), floors: Window::new(retains()), samples: VecDeque::new(), in_flight: BTreeMap::new() }
+        Self { windows: Window::new(retains()), floors: None, samples: VecDeque::new(), in_flight: BTreeMap::new() }
     }
 
     fn observe(&mut self, need: VisionNeed) {
         self.windows.observe(f64::from(need.window.get()));
-        // A causal projector's floor is none; its window reads zero, which `quantile` maps back.
-        self.floors.observe(f64::from(need.ubatch_floor.map_or(0, NonZeroU32::get))); // map_or: zero IS the absent floor's encoding in the window, and `NonZeroU32::new` restores it
+        // A causal projector has no floor: its model keeps no floor window at all.
+        if let Some(floor) = need.ubatch_floor {
+            self.floors.get_or_insert_with(|| Window::new(retains())).observe(f64::from(floor.get()));
+        }
         if self.samples.len() == self.windows.retains() {
             self.samples.pop_front();
         }
@@ -75,10 +78,8 @@ impl ModelDemand {
     /// The P95 of the admitted needs, covering every admission still waiting; `None` with neither.
     fn need(&self) -> Option<VisionNeed> {
         let quantile = |window: &Window| window.quantile(Fraction::P95).value().map(|v| v as u32);
-        let settled = match (quantile(&self.windows).and_then(NonZeroU32::new), quantile(&self.floors)) {
-            (Some(window), Some(floor)) => Some(VisionNeed { window, ubatch_floor: NonZeroU32::new(floor) }),
-            _ => None,
-        };
+        let ubatch_floor = self.floors.as_ref().and_then(quantile).and_then(NonZeroU32::new);
+        let settled = quantile(&self.windows).and_then(NonZeroU32::new).map(|window| VisionNeed { window, ubatch_floor });
         self.in_flight.values().copied().chain(settled).reduce(VisionNeed::covering)
     }
 }

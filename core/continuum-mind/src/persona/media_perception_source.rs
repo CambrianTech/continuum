@@ -56,11 +56,11 @@ impl MediaPerceptionSource {
         let has_ok_thumbnail = matches!(p.thumbnail.as_deref(), Some(Ok(_)));
         let content = match p.description.as_deref() {
             Some(Ok(desc)) if !desc.trim().is_empty() => {
-                format!("[seeing {}] {desc}", short(&p.participant))
+                format!("[seeing {}] {desc}", p.participant)
             }
             _ if has_ok_thumbnail => format!(
                 "[seeing {}] visible on the call — description still resolving",
-                short(&p.participant)
+                p.participant
             ),
             _ => return None,
         };
@@ -73,18 +73,12 @@ impl MediaPerceptionSource {
         // its summary, never a second describe. Pointer: how to look again.
         let summary = continuum_context::levels::summarize(&content, continuum_context::levels::Shape::Output);
         let item = RagItem::whole(p.participant.clone(), content, metadata)
-            .with_pointer(format!("[{} on the call — {LOOK_COMMAND}]", short(&p.participant)));
+            .with_pointer(format!("[{} on the call — {LOOK_COMMAND}]", p.participant));
         Some(match summary {
             Some(summary) => item.with_summary(summary),
             None => item,
         })
     }
-}
-
-/// First 8 chars of an id for the grounding line (airc peer ids are long; the description
-/// carries the "who/what"). The full id rides in item metadata for provenance.
-fn short(id: &str) -> &str {
-    &id[..8.min(id.len())]
 }
 
 #[async_trait]

@@ -99,7 +99,6 @@
         buffer
             .rings
             .lock()
-            .unwrap()
             .entry("alice".into())
             .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY))
             .push(frame.clone());
@@ -185,7 +184,7 @@
         // alice gets a short history (3 distinct frames), bob one — pushed WITHOUT warming so
         // the read exercises structure (heads/window), not cell resolution.
         {
-            let mut rings = buffer.rings.lock().unwrap();
+            let mut rings = buffer.rings.lock();
             let alice = rings
                 .entry("alice".into())
                 .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
@@ -362,7 +361,7 @@
         f1.signature(&compute).await;
         f2.signature(&compute).await;
         {
-            let mut rings = buffer.rings.lock().unwrap();
+            let mut rings = buffer.rings.lock();
             let r = rings
                 .entry(src.into())
                 .or_insert_with(|| FrameRing::with_capacity(AMBIENT_RING_CAPACITY));
@@ -380,7 +379,6 @@
         buffer
             .rings
             .lock()
-            .unwrap()
             .get_mut(src)
             .unwrap()
             .push(solid.clone());

@@ -17,7 +17,8 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use parking_lot::Mutex;
+use std::sync::Arc;
 
 use super::frame::{DescribeAt, MediaFrame};
 use super::image_ops::DestSize;
@@ -240,7 +241,7 @@ impl PerceptionBuffer {
     /// changed and ride the MIN ceiling until we can actually tell — safe, never starves.
     /// Cheap: a bounded ring scan + a ~192-byte diff, fine to call per ingest.
     fn scene_recently_changed(&self, source: &str, compute: &SharedCompute) -> bool {
-        let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+        let rings = self.rings.lock();
         let Some(ring) = rings.get(source) else {
             return true;
         };
@@ -279,7 +280,7 @@ impl PerceptionBuffer {
         now_ms: u64,
         changed: bool,
     ) -> Option<Arc<AtomicBool>> {
-        let mut gates = self.warm_gates.lock().unwrap_or_else(|e| e.into_inner());
+        let mut gates = self.warm_gates.lock();
         let g = gates.entry(participant.to_string()).or_default();
         if g.in_flight.load(Ordering::Acquire) {
             return None;
@@ -323,7 +324,6 @@ impl PerceptionBuffer {
         // this store; it doesn't mirror the frame rate.
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .entry(participant.clone())
             .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity))
             .push(frame.clone());
@@ -382,7 +382,6 @@ impl PerceptionBuffer {
     pub fn current_percepts(&self, compute: &SharedCompute) -> Vec<Percept> {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .iter()
             .filter_map(|(pid, ring)| ring.head().map(|f| self.percept_of(pid, f, compute)))
             .collect()
@@ -397,16 +396,11 @@ impl PerceptionBuffer {
         k: usize,
         compute: &SharedCompute,
     ) -> Vec<Percept> {
-        self.rings
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(participant)
-            .map(|ring| {
-                ring.window(k)
-                    .map(|f| self.percept_of(participant, f, compute))
-                    .collect()
-            })
-            .unwrap_or_default()
+        match self.rings.lock().get(participant) {
+            Some(ring) => ring.window(k).map(|f| self.percept_of(participant, f, compute)).collect(),
+            // A participant this buffer never saw has no frames: none to project.
+            None => Vec::new(),
+        }
     }
 
     /// à la carte PULL: satisfy a persona's EXPLICIT request for image(s) — of one source or
@@ -425,7 +419,7 @@ impl PerceptionBuffer {
         // Snapshot the target heads UNDER the lock (cheap Arc-backed clones), then await
         // compute OUTSIDE it — never hold a Mutex across an await.
         let targets: Vec<(ParticipantId, MediaFrame)> = {
-            let rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+            let rings = self.rings.lock();
             match scope {
                 LookScope::Source(id) => rings
                     .get(&id)
@@ -465,7 +459,6 @@ impl PerceptionBuffer {
     pub fn resident_bytes(&self) -> u64 {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .values()
             .map(|r| r.resident_bytes())
             .sum()
@@ -474,7 +467,7 @@ impl PerceptionBuffer {
     /// Evict oldest ring frames across sources to free ~`want_bytes` (keeping each source's
     /// head — room-as-now). Returns bytes ACTUALLY freed (honest, never over-reports).
     pub fn evict_at_least(&self, want_bytes: u64) -> u64 {
-        let mut rings = self.rings.lock().unwrap_or_else(|e| e.into_inner());
+        let mut rings = self.rings.lock();
         let mut freed = 0u64;
         for ring in rings.values_mut() {
             if freed >= want_bytes {
@@ -491,7 +484,6 @@ impl PerceptionBuffer {
     pub fn seed_frame_for_test(&self, source: &str, frame: MediaFrame) {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .entry(source.to_string())
             .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity))
             .push(frame);
@@ -501,13 +493,12 @@ impl PerceptionBuffer {
     pub fn remove(&self, participant: &str) {
         self.rings
             .lock()
-            .unwrap_or_else(|e| e.into_inner())
             .remove(participant);
     }
 
     /// Number of participants currently held (for probes/tests).
     pub fn len(&self) -> usize {
-        self.rings.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.rings.lock().len()
     }
 
     pub fn is_empty(&self) -> bool {

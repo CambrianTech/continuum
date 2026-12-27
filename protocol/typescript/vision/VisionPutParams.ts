@@ -21,10 +21,10 @@ model?: string,
  */
 provider?: string, 
 /**
- * Inference time in ms (default 0).
+ * Inference time in ms, when measured.
  */
 processing_time_ms?: number, 
 /**
- * Confidence score 0.0–1.0 (default 0.85).
+ * Confidence score 0.0–1.0, when the producer gave one.
  */
 confidence?: number, };
