@@ -267,7 +267,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
     assert_eq!(channels[4].2.skipped_held(), 0);
     let layout =
         continuum_frame::LumaLayout::new(geometry, continuum_host::page::size().unwrap()).unwrap();
-    assert_eq!(mapped, 14 * layout.len() as u64);
+    assert_eq!(mapped, 14 * layout.slots().len() as u64);
     assert_eq!(changed, 94);
 
     for viewer in viewers {
