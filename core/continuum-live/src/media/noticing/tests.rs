@@ -38,7 +38,7 @@ impl Camera {
     /// One entry: `level` everywhere, and `corner` in its first cell.
     fn write(&mut self, rings: &LumaRings, level: u8, corner: u8) {
         self.seq += 1;
-        let entry = LumaEntry { seq: CaptureSeq(self.seq), captured_at: CaptureTime(self.seq * 200_000), full_frame: false };
+        let entry = LumaEntry { seq: CaptureSeq(self.seq), captured_at: CaptureTime(self.seq * 200_000), full_frame: self.seq.is_multiple_of(3) };
         let draw = |luma: &mut [u8]| luma.iter_mut().enumerate().for_each(|(at, y)| *y = if at % 16 < 8 && at / 16 < 8 { corner } else { level });
         let note = self.writer.push(entry, draw).expect("test: written, no reader in its way");
         assert!(rings.note(&self.of, self.opening, note));
@@ -62,7 +62,9 @@ fn two_cameras_are_watched_apart_and_each_event_names_its_capture() {
     said.extend(watch.look(&rings));
     let first = |track: &str| said.iter().find(|noticed| &*noticed.sample.of.track == track).expect("test: noticed");
     assert_eq!((first("hall").sample.seq, first("hall").sample.source), (CaptureSeq(21), SourceId(1)));
+    assert!(first("hall").sample.full_frame);
     let part = first("line");
+    assert!(!part.sample.full_frame);
     assert_eq!((part.sample.seq, part.sample.opening, part.missed), (CaptureSeq(31), line.opening, 0));
     assert_eq!(part.sample.captured_at, CaptureTime(31 * 200_000));
     assert_eq!(part.change, Change::Began(Extent::Part(Region { left: 0.0, top: 0.0, right: 0.5, bottom: 0.5 })));

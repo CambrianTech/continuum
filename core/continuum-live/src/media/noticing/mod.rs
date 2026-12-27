@@ -32,6 +32,9 @@ pub struct SampleRef {
     pub seq: CaptureSeq,
     /// On the producer's clock.
     pub captured_at: CaptureTime,
+    /// The producer published the full surface at this sequence. It can already
+    /// have expired by delivery. A luma-only sample never names a full frame.
+    pub full_frame: bool,
 }
 
 /// Something changed in front of a camera, or the picture came to rest again.
@@ -94,7 +97,7 @@ impl Watch {
                     watched.happening = Some(happening);
                 }
                 let entry = held.entry();
-                let sample = SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at };
+                let sample = SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at, full_frame: entry.full_frame };
                 noticed.push(Noticed { id: Uuid::new_v4(), happening, sample, change, missed });
             });
             self.cameras.insert(of, watched);

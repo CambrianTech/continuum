@@ -38,6 +38,8 @@ pub struct OpenedRing {
 /// Why a viewer was not shown a publication's recent luma.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LumaRefused {
+    #[error("the camera belongs to another room")]
+    WrongRoom,
     #[error("the publication has no luma ring: its track closed, or its bridge announced none")]
     NoRing,
     #[error("no call audience is installed, so nobody can be shown a frame")]
@@ -50,8 +52,6 @@ struct Recent {
     ring: OpenedRing,
     /// The entries the bridge has named, oldest first: at most as many as the ring has slots.
     notes: VecDeque<LumaNote>,
-    /// How many entries have ever been named here, counted with `notes`.
-    noted: u64,
     edge: Arc<Edge>,
 }
 
@@ -111,6 +111,100 @@ pub struct LumaAsk {
     pub of: Publication,
 }
 
+/// A time interval on the producer clock and the minimum distance between
+/// chosen captures. Newest wins when several captures fall within one gap.
+pub struct LumaWindow {
+    pub interval: std::ops::RangeInclusive<continuum_frame::CaptureTime>,
+    pub spacing: std::time::Duration,
+    pub most: usize,
+}
+
+impl LumaWindow {
+    fn pick(&self, notes: &VecDeque<LumaNote>) -> Vec<LumaNote> {
+        let mut later: Option<continuum_frame::CaptureTime> = None;
+        notes.iter().rev().filter(|note| {
+            let at = note.entry.captured_at;
+            if !self.interval.contains(&at) {
+                return false;
+            }
+            if let Some(end) = later {
+                let Some(gap) = end.0.checked_sub(at.0) else { return false };
+                if std::time::Duration::from_micros(gap) < self.spacing {
+                    return false;
+                }
+            }
+            later = Some(at);
+            true
+        }).take(self.most).copied().collect()
+    }
+}
+
+/// Independent cursor per viewer. The edge and capture times are shared,
+/// and an idle watcher pins neither a slot nor the mapping.
+pub struct LumaWatch<'a> {
+    rings: &'a LumaRings,
+    ask: LumaAsk,
+    edge: LumaEdge,
+    seen: u64,
+    last: Option<continuum_frame::CaptureTime>,
+}
+
+impl LumaWatch<'_> {
+    /// A worker can change its requested cadence on every read. A slow
+    /// worker goes directly to the newest frame, without catching up on
+    /// intervening pixels. A retired publication ends the subscription.
+    pub async fn next(&mut self, spacing: std::time::Duration) -> Result<LumaHeld, LumaRefused> {
+        // Only a delivered frame commits the cursor. A change of focus can cancel this wait.
+        let mut scanned = self.seen;
+        loop {
+            self.edge.past(scanned).await.ok_or(LumaRefused::NoRing)?;
+            permitted(&self.ask)?;
+            let (reader, note) = {
+                let rings = self.rings.rings.lock();
+                let recent = rings.get(&self.ask.of).ok_or(LumaRefused::NoRing)?;
+                if !Arc::ptr_eq(&recent.edge, &self.edge.0) {
+                    return Err(LumaRefused::NoRing);
+                }
+                scanned = self.edge.named();
+                let note = *recent.notes.back().ok_or(LumaRefused::NoRing)?;
+                if let Some(last) = self.last {
+                    let Some(gap) = note.entry.captured_at.0.checked_sub(last.0) else { continue };
+                    if std::time::Duration::from_micros(gap) < spacing {
+                        continue;
+                    }
+                }
+                (recent.ring.reader.clone(), note)
+            };
+            if let Some(held) = reader.hold(note) {
+                self.seen = scanned;
+                self.last = Some(note.entry.captured_at);
+                return Ok(held);
+            }
+        }
+    }
+}
+
+
+/// A scheduled glance holds only capture descriptors. Taking a sample later
+/// borrows one still-resident Y plane, never a replacement at the same slot.
+pub struct Glance {
+    ask: LumaAsk,
+    opening: Opening,
+    newest_first: Vec<LumaNote>,
+}
+
+impl Glance {
+    fn take(&mut self, reader: &LumaReader) -> Option<LumaHeld> {
+        while let Some(note) = self.newest_first.pop() {
+            if let Some(held) = reader.hold(note) {
+                return Some(held);
+            }
+        }
+        None
+    }
+}
+
+
 #[derive(Default)]
 pub struct LumaRings {
     rings: Mutex<HashMap<Publication, Recent>>,
@@ -163,7 +257,8 @@ impl Passed {
 impl LumaRings {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing) {
-        self.rings.lock().insert(of, Recent { ring, notes: VecDeque::new(), noted: 0, edge: Arc::default() });
+        let notes = VecDeque::with_capacity(usize::from(ring.reader.layout().geometry().slots.get()));
+        self.rings.lock().insert(of, Recent { ring, notes, edge: Arc::default() });
     }
 
     /// The track of `opening` closed. Only a ring that track opened is removed: a track that closes after its
@@ -192,22 +287,56 @@ impl LumaRings {
             };
             let slots = usize::from(recent.ring.reader.layout().geometry().slots.get());
             // a slot holds one entry: a note for a slot written again replaces the one it overwrote
-            recent.notes.retain(|older| older.slot != note.slot);
-            while recent.notes.len() >= slots {
-                recent.notes.pop_front();
+            if usize::from(note.slot) >= slots {
+                return false;
+            }
+            // A normal lap replaces the front in O(1). A held slot may
+            // deflect the writer, so retire only the actual slot it reused.
+            if let Some(at) = recent.notes.iter().position(|older| older.slot == note.slot) {
+                recent.notes.remove(at);
             }
             recent.notes.push_back(note);
-            recent.noted += 1;
+            // Publish the cursor and its note together. Wake readers after unlock.
+            recent.edge.named.fetch_add(1, Ordering::AcqRel);
             Arc::clone(&recent.edge)
         };
         // waiters are woken after the table is let go: nothing a waiter does can hold up a track
-        edge.named.fetch_add(1, Ordering::AcqRel);
         edge.woken.notify_waiters();
         if let Some(noted) = self.noted.get() {
             noted();
         }
         true
     }
+
+    /// Bind to the same opening that supplied the camera descriptor.
+    pub fn watch(&self, ask: LumaAsk, opening: Opening) -> Result<LumaWatch<'_>, LumaRefused> {
+        permitted(&ask)?;
+        let rings = self.rings.lock();
+        let recent = rings.get(&ask.of).filter(|r| r.ring.opened_by == opening).ok_or(LumaRefused::NoRing)?;
+        Ok(LumaWatch { rings: self, ask, edge: LumaEdge(Arc::clone(&recent.edge)), seen: 0, last: None })
+    }
+
+    /// Select across history without pinning any of the decoder's slots.
+    pub fn glance(&self, ask: LumaAsk, window: &LumaWindow) -> Result<Glance, LumaRefused> {
+        permitted(&ask)?;
+        let rings = self.rings.lock();
+        let recent = rings.get(&ask.of).ok_or(LumaRefused::NoRing)?;
+        Ok(Glance { ask, opening: recent.ring.opened_by, newest_first: window.pick(&recent.notes) })
+    }
+
+    /// Oldest first. Check the audience again on delivery, even after a long queue.
+    pub fn sample(&self, glance: &mut Glance) -> Result<Option<LumaHeld>, LumaRefused> {
+        permitted(&glance.ask)?;
+        let rings = self.rings.lock();
+        let recent = rings.get(&glance.ask.of).ok_or(LumaRefused::NoRing)?;
+        if recent.ring.opened_by != glance.opening {
+            return Err(LumaRefused::NoRing);
+        }
+        let reader = recent.ring.reader.clone();
+        drop(rings);
+        Ok(glance.take(&reader))
+    }
+
 
     /// Wake `hearer` whenever an entry is named, on any publication. One hearer: the change monitor.
     pub fn hear(&self, hearer: impl Fn() + Send + Sync + 'static) -> Result<(), HearerTaken> {
@@ -225,14 +354,15 @@ impl LumaRings {
                 let opening = recent.ring.opened_by;
                 let from = left(of).filter(|cursor| cursor.opening == opening).unwrap_or(Cursor { opening, seq: None, noted: 0 }); // unwrap_or: a ring its reader has not read is read from its start
                 let notes: Vec<LumaNote> = recent.notes.iter().filter(|note| from.seq.is_none_or(|seq| note.entry.seq > seq)).copied().collect();
+                let noted = recent.edge.named.load(Ordering::Acquire);
                 let reader = &recent.ring.reader;
                 Passed {
                     of: of.clone(),
-                    cursor: Cursor { opening, seq: notes.last().map(|note| note.entry.seq).or(from.seq), noted: recent.noted },
+                    cursor: Cursor { opening, seq: notes.last().map(|note| note.entry.seq).or(from.seq), noted },
                     binding: reader.binding(),
                     geometry: reader.layout().geometry(),
                     per_second: recent.ring.per_second,
-                    missed: (recent.noted - from.noted).saturating_sub(notes.len() as u64),
+                    missed: noted.saturating_sub(from.noted).saturating_sub(notes.len() as u64),
                     reader: reader.clone(),
                     notes,
                 }
@@ -325,16 +455,17 @@ mod tests {
         let of = camera();
         rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
         let edge = LumaEdge(Arc::clone(&rings.rings.lock().get(&of).unwrap().edge));
-        let mut notes = Vec::new();
+        let mut notes = VecDeque::new();
         for seq in 1..=3u64 {
             let entry = LumaEntry { seq: CaptureSeq(seq), captured_at: CaptureTime(seq * 200_000), full_frame: false };
             let note = writer.push(entry, |luma| luma.fill(seq as u8)).unwrap();
             assert!(rings.note(&of, first, note));
-            notes.push(note);
+            notes.push_back(note);
         }
         assert_eq!(edge.named(), 3);
         // a note of another binding (an earlier one's, arriving late) indexes nothing and moves no edge, and
         // neither does one from a track that did not open this ring, though its binding is the same
+        assert!(!rings.note(&of, first, LumaNote { slot: 2, ..notes[2] }));
         assert!(!rings.note(&of, first, LumaNote { generation: Generation(0), ..notes[2] }));
         assert!(!rings.note(&of, second, notes[2]));
         assert_eq!(edge.named(), 3);
@@ -343,6 +474,26 @@ mod tests {
         let newest = rings.read(&of, all).unwrap();
         let shown: Vec<(u64, &[u8])> = newest.iter().map(|held| (held.entry().seq.0, held.luma())).collect();
         assert_eq!(shown, [(3, &[3u8; 8][..]), (2, &[2u8; 8][..])]);
+        // what this catches: a sample queue pinning the history, cloning the
+        // Y bytes for a second viewer, or returning new bytes for a stale note.
+        let window = LumaWindow {
+            interval: CaptureTime(200_000)..=CaptureTime(600_000),
+            spacing: std::time::Duration::from_millis(300),
+            most: 2,
+        };
+        let picked = window.pick(&notes);
+        assert_eq!(picked.iter().map(|note| note.entry.seq.0).collect::<Vec<_>>(), [3, 1]);
+        let mut glance = Glance {
+            ask: LumaAsk { viewer: Uuid::from_u128(2), of: camera() },
+            opening: first,
+            newest_first: picked,
+        };
+        let reader = rings.rings.lock().get(&of).expect("open publication").ring.reader.clone();
+        let other = glance.take(&reader).expect("capture 1 was overwritten, 3 remains");
+        assert_eq!(other.entry().seq.0, 3);
+        assert!(std::ptr::eq(other.luma(), newest[0].luma()));
+        assert!(glance.take(&reader).is_none());
+        drop(other);
         drop(newest);
 
         // regression for Codex's review at 61abbd9cf5: a waiter on a ring that a rebind replaced is told, and
@@ -354,7 +505,7 @@ mod tests {
         });
         rings.open(camera(), OpenedRing { reader: reopened, per_second: 5, opened_by: second });
         assert_eq!(waiting.await.unwrap(), (Some(3), None));
-        for note in &notes[1..] {
+        for note in notes.iter().skip(1) {
             assert!(rings.note(&of, second, *note));
         }
 
