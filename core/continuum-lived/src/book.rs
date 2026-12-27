@@ -72,17 +72,59 @@ pub enum BookError {
 
 /// Files something in this process still has use of, whatever the rows say: one map for the process, since a file is one
 /// whichever [`Book`] opened it (Codex: a map to a book let one remove what another was reading).
-static IN_USE: LazyLock<Mutex<HashMap<Uuid, Weak<()>>>> = LazyLock::new(Mutex::default);
+/// Locked for a lookup and never over a file's own work: every mind of the node asks it.
+static IN_USE: LazyLock<Mutex<HashMap<Uuid, Use>>> = LazyLock::new(Mutex::default);
 
-fn hold(file: Uuid) -> Arc<()> {
+enum Use {
+    Held(Weak<()>),
+    /// Being removed: whoever asks for it now finds it gone, whether or not its name still is there.
+    Going,
+}
+
+/// Keep `file` from being let go; `None` when it is being removed.
+fn hold(file: Uuid) -> Option<Arc<()>> {
     let mut in_use = IN_USE.lock();
-    if let Some(hold) = in_use.get(&file).and_then(Weak::upgrade) {
-        return hold;
+    match in_use.get(&file) {
+        Some(Use::Going) => return None,
+        Some(Use::Held(held)) => {
+            if let Some(held) = held.upgrade() {
+                return Some(held);
+            }
+        }
+        None => {}
     }
-    in_use.retain(|_, hold| hold.strong_count() > 0);
-    let hold = Arc::new(());
-    in_use.insert(file, Arc::downgrade(&hold));
-    hold
+    in_use.retain(|_, used| match used {
+        Use::Held(held) => held.strong_count() > 0,
+        Use::Going => true,
+    });
+    let held = Arc::new(());
+    in_use.insert(file, Use::Held(Arc::downgrade(&held)));
+    Some(held)
+}
+
+/// `file` marked as going, when nothing in this process has use of it; it is no longer marked once this is dropped, removed
+/// or not, so one that could not be removed is readable again and asked for again.
+struct Going(Uuid);
+
+impl Going {
+    fn mark(file: Uuid) -> Option<Self> {
+        let mut in_use = IN_USE.lock();
+        let used = match in_use.get(&file) {
+            Some(Use::Held(held)) => held.strong_count() > 0,
+            Some(Use::Going) => true, // another book is removing it
+            None => false,
+        };
+        (!used).then(|| {
+            in_use.insert(file, Use::Going);
+            Self(file)
+        })
+    }
+}
+
+impl Drop for Going {
+    fn drop(&mut self) {
+        IN_USE.lock().remove(&self.0);
+    }
 }
 
 /// One mind's record of her turns.
@@ -134,7 +176,7 @@ impl Book {
             return Err(BookError::Unchained { held: 0, first: turn.first });
         }
         let file = Uuid::now_v7(); // in the order they were begun: the last of a stream is its newest
-        let hold = hold(file);
+        let hold = hold(file).ok_or(BookError::Gone)?;
         let out = self.files.owned_by(stream).append(&name(file))?;
         Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: 0, held: 0, alone: false, hold }.append(turn)
     }
@@ -146,7 +188,7 @@ impl Book {
     /// `None` when it does not, or there is none: the next chain begins at a whole prompt.
     pub fn resume(&self, stream: Uuid, generation: Uuid, holds: &[i32]) -> Result<Option<Chain>, BookError> {
         let Some(&file) = self.chains(stream)?.last() else { return Ok(None) };
-        let hold = hold(file);
+        let hold = hold(file).ok_or(BookError::Gone)?;
         let laid = self.lay(stream, file, None)?;
         // usize to u64: lossless on every target we build
         if laid.turns == 0 || laid.generation != Some(generation) || laid.held != holds.len() as u64 || laid.ids.get(..holds.len()) != Some(holds) {
@@ -160,7 +202,7 @@ impl Book {
     /// Every id of the turn `passage` names, from the start of her prompt to the last she wrote. Refused when anything only
     /// she may keep was in view by then.
     pub fn read(&self, passage: &Passage) -> Result<Arc<[i32]>, BookError> {
-        let _hold = hold(passage.file); // held while it is read, so no other book lets it go under this one
+        let _hold = hold(passage.file).ok_or(BookError::Gone)?; // held while it is read, so no other book lets it go under this one
         let laid = self.lay(passage.stream, passage.file, Some(passage.turn))?;
         if laid.turns != passage.turn.saturating_add(1) {
             return Err(BookError::NotThere("it ends before that turn"));
@@ -177,18 +219,17 @@ impl Book {
     /// Let go of every file no lesson names: `named` is every file a row holds a passage of. The newest of each stream
     /// stays, since her next turn may follow it, and so does one a [`Kept`] or an open [`Chain`] still holds. How many went.
     pub fn let_go(&self, named: &HashSet<Uuid>) -> Result<usize, BookError> {
+        self.let_go_by(named, |path| std::fs::remove_file(path))
+    }
+
+    fn let_go_by(&self, named: &HashSet<Uuid>, remove: impl Fn(&Path) -> std::io::Result<()>) -> Result<usize, BookError> {
         let mut gone = 0;
         for stream in self.files.owners()? {
             let chains = self.chains(stream)?;
             let Some((_newest, older)) = chains.split_last() else { continue };
             for file in older.iter().filter(|file| !named.contains(file)) {
-                // held across the removal: a use that begins now finds it gone by name, never half gone
-                let mut in_use = IN_USE.lock();
-                if in_use.get(file).is_some_and(|hold| hold.strong_count() > 0) {
-                    continue;
-                }
-                in_use.remove(file);
-                std::fs::remove_file(self.files.owned_by(stream).path(&name(*file))?)?;
+                let Some(_going) = Going::mark(*file) else { continue };
+                remove(&self.files.owned_by(stream).path(&name(*file))?)?;
                 gone += 1;
             }
         }
