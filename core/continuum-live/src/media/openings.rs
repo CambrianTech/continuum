@@ -80,12 +80,64 @@ pub enum Wanted {
     One(ChannelKind, Arc<str>),
 }
 
-impl Wanted {
-    /// Whether it asks for the `kind` of channel called `name`.
-    pub fn names(&self, kind: ChannelKind, name: &str) -> bool {
+/// Which channels of one kind she chose, by name.
+#[derive(Clone, Debug)]
+enum Chosen {
+    Only(HashSet<Arc<str>>),
+    /// Every one, those that begin later too, but these: closed by name since.
+    AllBut(HashSet<Arc<str>>),
+}
+
+impl Default for Chosen {
+    fn default() -> Self {
+        Self::Only(HashSet::new())
+    }
+}
+
+impl Chosen {
+    fn takes(&self, name: &str) -> bool {
         match self {
-            Self::Every(wanted) => *wanted == kind,
-            Self::One(wanted, channel) => *wanted == kind && **channel == *name,
+            Self::Only(these) => these.contains(name),
+            Self::AllBut(these) => !these.contains(name),
+        }
+    }
+
+    fn choose(&mut self, name: Arc<str>, wanted: bool) {
+        match (self, wanted) {
+            (Self::Only(these), true) | (Self::AllBut(these), false) => drop(these.insert(name)),
+            (Self::Only(these), false) | (Self::AllBut(these), true) => drop(these.remove(&name)),
+        }
+    }
+}
+
+/// What she asks of one activity: the one answer to whether a channel there is wanted, for what she is given
+/// ([`Wants::of`]) and for what is made at all (`channels::Asked`).
+#[derive(Clone, Debug, Default)]
+pub struct Asks {
+    voices: Chosen,
+    cameras: Chosen,
+}
+
+impl Asks {
+    /// Whether she asks for the `kind` of channel called `name`.
+    pub fn takes(&self, kind: ChannelKind, name: &str) -> bool {
+        match kind {
+            ChannelKind::Voice => self.voices.takes(name),
+            ChannelKind::Camera => self.cameras.takes(name),
+        }
+    }
+
+    /// She opens (`open`) or closes what `wanted` names. The newest word on a channel stands, whichever way each was said.
+    fn say(&mut self, wanted: &Wanted, open: bool) {
+        let (Wanted::Every(kind) | Wanted::One(kind, _)) = wanted;
+        let chosen = match kind {
+            ChannelKind::Voice => &mut self.voices,
+            ChannelKind::Camera => &mut self.cameras,
+        };
+        match (wanted, open) {
+            (Wanted::Every(_), true) => *chosen = Chosen::AllBut(HashSet::new()),
+            (Wanted::Every(_), false) => *chosen = Chosen::default(),
+            (Wanted::One(_, name), open) => chosen.choose(Arc::clone(name), open),
         }
     }
 }
@@ -97,7 +149,7 @@ pub struct NotAMember(pub Uuid);
 
 struct Staying {
     stay: Stay,
-    wants: HashSet<Wanted>,
+    asks: Asks,
     /// What is open to her now, each since it first was.
     open: Vec<Opened>,
 }
@@ -111,28 +163,25 @@ impl Wants {
     pub fn members(&mut self, activities: &[Uuid]) {
         self.0.retain(|activity, _| activities.contains(activity));
         for activity in activities {
-            self.0.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), wants: HashSet::new(), open: Vec::new() });
+            self.0.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), asks: Asks::default(), open: Vec::new() });
         }
     }
 
     pub fn open(&mut self, activity: Uuid, wanted: Wanted) -> Result<(), NotAMember> {
-        self.0.get_mut(&activity).ok_or(NotAMember(activity))?.wants.insert(wanted);
+        self.0.get_mut(&activity).ok_or(NotAMember(activity))?.asks.say(&wanted, true);
         Ok(())
     }
 
-    /// She wants it no more. Of every voice, or every camera, she also lets go of those she had asked for by name.
+    /// She wants it no more. Of every voice, or every camera, she also lets go of those she had asked for by name; one
+    /// closed by name stays closed while she keeps the others, and when it begins again, until she opens it.
     pub fn close(&mut self, activity: Uuid, wanted: &Wanted) -> Result<(), NotAMember> {
-        let staying = self.0.get_mut(&activity).ok_or(NotAMember(activity))?;
-        staying.wants.retain(|held| match (wanted, held) {
-            (Wanted::Every(kind), Wanted::Every(of) | Wanted::One(of, _)) => kind != of,
-            (one, held) => one != held,
-        });
+        self.0.get_mut(&activity).ok_or(NotAMember(activity))?.asks.say(wanted, false);
         Ok(())
     }
 
     /// Everything she asks, by activity.
-    pub fn asks(&self) -> Vec<(Uuid, Wanted)> {
-        self.0.iter().flat_map(|(activity, staying)| staying.wants.iter().map(|wanted| (*activity, wanted.clone()))).collect()
+    pub fn asks(&self) -> Vec<(Uuid, Asks)> {
+        self.0.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
     }
 
     /// What is open to her of what is `offered`.
@@ -140,7 +189,7 @@ impl Wants {
         let mut open = Vec::new();
         for channel in offered {
             let Some(staying) = self.0.get(&channel.of.activity) else { continue };
-            if !staying.wants.iter().any(|wanted| wanted.names(channel.kind, &channel.of.channel)) {
+            if !staying.asks.takes(channel.kind, &channel.of.channel) {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
@@ -225,6 +274,37 @@ mod tests {
         wants.of(&at(11));
         wants.open(meeting, every).unwrap();
         assert_eq!(wants.of(&at(13)).0[0].after, Some(CaptureTime(13)), "opened again is from then");
+    }
+
+    // what this catches (Codex on #6627): a camera she closed by name still open to her, and still made for her, because she
+    // had opened every one: told it was closed while it watched on. Closed while it is not there, it is closed when it
+    // begins; the others stay; she opens it again by name, or all of them; and leaving forgets it.
+    #[test]
+    fn one_closed_by_name_stays_closed_among_every_one() {
+        let (meeting, other) = (Uuid::new_v4(), Uuid::new_v4());
+        for kind in [ChannelKind::Camera, ChannelKind::Voice] {
+            let mut wants = Wants::default();
+            wants.members(&[meeting, other]);
+            let door = || Wanted::One(kind, "door".into());
+            let (yard, both) = ([offered(meeting, "yard", kind)], [offered(meeting, "door", kind), offered(meeting, "yard", kind)]);
+            let asked = |wants: &Wants, name: &str| wants.asks().iter().any(|(activity, asks)| *activity == meeting && asks.takes(kind, name));
+            wants.open(meeting, Wanted::Every(kind)).unwrap();
+            assert_eq!(names(&wants.of(&yard)), ["yard"]);
+            wants.close(meeting, &door()).unwrap();
+            assert_eq!(names(&wants.of(&both)), ["yard"], "closed before it began");
+            assert!(!asked(&wants, "door") && asked(&wants, "yard"), "nor is it made for her");
+            wants.open(meeting, door()).unwrap();
+            assert_eq!(names(&wants.of(&both)), ["door", "yard"]);
+            wants.close(meeting, &door()).unwrap();
+            wants.open(meeting, Wanted::Every(kind)).unwrap();
+            assert_eq!(names(&wants.of(&both)), ["door", "yard"], "every one, said last, is every one");
+            wants.close(meeting, &door()).unwrap();
+            wants.members(&[other]);
+            wants.members(&[meeting, other]);
+            assert_eq!(wants.of(&both), Openings::default());
+            wants.open(meeting, Wanted::Every(kind)).unwrap();
+            assert_eq!(names(&wants.of(&both)), ["door", "yard"], "another stay, nothing closed in it");
+        }
     }
 
     // what this catches: closing one voice that ends them all, and closing them all that leaves one she had named.

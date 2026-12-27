@@ -8,14 +8,14 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::luma_ring::{self, LumaRings};
-use super::openings::{ChannelKind, Offered, Wanted, Wants};
+use super::openings::{Asks, ChannelKind, Offered, Wants};
 use super::perception_registry::in_audience;
 use super::rings::Publication;
 use super::voice_ring::{self, VoiceRings};
 
 /// What each mind asks of the activities she is in.
 #[derive(Default)]
-pub struct Asked(Mutex<HashMap<Uuid, Vec<(Uuid, Wanted)>>>);
+pub struct Asked(Mutex<HashMap<Uuid, Vec<(Uuid, Asks)>>>);
 
 impl Asked {
     /// All `mind` asks now.
@@ -30,7 +30,7 @@ impl Asked {
 
     /// Whether a mind other than `speaker`, in the activity now, asks for the voice or camera `of`.
     pub fn wanted(&self, of: &Publication, kind: ChannelKind, speaker: Uuid) -> bool {
-        let asks = |asks: &[(Uuid, Wanted)]| asks.iter().any(|(activity, wanted)| *activity == of.activity && wanted.names(kind, &of.channel));
+        let asks = |hers: &[(Uuid, Asks)]| hers.iter().any(|(activity, asks)| *activity == of.activity && asks.takes(kind, &of.channel));
         let asked = self.0.lock();
         asked.iter().any(|(mind, hers)| *mind != speaker && asks(hers) && in_audience(of.activity, *mind) == Some(true))
     }
@@ -62,6 +62,7 @@ pub fn node() -> Channels {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::media::openings::Wanted;
     use crate::media::perception_registry::audience;
 
     // what this catches: a voice made for nobody, for the speaker's own ear, for one who asked for another's voice or for the
@@ -87,6 +88,13 @@ mod tests {
         assert!(wanted());
         says(benchy, vec![Wanted::Every(ChannelKind::Voice)]);
         assert!(wanted());
+        let mut but_asha = Wants::default();
+        but_asha.members(&[meeting]);
+        but_asha.open(meeting, Wanted::Every(ChannelKind::Voice)).unwrap();
+        but_asha.close(meeting, &one("asha")).unwrap();
+        asked.says(benchy, &but_asha);
+        assert!(!wanted(), "every voice but this one");
+        says(benchy, vec![one("asha")]);
         audience::leaves(meeting, benchy);
         assert!(!wanted(), "she left the room");
         audience::enters(meeting, benchy);
