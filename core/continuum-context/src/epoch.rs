@@ -275,6 +275,11 @@ impl<T: Block> Epoch<T> {
         head.chain(self.events.iter().map(|e| (&e.text, e.visibility)))
     }
 
+    /// The blocks hers alone, each with the source it is from: what a capture of what she was sent withholds.
+    pub fn private_blocks(&self) -> impl Iterator<Item = (&T, &SourceId)> {
+        self.events.iter().filter(|e| e.visibility == crate::perceived::Visibility::Private).map(|e| (&e.text, &e.source))
+    }
+
     /// The characters the whole view costs, superseded versions included.
     pub fn chars(&self) -> usize {
         self.render().map(Block::chars).sum()

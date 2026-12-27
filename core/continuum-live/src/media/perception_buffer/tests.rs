@@ -649,7 +649,7 @@
         let view = buffer.observations(room, &LookScope::Everyone).pop().unwrap();
         assert!(matches!(
             view.watch_luma(uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(99)),
-            Err(crate::media::luma_ring::LumaRefused::WrongRoom)
+            Err(crate::media::rings::RingRefused::WrongRoom)
         ));
     }
 

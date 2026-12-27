@@ -37,12 +37,14 @@ pub struct HeldWork {
     pub scopes: std::collections::BTreeMap<WorkCardId, WorkScope>,
 }
 
-/// Where a card of her held work was read: the room whose board carries it, or unknown when no board
-/// she reads carries it or the boards of two rooms do. Unknown is kept private: nothing of a card whose
-/// room cannot be told is shown, or named, as shared.
+/// Where a card of her held work was read: the room whose board carries it, or several rooms, none of them hers alone.
+/// Unknown when no board she reads carries it, or when her private room's does beside another's. Unknown is kept private:
+/// nothing of a card whose room cannot be told is shown, or named, as shared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkScope {
     Room(uuid::Uuid),
+    /// On the boards of several rooms others read too. Which of them it is from does not matter to who may see it.
+    SharedRooms,
     Unknown,
 }
 

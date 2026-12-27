@@ -815,6 +815,8 @@ impl ServiceModule for ActivityModule {
             Arc::new(ActivityInvite {
                 registry: self.registry.clone(),
             }),
+            Arc::new(ActivityOpen { registry: self.registry.clone() }),
+            Arc::new(ActivityClose { registry: self.registry.clone() }),
             Arc::new(ActivityArchive {
                 registry: self.registry.clone(),
             }),

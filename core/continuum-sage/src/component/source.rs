@@ -19,6 +19,12 @@ impl<T: Send + Sync + 'static> Source<T> {
         Ok(Self { publisher: bus.publisher::<T>(topic, key)?, stage: StageId::named(name), said: 0 })
     }
 
+    /// A state on no bus: whoever has this writer hands its readers out, and it goes when the writer does. For one that
+    /// comes and goes while the node runs, as a channel's does.
+    pub fn unnamed(topic: TopicName, name: &str) -> Self {
+        Self { publisher: continuum_flow::dataflow::state::<T>(topic).0, stage: StageId::named(name), said: 0 }
+    }
+
     /// A reader of what this writer says.
     pub fn reader(&self) -> continuum_flow::dataflow::Reader<T> {
         self.publisher.reader()

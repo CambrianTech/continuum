@@ -105,7 +105,7 @@ pub(crate) async fn read_through(reader: &(dyn AircWorkReader + '_), persona: Uu
             .chain(held.submissions.iter().map(|changes| changes.card))
             .chain(held.awaiting.iter().map(|item| item.card))
             .chain(held.ended.iter().map(|ended| ended.card));
-        let rooms = rooms_of(&boards);
+        let rooms = rooms_of(persona, &boards);
         // a card no board carries stays out: `HeldWork::scope` reads its absence as unknown
         held.scopes = cards.filter_map(|card| rooms.get(&card).map(|scope| (card, *scope))).collect();
     }
@@ -266,15 +266,26 @@ fn parse_changes(status: &str, counts: &str) -> Result<Vec<ChangedFile>, String>
     Ok(files)
 }
 
-/// PURE: where each card on her boards was read, in one pass over them: the one room whose board carries it, or
-/// unknown when the boards of two rooms do. A card on no board is not in the index; its reader keeps it unknown, and
-/// an unknown card is kept private wherever it is shown ([`WorkScope`]).
-fn rooms_of(boards: &[ScopedBoard]) -> std::collections::BTreeMap<WorkCardId, WorkScope> {
+/// PURE: where each card on `persona`'s boards was read, in one pass over them: the one room whose board carries it, or
+/// several shared ones. A card on her private room's board and another's too is unknown, and so kept private. A card on no
+/// board is not in the index; its reader keeps it unknown, and an unknown card is kept private wherever it is shown
+/// ([`WorkScope`]).
+fn rooms_of(persona: Uuid, boards: &[ScopedBoard]) -> std::collections::BTreeMap<WorkCardId, WorkScope> {
+    let shared = |scope: WorkScope| match scope {
+        WorkScope::Room(room) => !continuum_base::mind_room::is_private_room(persona, room),
+        WorkScope::SharedRooms => true,
+        WorkScope::Unknown => false,
+    };
     let mut rooms = std::collections::BTreeMap::new();
     for scoped in boards {
         let here = WorkScope::Room(scoped.room.as_uuid());
         for card in &scoped.board.cards {
-            rooms.entry(card.card_id).and_modify(|seen: &mut WorkScope| if *seen != here { *seen = WorkScope::Unknown }).or_insert(here);
+            let both = |seen: &mut WorkScope| {
+                if *seen != here {
+                    *seen = if shared(*seen) && shared(here) { WorkScope::SharedRooms } else { WorkScope::Unknown };
+                }
+            };
+            rooms.entry(card.card_id).and_modify(both).or_insert(here);
         }
     }
     rooms
@@ -755,7 +766,9 @@ mod tests {
     // the M5, 2026-12-20). Through the one read path with ZERO holds, as after a restart (each read is built from the
     // boards alone): her verdict reaches her with no claim and no git; a shared room's card carries that room, her
     // private room's carries hers, and one card on a shared and a private board is of unknown room in either order,
-    // which every line of it shows as private (`HeldWorkStream::visibility`).
+    // which every line of it shows as private (`HeldWorkStream::visibility`). And one on two shared rooms' boards, which
+    // hid a public verdict as a thought of hers and kept every prompt it stood in out of her record (Aris, the M5,
+    // 2026-12-27: 10 of 10): it is shared, and is unknown again the moment her private room carries it too.
     #[tokio::test]
     async fn her_verdict_reaches_her_and_her_card_carries_the_room_it_was_read_in() {
         use airc_work::{CardState, SubmissionId, WorkCardId, WorkReviewOutcome};
@@ -793,6 +806,11 @@ mod tests {
         assert_eq!(seen(read(vec![shared, private]).await), (shown.to_vec(), WorkScope::Unknown), "one card on two rooms' boards: its room cannot be told, so it is kept private");
         assert_eq!(seen(read(vec![private, shared]).await), (shown.to_vec(), WorkScope::Unknown), "in either order");
         assert_eq!(seen(read(vec![shared, shared]).await), (shown.to_vec(), WorkScope::Room(shared.as_uuid())), "the same room twice is one room");
+        let other = airc_core::RoomId::from_u128(0x6e6e);
+        assert_eq!(seen(read(vec![shared, other]).await), (shown.to_vec(), WorkScope::SharedRooms), "two rooms others read");
+        for rooms in [vec![shared, other, private], vec![private, shared, other], vec![shared, private, other]] {
+            assert_eq!(seen(read(rooms).await), (shown.to_vec(), WorkScope::Unknown), "hers alone among them, wherever it comes");
+        }
     }
 
     // what this catches: Benchy on the M5, 2026-11-16, waiting for a verdict on a fix he pushed

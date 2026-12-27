@@ -6,7 +6,7 @@ use continuum_frame::{LumaEntry, LumaGeometry};
 use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
 
 use super::super::frame_block::{camera, open_luma};
-use super::super::luma_ring::OpenedRing;
+use super::super::rings::OpenedRing;
 use super::*;
 
 const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
@@ -30,7 +30,7 @@ impl Camera {
         let reader = open_luma(&PAGES, &AnnouncedLuma { path, source, generation, geometry }).expect("test: read");
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).expect("test: a size");
         let opening = camera(source, size, 1).expect("test: a block").opening();
-        let of = || Publication { call: Uuid::from_u128(1), track: track.into() };
+        let of = || Publication { activity: Uuid::from_u128(1), channel: track.into() };
         rings.open(of(), OpenedRing { reader, per_second: 5, opened_by: opening });
         Self { of: of(), opening, writer, seq: 0, _dir: dir }
     }
@@ -60,7 +60,7 @@ fn two_cameras_are_watched_apart_and_each_event_names_its_capture() {
         }
     }
     said.extend(watch.look(&rings));
-    let first = |track: &str| said.iter().find(|noticed| &*noticed.sample.of.track == track).expect("test: noticed");
+    let first = |track: &str| said.iter().find(|noticed| &*noticed.sample.of.channel == track).expect("test: noticed");
     assert_eq!((first("hall").sample.seq, first("hall").sample.source), (CaptureSeq(21), SourceId(1)));
     assert!(first("hall").sample.full_frame);
     let part = first("line");

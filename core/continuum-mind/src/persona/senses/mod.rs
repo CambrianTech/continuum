@@ -13,9 +13,12 @@
 //!
 //! [`PerceptionRegion`]: super::perception_region::PerceptionRegion
 
+mod chooser;
 mod digest;
+mod ears;
 mod worker;
 
+pub use chooser::{Act, Choice};
 pub use worker::Sensed;
 
 use std::collections::HashMap;
@@ -23,7 +26,9 @@ use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
-use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
+use continuum_live::media::openings::{NotAMember, Openings};
+use continuum_live::media::hearing::Hearing;
+use continuum_sage::component::{Bus, Key, Need, StateReader, Taken, Teller};
 use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
 use parking_lot::RwLock;
 
@@ -57,9 +62,12 @@ pub struct Handle {
     senses: Teller<Senses>,
     /// Her thread of each room: told her memberships before her senses are.
     thread: Teller<crate::cognition::room::thread::Thread>,
+    /// What she has open of her activities: told her memberships too.
+    chooser: Teller<chooser::Chooser>,
     /// Her mind's bus, where her thread of each room is read.
     bus: Arc<Bus>,
     awareness: Reader<AwarenessSnapshot>,
+    hearing: StateReader<Hearing>,
     calling: Reader<Calling>,
     /// Where her time goes: her parts' measured numbers, read without holding them.
     profiler: continuum_sage::component::Profiler,
@@ -82,6 +90,16 @@ impl Handle {
         self.awareness.latest()?.value.lines.iter().filter_map(|line| line.last_activity_ms).max()
     }
 
+    /// Whether she is in `activity`: her strip has a line for each she is in.
+    pub fn is_in(&self, activity: Uuid) -> bool {
+        self.awareness.latest().is_some_and(|strip| strip.value.lines.iter().any(|line| line.activity == activity))
+    }
+
+    /// What she hears of the voices she has open.
+    pub fn hearing(&self) -> Arc<Hearing> {
+        self.hearing.now()
+    }
+
     /// What calls her now.
     pub fn calling(&self) -> Reader<Calling> {
         self.calling.clone()
@@ -97,12 +115,21 @@ impl Handle {
     /// thread first, so a room she joins is threaded before her senses hear it.
     pub async fn tell(&self, act: Sensed) -> bool {
         if let Sensed::Joined(rooms) = &act {
-            let rooms = rooms.iter().map(|(room, _)| *room).collect();
-            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
+            let rooms: Vec<Uuid> = rooms.iter().map(|(room, _)| *room).collect();
+            if !self.chooser.tell(chooser::Choosing::Joined(rooms.clone())).await || !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
                 return false;
             }
         }
         self.senses.tell(act).await
+    }
+
+    /// Her act on what an activity offers, and everything open to her after it. `None` when she has stopped.
+    pub async fn choose(&self, choice: Choice) -> Option<Result<Arc<Openings>, NotAMember>> {
+        let (answer, chose) = tokio::sync::oneshot::channel();
+        if !self.chooser.tell(chooser::Choosing::Chose(choice, answer)).await {
+            return None;
+        }
+        chose.await.ok()
     }
 }
 
@@ -219,7 +246,9 @@ pub fn start(
     let awareness = bus.reader::<AwarenessSnapshot>(AWARENESS, Key::ONE);
     // Her thread starts with the rooms her saved mind state holds, so no line in them can reach the
     // feed before she threads it.
-    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &region.activities())?;
+    let activities = region.activities();
+    let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
+    let chooser = chooser::Chooser::new(persona, &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
@@ -239,6 +268,11 @@ pub fn start(
     // Her senses first, so they are listening before her thread hands anything on.
     let senses = parts.start(senses)?;
     let thread = parts.start(thread)?;
+    // her ears before what opens a voice to them; the state they write is read by her awareness
+    let ears = ears::Ears::new(persona, &bus, continuum_live::media::channels::node().voices)?;
+    let hearing = ears.hearing();
+    parts.start(ears)?;
+    let chooser = parts.start(chooser)?;
     // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
     parts.start(crate::cognition::mind_parts::Repetition::new(&bus)?)?;
@@ -259,7 +293,7 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         })?;
     }
-    let handle = Handle { senses, thread, bus, awareness, calling, profiler: parts.profiler() };
+    let handle = Handle { senses, thread, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
     Ok(Resident { persona, handle, parts, _hands: hands })
