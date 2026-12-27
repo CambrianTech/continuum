@@ -158,6 +158,50 @@ mod tests {
         assert_eq!(released.lock().unwrap().len(), 2);
     }
 
+    // what this catches (Codex and Fable, 2026-12-27): a device wrapping a camera's mapping again for every frame, or
+    // once a slot, where the opening keeps one registration for all its slots (`continuum_pass::Registers`); and a kept
+    // registration bound at the wrong offset, which reads another slot's frame. Six frames alternate between two slots
+    // of one opening, each fitted on Metal and on the CPU reference from the same held view.
+    #[cfg(all(target_os = "macos", feature = "metal"))]
+    #[test]
+    fn a_camera_alternating_two_slots_is_wrapped_once_on_metal_and_fits_as_the_reference() -> Result<(), Box<dyn std::error::Error>> {
+        use continuum_blocks::{fixtures::Pages, Regions, TierKind};
+        use continuum_pass::fit::{proof::CASES, Fits, Fitting};
+        use continuum_pass::{Cpu, Hold, Metal};
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let pages = Pages(TierKind::Unified);
+        let Some(size) = NonZeroU32::new(64).zip(NonZeroU32::new(48)) else { panic!("test: a nonzero size") };
+        let mut camera = fixture::Camera::new(SourceId(7), size, 2)?;
+        let target = CASES[0].target()?;
+        let (on_metal, on_cpu) = (metal.fit()?, Cpu.fit()?);
+        let mut fittings = None;
+        let mut previous = None;
+        let mut slots = HashSet::new();
+        let before = metal.wraps();
+        for seq in 0..6u64 {
+            let lease = camera.shoot(seq, 40 + 30 * seq as u8)?; // u64 to u8: six frames
+            slots.extend(lease.binding().map(|binding| binding.held.start));
+            let (kept, framed) = lease.for_fit(continuum_frame::Region::WHOLE)?;
+            let (gpu, cpu) = match &mut fittings {
+                Some(pair) => pair,
+                empty => empty.insert((Fitting::new(&pages, framed, target)?, Fitting::new(&pages, framed, target)?)),
+            };
+            let (mut fitted, mut reference) = (pages.region(gpu.fitted_bytes())?, pages.region(cpu.fitted_bytes())?);
+            on_metal.run(&metal, kept.view(), gpu, &mut fitted)?;
+            on_cpu.run(&Cpu, kept.view(), cpu, &mut reference)?;
+            assert!(fitted.as_slice()[..gpu.fitted_bytes()] == reference.as_slice()[..cpu.fitted_bytes()], "frame {seq} fits on Metal as on the reference");
+            // the opening, the tables and the scratch once, then only each run's own output
+            assert_eq!(metal.wraps() - before, 4 + seq, "after frame {seq}");
+            previous = Some(kept); // held through the next shot, so the next frame is written to the other slot
+        }
+        drop(previous);
+        assert_eq!(slots.len(), 2, "the frames alternated between both slots");
+        Ok(())
+    }
+
     // what this catches: a queued pass whose frame is given back to the producer while the device still reads it,
     // or which is handed more than the frame's own range. The hold a pass takes IS the lease: the slot comes back
     // only when the hold is let go, and its view is the lease's binding.

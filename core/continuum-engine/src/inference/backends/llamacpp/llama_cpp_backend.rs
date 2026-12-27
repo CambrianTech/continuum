@@ -9,6 +9,8 @@ pub struct TurnPrompt<'a> {
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
     pub request: crate::ai::RequestId,
+    /// Whether its prompt carries what only she may keep, as its owner said (`DispatchTerms::privacy`).
+    pub privacy: crate::inference::kept_turns::Privacy,
 }
 
 /// What an act sends the engine as her prompt.
@@ -590,7 +592,7 @@ impl LlamaCppBackend {
                 Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
-        let living = self.living(stream, turn.request, &worn, &prompt)?;
+        let living = self.living(stream, &turn, &worn, &prompt)?;
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
@@ -627,15 +629,26 @@ impl LlamaCppBackend {
         })
     }
 
-    /// The tokens of a turn a capture watches, as it leaves for the engine: `None` when none does, or when no stream of
-    /// hers is continued (nothing of it is ever learned).
-    fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, request: crate::ai::RequestId, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
-        use crate::inference::lived::{Keep, Living, Sent, Served};
-        let (Some(stream), Some(keep)) = (stream.resident(), crate::inference::wire_tap::keeps(request)) else { return Ok(None) };
-        let sent = match (keep, prompt) {
-            (Keep::WithoutPrompt, _) => Sent::Withheld,
-            (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(Arc::clone(tokens)),
-            (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for a captured act, on its own thread, the tail alone
+    /// The tokens of a turn of a stream of hers, as it leaves for the engine, for the capture that watches it and for who
+    /// keeps her turns: `None` when neither does, or when no stream of hers is continued (nothing of it is ever learned).
+    fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, turn: &TurnPrompt<'_>, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
+        use crate::inference::kept_turns::Privacy;
+        use crate::inference::lived::{Living, Sent, Served};
+        let Some(stream) = stream.resident() else { return Ok(None) };
+        let request = turn.request;
+        let capture = crate::inference::wire_tap::keeps(request);
+        let hers = match (turn.text, crate::inference::kept_turns::keeper()) {
+            // a replay arm reads her ids on a stream: not a turn she lived
+            (PromptText::Onto { .. }, _) | (_, None) => None,
+            // her mind room's stream is her private thinking, whatever its prompt's owner said
+            (_, Some(_)) => Some((stream, match stream.is_private() { true => Privacy::Private, false => turn.privacy })),
+        };
+        if capture.is_none() && hers.is_none() {
+            return Ok(None);
+        }
+        let sent = match prompt {
+            Prompt::Whole { tokens, .. } => Sent::Whole(Arc::clone(tokens)),
+            Prompt::After { generation, tail } => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for an act, on its own thread, the tail alone
         };
         let served = Served {
             stream: stream.id(),
@@ -646,7 +659,7 @@ impl LlamaCppBackend {
             prompt_tokens: 0, // counted by the engine: `Living::ended`
             held: 0,
         };
-        Ok(Some(Living { served, sent }))
+        Ok(Some(Living { served, sent, capture, hers }))
     }
 
     /// The model as a turn's record names it, and as a lesson lived on it is asked for by.
@@ -729,7 +742,7 @@ pub struct TurnAnswer {
     /// a turn with no stream or no request id.
     /// and the engine's snapshot, whose frame her span is born at.
     strand: Option<(Keeping, tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>)>,
-    /// The turn in tokens, for the capture that watches it.
+    /// The turn in tokens, for the capture that watches it and for who keeps her turns.
     living: Option<crate::inference::lived::Living>,
 }
 
@@ -791,8 +804,14 @@ impl TurnAnswer {
                     let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, facts.prompt_tokens, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
                     if let Some(living) = self.living.take() {
-                        let lived = living.ended(facts.prompt_tokens, facts.held, &ids);
-                        crate::inference::wire_tap::lived(lived.served.generation, lived);
+                        let (capture, hers) = (living.capture, living.hers);
+                        let lived = Arc::new(living.ended(facts.prompt_tokens, facts.held, &ids));
+                        if let Some(keep) = capture {
+                            crate::inference::wire_tap::lived(lived.served.generation, lived.kept(keep));
+                        }
+                        if let (Some((stream, privacy)), Some(keeper)) = (hers, crate::inference::kept_turns::keeper()) {
+                            keeper.turn(crate::inference::kept_turns::Turn { stream, lived, privacy });
+                        }
                     }
                     return Ok(Answer { text, ids, facts, generated });
                 }

@@ -120,7 +120,55 @@ fn injected_fence_failure() -> io::Result<()> {
 /// never deleted (deleting a lock file races the next locker).
 #[derive(Debug)]
 pub struct Lock {
-    _file: std::fs::File,
+    file: Locked,
+}
+
+impl Lock {
+    /// Another handle on this lock's open file description, as a child forked while it is held has until it execs.
+    #[cfg(test)]
+    pub(super) fn description(&self) -> io::Result<std::fs::File> {
+        self.file.try_clone()
+    }
+}
+
+/// A file this handle holds the exclusive lock on, let go by name when it is dropped. The OS holds a file lock on
+/// the open file description, and closing a handle frees it only when no other handle on that description is left:
+/// a process spawned on another thread while the lock was held carries a copy until it execs, so a holder that
+/// dropped and at once locked again was refused by its own closed lock (the preserved store's `SecondWriter`,
+/// card 18b9fe3f). Every lock this module's files take is one of these: the release is written once.
+#[derive(Debug)]
+pub(super) struct Locked(std::fs::File);
+
+impl Locked {
+    /// Take the lock on `file` without waiting: `None` while another description holds it.
+    pub(super) fn try_hold(file: std::fs::File) -> io::Result<Option<Self>> {
+        match file.try_lock() {
+            Ok(()) => Ok(Some(Self(file))),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+
+    /// Take the lock on `file`, waiting for its holder.
+    fn wait(file: std::fs::File) -> io::Result<Self> {
+        file.lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl std::ops::Deref for Locked {
+    type Target = std::fs::File;
+
+    fn deref(&self) -> &std::fs::File {
+        &self.0
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        // refused by the OS, the release is the last close's, as it was before
+        drop(self.0.unlock());
+    }
 }
 
 /// Lock `name` in `dir` exclusively, waiting for a holder when `wait`, else refusing with
@@ -130,17 +178,11 @@ pub fn lock(dir: &Dir, name: &Path, wait: bool) -> io::Result<Lock> {
     if !file.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("lock {} is not a regular file", name.display())));
     }
-    let file = file.into_std();
-    if wait {
-        file.lock()?;
-    } else {
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(io::Error::from(io::ErrorKind::WouldBlock)),
-            Err(TryLockError::Error(error)) => return Err(error),
-        }
-    }
-    Ok(Lock { _file: file })
+    let file = match wait {
+        true => Locked::wait(file.into_std())?,
+        false => Locked::try_hold(file.into_std())?.ok_or_else(|| io::Error::from(io::ErrorKind::WouldBlock))?,
+    };
+    Ok(Lock { file })
 }
 
 /// Lock an existing lock file at `path` exclusively, without waiting and without ever creating it:
@@ -153,10 +195,9 @@ pub fn lock_existing(path: &Path) -> io::Result<Option<Lock>> {
         Err(gone) if matches!(gone.kind(), io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied) => return Ok(None),
         Err(other) => return Err(other),
     };
-    match file.try_lock() {
-        Ok(()) => Ok(Some(Lock { _file: file })),
-        Err(TryLockError::WouldBlock) => Err(io::Error::from(io::ErrorKind::WouldBlock)),
-        Err(TryLockError::Error(error)) => Err(error),
+    match Locked::try_hold(file)? {
+        Some(file) => Ok(Some(Lock { file })),
+        None => Err(io::Error::from(io::ErrorKind::WouldBlock)),
     }
 }
 

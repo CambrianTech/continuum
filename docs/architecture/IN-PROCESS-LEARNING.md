@@ -416,16 +416,27 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 1. **Taken at the turn's end, in the node.** The engine already says a turn in ids as it ends (`Lived`: `Served`, `Sent`,
    `wrote`; built, #6619). Her training journal takes it there, beside the capture and never through it. Nothing is
    rendered, and nothing is read back from a log.
-2. **Kept as bytes, by her journal, until learned or withdrawn.** Per stream, the ids since its last whole prompt are one
-   append-only file of native `i32`; a staged turn names a range of it. A row holds the reference (stream, first and last
-   token, and the generation that wrote the file, so numbers reused after a rewind or a new start name nothing old), the
-   count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
-   always reads. **A restart does not break the chain** (Fable): a stream resumes in place holding its ids, so its file is
-   compared with them, count and digest, and goes on where it was; the first turn after a restart is then readable. A stream
-   with no file is seeded from the ids the engine holds, and since nobody recorded their origin they count as hers alone (4)
-   until her next whole prompt. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
-   with its own horizon, exactly those two conditions, so relief can never take what a row still names.
-3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. A mind with no
+   The hand-over is `inference::kept_turns` (built; a keeper is seated by the journal's component, not yet): the keeper
+   the node seats once is told every turn of a resident stream as it ends, captured or not, with whether the owner of its
+   prompt said it carried a private block (`DispatchTerms::privacy`; her mind room's stream is always private), and is told
+   once, before a restored stream's first turn, what it holds through its last answered generation. A turn it is not told
+   of (a prompt with an image's rows, a replay arm) ends that stream's chain by itself: the next act names a generation
+   the chain does not end with.
+2. **Kept as bytes, by her journal, until learned or withdrawn** (`continuum-lived`, built; nothing writes it yet). A chain
+   is a stream's turns since a whole prompt, one append-only file of native `i32`, a frame to a turn. A row holds the turn's
+   name (stream, file, place, where her reply begins, its end), so a file begun after a rewind or a new start names nothing
+   old; never ids as text, and never a digest of them: the row is plain, and a short private text can be guessed against its
+   digest. The seal proves the bytes instead (3). They are durable before the row is admitted, so a row always reads. A turn
+   that does not begin where the chain ended (ids missing, or her stream rewound) ends it by name, and the next begins at a
+   whole prompt. **A restart does not break the chain** (Fable): the ids the stream holds as its first turn begins are
+   compared with the file's, and it goes on where it was. Whose the content is goes with the chain, sealed with it: once
+   anything only she may keep was in view (4), no later turn of that chain is taught, after a restart either. A stream with
+   no file that matches waits for her next whole prompt. A file is let go when no row
+   names it, nothing in the process is using it, and the stream has a newer chain. This is a tracked class with its own
+   horizon, exactly those conditions, so relief can never take what a row still names. The engine hands a turn to her journal
+   and to nobody else: raw ids are on no bus (Codex).
+3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. The seal binds the
+   stream, the file, the turn's place and its counts, so a frame altered, moved or renamed does not open. A mind with no
    seal on this node has no lived lessons there.
 4. **Her private blocks are out unless she says otherwise.** PRIVACY-OF-THOUGHT 5: no training on private content without
    her consent, per item. So the record marks the spans her private blocks filled, as the prompt was laid, and a lesson is
@@ -467,7 +478,7 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 
 *What would refute it, before any of it runs on a node.*
 - The same turn, its lesson's ids against the ids served: equal to the last one, and no split at 70 or 2,252.
-- A cold start after every capture is deleted: the staged lesson still reads, to its digest. One of two rows naming a range
+- A cold start after every capture is deleted: the staged lesson still reads, every id. One of two rows naming a range
   is learned, and the other still reads.
 - A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
   file unsealed. The same secret echoed by her in reasoning, in a call she made to herself, in its result, and so in her next

@@ -176,8 +176,12 @@ impl BoardHorizon {
 
     /// What to say of a card id that is no card's and begins like one here. She is shown the first
     /// [`SHOWN_DIGITS`] characters of an id, and a small model writes the rest itself. It names the card and does not
-    /// take it for her: a whole id that is wrong may be another's. `None` when no card here begins so.
+    /// take it for her: a whole id that is wrong may be another's. `None` when no card here begins so, and while a board of
+    /// hers could not be read: the card may be on that one (Codex on #6660).
     pub fn begins_like(&self, requested: &str) -> Option<String> {
+        if !self.unreadable.is_empty() {
+            return None;
+        }
         let cards = self.boards.iter().flat_map(|(_, board)| {
             ShownScope::<WorkCardId>::shown_ids(&board.snapshot()).into_iter().filter_map(|id| Some((id.to_string(), board.card(id)?.title.as_str())))
         });

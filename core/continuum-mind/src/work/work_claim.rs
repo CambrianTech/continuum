@@ -124,7 +124,8 @@ impl ActionCommand for WorkClaim {
                 // Another's card is never a refusal (it is taken over), so a failed claim is a fault,
                 // or a card she already holds. Best-effort board read; the original error stands
                 // alone if the board is unreadable.
-                let msg = e.to_string();
+                let refusal = refused_by_airc(&airc, card_id, &p.card_id, e).await;
+                let msg = refusal.to_string();
                 // Set when the live holder turns out to be the caller herself.
                 let mut already_yours = None;
                 let caller_short = ctx
@@ -209,7 +210,7 @@ impl ActionCommand for WorkClaim {
                         &msg,
                     );
                 }
-                return Err(CommandError::Internal(msg));
+                return Err(refusal);
             }
         };
         // Ownership stands independently of provisioning. Return its outcome so the

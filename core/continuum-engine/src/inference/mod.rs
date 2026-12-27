@@ -69,6 +69,7 @@ pub mod engine_time;
 pub mod engine_turn;
 pub mod engine_residency;
 pub mod learning;
+pub mod kept_turns;
 pub mod lived;
 pub mod llama_server;
 pub mod llamacpp_adapter;

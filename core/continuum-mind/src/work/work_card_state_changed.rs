@@ -29,7 +29,7 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    let shown = Shown::<WorkCardId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    let shown = s.parse::<Shown<WorkCardId>>().map_err(|e| CommandError::Invalid(e.to_string()))?;
     if let Some(id) = shown.full() { return Ok(id); }
     match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
         Ok(horizon) => {
@@ -44,6 +44,20 @@ pub(super) async fn resolve_card_id(
             Err(CommandError::TimedOut { waited_ms, blocked_room })
         }
     }
+}
+
+/// What airc refused of the card she named as `requested`, in words she can act on. Refused as not on this room's board
+/// after the verb has followed the card, it is on no board she can see: she is told so, and which card begins like the id
+/// she wrote (Eitan, 2026-12-27: six claims of ids whose first digits alone were right, each answered with a room to switch to).
+pub(super) async fn refused_by_airc(airc: &Arc<Airc>, card_id: WorkCardId, requested: &str, refusal: airc_lib::AircError) -> CommandError {
+    if matches!(refusal, airc_lib::AircError::WorkCardNotInCurrentRoom { .. }) {
+        if let Ok(horizon) = board_horizon_for_card(airc, Some(card_id)).await {
+            if horizon.boards.iter().all(|(_, board)| board.card(card_id).is_none()) {
+                return horizon.not_found(<WorkCardId as ShownKind>::LABEL, requested);
+            }
+        }
+    }
+    CommandError::Internal(refusal.to_string())
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
@@ -63,7 +77,7 @@ fn refused<T: ShownKind>(horizon: &BoardHorizon, s: &str, e: ShownIdError) -> Co
 
 /// `s` as an id typed back at a boundary, refused in the id type's own words.
 pub(super) fn shown<T: ShownKind>(s: &str) -> Result<Shown<T>, CommandError> {
-    Shown::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))
+    s.parse::<Shown<T>>().map_err(|e| CommandError::Invalid(e.to_string()))
 }
 
 /// Resolve a claim id the same way [`resolve_card_id`] resolves cards (#164:
@@ -76,7 +90,7 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
-    let shown = Shown::<ClaimId>::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))?;
+    let shown = s.parse::<Shown<ClaimId>>().map_err(|e| CommandError::Invalid(e.to_string()))?;
     if let Some(id) = shown.full() { return Ok(id); }
     match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
         Ok(horizon) => {
