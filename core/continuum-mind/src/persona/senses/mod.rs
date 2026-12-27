@@ -15,6 +15,7 @@
 
 mod chooser;
 mod digest;
+mod ears;
 mod worker;
 
 pub use chooser::{Act, Choice};
@@ -26,7 +27,8 @@ use std::sync::{Arc, LazyLock};
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
 use continuum_live::media::openings::{NotAMember, Openings};
-use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
+use continuum_live::media::hearing::Hearing;
+use continuum_sage::component::{Bus, Key, Need, StateReader, Taken, Teller};
 use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
 use parking_lot::RwLock;
 
@@ -65,6 +67,7 @@ pub struct Handle {
     /// Her mind's bus, where her thread of each room is read.
     bus: Arc<Bus>,
     awareness: Reader<AwarenessSnapshot>,
+    hearing: StateReader<Hearing>,
     calling: Reader<Calling>,
     /// Where her time goes: her parts' measured numbers, read without holding them.
     profiler: continuum_sage::component::Profiler,
@@ -90,6 +93,11 @@ impl Handle {
     /// Whether she is in `activity`: her strip has a line for each she is in.
     pub fn is_in(&self, activity: Uuid) -> bool {
         self.awareness.latest().is_some_and(|strip| strip.value.lines.iter().any(|line| line.activity == activity))
+    }
+
+    /// What she hears of the voices she has open.
+    pub fn hearing(&self) -> Arc<Hearing> {
+        self.hearing.now()
     }
 
     /// What calls her now.
@@ -260,6 +268,10 @@ pub fn start(
     // Her senses first, so they are listening before her thread hands anything on.
     let senses = parts.start(senses)?;
     let thread = parts.start(thread)?;
+    // her ears before what opens a voice to them; the state they write is read by her awareness
+    let ears = ears::Ears::new(persona, &bus, continuum_live::media::channels::node().voices)?;
+    let hearing = ears.hearing();
+    parts.start(ears)?;
     let chooser = parts.start(chooser)?;
     // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
@@ -281,7 +293,7 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         })?;
     }
-    let handle = Handle { senses, thread, chooser, bus, awareness, calling, profiler: parts.profiler() };
+    let handle = Handle { senses, thread, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
     Ok(Resident { persona, handle, parts, _hands: hands })

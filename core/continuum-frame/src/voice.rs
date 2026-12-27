@@ -48,6 +48,9 @@ impl Span {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sentence {
     pub text: std::sync::Arc<str>,
+    /// The line of the room it is of, by its id: who has that line reads its words there, and is told here only how it was
+    /// said. None for speech nobody posted.
+    pub line: Option<u128>,
     pub from: u64,
     pub to: u64,
 }
