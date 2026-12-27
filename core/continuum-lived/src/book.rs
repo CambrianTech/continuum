@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, LazyLock, Weak};
 
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use continuum_saved_state::{Seal, SealError};
@@ -38,6 +38,8 @@ pub enum Origin {
 /// One turn as it ended.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
+    /// The generation of hers it is.
+    pub generation: Uuid,
     /// Where `sent` begins in her stream: all it held as the turn before this one ended.
     pub first: u64,
     pub sent: &'a [i32],
@@ -68,15 +70,26 @@ pub enum BookError {
     NotThere(&'static str),
 }
 
-/// Files something in this process still has use of, whatever the rows say.
-type InUse = Mutex<HashMap<Uuid, Weak<()>>>;
+/// Files something in this process still has use of, whatever the rows say: one map for the process, since a file is one
+/// whichever [`Book`] opened it (Codex: a map to a book let one remove what another was reading).
+static IN_USE: LazyLock<Mutex<HashMap<Uuid, Weak<()>>>> = LazyLock::new(Mutex::default);
+
+fn hold(file: Uuid) -> Arc<()> {
+    let mut in_use = IN_USE.lock();
+    if let Some(hold) = in_use.get(&file).and_then(Weak::upgrade) {
+        return hold;
+    }
+    in_use.retain(|_, hold| hold.strong_count() > 0);
+    let hold = Arc::new(());
+    in_use.insert(file, Arc::downgrade(&hold));
+    hold
+}
 
 /// One mind's record of her turns.
 #[derive(Clone)]
 pub struct Book {
     files: ClassWriter,
     seal: Arc<dyn Seal>,
-    in_use: Arc<InUse>,
 }
 
 /// A turn just kept. Its file is not let go while this is held: a row that names it is written first.
@@ -112,7 +125,7 @@ fn named(file: &Path) -> Option<Uuid> {
 impl Book {
     /// `mind`'s book in `class`, sealed by `seal`: a mind with no seal on this node has no book here.
     pub fn of(class: &ClassWriter, mind: Uuid, seal: Arc<dyn Seal>) -> Self {
-        Self { files: class.owned_by(mind), seal, in_use: Arc::default() }
+        Self { files: class.owned_by(mind), seal }
     }
 
     /// Begin a chain of `stream` at a turn whose whole prompt is known.
@@ -121,20 +134,22 @@ impl Book {
             return Err(BookError::Unchained { held: 0, first: turn.first });
         }
         let file = Uuid::now_v7(); // in the order they were begun: the last of a stream is its newest
-        let hold = self.hold(file);
+        let hold = hold(file);
         let out = self.files.owned_by(stream).append(&name(file))?;
         Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: 0, held: 0, alone: false, hold }.append(turn)
     }
 
-    /// Go on with the newest chain of `stream` after a restart, when it holds exactly the ids the stream itself does: read
-    /// as its first turn begins, since a restored stream can be cut back until then (Fable).
+    /// Go on with the newest chain of `stream` after a restart, when it ends with `generation`, the turn the stream itself
+    /// ended with, and holds exactly the ids the stream does: read as its first turn begins, since a restored stream can be
+    /// cut back until then (Fable). The ids alone do not say it: a turn never written, a private one, can leave the ids the
+    /// one before it left, and the chain would go on over it as if it were not there (Codex).
     /// `None` when it does not, or there is none: the next chain begins at a whole prompt.
-    pub fn resume(&self, stream: Uuid, holds: &[i32]) -> Result<Option<Chain>, BookError> {
+    pub fn resume(&self, stream: Uuid, generation: Uuid, holds: &[i32]) -> Result<Option<Chain>, BookError> {
         let Some(&file) = self.chains(stream)?.last() else { return Ok(None) };
-        let hold = self.hold(file);
+        let hold = hold(file);
         let laid = self.lay(stream, file, None)?;
         // usize to u64: lossless on every target we build
-        if laid.turns == 0 || laid.held != holds.len() as u64 || laid.ids.get(..holds.len()) != Some(holds) {
+        if laid.turns == 0 || laid.generation != Some(generation) || laid.held != holds.len() as u64 || laid.ids.get(..holds.len()) != Some(holds) {
             return Ok(None);
         }
         let out = self.files.owned_by(stream).append(&name(file))?;
@@ -145,6 +160,7 @@ impl Book {
     /// Every id of the turn `passage` names, from the start of her prompt to the last she wrote. Refused when anything only
     /// she may keep was in view by then.
     pub fn read(&self, passage: &Passage) -> Result<Arc<[i32]>, BookError> {
+        let _hold = hold(passage.file); // held while it is read, so no other book lets it go under this one
         let laid = self.lay(passage.stream, passage.file, Some(passage.turn))?;
         if laid.turns != passage.turn.saturating_add(1) {
             return Err(BookError::NotThere("it ends before that turn"));
@@ -167,7 +183,7 @@ impl Book {
             let Some((_newest, older)) = chains.split_last() else { continue };
             for file in older.iter().filter(|file| !named.contains(file)) {
                 // held across the removal: a use that begins now finds it gone by name, never half gone
-                let mut in_use = self.in_use.lock();
+                let mut in_use = IN_USE.lock();
                 if in_use.get(file).is_some_and(|hold| hold.strong_count() > 0) {
                     continue;
                 }
@@ -186,16 +202,6 @@ impl Book {
         Ok(chains)
     }
 
-    fn hold(&self, file: Uuid) -> Arc<()> {
-        let mut in_use = self.in_use.lock();
-        if let Some(hold) = in_use.get(&file).and_then(Weak::upgrade) {
-            return hold;
-        }
-        let hold = Arc::new(());
-        in_use.insert(file, Arc::downgrade(&hold));
-        hold
-    }
-
     /// `file`'s ids laid as her stream held them, up to its turn `last` or all of them.
     fn lay(&self, stream: Uuid, file: Uuid, last: Option<u64>) -> Result<Laid, BookError> {
         let path = self.files.owned_by(stream).path(&name(file))?;
@@ -205,7 +211,7 @@ impl Book {
             Err(error) => return Err(error.into()),
         };
         let size = from.metadata()?.len();
-        let mut laid = Laid { ids: Vec::new(), turns: 0, reply_from: 0, held: 0, alone: false, whole: 0 };
+        let mut laid = Laid { ids: Vec::new(), turns: 0, reply_from: 0, held: 0, alone: false, whole: 0, generation: None };
         while last.is_none_or(|last| laid.turns <= last) {
             let Next::Frame { counts, sealed } = next(&mut from, size - laid.whole)? else { break };
             let (reply_from, end) = counts.spans().ok_or(BookError::Miscounted("a frame's counts are no positions"))?;
@@ -225,6 +231,7 @@ impl Book {
             laid.whole += (HEADER + sealed.len()) as u64;
             (laid.turns, laid.reply_from, laid.held) = (laid.turns + 1, reply_from, counts.held);
             laid.alone |= counts.alone;
+            laid.generation = Some(counts.generation);
         }
         Ok(laid)
     }
@@ -241,6 +248,8 @@ struct Laid {
     alone: bool,
     /// The bytes of its whole frames.
     whole: u64,
+    /// The last turn's.
+    generation: Option<Uuid>,
 }
 
 impl Chain {
@@ -250,7 +259,7 @@ impl Chain {
             return Err(BookError::Unchained { held: self.held, first: turn.first });
         }
         let alone = self.alone || turn.origin == Origin::HersAlone;
-        let counts = Counts { first: turn.first, sent: turn.sent.len() as u64, wrote: turn.wrote.len() as u64, held: turn.held, alone };
+        let counts = Counts { generation: turn.generation, first: turn.first, sent: turn.sent.len() as u64, wrote: turn.wrote.len() as u64, held: turn.held, alone };
         let (reply_from, end) = counts.spans().ok_or(BookError::Miscounted("her stream did not hold her prompt, or held more than she wrote"))?;
         let mut plain = Vec::with_capacity((turn.sent.len() + turn.wrote.len()) * 4);
         plain.extend_from_slice(bytemuck::cast_slice(turn.sent));
