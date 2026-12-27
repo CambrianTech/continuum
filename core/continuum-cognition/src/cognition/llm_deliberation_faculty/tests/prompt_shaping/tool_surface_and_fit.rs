@@ -763,6 +763,31 @@ fn the_request_and_its_clone_carry_her_head_without_copying_it() {
     assert_eq!(shared_wire, owned_wire, "the wire bytes are the schemas', whoever holds them");
 }
 
+// what this catches (Codex on #6629): a restored view that takes its own memory of a prompt for the engine's. Her prompt was
+// sent and not answered, over a restart of hers; an engine that says it holds her goes on with it, one that never said so
+// (her blocks were lost, or it is another) has it priced as new. Answered, there is nothing to go on with.
+#[test]
+fn an_unanswered_prompt_goes_on_only_in_an_engine_that_holds_her() {
+    use crate::cognition::working_memory::WorkingMemory;
+    use crate::inference::applied_basis::{say, AppliedBasis};
+
+    let memory = Arc::new(WorkingMemory::new(8));
+    let resident = || asha_with_hands().with_working_memory(Arc::clone(&memory));
+    let mut ws = Workspace::new("what changed on the board?");
+    ws.activity_room_id = Uuid::new_v4();
+    let before = resident();
+    let view = before.prompt_view_within(&ws, 200_000);
+    before.view_offered(view.activity, &view);
+    let after = resident();
+    let mut resumed = after.prompt_view_within(&ws, 200_000);
+    let goes_on = || after.goes_on(resumed.activity, ws.activity_room_id);
+    assert!(!goes_on(), "both heads and her view came back, and no engine says it holds her");
+    say(continuum_base::mind_room::Stream::of(after.persona_id, ws.activity_room_id).id(), AppliedBasis::default());
+    assert!(goes_on(), "the engine holds her blocks");
+    after.view_served(resumed.activity, &mut resumed);
+    assert!(!after.goes_on(resumed.activity, ws.activity_room_id), "answered");
+}
+
 // what this catches (the M5, 2026-12-09 15:19Z, `delib.act.whole why=no_turn_kept`): which turn of hers her view held
 // lived beside the view, in memory only, and her saved view dropped its span, so after a restart her next act sent her
 // whole prompt with that turn rendered from text without its reasoning, and the engine rewrote her stream from there

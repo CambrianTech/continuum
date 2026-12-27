@@ -323,6 +323,26 @@ fn a_view_held_past_the_measured_contexts_turns_over_into_them() {
     assert!(held(&plan) < sent, "held inside the measured contexts, below what she sent: {}", held(&plan));
 }
 
+// what this catches (Eitan and Delia, the Intel Mac, 2026-12-26 16:49Z to 22:33Z): an act interrupted while its prompt was
+// read, sized again as if she had read none of it. The same view that is let go above when it is priced keeps all it sent
+// while its prompt waits for an answer; a window that cannot hold it still lets it go.
+#[test]
+fn a_prompt_sent_and_not_answered_keeps_all_it_holds() {
+    let sent = 100_000;
+    let act = |price| {
+        let mut claims = act(Newest::Pageable { whole: 6_000, least: 600 }, price);
+        holding(&mut claims, 1, sent);
+        claims
+    };
+    let view = |plan: &ActPlan| plan.view_granted();
+    let priced = allocate(262_144, act(ContextPrice::Measured(m5_over((10_000, 60_000)))));
+    assert!(view(&priced) < sent, "priced, it is let go: the case this is for");
+    let going_on = allocate(262_144, act(ContextPrice::Sent));
+    assert_eq!(going_on.priced, Priced::Sent);
+    assert!(view(&going_on) >= sent, "granted {} of the {sent} she holds", view(&going_on));
+    assert!(view(&allocate(60_000, act(ContextPrice::Sent))) < sent, "never past the window");
+}
+
 // what this catches (Aris on the M5, 2026-11-25 22:30Z: measured over 12,264..18,030 tokens, held
 // 19,218 of a 66,209 window, her view granted 5 to 7k and turned over every act or two): a price that
 // only ever chooses inside what it measured, so a window held small is never measured larger and can
