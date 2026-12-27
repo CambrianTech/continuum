@@ -149,6 +149,7 @@ mod ending;
 pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
+mod lesson_head;
 mod lesson_stream;
 mod walk;
 mod in_work;
@@ -220,6 +221,8 @@ struct Driver<'c, 'm> {
     parked: HashMap<PersonaId, Mind>,
     /// Admitted anonymous turns that still own their native blocks, across all transfer states.
     live_one_offs: HashSet<PersonaId>,
+    /// The lesson streams reading pages of the stream their turn was lived on (`driver/lesson_head.rs`).
+    heads: Vec<lesson_head::Head>,
     /// Where decoded tokens and answer ends go (4.16); the engine thread never does text work.
     emit: Outbox<emit::Out>,
     /// Where each GPU step's span and each finished turn's row go; measured and written off this
@@ -449,6 +452,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         engine: PersonaEngine::new(tier),
         parked,
         live_one_offs: HashSet::new(),
+        heads: Vec::new(),
         emit: Outbox::new(emit),
         record: Outbox::new(record),
         pager: residency::sayer(&stages_on),

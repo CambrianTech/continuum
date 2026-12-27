@@ -101,6 +101,9 @@ impl Driver<'_, '_> {
                 end
             }
             None => {
+                if let Some(her) = self.engine.active() {
+                    self.let_go(her); // lessons reading her pages (`lesson_head.rs`)
+                }
                 self.engine.clear_active()?;
                 self.record(|her| her.tokens.cut(0))?;
                 0

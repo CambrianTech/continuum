@@ -42,31 +42,28 @@ impl UnifiedTier<'_, '_> {
     /// The one step of `steps` that learns, with its shadow made the context's trainable adapter. One shadow trains
     /// per step (the fork selects one): two learning minds in one step are refused, never one silently unlabelled.
     pub(super) fn lesson_of<'s>(&mut self, steps: &[(MindId, &'s Step)]) -> Result<Option<(MindId, &'s Learns)>, TierRefusal> {
-        let mut learning = steps.iter().filter_map(|&(mind, step)| step.learns.as_ref().map(|learns| (mind, learns)));
-        let Some((mind, learns)) = learning.next() else { return Ok(None) };
-        if let Some((other, _)) = learning.next() {
+        let mut learning = steps.iter().filter_map(|&(mind, step)| step.learns.as_ref().map(|learns| (mind, learns, &step.genes)));
+        let Some((mind, learns, genes)) = learning.next() else { return Ok(None) };
+        if let Some((other, _, _)) = learning.next() {
             return Err(refused(other, "a second mind's lesson in one step: one shadow trains per step"));
         }
         if self.learning.is_some() {
             return Err(refused(mind, "a walk is open on this context: its shadow stays the one selected until it ends"));
         }
-        if !self.training.as_ref().is_some_and(|selected| Arc::ptr_eq(selected, &learns.shadow)) {
+        if !self.training.as_ref().is_some_and(|(selected, route)| Arc::ptr_eq(selected, &learns.shadow) && super::genes::same_genes(route, genes)) {
             self.settle()?;
             // the shadow selected before is not, whatever happens next: a refusal below must never leave its name over
             // another's attachment (Codex's review: A, then a refused B, then A trained against B's attachment, and a
             // release of B skipped its detach)
             self.training = None;
-            let selected = self
-                .ctx
-                .set_loras(&[(learns.shadow.adapter.as_ref(), 1.0)])
-                .map_err(|message| reported(mind, "the engine refused her shadow", message))
-                .and_then(|()| Learner::new(self.ctx).select(&learns.shadow).map_err(|refusal| reported(mind, "the engine could not train her shadow", refusal)));
+            let selected = self.apply_shadow(mind, &learns.shadow, genes)
+                .and_then(|()| Learner::new(self.ctx).replacing(self.replacement.as_deref()).select(&learns.shadow).map_err(|refusal| reported(mind, "the engine could not train her shadow", refusal)));
             if let Err(refusal) = selected {
                 // nothing half-attached stays: the context serves under its stable genes until a selection succeeds
                 self.ctx.clear_loras().map_err(|message| reported(mind, "the engine kept a shadow it could not train", message))?;
                 return Err(refusal);
             }
-            self.training = Some(Arc::clone(&learns.shadow));
+            self.training = Some((Arc::clone(&learns.shadow), Arc::clone(genes)));
         }
         Ok(Some((mind, learns)))
     }
