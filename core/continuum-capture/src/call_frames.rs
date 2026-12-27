@@ -8,15 +8,21 @@
 //! runs are `rmp_serde::to_vec_named` (field names kept), because the engine's request and response
 //! skip absent fields and a positional array would shift under them. An absent part is a nil run of
 //! one byte, never a flag beside it.
+//!
+//! An ending carries the turn in tokens too, when our engine served it on a stream of hers ([`Lived`]): where it was
+//! served and what kind of prompt it was, then what she was sent and what she wrote as their ids' own bytes (`i32`,
+//! little end first), never as numbers written out. A frame from before they were kept has no such run and reads as none.
 
 use std::sync::Arc;
 
 use continuum_engine::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
+use continuum_engine::inference::lived::{Lived, Sent, Served};
 use continuum_engine::inference::wire_tap::Wire;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
+use crate::bulk::Bulk;
 use crate::capture_log::CaptureRecord;
 use crate::frame::{FrameError, FrameKind, FrameRef};
 
@@ -148,13 +154,63 @@ pub struct Ending<'a> {
     pub head: TerminalHead,
     pub response: Option<&'a TextGenerationResponse>,
     pub wire: Option<&'a Wire>,
+    pub lived: Option<&'a Lived>,
+}
+
+/// A turn in tokens but for the ids, which are runs of their own.
+#[derive(Debug, Serialize, Deserialize)]
+struct LivedHead {
+    served: Served,
+    sent: SentAs,
+}
+
+/// Which prompt the ids are ([`Sent`]).
+#[derive(Debug, Serialize, Deserialize)]
+enum SentAs {
+    Whole,
+    After { generation: continuum_engine::ai::RequestId },
+    Withheld,
+}
+
+fn ids_of(bytes: &[u8]) -> Result<Arc<[i32]>, FrameError> {
+    let (ids, rest) = bytes.as_chunks::<4>();
+    if !rest.is_empty() {
+        return Err(FrameError::Short { needed: bytes.len().next_multiple_of(4), available: bytes.len() });
+    }
+    Ok(ids.iter().map(|id| i32::from_le_bytes(*id)).collect())
+}
+
+/// The runs a turn in tokens is kept as: its head, then the ids she was sent and the ids she wrote.
+fn lived_runs(lived: Option<&Lived>) -> Result<Vec<Bulk>, FrameError> {
+    let Some(Lived { served, sent, wrote }) = lived else { return Ok(vec![run(&None::<LivedHead>)?]) };
+    let (sent, ids) = match sent {
+        Sent::Whole(ids) => (SentAs::Whole, ids.into()),
+        Sent::After { generation, tail } => (SentAs::After { generation: *generation }, tail.into()),
+        Sent::Withheld => (SentAs::Withheld, Bulk::from(&[])),
+    };
+    Ok(vec![run(&Some(LivedHead { served: served.clone(), sent }))?, ids, wrote.into()])
+}
+
+/// Read back from the runs after the first two. No run there is a frame from before they were kept.
+fn lived_of(runs: &[&[u8]]) -> Result<Option<Lived>, FrameError> {
+    if runs.len() <= 2 {
+        return Ok(None);
+    }
+    let Some(LivedHead { served, sent }) = part(runs, 2)? else { return Ok(None) };
+    let ids = |at: usize| ids_of(runs.get(at).ok_or(FrameError::Short { needed: at + 1, available: runs.len() })?);
+    let sent = match sent {
+        SentAs::Whole => Sent::Whole(ids(3)?),
+        SentAs::After { generation } => Sent::After { generation, tail: ids(3)? },
+        SentAs::Withheld => Sent::Withheld,
+    };
+    Ok(Some(Lived { served, sent, wrote: ids(4)? }))
 }
 
 /// One call frame read back, typed.
 #[derive(Debug)]
 pub enum CallFrame {
     Submitted { head: SubmittedHead, request: TextGenerationRequest, replay: Option<ReplaySource> },
-    Terminal { head: TerminalHead, response: Option<TextGenerationResponse>, wire: Option<Wire> },
+    Terminal { head: TerminalHead, response: Option<TextGenerationResponse>, wire: Option<Wire>, lived: Option<Lived> },
     Incomplete(IncompleteHead),
 }
 
@@ -168,7 +224,7 @@ impl CallFrame {
     }
 }
 
-fn run(value: &impl Serialize) -> Result<Arc<[u8]>, FrameError> {
+fn run(value: &impl Serialize) -> Result<Bulk, FrameError> {
     Ok(rmp_serde::to_vec_named(value)?.into())
 }
 
@@ -192,9 +248,10 @@ impl Submission<'_> {
 }
 
 impl Ending<'_> {
-    /// The record the writer appends for `owner`: runs [response, raw stream].
+    /// The record the writer appends for `owner`: runs [response, raw stream, the turn in tokens...].
     pub fn record(self, owner: Uuid, origin: crate::origin::Origin, captured_at_ms: u64) -> Result<CaptureRecord, FrameError> {
-        let runs = vec![run(&self.response)?, run(&self.wire)?];
+        let mut runs = vec![run(&self.response)?, run(&self.wire)?];
+        runs.extend(lived_runs(self.lived)?);
         Ok(CaptureRecord { owner, origin, kind: FrameKind::Terminal, header: rmp_serde::to_vec(&self.head)?, runs, captured_at_ms })
     }
 }
@@ -213,7 +270,7 @@ pub fn read(frame: &FrameRef<'_>) -> Result<CallFrame, FrameError> {
             request.messages = (2..frame.runs.len()).map(|at| part::<ChatMessage>(&frame.runs, at)).collect::<Result<_, _>>()?;
             CallFrame::Submitted { head: frame.header()?, request, replay: part(&frame.runs, 1)? }
         }
-        FrameKind::Terminal => CallFrame::Terminal { head: frame.header()?, response: part(&frame.runs, 0)?, wire: part(&frame.runs, 1)? },
+        FrameKind::Terminal => CallFrame::Terminal { head: frame.header()?, response: part(&frame.runs, 0)?, wire: part(&frame.runs, 1)?, lived: lived_of(&frame.runs)? },
         FrameKind::Incomplete => CallFrame::Incomplete(frame.header()?),
         // a decision or account frame lives in its own log, never a call's: here it is not a call frame
         kind @ (FrameKind::DecisionIssued | FrameKind::DecisionTerminal | FrameKind::DecisionWindow | FrameKind::PackedIssued | FrameKind::PackedTerminal | FrameKind::AccountRecord) => return Err(FrameError::UnknownKind(kind as u8)),
@@ -303,8 +360,8 @@ mod tests {
 
         let wire = Wire { attempts: vec![vec!["data: {}".into()]], open_at_end: false };
         let ending = TerminalHead { key, status: CallStatus::Failed, elapsed_ms: 12, error: Some("parse refused".into()) };
-        let record = Ending { head: ending.clone(), response: None, wire: Some(&wire) }.record(Uuid::nil(), crate::origin::Origin::Node, 8).expect("test: record");
-        let CallFrame::Terminal { head, response, wire: read_wire } = decoded(record) else { panic!("test: an end") };
+        let record = Ending { head: ending.clone(), response: None, wire: Some(&wire), lived: None }.record(Uuid::nil(), crate::origin::Origin::Node, 8).expect("test: record");
+        let CallFrame::Terminal { head, response, wire: read_wire, .. } = decoded(record) else { panic!("test: an end") };
         assert_eq!((head, response.is_none(), read_wire), (ending, true, Some(wire)));
 
         let served = continuum_engine::ai::types::TextGenerationResponse {
@@ -324,7 +381,7 @@ mod tests {
             generated: None,
         };
         let done = TerminalHead { key: CallKey { session_id: Uuid::nil(), request_id: continuum_engine::ai::RequestId::mint() }, status: CallStatus::Completed, elapsed_ms: 40, error: None };
-        let record = Ending { head: done, response: Some(&served), wire: None }.record(Uuid::nil(), crate::origin::Origin::Node, 9).expect("test: record");
+        let record = Ending { head: done, response: Some(&served), wire: None, lived: None }.record(Uuid::nil(), crate::origin::Origin::Node, 9).expect("test: record");
         let CallFrame::Terminal { response, wire, .. } = decoded(record) else { panic!("test: an end") };
         assert!(wire.is_none(), "an unwatched stream reads as absent");
         assert_eq!(serde_json::to_value(&response).expect("test: json"), serde_json::to_value(Some(&served)).expect("test: json"), "her response as given");

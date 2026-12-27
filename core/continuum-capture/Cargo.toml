@@ -18,6 +18,7 @@ continuum-engine = { workspace = true }
 continuum-rooms = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }  # the capture writer is a SAGE component on the node bus
+bytemuck = { workspace = true } # token ids are written as the bytes they are (src/bulk.rs)
 parking_lot.workspace = true
 tokio.workspace = true
 serde.workspace = true

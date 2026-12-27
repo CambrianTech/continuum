@@ -359,10 +359,12 @@ impl LlmDeliberationFaculty {
             // A rebuilt request with no max_tokens keeps the last one sent (the read of the
             // previous value is also what keeps the initializer honest).
             sent_allowance = request.max_tokens.or(sent_allowance);
+            let expected = self.expected_occupancy(&binding, view.fresh_tokens);
+            request.turn_bound = self.turn_bound(expected);
             let activity = crate::cognition::context_streams::activity::of_step(ws);
             self.view_offered(activity, &view);
             let result = self
-                .generate_for_workspace(ws, &binding, fit_window, request, terms, allocation, receipts)
+                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected }, receipts)
                 .await?;
             gen_await_ms = gen_await_ms.saturating_add(started.elapsed().as_millis() as u64);
             // refused before the engine held any of it: her next render judges her tail afresh. Any other failure

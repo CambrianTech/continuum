@@ -191,7 +191,7 @@ pub(super) async fn captured(
     let sink: Arc<dyn crate::cognition::prompt_capture::PromptCaptureSink> =
         Arc::new(FramePromptCaptureSink::new(persona, continuum_capture::capture_writer::Delivery::inline(class)));
     let call = lived_call(&receipt);
-    let prompt = PromptCall {
+    let prompt = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
         request_id: receipt.submitted_request_id,
         persona_id: persona,
         room_id: Uuid::new_v4(),

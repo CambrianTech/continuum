@@ -162,6 +162,22 @@ impl<T: Block> View<T> {
         self.offered.clear();
     }
 
+    /// Let go of a tail offered and never answered when its engine would read past it sooner by starting it again: her
+    /// newest result then comes back sized by what she can read in an act (`crate::allocation`), and the act can end.
+    /// Held, it costs what is left of it to read, at least all but one act's worth; offered again it costs at most one
+    /// act's worth. So it goes only past twice what she `reads` in an act, and a tail sized by that rule never does,
+    /// however her rate drifts. Unmeasured, it stays. Eitan, the Intel Mac, 2026-12-26: a 312,223-char result, sent before
+    /// results were sized by her reading, was held as sent at every resume, and no act of theirs ended from 10:22Z on.
+    /// What it cost, if it was let go.
+    pub fn release_unreadable(&mut self, reads: Option<u32>, estimate: &dyn crate::cost::Estimate<T>) -> Option<usize> {
+        let tokens: usize = self.offered.iter().map(|judged| estimate.block(&judged.text)).sum();
+        if tokens <= (reads? as usize).saturating_mul(2) {
+            return None;
+        }
+        self.withdraw_tail();
+        Some(tokens)
+    }
+
     /// Hold the tail offered and never answered, at the start of her next act: appended as it was offered, and
     /// nothing may rewind past it ([`View::readmit`] answers `None`), because the engine may hold every token of
     /// it. `None` when nothing is in flight.

@@ -43,7 +43,7 @@ use super::*;
         };
         let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let class = fixture_class(dir.path());
-        let call = PromptCall {
+        let call = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
             request_id: crate::ai::RequestId::mint(),
             persona_id: persona,
             room_id: Uuid::new_v4(),

@@ -116,6 +116,9 @@ PIN="${PARSE_OUT#PIN=}"
 mkdir -p "$TMP/fetch"
 git init -q "$TMP/fetch" 2>/dev/null || true
 git -C "$TMP/fetch" remote add origin "$AIRC_REMOTE"
+# a fetch starts git's maintenance in the background, which writes here while the trap removes it: a fresh pin exited 1
+# on "Directory not empty" (#6619, 2026-12-26). A scratch clone needs none.
+git -C "$TMP/fetch" config maintenance.auto false
 
 if ! git -C "$TMP/fetch" fetch -q --depth=1 origin "$AIRC_BRANCH" 2> "$TMP/fetch.err"; then
   die 3 "could not fetch $AIRC_BRANCH tip from $AIRC_REMOTE: $(head -3 "$TMP/fetch.err" | tr '\n' ' ') — freshness UNKNOWN is a failure to report, never a pass."

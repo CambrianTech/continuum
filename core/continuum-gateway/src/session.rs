@@ -55,7 +55,7 @@ pub(crate) fn record(wire: &'static str, input: &crate::wire::Call) -> Result<Ca
         return Err(refuse(Unrecordable::NoWriter));
     }
     let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::external(session, Delivery::Node));
-    let call = PromptCall {
+    let call = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
         request_id: request.request_id,
         persona_id: session,
         room_id: Uuid::nil(),

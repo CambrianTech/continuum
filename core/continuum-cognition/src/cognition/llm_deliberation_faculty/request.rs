@@ -148,8 +148,7 @@ impl LlmDeliberationFaculty {
         request: TextGenerationRequest,
         // What the adapter enforces at dispatch (`DispatchTerms`): her think budget and admission.
         terms: crate::ai::types::DispatchTerms,
-        // The allocation her prompt was fitted under: the receipt carries it with the capture.
-        allocation: Option<crate::ai::provenance::AllocationReceipt>,
+        planned: Planned,
         receipts: &mut Vec<crate::ai::provenance::GenerationReceipt>,
     ) -> Option<Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>> {
         // Identity belongs to the submitted adapter request. Provider response IDs
@@ -163,6 +162,13 @@ impl LlmDeliberationFaculty {
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
         let mut capture = self.prompt_capture.as_ref().map(|sink| {
+            // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1), and with any of them
+            // here, none of the prompt's tokens.
+            let kept = self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request);
+            let keep = match kept {
+                std::borrow::Cow::Borrowed(_) => crate::inference::lived::Keep::Whole,
+                std::borrow::Cow::Owned(_) => crate::inference::lived::Keep::WithoutPrompt,
+            };
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),
                 &super::super::prompt_capture::PromptCall {
@@ -177,9 +183,9 @@ impl LlmDeliberationFaculty {
                     replay_of: None,
                     thread: None,
                     terms: super::super::prompt_capture::CapturedTerms::of(&terms),
+                    keep,
                 },
-                // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1).
-                &self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request),
+                &kept,
             )
         });
         // #169 STREAMING: when THIS turn carries a token sink (a live Speak the caller
@@ -218,7 +224,7 @@ impl LlmDeliberationFaculty {
         }
         let gen_result = {
             let _admission = self
-                .admit_generation(ws, &request, adapter.generation_admission(), &mut capture)
+                .admit_generation(super::admission::Asked { ws, request: &request, expected: planned.expected }, adapter.generation_admission(), &mut capture)
                 .await?;
             // COGNITION PULSE per generation, not only per turn start. The claim-renewal
             // gate reads this stamp, and a single service-loop turn can run many acts: on
@@ -234,7 +240,6 @@ impl LlmDeliberationFaculty {
                 continuum_base::time::EpochMs::now().millis(), // pre-1970 reads 0: a pre-1970 clock stamps 0, which DENIES renewal — the conservative direction, same as no stamp
             );
             crate::cognition::vitals_pulse::record_reasoning(self.persona_id);
-            let expected = self.expected_occupancy();
             // THE DROP WITNESS (card ebce2ba0). From here the model IS producing, and
             // the only thing that still runs if this future is torn down is a `Drop`.
             // `InFlight` is that Drop: it counts the loss on the hour's ledger and says
@@ -250,7 +255,7 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    expected,
+                    planned.expected,
                     None,
                 );
                 let result = _admission
@@ -266,7 +271,7 @@ impl LlmDeliberationFaculty {
                 let mut witness = crate::cognition::generation_drop::InFlight::arm(
                     &self.persona_name,
                     request_id,
-                    expected,
+                    planned.expected,
                     Some(receiver),
                 );
                 let result = _admission
@@ -314,7 +319,7 @@ impl LlmDeliberationFaculty {
             receipt
                 .with_capture(completed.as_deref())
                 .with_genes(genes)
-                .with_allocation(allocation),
+                .with_allocation(planned.allocation),
         );
         Some(gen_result)
     }
@@ -427,10 +432,18 @@ impl LlmDeliberationFaculty {
             persona_id: Some(self.persona_id.to_string()),
             // The turn's bound on the wire: her measured expectation with headroom
             // (card ba82d0a0). Every waiting seam takes max(its floor, this).
-            turn_bound: self.turn_bound(),
+            turn_bound: None, // each attempt carries its own prompt's (`verdict/contribute.rs`)
             ..TextGenerationRequest::mint(Vec::new())
         }
     }
+}
+
+/// What a prompt's plan says of the call that sends it.
+pub(super) struct Planned {
+    /// The allocation her prompt was fitted under: the receipt carries it with the capture.
+    pub(super) allocation: Option<crate::ai::provenance::AllocationReceipt>,
+    /// What this prompt is expected to take (`expected_occupancy`).
+    pub(super) expected: Option<std::time::Duration>,
 }
 
 /// Lift the speed/latency cost of one generation off the adapter response — the
