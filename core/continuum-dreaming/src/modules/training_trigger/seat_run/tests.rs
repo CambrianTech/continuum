@@ -380,7 +380,8 @@ fn a_lesson_too_long_commits_what_was_learned_before_the_seat_is_measured_again(
     let a = run.learn(&port, Position { submission, learned: 0 }, lesson(), None, guard().0).expect("test: seated");
     run.hear(&port, &Said::Step { seat: id, step: a, outcome: learned(1, 0.5) });
     let b = run.learn(&port, Position { submission, learned: 1 }, lesson(), None, guard().0).expect("test: seated");
-    let need = NonZeroU32::new(4_096).expect("test: nonzero");
+    let rows = |n| NonZeroU32::new(n).expect("test: nonzero");
+    let need = crate::inference::learning::LessonRows::new(rows(2_048), rows(4_096)).expect("test: valid geometry");
     assert_eq!(
         run.hear(&port, &Said::Step { seat: id, step: b, outcome: StepOutcome::TooLong { need } }),
         Some(Heard::TooLong { position: Position { submission, learned: 1 }, need })

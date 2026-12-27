@@ -29,6 +29,63 @@ pub unsafe trait Hold: Send + 'static {
     fn view(&self) -> View<'_>;
 }
 
+/// A range of a mapping, with what keeps it mapped and unwritten: the hold every owner of such a range is. A frame's
+/// lease keeps its slot of the ring; a region keeps itself. The owner says once, where it makes this, that its keeper
+/// does that; a submission then carries the keeper to its landing, and the range is let go when the keeper is.
+pub struct Kept<K> {
+    keeper: K,
+    view: View<'static>,
+    devices: Option<fn(&K) -> &crate::registration::Bindings>,
+}
+
+impl<K: Send + 'static> Kept<K> {
+    /// `held` of the `mapped_len` bytes mapped at `base`, kept by `keeper`. Refused when the range is not inside
+    /// the mapping.
+    ///
+    /// # Safety
+    /// For as long as `keeper` lives, wherever it is moved, the `mapped_len` bytes at `base` stay one mapping and
+    /// nobody writes `held`.
+    pub unsafe fn new(keeper: K, base: std::ptr::NonNull<u8>, mapped_len: usize, held: std::ops::Range<usize>) -> Result<Self, Refused> {
+        // SAFETY: the caller's promise, for the keeper's life; the view is handed out only for a borrow of this hold
+        let view = unsafe { View::new(base, mapped_len, held) }?;
+        Ok(Self { keeper, view, devices: None })
+    }
+
+    /// Hold a range under its opening's own registrations.
+    ///
+    /// # Safety
+    /// The accessor must always return the same opening, including after
+    /// moves. No writer may touch the range for the life of the keeper.
+    pub unsafe fn addressed(
+        keeper: K, held: std::ops::Range<usize>,
+    ) -> Result<Self, Refused> where K: crate::OpeningOwner {
+        use continuum_host::mapped_region::Mapping;
+        let mapping = keeper.addressed();
+        // SAFETY: owner lives through keeper and the caller holds the slot.
+        let view = unsafe { View::new(mapping.base(), mapping.mapped_len(), held) }?;
+        Ok(Self { keeper, view, devices: Some(|k| &k.addressed().devices) })
+    }
+    /// What keeps the range: read where a landing needs to know which frame it fitted.
+    pub fn keeper(&self) -> &K {
+        &self.keeper
+    }
+
+    /// Let go of the range and have the keeper back.
+    pub fn into_keeper(self) -> K {
+        self.keeper
+    }
+}
+
+// SAFETY: the view names a range its keeper keeps mapped and unwritten wherever the keeper is moved (`Kept::new`),
+// and the keeper is dropped only with this hold.
+unsafe impl<K: Send + 'static> Hold for Kept<K> {
+    fn view(&self) -> View<'_> {
+        let mut view: View<'_> = self.view;
+        view.devices = self.devices.map(|lookup| lookup(&self.keeper));
+        view
+    }
+}
+
 /// What a committed submission is told when the device reports its work's final status.
 pub trait Lands: Send + 'static {
     fn land(self, ran: Result<Ran, Refused>);

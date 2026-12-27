@@ -578,11 +578,11 @@
         assert!(first.scaled(&compute, None, AMBIENT).await.is_ok());
         buffer.seed_frame_for_test(source("alice"), first);
         let selected = buffer.observations(source("alice").room, &LookScope::Everyone).pop().unwrap();
-        assert!(buffer.head_planes(&selected).is_some());
+        assert!(buffer.head_planes(&selected, crate::media::CameraMoment::Exact).is_some());
 
         let second = shot(&mut camera, 2, 16);
         buffer.seed_frame_for_test(source("alice"), second);
-        assert!(buffer.head_planes(&selected).is_none(), "a superseded frame's id is not a hold");
+        assert!(buffer.head_planes(&selected, crate::media::CameraMoment::Exact).is_none(), "a superseded frame's id is not a hold");
         let history: Vec<MediaFrame> = buffer.rings.lock()[&source("alice")].window(2).cloned().collect();
         let (head, superseded) = (&history[0], &history[1]);
         assert!(head.planes().is_some() && superseded.planes().is_none());
@@ -675,9 +675,9 @@
             assert!(head.thumbnail.is_none() && head.description.is_none());
             let observation = head.observation.unwrap();
             assert_eq!(observation.source(), &track);
-            assert_eq!(buffer.head_planes(&observation).unwrap().plane(0).unwrap()[0], y);
+            assert_eq!(buffer.head_planes(&observation, crate::media::CameraMoment::Exact).unwrap().0.plane(0).unwrap()[0], y);
             if let Some(old) = previous.replace(observation) {
-                assert!(buffer.head_planes(&old).is_none());
+                assert!(buffer.head_planes(&old, crate::media::CameraMoment::Exact).is_none());
             }
         }
         assert_eq!(camera.skipped_held(), 0);
@@ -708,7 +708,7 @@
         assert_eq!(sources, [&main, &screen, &other]);
         assert_eq!(buffer.observations(room, &LookScope::Everyone).len(), 4);
         buffer.remove(&screen);
-        assert!(buffer.head_planes(&selected[0]).is_none());
+        assert!(buffer.head_planes(&selected[0], crate::media::CameraMoment::Exact).is_none());
         assert!(buffer.observations(room, &LookScope::Track(screen)).is_empty());
     }
 
@@ -722,4 +722,56 @@
         let images = buffer.look(uuid::Uuid::nil(), room, LookScope::Everyone,
             LookFidelity::Full, &SharedCompute::new()).await;
         assert!(images.is_empty());
+    }
+
+    #[test]
+    fn latest_cannot_rewind_while_a_mind_waits_for_dispatch() {
+        use crate::media::CameraMoment::Latest;
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let track = source("alice");
+        let mut cam = camera(3);
+        let delayed = shot(&mut cam, 3, 16);
+        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 4, 80));
+        let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(buffer.head_planes(&view, Latest).is_some());
+        buffer.seed_frame_for_test(track.clone(), delayed);
+        assert!(buffer.head_planes(&view, Latest).is_none());
+        buffer.seed_frame_for_test(track, shot(&mut cam, 5, 99));
+        assert!(buffer.head_planes(&view, Latest).is_some());
+    }
+
+    #[test]
+    fn a_notice_can_prompt_a_later_glance_but_cannot_substitute_it_for_evidence() {
+        use crate::media::{CameraMoment::{Exact, Latest}, rings::Publication, noticing::SampleRef};
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let track = source("alice");
+        let mut cam = camera(2);
+        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 3, 16));
+        let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        let id = view.surface.id;
+        let mut sample = SampleRef {
+            of: Publication { activity: track.call, channel: Arc::clone(&track.track) },
+            opening: cam.opening(),
+            source: id.source, generation: id.generation, seq: id.seq,
+            captured_at: view.surface.captured_at, full_frame: true,
+        };
+        assert!(view.matches_sample(&sample, Exact));
+        assert_eq!(buffer.matching_head(&sample, Exact).unwrap().surface.id, id);
+        sample.full_frame = false;
+        assert!(!view.matches_sample(&sample, Exact));
+        sample.full_frame = true;
+        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 4, 80));
+        let next = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(next.matches_sample(&sample, Latest));
+        assert!(buffer.matching_head(&sample, Exact).is_none());
+        assert_eq!(buffer.matching_head(&sample, Latest).unwrap().surface.id, next.surface.id);
+        assert!(!next.matches_sample(&sample, Exact));
+        sample.seq = continuum_frame::CaptureSeq(next.surface.id.seq.0 + 1);
+        assert!(!next.matches_sample(&sample, Latest));
+        sample.seq = id.seq;
+        let mut replacement = camera(2);
+        buffer.seed_frame_for_test(track.clone(), shot(&mut replacement, 5, 99));
+        let after = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
+        assert!(!after.matches_sample(&sample, Latest));
+        assert!(buffer.matching_head(&sample, Latest).is_none());
     }

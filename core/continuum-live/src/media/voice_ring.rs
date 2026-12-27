@@ -61,6 +61,8 @@ pub struct Listened {
     pub span: VoiceHeld,
     /// The sentences whose last sample this span has: said now, whole, and never before.
     pub words: Vec<Worded>,
+    /// The sentence this span is of, begun and perhaps not over.
+    pub during: Option<Sentence>,
 }
 
 /// A sentence as one listener came by it.
@@ -71,6 +73,25 @@ pub struct Worded {
     pub missed: u64,
 }
 
+/// Where a listener begins, on its speaker's clock.
+#[derive(Clone, Copy, Debug)]
+pub enum Begin {
+    /// With what was said at that moment.
+    At(CaptureTime),
+    /// With what was said after it: the newest there was when she opened the voice is not hers (`Opened::after`). `None` when
+    /// nothing had been said yet, and then all of it is.
+    After(Option<CaptureTime>),
+}
+
+impl Begin {
+    fn takes(self, said: CaptureTime) -> bool {
+        match self {
+            Self::At(moment) => said >= moment,
+            Self::After(newest) => newest.is_none_or(|newest| said > newest),
+        }
+    }
+}
+
 /// One listener's hearing of one opening of a voice. Between spans it holds no slot.
 pub struct Listen {
     ask: Ask,
@@ -78,7 +99,7 @@ pub struct Listen {
     notes: Notes<Voice>,
     words: Arc<Mutex<VecDeque<Sentence>>>,
     edge: RingEdge,
-    since: CaptureTime,
+    from: Begin,
     /// Nothing before the first span it is given.
     heard: Option<Heard>,
     /// Spans that start before this were given, or were written over before they could be held.
@@ -95,7 +116,7 @@ impl Listen {
             self.ask.permitted()?;
             let next = {
                 let notes = self.notes.lock();
-                notes.iter().copied().filter(|note| note.span.captured_at >= self.since && note.span.first >= self.gone).min_by_key(|note| note.span.first)
+                notes.iter().copied().filter(|note| self.from.takes(note.span.captured_at) && note.span.first >= self.gone).min_by_key(|note| note.span.first)
             };
             let Some(note) = next else { return Ok(None) };
             self.gone = note.span.end();
@@ -110,7 +131,8 @@ impl Listen {
                 Follows::Behind => continue,
             };
             self.lost.extend(unheard);
-            return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()) }));
+            let during = self.words.lock().iter().find(|sentence| (sentence.from..sentence.to).contains(&note.span.first)).cloned();
+            return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()), during }));
         }
     }
 
@@ -178,12 +200,22 @@ impl Rings<Voice> {
     /// Listen to what `ask` names from `since` on, on its speaker's clock: a mind that turns to a voice already speaking
     /// can hear the sentence from its beginning, as far back as the ring keeps it.
     pub fn listen(&self, ask: Ask, since: CaptureTime) -> Result<Listen, RingRefused> {
+        self.listening(ask, Begin::At(since), None)
+    }
+
+    /// `reader` listens to the voice she `opened`, to what is said in it since then. Refused when that voice was replaced
+    /// meanwhile: what is offered now says so, and she is given the new one.
+    pub fn listen_to(&self, reader: uuid::Uuid, opened: &super::openings::Opened) -> Result<Listen, RingRefused> {
+        self.listening(Ask { reader, of: opened.of.clone() }, Begin::After(opened.after), Some(opened.opening))
+    }
+
+    fn listening(&self, ask: Ask, from: Begin, opening: Option<Opening>) -> Result<Listen, RingRefused> {
         ask.permitted()?;
         let rings = self.rings.lock();
-        let recent = rings.get(&ask.of).ok_or(RingRefused::NoRing)?;
+        let recent = rings.get(&ask.of).filter(|recent| opening.is_none_or(|opening| recent.ring.opened_by == opening)).ok_or(RingRefused::NoRing)?;
         let (reader, notes, words, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), Arc::clone(&recent.beside), recent.edge());
         drop(rings);
-        Ok(Listen { ask, reader, notes, words, edge, since, heard: None, gone: 0, lost: Vec::new(), worded: 0 })
+        Ok(Listen { ask, reader, notes, words, edge, from, heard: None, gone: 0, lost: Vec::new(), worded: 0 })
     }
 
     /// The speaker of `opening` begins `sentence`: told before its first span, so it is there when its last is heard. False
@@ -294,7 +326,7 @@ mod tests {
         let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 2);
         let listen = |speaker: &Speaker, reader| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(0)).unwrap();
         let (mut quick, mut slow) = (listen(&asha, quick), listen(&asha, slow));
-        let sentence = |text: &str, from, to| Sentence { text: text.into(), from, to };
+        let sentence = |text: &str, from, to| Sentence { text: text.into(), line: None, from, to };
         let words = |heard: Result<Option<Listened>, RingRefused>| heard.unwrap().unwrap().words.into_iter().map(|said| (said.sentence.text.to_string(), said.missed)).collect::<Vec<_>>();
         let (first, second) = (sentence("It is up.", 0, 30), sentence("Shall I merge?", 30, 50));
         assert!(rings.begins(&asha.of(), asha.opening, first));
@@ -343,5 +375,36 @@ mod tests {
         assert!(matches!(stayed.recv().await, Some(Heeded::Span(one)) if one.span.samples()[0] == 2 && one.unheard.is_none()));
         assert_eq!(rings.close(&asha.of(), asha.opening), Close::Ended);
         assert!(matches!(stayed.recv().await, Some(Heeded::Closed)));
+    }
+
+    // what this catches (Codex on #6631): the last thing said before she opened a voice, given to her as the first she hears
+    // and quoted as heard whole, because its moment is the newest there was; the first moment of a clock, 0, read as none; and
+    // a listen granted for one voice given the one that replaced it under the same name.
+    #[test]
+    fn a_voice_she_opened_begins_after_what_was_said_before() {
+        use crate::media::openings::{Openings, Wanted, Wants};
+        let (dir, again, rings) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap(), VoiceRings::default());
+        let (activity, benchy) = (Uuid::new_v4(), Uuid::new_v4());
+        audience::enters(activity, benchy);
+        let of = || Publication { activity, channel: "asha".into() };
+        let mut asha = Speaker::new(dir.path(), &rings, of(), 4);
+        let opens = || -> Openings {
+            let mut wants = Wants::default();
+            wants.members(&[activity]);
+            wants.open(activity, Wanted::Every(ChannelKind::Voice)).unwrap();
+            wants.of(crate::media::openings::Attendance::room_only, &rings.channels())
+        };
+        let before = opens();
+        asha.say(&rings, 1, 0);
+        let mut from_the_start = rings.listen_to(benchy, &before.0[0]).unwrap();
+        assert_eq!(said(from_the_start.next()), (1, None), "opened before a word: all of it is hers");
+        let opened = opens();
+        assert_eq!(opened.0[0].after, Some(CaptureTime(0)));
+        let mut hears = rings.listen_to(benchy, &opened.0[0]).unwrap();
+        assert!(hears.next().unwrap().is_none(), "said before she opened it");
+        asha.say(&rings, 2, 10);
+        assert_eq!(said(hears.next()).0, 2, "and the first after it is");
+        let _replaced = Speaker::new(again.path(), &rings, of(), 4);
+        assert!(matches!(rings.listen_to(benchy, &opened.0[0]), Err(RingRefused::NoRing)), "another voice under that name is not the one she opened");
     }
 }

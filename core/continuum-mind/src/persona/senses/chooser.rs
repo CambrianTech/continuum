@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use continuum_flow::dataflow::{Publisher, Snapshot};
 use continuum_flow::Qos;
-use continuum_live::media::channels::Channels;
+use continuum_live::media::channels::{Channels, RosterChanged};
 use continuum_live::media::openings::{NotAMember, Openings, Wanted, Wants, OPENED};
 use continuum_live::media::rings::Mark;
 use continuum_sage::component::{Bus, Component, Ctx, Key, Taken, Wiring};
@@ -37,6 +37,12 @@ pub(super) enum Choosing {
     Chose(Choice, oneshot::Sender<Result<Arc<Openings>, NotAMember>>),
     /// An activity offers another channel, or one ended.
     Offered,
+}
+
+impl From<Snapshot<RosterChanged>> for Choosing {
+    fn from(_: Snapshot<RosterChanged>) -> Self {
+        Self::Offered
+    }
 }
 
 impl From<Snapshot<Mark>> for Choosing {
@@ -74,6 +80,7 @@ impl Component for Chooser {
     const QOS: Qos = Qos::Interactive;
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
+        wiring.watch_reader(self.channels.asked.roster());
         wiring.watch_reader(self.channels.voices.offered());
         wiring.watch_reader(self.channels.cameras.offered());
     }
@@ -89,7 +96,7 @@ impl Component for Chooser {
         if asks {
             self.channels.asked.says(self.persona, &self.wants); // a voice is made only while it is asked for
         }
-        let open = self.wants.of(&self.channels.offered());
+        let open = self.channels.opened(self.persona, &mut self.wants);
         if open != *self.open {
             self.open = Arc::new(open);
             self.said.publish_shared(Arc::clone(&self.open), ctx.provenance());

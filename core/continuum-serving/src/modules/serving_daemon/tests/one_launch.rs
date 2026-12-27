@@ -36,6 +36,7 @@ async fn a_ready_lane_is_never_relaunched_for_its_window_or_lanes() {
         lanes,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,

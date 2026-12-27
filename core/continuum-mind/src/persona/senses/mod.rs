@@ -14,7 +14,13 @@
 //! [`PerceptionRegion`]: super::perception_region::PerceptionRegion
 
 mod chooser;
+/// A camera change that reached this mind through an opening she chose.
+pub const CAMERA_CHANGED: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("mind/camera/changed");
+
 mod digest;
+mod ears;
+mod sight;
+pub use sight::{CameraChanges, CAMERAS};
 mod worker;
 
 pub use chooser::{Act, Choice};
@@ -26,7 +32,8 @@ use std::sync::{Arc, LazyLock};
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
 use continuum_live::media::openings::{NotAMember, Openings};
-use continuum_sage::component::{Bus, Key, Need, Taken, Teller};
+use continuum_live::media::hearing::Hearing;
+use continuum_sage::component::{Bus, Key, Need, StateReader, Taken, Teller};
 use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
 use parking_lot::RwLock;
 
@@ -43,6 +50,9 @@ use worker::Senses;
 /// and her deliberation reads it when it is free.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Calling {
+    /// Identity of the ready view in the activity chosen by her attention dial.
+    /// A replacement must wake a reader even when room and salience are unchanged.
+    pub(crate) camera: Option<Uuid>,
     pub wake: Option<crate::cognition::conversation::Wake>,
     pub pending: std::collections::BTreeSet<Uuid>,
 }
@@ -65,6 +75,7 @@ pub struct Handle {
     /// Her mind's bus, where her thread of each room is read.
     bus: Arc<Bus>,
     awareness: Reader<AwarenessSnapshot>,
+    hearing: StateReader<Hearing>,
     calling: Reader<Calling>,
     /// Where her time goes: her parts' measured numbers, read without holding them.
     profiler: continuum_sage::component::Profiler,
@@ -90,6 +101,16 @@ impl Handle {
     /// Whether she is in `activity`: her strip has a line for each she is in.
     pub fn is_in(&self, activity: Uuid) -> bool {
         self.awareness.latest().is_some_and(|strip| strip.value.lines.iter().any(|line| line.activity == activity))
+    }
+
+    /// A reader can follow her open cameras without polling or holding a frame.
+    pub fn cameras(&self) -> Reader<CameraChanges> {
+        self.bus.reader(CAMERAS, Key::ONE)
+    }
+
+    /// What she hears of the voices she has open.
+    pub fn hearing(&self) -> Arc<Hearing> {
+        self.hearing.now()
     }
 
     /// What calls her now.
@@ -242,11 +263,13 @@ pub fn start(
     let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
     let chooser = chooser::Chooser::new(persona, &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
+
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
         identity: PersonaIdentity::new(persona, agent_name.to_string()),
         region,
         admission: None,
+        cameras: sight::Watching::new(&bus)?,
         calling: bus.publisher::<Calling>(CALLING, Key::ONE)?,
         published: Calling::default(),
         strip: bus.publisher::<AwarenessSnapshot>(AWARENESS, Key::ONE)?,
@@ -260,6 +283,11 @@ pub fn start(
     // Her senses first, so they are listening before her thread hands anything on.
     let senses = parts.start(senses)?;
     let thread = parts.start(thread)?;
+    // her ears before what opens a voice to them; the state they write is read by her awareness
+    let ears = ears::Ears::new(persona, &bus, continuum_live::media::channels::node().voices)?;
+    let hearing = ears.hearing();
+    parts.start(ears)?;
+    parts.start(sight::Sight::new(persona, &bus)?)?;
     let chooser = parts.start(chooser)?;
     // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;
@@ -281,7 +309,7 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         })?;
     }
-    let handle = Handle { senses, thread, chooser, bus, awareness, calling, profiler: parts.profiler() };
+    let handle = Handle { senses, thread, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
     Ok(Resident { persona, handle, parts, _hands: hands })

@@ -58,6 +58,8 @@ pub struct Price<Row> {
 pub trait Learns: Execute {
     /// The shadow a reply learns into, and how.
     type Shadow;
+    /// The exact mixture that produced the cached prefix.
+    type Mixture;
     /// What pays for a shadow's optimizer while the tier retains it.
     type Lease;
     /// One reply, naming the mind it is hers: what she holds before it, its tokens, their labels and
@@ -73,9 +75,9 @@ pub trait Learns: Execute {
     /// What a demote of a shadow's optimizer did.
     type Demoted;
 
-    /// Attach `shadow` alone, at full scale: native code measures and trains only an attached shadow.
+    /// Attach `shadow` over the served mixture: native code measures and trains only an attached shadow.
     /// Until [`Self::detach`] confirms it off, the shadow must not be dropped.
-    fn attach(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<(), TierRefusal>;
+    fn attach(&mut self, mind: MindId, shadow: &Self::Shadow, mixture: &Self::Mixture) -> Result<(), TierRefusal>;
 
     /// Take every adapter off the context; her next decode applies her own genes. Until this
     /// succeeds, an attached shadow is still referenced by the context.

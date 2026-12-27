@@ -2,7 +2,6 @@ use super::*;
 use crate::ai::inference_error::InferenceError;
 
 /// A turn's prompt: its text, how much her mind needs it and which request it is.
-#[derive(Debug, Clone, Copy)]
 pub struct TurnPrompt<'a> {
     pub text: PromptText<'a>,
     /// How much her mind needs this turn: the Core ranks waiting turns by it.
@@ -12,8 +11,9 @@ pub struct TurnPrompt<'a> {
 }
 
 /// What an act sends the engine as her prompt.
-#[derive(Debug, Clone, Copy)]
 pub enum PromptText<'a> {
+    Images { parts: Vec<llama::VisualPart<'a, &'a [u8]>>, add_special: bool },
+    Visual { permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>, parts: Vec<llama::VisualPart<'a, llama::FrameInput>>, add_special: bool },
     /// Her whole prompt, rendered, and the head of it her next act will hold unchanged (her view, without the
     /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view. `settled_prefix` is her
     /// settled front's text, what a collapse keeps (`Seams::settled`).
@@ -31,9 +31,17 @@ pub enum PromptText<'a> {
 
 impl PromptText<'_> {
     /// The rendered characters this act sends (her spans are ids, not text).
-    pub fn chars(self) -> usize {
+    pub fn chars(&self) -> usize {
+        fn chars<F>(parts: &[llama::VisualPart<'_, F>]) -> usize {
+            parts.iter().map(|part| match part {
+                llama::VisualPart::Text { text, .. } => text.len(),
+                llama::VisualPart::Frame(_) => 0,
+            }).sum()
+        }
         match self {
             Self::Whole { text, .. } | Self::After { tail: text, .. } | Self::Onto { tail: text, .. } => text.len(),
+            Self::Images { parts, .. } => chars(parts),
+            Self::Visual { parts, .. } => chars(parts),
             Self::Spliced { parts } => parts.iter().map(|part| match part {
                 super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
                 super::super::persona_scheduler::PromptPart::Span(_) | super::super::persona_scheduler::PromptPart::Settled => 0,
@@ -212,81 +220,8 @@ impl LlamaCppBackend {
         Ok(arc)
     }
 
-    /// Single-shot multimodal generation: text prompt + one image →
-    /// generated text. Bypasses the continuous-batching scheduler
-    /// because image encoding produces tokens that aren't trivially
-    /// batchable with concurrent text seqs (image tokens have a
-    /// fixed positional layout dictated by the projector). Opens a
-    /// fresh per-call llama_context, evaluates the image+text via
-    /// `MtmdContext::eval_image`, then samples until EOG / max_tokens
-    /// / stop sequence. Concurrent multimodal calls each get their
-    /// own context — slower than batched but isolated and correct.
-    ///
-    /// `prompt_with_marker` MUST contain the model's media marker
-    /// (see `llama::MtmdContext::default_marker()`, typically
-    /// `<__media__>`) — that's where the image tokens splice in. If
-    /// the caller's text doesn't include it, `mtmd_tokenize` returns
-    /// an error and we surface it.
-    pub fn generate_with_image(
-        &self,
-        allocation: GenerationAllocation,
-        prompt_with_marker: &str,
-        image_bytes: &[u8],
-        max_tokens: usize,
-        sampler: llama::TurnSampler,
-        stop_sequences: &[&str],
-    ) -> Result<Answer, InferenceError> {
-        self.generate_with_media(
-            allocation,
-            prompt_with_marker,
-            image_bytes,
-            max_tokens,
-            sampler,
-            stop_sequences,
-            llama::MediaKind::Image,
-        )
-    }
-
-    /// Audio analogue of `generate_with_image`. Same single-shot
-    /// per-call-context pattern; the mtmd projector path inside auto-
-    /// detects audio vs image from the bytes' magic numbers but the
-    /// caller's `MediaKind::Audio` selects the capability check
-    /// (`supports_audio` instead of `supports_vision`) and shapes error
-    /// messages so a mistakenly-routed audio call doesn't surface as a
-    /// confusing "vision unsupported" error.
-    ///
-    /// Supported audio container formats are whatever miniaudio
-    /// understands inside the vendored llama.cpp build (wav, mp3, flac
-    /// per upstream `tools/mtmd/mtmd-helper.h`). The caller is expected
-    /// to deliver one of those — re-encoding from other formats is a
-    /// sensory-bridge concern, not the backend's.
+    /// Audio uses its own decoder until scheduled audio chunks are supported.
     pub fn generate_with_audio(
-        &self,
-        allocation: GenerationAllocation,
-        prompt_with_marker: &str,
-        audio_bytes: &[u8],
-        max_tokens: usize,
-        sampler: llama::TurnSampler,
-        stop_sequences: &[&str],
-    ) -> Result<Answer, InferenceError> {
-        self.generate_with_media(
-            allocation,
-            prompt_with_marker,
-            audio_bytes,
-            max_tokens,
-            sampler,
-            stop_sequences,
-            llama::MediaKind::Audio,
-        )
-    }
-
-    /// Internal workhorse for single-shot multimodal generation. Mirrors
-    /// the eval+sample loop the public methods need; the only thing that
-    /// differs per modality is the capability check (vision vs audio
-    /// projector support) and which `MtmdContext::eval_*` method runs.
-    /// Centralizing here avoids the 150-LOC duplication that would land
-    /// if image and audio paths were copy-pasted.
-    pub(super) fn generate_with_media(
         &self,
         allocation: GenerationAllocation,
         prompt_with_marker: &str,
@@ -294,36 +229,13 @@ impl LlamaCppBackend {
         max_tokens: usize,
         mut sampler: llama::TurnSampler,
         stop_sequences: &[&str],
-        kind: llama::MediaKind,
     ) -> Result<Answer, InferenceError> {
         let log = runtime::logger("llamacpp");
         let start = Instant::now();
         let mtmd = self.ensure_mtmd()?;
-        match kind {
-            llama::MediaKind::Image => {
-                if !mtmd.supports_vision() {
-                    return Err(format!(
-                        "model {}'s mmproj does not declare vision support — \
-                         caller passed an image but the projector is text-only or audio-only",
-                        self.model_id
-                    ).into());
-                }
-            }
-            llama::MediaKind::Audio => {
-                if !mtmd.supports_audio() {
-                    return Err(format!(
-                        "model {}'s mmproj does not declare audio support — \
-                         caller passed audio but the projector is text-only or vision-only",
-                        self.model_id
-                    ).into());
-                }
-            }
+        if !mtmd.supports_audio() {
+            return Err(InferenceError::Protocol("projector does not support audio".into()));
         }
-
-        // Per-call context — see method-level docstring on why we don't
-        // share the scheduler's context.
-        //
-        // Consume the caller's allocation after validating model capability.
         let per_seq = self.effective_context_length(allocation)?;
         let mut ctx = self
             .model
@@ -351,19 +263,11 @@ impl LlamaCppBackend {
             seq_id: 0,
             logits_last: true,
         };
-        let eval_result = match kind {
-            llama::MediaKind::Image => {
-                mtmd.eval_image(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
-            }
-            llama::MediaKind::Audio => {
-                mtmd.eval_audio(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
-            }
-        };
-        let n_past = eval_result.map_err(|e| format!("mtmd eval ({:?}) failed: {e}", kind))?;
+        let n_past = mtmd.eval_audio(&mut ctx, prompt_with_marker, media_bytes, &eval_params)
+            .map_err(|e| format!("mtmd audio eval failed: {e}"))?;
         let prefill = start.elapsed();
         log.info(&format!(
-            "mtmd eval done ({:?}): prompt+media consumed {} positions in {}ms",
-            kind,
+            "mtmd audio eval done: prompt and audio consumed {} positions in {}ms",
             n_past,
             start.elapsed().as_millis()
         ));
@@ -411,7 +315,7 @@ impl LlamaCppBackend {
         };
 
         log.info(&format!(
-            "generate_with_image done: {} tokens in {}ms ({:.1} tok/s)",
+            "generate_with_audio done: {} tokens in {}ms ({:.1} tok/s)",
             tokens_generated,
             start.elapsed().as_millis(),
             tokens_generated as f64 / start.elapsed().as_secs_f64().max(0.001)
@@ -464,6 +368,7 @@ impl LlamaCppBackend {
         request: &str,
         fallback_template: impl FnOnce() -> Option<String>,
         reasoning: llama::ReasoningFormat,
+        origins: &[u32],
     ) -> Result<llama::ChatRender, llama::ChatRefusal> {
         let templates = self
             .chat
@@ -477,7 +382,7 @@ impl LlamaCppBackend {
         // A render reads the templates and never mutates them, so a lock poisoned by a panicking
         // render leaves them intact.
         let templates = templates.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned render lock guards immutable templates
-        templates.render(request, reasoning)
+        templates.render_shown(request, reasoning, origins)
     }
 
     /// Her turn's sampler on this model: from `render` when her turn has one (its tool grammar,
@@ -508,7 +413,13 @@ impl LlamaCppBackend {
         let (bound, scheduler) = self.scheduler.get_or_init(|| {
             (
                 allocation,
-                Scheduler::spawn(
+                self.config.mmproj_path.as_ref().map(|path| {
+                    continuum_base::probe!(class = "engine.projector.begin", model = %self.config.model_path.display(), "loading the visual projector before starting the scheduler");
+                    let start = Instant::now();
+                    let loaded = llama::VisualProjector::load(path, self.model.clone());
+                    continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
+                    loaded
+                }).transpose().map_err(super::super::persona_scheduler::SchedulerError::Projector).and_then(|projector|Scheduler::spawn(
                     self.model.clone(),
                     SchedulerConfig {
                         model: self.config.model_path.display().to_string(),
@@ -523,7 +434,8 @@ impl LlamaCppBackend {
                         in_work: self.config.in_work.clone(), // cold: once, when the scheduler spawns
                         genes: Arc::clone(&self.genes),
                     },
-                ),
+                    projector,
+                )),
             )
         });
         if *bound != allocation {
@@ -563,7 +475,17 @@ impl LlamaCppBackend {
         let (response_tx, response_rx) = tokio::sync::mpsc::unbounded_channel::<TokenEvent>();
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
+        let preparer = || -> Result<&llama::VisualPreparer, InferenceError> {
+            self.scheduler(allocation)?.preparer.as_ref()
+                .ok_or_else(|| InferenceError::Protocol("no bound projector".into()))
+        };
+        let visual = |prepared: Result<llama::PreparedVisual, llama::MediaError>, permits| {
+            prepared.and_then(|view| Prompt::visual(view, Default::default(), permits))
+                .map_err(|error| InferenceError::Protocol(error.to_string()))
+        };
         let prompt = match turn.text {
+            PromptText::Visual { parts, add_special, permits } => visual(preparer()?.prepare_surfaces(parts, add_special), permits)?,
+            PromptText::Images { parts, add_special } => visual(preparer()?.prepare_visual(&parts, add_special), Vec::new())?,
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
                 let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
@@ -633,6 +555,9 @@ impl LlamaCppBackend {
         use crate::inference::lived::{Keep, Living, Sent, Served};
         let (Some(stream), Some(keep)) = (stream.resident(), crate::inference::wire_tap::keeps(request)) else { return Ok(None) };
         let sent = match (keep, prompt) {
+            // The head omits projected rows and trailing text. The token-only capture represents
+            // image turns as NoTokens, never a complete lesson from a partial prefix.
+            (_, Prompt::Visual { .. }) => return Ok(None),
             (Keep::WithoutPrompt, _) => Sent::Withheld,
             (Keep::Whole, Prompt::Whole { tokens, .. }) => Sent::Whole(Arc::clone(tokens)),
             (Keep::Whole, Prompt::After { generation, tail }) => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for a captured act, on its own thread, the tail alone
@@ -797,9 +722,7 @@ impl TurnAnswer {
                     return Err(refit_to(exceeded));
                 }
                 Some(TokenEvent::ContinuationLost(lost)) => return Err(InferenceError::ContinuationLost(lost)),
-                Some(TokenEvent::Error(e)) => {
-                    return Err(InferenceError::Transient(format!("scheduler error: {e}")));
-                }
+                Some(TokenEvent::Error(e)) => return Err(e),
                 None => {
                     return Err(InferenceError::Transient("scheduler closed without Done event".to_string()));
                 }

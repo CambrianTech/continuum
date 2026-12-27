@@ -16,12 +16,18 @@ use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
 use crate::cognition::conversation::salience::SpeechLine;
 use super::Calling;
+use continuum_live::media::{noticing::CameraSignal, openings::{Openings, OPENED}};
+use continuum_flow::dataflow::Snapshot;
 use crate::cognition::conversation::Wake;
 use crate::persona::mind_state::{ActivityCursor, MindStateError};
 use crate::persona::perception_region::PerceptionRegion;
 
 /// What wakes her senses: a room event, or one of her own acts.
 pub enum Sensed {
+    Camera(Event<CameraSignal>),
+    Surface(Result<Option<(Arc<CameraSignal>, continuum_live::media::Observation)>, continuum_sage::component::Panicked>),
+    Considered { room: Uuid, id: Uuid },
+    OpeningsChanged,
     /// A room event of her rooms from the one feed (classified once there), after her thread took it in.
     Heard(Event<Threaded>),
     /// Her memberships: the activities she is in.
@@ -50,6 +56,18 @@ pub enum Sensed {
     Due,
 }
 
+impl From<Event<CameraSignal>> for Sensed {
+    fn from(event: Event<CameraSignal>) -> Self {
+        Self::Camera(event)
+    }
+}
+
+impl From<Snapshot<Openings>> for Sensed {
+    fn from(_: Snapshot<Openings>) -> Self {
+        Self::OpeningsChanged
+    }
+}
+
 impl From<Event<Threaded>> for Sensed {
     fn from(event: Event<Threaded>) -> Self {
         Sensed::Heard(event)
@@ -59,6 +77,7 @@ impl From<Event<Threaded>> for Sensed {
 /// Her senses: a part of her, a SAGE `Component`, so its worker, its subscription to the one feed,
 /// its timer and the provenance of what it publishes are the engine's, not written here.
 pub(super) struct Senses {
+    pub(super) cameras: super::sight::Watching,
     pub(super) persona: Uuid,
     pub(super) peer: PeerId,
     pub(super) identity: PersonaIdentity,
@@ -89,12 +108,32 @@ impl Component for Senses {
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
         wiring.hear::<Threaded>(THREADED, self.slack.holds());
+        wiring.hear::<CameraSignal>(super::CAMERA_CHANGED, self.cameras.slack.holds());
+        wiring.watch::<Openings>(OPENED, Key::ONE);
     }
 
     async fn handle(&mut self, input: Sensed, ctx: &mut Ctx<Self>) {
         let now = EpochMs::now().millis();
         let mut ended = None;
         match input {
+            Sensed::Camera(event) => return self.cameras.notice(event, ctx),
+            Sensed::Surface(Ok(Some((signal, observation)))) => {
+                let Some(room) = self.cameras.ready(signal, observation, ctx) else { return };
+                self.region.camera_pending(room, true, now);
+            }
+            Sensed::Surface(Ok(None)) => return,
+            Sensed::Surface(Err(_)) => {
+                continuum_base::probe!(class="mind.sight.failed", persona=%self.identity.id, "surface readiness failed");
+                return;
+            }
+            Sensed::Considered { room, id } => {
+                self.region.camera_pending(room, self.cameras.considered(room, id, ctx), now);
+            }
+            Sensed::OpeningsChanged => {
+                let closed = self.cameras.recheck(ctx);
+                if closed.is_empty() { return; }
+                for room in closed { self.region.camera_pending(room, false, now); }
+            }
             Sensed::Heard(event) => {
                 if let Some(overrun) = self.slack.heard(event.revision.through) {
                     // lines she never heard are missing from her counts until she reads the room; her window grows by them
@@ -285,7 +324,12 @@ impl Senses {
 
     /// Publish what calls her, when it changed.
     fn publish(&mut self, now: u64, ctx: &Ctx<Self>) {
-        let calling = Calling { wake: self.calling(now), pending: self.pending() };
+        let wake = self.calling(now);
+        let camera = match &wake {
+            Some(Wake::Perceive { activity, .. }) => self.cameras.selected(*activity),
+            _ => None,
+        };
+        let calling = Calling { wake, camera, pending: self.pending() };
         if calling == self.published {
             return;
         }
@@ -298,5 +342,5 @@ impl Senses {
 impl continuum_sage::mind::MindPart for Senses {
     const FAMILY: continuum_sage::mind::Family = continuum_sage::mind::Family::Sense;
     const SAYS: &'static [continuum_sage::mind::Says] =
-        &[continuum_sage::mind::Says::her(super::CALLING), continuum_sage::mind::Says::her(super::AWARENESS)];
+        &[continuum_sage::mind::Says::her(super::CALLING), continuum_sage::mind::Says::her(super::AWARENESS), continuum_sage::mind::Says::her(super::CAMERAS)];
 }

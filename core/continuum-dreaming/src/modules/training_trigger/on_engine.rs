@@ -71,6 +71,9 @@ pub(crate) enum OnEngineError {
     Told(NotTold),
     #[error("the engine train dir: {0}")]
     TrainDir(#[source] std::io::Error),
+    /// Its adapter could not be read, so nothing says whether she may learn into it: nothing of hers is changed.
+    #[error("the generation's adapter: {0}")]
+    Unread(#[from] crate::inference::learning::BlocksUnknown),
     #[error("the generation's manifest: {0}")]
     Manifest(#[source] serde_json::Error),
     #[error("the manifest write ended without an answer: {0}")]
@@ -817,7 +820,7 @@ impl TrainingTriggerState {
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(OnEngineError::Manifest)?;
         let relative = PathBuf::from(format!("{name}.checkpoint")).join("manifest.json");
         let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
-        tokio::task::spawn_blocking(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
+        super::off_thread(move || train.publish_new(&relative, &bytes)).await.map_err(OnEngineError::Write)?.map_err(OnEngineError::TrainDir)?;
         let generation = Generation {
             name,
             path: into.to_string_lossy().into_owned(), // a path the trainer built under the continuum home

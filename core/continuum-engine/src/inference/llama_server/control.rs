@@ -234,6 +234,11 @@ pub trait LlamaServerControl: Send + Sync {
     fn heartbeat(&self) -> Heartbeat;
     fn stream_layout(&self) -> StreamLayout;
 
+    /// Resident input is a native worker on one incarnation, independent of HTTP modalities.
+    fn native_projection(&self) -> Option<crate::inference::backends::persona_scheduler::Incarnation> {
+        None
+    }
+
     /// Scoped physical paging uncertainty requires the normal owned-engine
     /// replacement path even when model identity and HTTP health are unchanged.
     fn paging_recovery_required(&self) -> bool {

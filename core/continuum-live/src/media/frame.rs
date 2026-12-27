@@ -58,7 +58,7 @@ pub trait FrameDescriber: Send + Sync {
 pub struct MediaFrame {
     /// The SharedCompute scope under which every derivative of this frame is cached: sha256-hex of the bytes
     /// for an encoded source, the frame's identity for a call frame (never a hash of its planes).
-    content_hash: String,
+    content_hash: Arc<str>,
     source: Source,
 }
 
@@ -99,7 +99,7 @@ impl MediaFrame {
     pub fn from_bytes(source: Vec<u8>) -> Self {
         let content_hash = sha256_hex(&source);
         Self {
-            content_hash,
+            content_hash: content_hash.into(),
             source: Source::Encoded(Arc::new(source)),
         }
     }
@@ -109,7 +109,7 @@ impl MediaFrame {
     pub fn from_planes(lease: Lease, call: uuid::Uuid, track: &str) -> Self {
         let id = lease.frame().desc.id;
         Self {
-            content_hash: format!("frame:{call}:{track}:{}:{}:{}", id.generation.0, id.seq.0, lease.admission()),
+            content_hash: format!("frame:{call}:{track}:{}:{}:{}:{}", id.source.0, id.generation.0, id.seq.0, lease.admission()).into(),
             source: Source::Planes(lease),
         }
     }

@@ -82,6 +82,13 @@ impl<T: Send + Sync + 'static> Reader<T> {
         self.rx.borrow().clone()
     }
 
+    /// A live grant expires with its owner even when a reader still holds the last snapshot.
+    pub fn while_open(&self) -> Option<Snapshot<T>> {
+        let snapshot = self.latest()?;
+        self.rx.has_changed().ok()?;
+        Some(snapshot)
+    }
+
     /// The next value this reader has not seen; the newest one when several were published.
     pub async fn changed(&mut self) -> Result<Snapshot<T>, Ended> {
         loop {

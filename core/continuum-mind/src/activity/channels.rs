@@ -9,12 +9,12 @@ use continuum_live::media::openings::{ChannelKind, NotAMember, Wanted};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ActivityChannelParams {
-    /// The activity's room, by name or id. Yours now when left out.
+    /// Name or id. Omit: the room you are in.
     #[serde(default)]
     pub room: Option<String>,
     /// `voice` to hear, `camera` to see.
     pub kind: ChannelKind,
-    /// One channel by its name: whose voice, or which camera. Every one of the kind when left out, those that begin later too.
+    /// One by name. Omit: all of the kind, later ones too.
     #[serde(default)]
     pub channel: Option<String>,
 }
@@ -47,7 +47,7 @@ async fn choose(registry: &PersonaAircRuntimeRegistry, ctx: &Ctx, p: ActivityCha
         // the room resolved, so she is subscribed: her senses were told of fewer rooms than her airc handle has
         CommandError::Invalid("your senses have not taken in that you are in that activity; ask again".into())
     })?;
-    let open = open.0.iter().filter(|open| open.of.activity == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
+    let open = open.0.iter().filter(|open| open.grant.room() == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
     Ok(ActivityChannelsResult { open })
 }
 
@@ -63,8 +63,7 @@ impl ActionCommand for ActivityOpen {
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
     /// AiSafe: it is her own hearing and sight, in an activity she is already in.
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "Hear the voices or see the cameras of an activity you are in: all of a kind, or one by name. Yours alone; \
-         it stays open until you close it or leave.";
+    const DESCRIPTION: &'static str = "Hear the voices or see the cameras of an activity you are in. Yours alone, until you close it or leave.";
     type Params = ActivityChannelParams;
     type Output = ActivityChannelsResult;
 
@@ -86,7 +85,7 @@ impl ActionCommand for ActivityClose {
     const NATIVE: bool = true;
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "Stop hearing the voices or seeing the cameras of an activity: all of a kind, or one by name. You stay in the activity.";
+    const DESCRIPTION: &'static str = "Stop hearing or seeing them. You stay in the activity.";
     type Params = ActivityChannelParams;
     type Output = ActivityChannelsResult;
 

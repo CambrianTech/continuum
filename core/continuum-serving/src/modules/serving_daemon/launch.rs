@@ -600,7 +600,11 @@ impl ServingDaemonModule {
             // because their mind's model doesn't see. Every gap publishes no
             // endpoint WITH the reason probed loud, so the observe path fails
             // honestly instead of POSTing pixels a text-only lane would drop.
+            // The native scheduler consumes leased frames directly. Never infer an HTTP
+            // endpoint from its worker, or launch a second model to answer a local capability query.
+            let native = matches!(server.stream_layout(), StreamLayout::PersonaScheduler);
             let vision = match &outcome {
+                _ if native => None,
                 EnsureOutcome::AlreadyServing | EnsureOutcome::Spawned { .. } if current() => {
                     let declares_vision =
                         target.model.has(crate::model_registry::Capability::Vision);
@@ -777,7 +781,7 @@ impl ServingDaemonModule {
                 }
                 _ => None, // Failed or superseded intent cannot begin sidecar lifecycle work.
             };
-            let snapshot = snapshot_from_outcome(
+            let mut snapshot = snapshot_from_outcome(
                 &outcome,
                 &desired,
                 &desired_adapter_paths,
@@ -786,6 +790,14 @@ impl ServingDaemonModule {
                 launched_cache_mib,
                 vision,
             );
+            if native && snapshot.ready && current() && target.model.has(crate::model_registry::Capability::Vision) {
+                snapshot.native_projection_incarnation = server.native_projection().map(|id| id.get());
+                continuum_base::probe!(
+                    class = "serving.vision.native", model = desired.as_str(),
+                    incarnation = ?snapshot.native_projection_incarnation,
+                    "resident projection worker on the serving engine"
+                );
+            }
             continuum_base::probe!(
                 target: "continuum_core::modules::serving_daemon", class = "serving.reconcile",
                 desired = desired.as_str(),

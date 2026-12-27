@@ -324,6 +324,10 @@ impl InProcessEngine {
 
 #[async_trait]
 impl LlamaServerControl for InProcessEngine {
+    fn native_projection(&self) -> Option<Incarnation> {
+        self.serving.read().as_ref()?.state.now().native_projection()
+    }
+
     fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat {
         use crate::inference::llama_server::Heartbeat;
         let serving = self.serving.read();
@@ -430,7 +434,7 @@ impl LlamaServerControl for InProcessEngine {
     async fn decode_smoke_ok(&self) -> bool {
         let adapter = self.loaded.lock().await.as_ref().map(|loaded| Arc::clone(&loaded.adapter));
         match adapter {
-            Some(adapter) => adapter.warmup().await.is_ok(),
+            Some(adapter) => adapter.probe_decode().await.is_ok(),
             None => false,
         }
     }

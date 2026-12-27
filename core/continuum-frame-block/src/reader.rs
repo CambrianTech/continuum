@@ -18,6 +18,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 pub struct Announced {
     pub path: PathBuf,
     pub len: u64,
+    /// How long each of its slots is: slot `n` is the bytes from `n * slot_len`, and a frame's planes lie in the one it names.
+    pub slot_len: u64,
+    /// How many slots it has.
+    pub slots: u8,
     pub source: SourceId,
     pub generation: Generation,
 }
@@ -28,8 +32,11 @@ pub struct Announced {
 pub enum Refused {
     #[error("the frame is of binding {given:?}, this block is binding {block:?}")]
     Binding { given: (SourceId, Generation), block: (SourceId, Generation) },
-    #[error("the frame's planes are not inside the block: {0}")]
+    #[error("the frame's planes do not end inside the slot it names: {0}")]
     Planes(PlanesError),
+    /// The block has no such slot, or a plane starts before it: what holds that slot unwritten does not hold them.
+    #[error("the frame's planes are not in slot {0:?}, which it names")]
+    OutsideSlot(Slot),
     /// The header of a frame already given back: its slot may hold another frame by now. Nothing is released.
     #[error("frame {0:?} was already given back")]
     Repeated(FrameId),
@@ -45,7 +52,9 @@ enum Seat<M> {
 }
 
 struct Block<M> {
-    region: M,
+    region: continuum_pass::Addressed<M>,
+    slot_len: u64,
+    slots: u8,
     source: SourceId,
     generation: Generation,
     opening: Opening,
@@ -79,7 +88,7 @@ impl<M> Reader<M> {
 impl Reader {
     /// Map the announced file. `released` is as in [`Reader::over`].
     pub fn open(announced: Announced, released: impl Fn(Release) + Send + Sync + 'static) -> io::Result<Self> {
-        Ok(Self::over(announced.map()?, announced.source, announced.generation, released))
+        Ok(Self::over(announced.map()?, &announced, released))
     }
 }
 
@@ -93,18 +102,19 @@ impl Announced {
 }
 
 impl<M: Mapping> Reader<M> {
-    /// Read binding (`source`, `generation`) from `mapping`. `released` is called once per frame, when its last
-    /// lease drops or when its header is refused; it must only enqueue.
+    /// Read the binding `announced` names from `mapping`, which is its file mapped. `released` is called once per frame,
+    /// when its last lease drops or when its header is refused; it must only enqueue.
     pub fn over(
         mapping: M,
-        source: SourceId,
-        generation: Generation,
+        announced: &Announced,
         released: impl Fn(Release) + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Block {
-            region: mapping,
-            source,
-            generation,
+            region: continuum_pass::Addressed::new(mapping),
+            slot_len: announced.slot_len,
+            slots: announced.slots,
+            source: announced.source,
+            generation: announced.generation,
             opening: Opening::next(),
             released: Box::new(released),
             seats: Mutex::default(),
@@ -115,13 +125,28 @@ impl<M: Mapping> Reader<M> {
         self.0.region.mapped_len() as u64
     }
 
-    /// Take the frame a header names. Its spans are checked against the mapped length here, once, before any
+    /// The frame's planes, when every one lies in the slot it names: a lease keeps that slot unwritten, and nothing else.
+    /// The slot is one the block has, so the padding past the last (the mapping is whole pages) is nobody's.
+    fn planes_of(&self, frame: &BlockFrame) -> Result<HostPlanes, Refused> {
+        let outside = Refused::OutsideSlot(frame.slot);
+        if frame.slot.0 >= self.0.slots {
+            return Err(outside);
+        }
+        let start = self.0.slot_len.checked_mul(u64::from(frame.slot.0)).ok_or(outside)?;
+        let end = start.checked_add(self.0.slot_len).filter(|end| *end <= self.mapped_len()).ok_or(outside)?;
+        if frame.spans().iter().any(|span| span.offset < start) {
+            return Err(outside);
+        }
+        HostPlanes::new(&frame.desc, frame.spans(), end).map_err(Refused::Planes)
+    }
+
+    /// Take the frame a header names. Its spans are checked against the slot it names here, once, before any
     /// holder reads through them.
     pub fn admit(&self, frame: BlockFrame, arrived_at: ArrivalTime) -> Result<Lease<M>, Refused> {
         let block = (self.0.source, self.0.generation);
         let given = (frame.desc.id.source, frame.desc.id.generation);
         let checked = if given == block {
-            HostPlanes::new(&frame.desc, frame.spans(), self.mapped_len()).map_err(Refused::Planes)
+            self.planes_of(&frame)
         } else {
             Err(Refused::Binding { given, block })
         };
@@ -288,5 +313,12 @@ impl<M: Mapping> Lease<M> {
         // from the lease. No reference is ever formed over the rest of the block, which the producer may be
         // writing.
         Some(unsafe { std::slice::from_raw_parts(held.block.region.base().as_ptr().add(start), end - start) })
+    }
+}
+
+impl<M: Mapping> continuum_pass::OpeningOwner for Lease<M> {
+    type Memory = M;
+    fn addressed(&self) -> &continuum_pass::Addressed<M> {
+        &self.0.block.region
     }
 }

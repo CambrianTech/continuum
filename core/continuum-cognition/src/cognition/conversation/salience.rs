@@ -69,6 +69,8 @@ pub enum SalienceReason {
     Surprise { expected: Expectation, observed: Observed },
     /// Past the time she expected something by, nothing came.
     Silent { expected: Expectation, expected_by_ms: u64, now_ms: u64 },
+    /// A view she explicitly opened has a new picture available.
+    CameraChanged,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

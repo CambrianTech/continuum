@@ -163,6 +163,10 @@ impl LlmDeliberationFaculty {
         let capacity_readiness = Arc::new(
             capacity_readiness.as_ref().clone().with_fit_window(fit_window),
         );
+        let camera = match ws.stimulus_camera() {
+            Ok(choice) => choice,
+            Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
+        };
         let visual = match self.active_visual_feedback(&binding).await {
             Ok(visual) => visual,
             Err(error) => return Some(Contribution::deliberation_fault(error)),
@@ -311,6 +315,14 @@ impl LlmDeliberationFaculty {
             // receipt are its own.
             request.request_id = crate::ai::RequestId::mint();
             request.messages = view.messages.clone();
+            if let Some(choice) = camera {
+                let Some(at) = view.refit.stimulus_index(&request.messages) else {
+                    return Some(Contribution::deliberation_fault("camera stimulus absent from fitted request"));
+                };
+                if let Err(error) = choice.attach(&mut request, at) {
+                    return Some(Contribution::deliberation_fault(error.to_string()));
+                }
+            }
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
             request.view_messages = view.resumes_at();

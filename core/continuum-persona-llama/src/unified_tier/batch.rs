@@ -29,6 +29,7 @@ pub(super) struct RowOrder {
 }
 
 impl RowOrder {
+    pub(super) fn native_order(&mut self) { self.engine_row.clear(); }
     /// The engine's batch index of the caller's token `i` (negative counts from the end, as the engine's does).
     pub(super) fn engine_index(&self, i: i32) -> i32 {
         usize::try_from(i).ok().and_then(|at| self.engine_row.get(at).copied()).unwrap_or(i) // unwrap_or: a negative index is the engine's own
@@ -47,6 +48,7 @@ impl UnifiedTier<'_, '_> {
         let mut total = 0usize;
         for &(mind, step) in steps {
             let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+            self.check_boundary(mind, stream)?;
             if step.tokens.as_slice().is_empty() {
                 return Err(refused(mind, "an empty step"));
             }
@@ -153,9 +155,13 @@ impl UnifiedTier<'_, '_> {
             };
             TierRefusal { tier: TIER, mind: first, reason: "the engine refused her decode", native }
         })?;
+        Ok(self.submitted(first, timed))
+    }
+
+    pub(super) fn submitted(&mut self, mind: MindId, timed: Option<super::Timed>) -> Decoded {
         let landed = Rc::new(Cell::new(false));
-        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind: first, timed });
-        Ok(Decoded { landed })
+        self.in_flight = Some(InFlight { landed: Rc::clone(&landed), mind, timed });
+        Decoded { landed }
     }
 
     /// `steps` in their streams' order, and where each step's tokens sit in the caller's order. Every mind of

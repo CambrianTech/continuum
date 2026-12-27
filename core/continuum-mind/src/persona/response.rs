@@ -240,7 +240,7 @@ pub fn build_messages_with_media(
             NativeMedia::Image => ContentPart::Image {
                 image: ImageInput {
                     url: None,
-                    base64: item.base64.clone(),
+                    data: item.base64.as_deref().map(Into::into),
                     mime_type: item.mime_type.clone(),
                 },
             },

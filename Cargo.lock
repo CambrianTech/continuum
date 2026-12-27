@@ -3307,8 +3307,10 @@ dependencies = [
 name = "continuum-frame-block"
 version = "0.1.0"
 dependencies = [
+ "continuum-blocks",
  "continuum-frame",
  "continuum-host",
+ "continuum-pass",
  "tempfile",
  "thiserror 2.0.18",
 ]
@@ -3726,6 +3728,7 @@ dependencies = [
  "continuum-host",
  "metal 0.32.0",
  "objc",
+ "once_cell",
  "thiserror 2.0.18",
 ]
 
@@ -7378,12 +7381,14 @@ dependencies = [
  "cmake",
  "continuum-blocks",
  "continuum-frame",
+ "continuum-pass",
  "parking_lot",
  "sha2",
  "tempfile",
  "thiserror 2.0.18",
  "tracing",
  "tracing-subscriber",
+ "uuid",
 ]
 
 [[package]]

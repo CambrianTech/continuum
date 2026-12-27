@@ -199,8 +199,7 @@ impl ServingDaemonModule {
                     let detail = error.to_string();
                     if batch.restoring.is_some() {
                         let mut snapshot = owner.serving_tx.borrow().clone();
-                        snapshot.ready = false;
-                        snapshot.ready_verified_at_ms = None;
+                        snapshot.withdraw_readiness();
                         snapshot.degraded_reason =
                             Some(format!("teacher cleanup pending: {detail}"));
                         Self::emit_serving(owner.bus.get(), &snapshot);

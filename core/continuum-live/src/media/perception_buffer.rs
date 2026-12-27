@@ -46,6 +46,30 @@ pub struct Observation {
 }
 
 impl Observation {
+    pub(super) fn grant_in(&self, opened: &super::openings::Openings) -> Option<super::openings::ChannelGrant> {
+        let of = super::rings::Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
+        opened.camera_at(&of, self.opening, self.surface.captured_at).filter(|grant| grant.room() == self.source.room)
+    }
+
+    /// A live glance may advance between selection and dispatch. It must
+    /// still be a descendant of the selected capture on the same stream.
+    fn advances(head: continuum_frame::FrameId, selected: continuum_frame::FrameId) -> bool {
+        head.source == selected.source && head.generation == selected.generation && head.seq.0 >= selected.seq.0
+    }
+    /// Resolve a notice against a view the mind already has. A luma-only
+    /// change may prompt a later glance, but cannot stand for exact evidence.
+    pub fn matches_sample(&self, sample: &super::noticing::SampleRef, moment: super::CameraMoment) -> bool {
+        let id = self.surface.id;
+        self.source.call == sample.of.activity
+            && self.source.track == sample.of.channel
+            && self.opening == sample.opening
+            && Self::advances(id, continuum_frame::FrameId { source: sample.source, generation: sample.generation, seq: sample.seq })
+            && match moment {
+                super::CameraMoment::Exact => sample.full_frame && id.seq == sample.seq && self.surface.captured_at == sample.captured_at,
+                super::CameraMoment::Latest => true,
+            }
+    }
+
     /// Subscribe to this exact publication without keeping a decoder slot.
     pub fn watch_luma(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> Result<super::luma_ring::LumaWatch<'static>, super::rings::RingRefused> {
         use super::rings::{Ask, Publication, RingRefused};
@@ -55,6 +79,8 @@ impl Observation {
         let of = Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
         super::luma_ring::rings().watch(Ask { reader: viewer, of }, self.opening)
     }
+
+
 
     fn at(source: &VideoSource, frame: &MediaFrame) -> Option<Self> {
         let lease = frame.planes()?;
@@ -115,6 +141,7 @@ fn ambient_history() -> usize {
 /// a derivative across viewers. The window is what change-detection (compare consecutive
 /// heads) and "what did I miss" read; the head is the room-as-now view.
 struct FrameRing {
+    binding: continuum_engine::inference::llamacpp_adapter::frames::delivery::Binding<Option<Opening>>,
     gate: WarmGate,
     /// front = newest, back = oldest.
     frames: VecDeque<MediaFrame>,
@@ -125,6 +152,7 @@ impl FrameRing {
     fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
+            binding: continuum_engine::inference::llamacpp_adapter::frames::delivery::Binding::new(None),
             gate: WarmGate::default(),
             frames: VecDeque::with_capacity(capacity),
             capacity,
@@ -138,6 +166,7 @@ impl FrameRing {
     /// Only the head holds a call frame's planes: the frame it replaces keeps its warmed cells and gives its
     /// hold back, so a window of history never pins the producer's slots.
     fn push(&mut self, frame: MediaFrame) {
+        self.binding.replace(frame.planes().map(|lease| lease.opening()));
         if self.frames.front().map(|f| f.content_hash()) == Some(frame.content_hash()) {
             return;
         }
@@ -413,6 +442,9 @@ impl PerceptionBuffer {
         mime: &str,
         now_ms: u64,
     ) {
+        if frame.planes().is_some() {
+            return self.retain_frame(source, frame);
+        }
         // The frame and its cadence share a lifetime. Never consult a detached
         // gate after removal or schedule work while holding the map.
         let lease = {
@@ -420,12 +452,7 @@ impl PerceptionBuffer {
             let ring = rings
                 .entry(source)
                 .or_insert_with(|| FrameRing::with_capacity(self.ring_capacity));
-            // The decoder already publishes a peripheral luma stream. A native
-            // head is directly addressable. Only a consumer asks for a derivative.
-            if frame.planes().is_some() {
-                ring.push(frame);
-                return;
-            }
+
             ring.push(frame.clone());
             let changed = Self::changed(ring, &compute);
             let Some(lease) = self.should_warm(&mut ring.gate, now_ms, changed) else {
@@ -549,6 +576,18 @@ impl PerceptionBuffer {
         out
     }
 
+    /// Resolve the publication on this viewer's buffer, without materializing
+    /// the gallery. A restarted track or ambiguous publication is never a match.
+    pub(super) fn matching_head(&self, sample: &super::noticing::SampleRef, moment: super::CameraMoment) -> Option<Observation> {
+        let rings = self.rings.lock();
+        let mut matches = rings.iter()
+            .filter(|(source, _)| source.call == sample.of.activity && source.track == sample.of.channel)
+            .filter_map(|(source, ring)| Observation::at(source, ring.head()?))
+            .filter(|view| view.matches_sample(sample, moment));
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    }
+
     /// Take a coherent snapshot of the camera heads for this room. No image
     /// conversion, description or device work runs under the ring lock.
     pub fn observations(&self, room: uuid::Uuid, scope: &LookScope) -> Vec<Observation> {
@@ -565,12 +604,20 @@ impl PerceptionBuffer {
         views
     }
 
-    pub(super) fn head_planes(&self, view: &Observation) -> Option<super::frame_block::Lease> {
+    pub(super) fn withdraw(&self) {
+        self.rings.lock().clear();
+    }
+
+    pub(super) fn head_planes(&self, view: &Observation, moment: super::CameraMoment) -> Option<(super::frame_block::Lease, continuum_engine::inference::llamacpp_adapter::frames::delivery::Delivery)> {
         let rings = self.rings.lock();
-        let planes = rings.get(view.source())?.head()?.planes();
-        planes
-            .filter(|lease| lease.admission() == view.admission)
-            .cloned()
+        let ring = rings.get(view.source())?;
+        let lease = ring.head()?.planes()?;
+        let matches = match moment {
+            super::CameraMoment::Exact => lease.admission() == view.admission,
+            super::CameraMoment::Latest => lease.opening() == view.opening && Observation::advances(lease.frame().desc.id, view.surface.id),
+        };
+        if !matches { return None; }
+        Some((lease.clone(), ring.binding.permit(&Some(view.opening))?))
     }
 
     /// Total RAM held by this buffer's rings (frame source bytes) — the honest footprint
@@ -598,6 +645,12 @@ impl PerceptionBuffer {
     /// sibling-module tests (e.g. `modules::perception_consumer`) seed known residency.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn seed_frame_for_test(&self, source: VideoSource, frame: MediaFrame) {
+        self.retain_frame(source, frame);
+    }
+
+    /// A native frame is ready for selection. Its producer already supplies luma.
+    /// Only a request for another form should touch the derivative cache.
+    pub(super) fn retain_frame(&self, source: VideoSource, frame: MediaFrame) {
         self.rings
             .lock()
             .entry(source)

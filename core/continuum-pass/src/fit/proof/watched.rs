@@ -68,7 +68,7 @@ impl Device for Watched {
 
     fn run(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Ran, Refused> {
         let mut lent: Vec<&mut [u8]> = scope.lent.iter_mut().map(|lent| &mut *lent.bytes).collect(); // cold: a proof's device
-        let mut held: Vec<&mut Region> = scope.held.iter_mut().map(|region| &mut **region).collect(); // cold: a proof's device
+        let mut held: Vec<_> = scope.held.iter_mut().map(crate::Writable::borrow).collect(); // cold: a proof's device
         let mut on_cpu = Scope { shared: scope.shared, held: &mut held, lent: &mut lent };
         let steps: Vec<Step<'_, Cpu>> = (steps.iter())
             .map(|step| Step { kernel: step.kernel, compiled: step.compiled, binds: step.binds, slots: step.slots, params: step.params, grid: step.grid })

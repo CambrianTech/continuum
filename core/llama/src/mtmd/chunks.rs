@@ -16,6 +16,10 @@ pub struct FrameCost {
 pub enum MediaError {
     #[error("projector cannot process images")]
     NoVision,
+    #[error("projector cannot fit this leased surface")]
+    UnsupportedFrame,
+    #[error("device refused frame preparation: {0}")]
+    FramePreparation(String),
     #[error("this projector needs a non-causal image batch")]
     NonCausal,
     #[error("device projection refused with status {0}")]
@@ -99,7 +103,7 @@ impl super::VisualPreparer {
     /// can contain extra text wrappers; only an image consumes a lease.
     pub fn prepare_surfaces<'a>(
         &self,
-        parts: impl Into<Vec<VisualPart<'a, Box<dyn FrameWriter>>>>,
+        parts: impl Into<Vec<VisualPart<'a, FrameInput>>>,
         add_special: bool,
     ) -> Result<PreparedVisual, MediaError> {
         let parts = parts.into();
@@ -113,11 +117,19 @@ impl super::VisualPreparer {
             VisualPart::Frame(writer) => Some(writer),
         });
         let mut writers = Vec::new();
-        let cost = chunks.measure(|index| {
+        let cost = chunks.measure(|index, chunk| {
             writers.resize_with(index + 1, || None);
-            writers[index] = Some(FrameSource::new(
-                frames.next().ok_or(MediaError::MissingChunk)?,
-            ));
+            let input = frames.next().ok_or(MediaError::MissingChunk)?;
+            let mut profile = std::mem::MaybeUninit::uninit();
+            // SAFETY: this chunk belongs to the immutable list above. Neither
+            // the profile nor the worker borrows native memory after this call.
+            let profile = unsafe {
+                if !sys::mtmd_describe_frame(self.0.ctx.ptr.as_ptr(), chunk, profile.as_mut_ptr()) {
+                    return Err(MediaError::UnsupportedFrame);
+                }
+                profile.assume_init()
+            };
+            writers[index] = Some(input.prepare(self, permit::from_profile(profile)?)?);
             Ok(())
         })?;
         if frames.next().is_some() {
@@ -294,26 +306,48 @@ pub struct FrameView {
     pub size: (NonZeroU32, NonZeroU32),
 }
 
-/// A single-use device writer. Shared texture leases belong inside it.
-/// Exclusive working memory stays with this writer through graph completion.
+/// A held observation. Only the projector knows the final patch-aligned
+/// dimensions and normalization. Fit once those are known on the preparation
+/// worker, before sending the ready writer to the engine.
+pub struct FrameInput {
+    view: FrameView,
+    fit: Box<dyn FnOnce(&super::VisualPreparer, continuum_pass::fit::Target) -> Result<Box<dyn FrameWriter>, MediaError> + Send>,
+}
+
+impl FrameInput {
+    pub fn new(
+        view: FrameView,
+        fit: impl FnOnce(&super::VisualPreparer, continuum_pass::fit::Target) -> Result<Box<dyn FrameWriter>, MediaError> + Send + 'static,
+    ) -> Self {
+        Self { view, fit: Box::new(fit) }
+    }
+
+    pub fn descriptor(&self) -> FrameView { self.view }
+
+    fn prepare(self, owner: &super::VisualPreparer, target: continuum_pass::fit::Target) -> Result<FrameSource, MediaError> {
+        let source = FrameSource::new((self.fit)(owner, target)?);
+        if source.view != self.view {
+            return Err(MediaError::BindingChanged);
+        }
+        Ok(source)
+    }
+}
+
+mod permit;
+pub use permit::FramePermit;
+
+/// One graph submission. The writer owns its source, scratch and landing
+/// until the encoder retires the graph, including on early return.
 ///
 /// # Safety
-/// Implementors must validate device and layout, write every element of the
-/// borrowed graph input, and establish backend ordering before returning.
-/// Never retain the target. On error, finish all writes before returning.
+/// Validate device, layout and full coverage. Queue on the encoder stream
+/// or establish device ordering before returning true. Retain every lease
+/// touched by accepted device work through landed, including on refusal
+/// after dispatch. Neither callback may unwind.
 pub unsafe trait FrameWriter: Send {
-    /// The same immutable descriptor must apply to every read.
     fn descriptor(&self) -> FrameView;
-
-    /// # Safety
-    /// Target is a live contiguous ggml F32 input for this call only.
-    unsafe fn write(
-        &mut self,
-        backend: NonNull<sys::ggml_backend>,
-        target: NonNull<sys::ggml_tensor>,
-        mean: [f32; 3],
-        stddev: [f32; 3],
-    ) -> bool;
+    fn queue(&mut self, permit: FramePermit) -> bool;
+    fn landed(&mut self, success: bool);
 }
 
 /// Keep a stable observation identity when projection retires the GPU lease.
@@ -355,12 +389,12 @@ impl PreparedVisual {
 
 impl Chunks {
     fn cost(&self) -> Result<FrameCost, MediaError> {
-        self.measure(|_| Ok(()))
+        self.measure(|_, _| Ok(()))
     }
 
     fn measure(
         &self,
-        mut image: impl FnMut(usize) -> Result<(), MediaError>,
+        mut image: impl FnMut(usize, *const sys::mtmd_input_chunk) -> Result<(), MediaError>,
     ) -> Result<FrameCost, MediaError> {
         let ptr = self.0.as_ptr();
         let mut rows = 0usize;
@@ -372,7 +406,7 @@ impl Chunks {
             if unsafe { sys::mtmd_input_chunk_get_type(c) }
                 == sys::mtmd_input_chunk_type_MTMD_INPUT_CHUNK_TYPE_IMAGE
             {
-                image(i)?;
+                image(i, c)?;
                 rows = rows
                     .checked_add(unsafe { sys::mtmd_input_chunk_get_n_tokens(c) })
                     .ok_or(MediaError::InvalidRows)?;

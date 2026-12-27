@@ -178,7 +178,7 @@ impl Driver<'_, '_> {
             return Ok(Admit::Go); // bound already: her step moves nothing
         }
         let hers = self.parked.get(&turn.id).map(|her| &her.parts().blocks);
-        let price = self.engine.tier().arriving(hers, turn.prompt.len());
+        let price = self.engine.tier().arriving(hers, turn.rows);
         let need = price.need();
         if need == 0 {
             self.withdraw(turn.id); // everything her bind reads is resident already

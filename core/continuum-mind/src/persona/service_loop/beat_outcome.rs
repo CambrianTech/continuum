@@ -40,13 +40,51 @@ pub(super) const PERCEIVE_SETTLE: std::time::Duration = std::time::Duration::fro
 /// start (or after they stop).
 pub(super) async fn next_calling(
     calling: &mut Option<continuum_flow::dataflow::Reader<crate::persona::senses::Calling>>,
-) -> Option<crate::cognition::conversation::Wake> {
+) -> Option<(crate::cognition::conversation::Wake, Option<uuid::Uuid>)> {
     match calling {
         Some(reader) => match reader.changed().await {
-            Ok(snapshot) => snapshot.value.wake.clone(),
+            Ok(snapshot) => snapshot.value.wake.clone().map(|wake| (wake, snapshot.value.camera)),
             Err(_) => std::future::pending().await,
         },
         None => std::future::pending().await,
+    }
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn a_new_notice_in_the_same_room_is_a_new_call_without_a_chat_change() {
+    use crate::cognition::conversation::{salience::{Salience, SalienceLevel}, Wake as Call};
+    use crate::persona::senses::Calling;
+    use continuum_flow::dataflow::{state, OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
+    use uuid::Uuid;
+    let room = Uuid::from_u128(1);
+    let (mut owner, reader) = state(TopicName("test/camera/calling"));
+    let mut reading = Some(reader);
+    let mut published = Calling::default();
+    let mut salience = Salience::QUIET;
+    salience.level = SalienceLevel::Addressed;
+    let cause = Call::Perceive { activity: room, salience };
+    for seq in 1..=2 {
+        let notice = Uuid::from_u128(seq as u128);
+        let next = Calling {
+            wake: Some(cause.clone()),
+            pending: [room].into(),
+            camera: Some(notice),
+        };
+        assert_ne!(published, next);
+        published = next.clone();
+        owner.publish(next, Provenance {
+            by: RunId {
+                incarnation: StageIncarnation {
+                    stage: StageId::named("senses"),
+                    owner: OwnerId(room),
+                    epoch: 1,
+                },
+                seq,
+            },
+            from: Vec::new(),
+        });
+        assert_eq!(next_calling(&mut reading).await, Some((cause.clone(), Some(notice))));
     }
 }
 

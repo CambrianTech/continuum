@@ -66,9 +66,11 @@ pub enum ContinuationLost {
     /// No mind of hers is on this engine, bound or parked.
     #[error("no mind of hers is on this engine")]
     NotResident,
-    /// The engine holds her stream only through `shared` of the `seam` tokens the act appends after (a rewind,
-    /// a restore or a genes change between her acts).
-    #[error("the engine holds her stream through {shared} tokens, not the {seam} this act appends after")]
+    /// A matching token prefix can still require a restart under a different basis.
+    #[error("continuation needs a restart ({cause:?}): {shared} tokens matched, none reusable through seam {seam}")]
+    RestartRequired { shared: usize, seam: usize, cause: crate::inference::engine_turn::Miss },
+    /// Only this much history is held or recoverable at a checkpoint.
+    #[error("the engine can keep {shared} tokens, short of the continuation seam at {seam}")]
     StreamMoved { shared: usize, seam: usize },
     /// The tail does not open at the end of her turn: its first token is not the template's end-of-turn, so the
     /// seam would hold her turn's end twice or never.

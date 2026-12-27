@@ -178,7 +178,7 @@ impl Driver<'_, '_> {
 
     /// Take a submission into the frame loop: its token ids and its sampler, both built on her own
     /// thread. A turn the stream cannot hold is refused at once, before it waits for a frame.
-    pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest, turns: &mut Vec<Turn>) {
+    pub(super) fn admit(&mut self, GenerationRequest { prompt, turn: mut req }: GenerationRequest<llama::ProjectedVisual>, turns: &mut Vec<Turn>) {
         // The mind this turn continues is her stream: her persona's own, or her mind room's for
         // private thinking, each kept whole and switched by pointer. The stream says whose it is and
         // whether it is private; a request that names no stream of hers is a one-off.
@@ -202,7 +202,13 @@ impl Driver<'_, '_> {
         // with the numbers, before any prefill is spent on it; her caller refits to the stream.
         // her prompt, and where her view ends in it: a follow's view ends where it appends, its seam, which she must still
         // hold when she is bound (resume.rs); her checkpoint there is what her next act resumes from
+        let mut visual = None;
         let (prompt, seams, seam) = match prompt {
+            Prompt::Visual { head, seams, input } => {
+                let view = Some(head.len()).filter(|n| *n > 0);
+                visual = Some(input);
+                (head, super::super::Seams { view, ..seams }, None)
+            }
             // an external session resends its conversation, so this prompt is what its next call shares: its view ends
             // one token short of the prompt's end, the last place a checkpoint is kept before the chunk that samples
             // (`chunk_landed`), and that checkpoint is what the next call resumes from (a recurrent state cannot be cut
@@ -223,8 +229,10 @@ impl Driver<'_, '_> {
         };
         // the seams cognition handed her prompt, a receipt of where a collapse rewinds her to (`Seams::settled`)
         continuum_base::probe!(class = "persona.engine.seams", persona = %id.0, request = %req.request, prompt_tokens = prompt.len() as u64,
+            owner = ?req.stream.resident().map(|stream| stream.owner()), worn_genes = req.active_loras.len() as u64,
             settled = ?seams.settled, view = ?seams.view, "where her prompt is expected to stay unchanged");
-        if let Err(infeasible) = self.capacity.admit(prompt.len()) {
+        let rows = prompt.len() + visual.as_ref().map_or(0, |input| input.rows());
+        if let Err(infeasible) = self.capacity.admit(rows) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request, persona: id.0, one_off, at }));
             tell(&req.response_tx, TokenEvent::Exceeded(super::super::Exceeded { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity }));
@@ -263,7 +271,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, prompt, seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { rows, visual: visual.map(|input| Box::new(super::turn::Visual::Ready(*input))), req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

@@ -99,7 +99,7 @@ pub(crate) struct Generation {
 }
 
 /// The one row id of `key`'s checkpoint: a bucket has exactly one, replaced by each newer generation.
-fn checkpoint_id(key: &BucketKey) -> Uuid {
+pub(super) fn checkpoint_id(key: &BucketKey) -> Uuid {
     Uuid::new_v5(&key.persona_id, format!("learn-checkpoint:{}:{}", key.trait_kind, key.base_model).as_bytes())
 }
 
@@ -193,8 +193,14 @@ impl DurableStore {
         if row.name != lost {
             return Ok(Forgotten::default()); // a newer generation was committed: it is hers
         }
+        self.release(&row, None).await
+    }
+
+    /// `row` is her newest generation no more: what it counted returns to pending and the row goes, with `beside` in the one
+    /// commit.
+    pub(super) async fn release(&self, row: &LearnCheckpoint, beside: Option<crate::orm::types::BatchOperation>) -> Result<Forgotten, GenerationsRefused> {
         let mut forgotten = Forgotten { row: true, ..Forgotten::default() };
-        let mut operations = Vec::with_capacity(row.positions.len() + 1);
+        let mut operations: Vec<_> = beside.into_iter().collect();
         for position in &row.positions {
             let Some(mut submission) = self.submissions.find_by_id(position.submission).await? else {
                 forgotten.purged += 1; // purged: its examples are gone with it

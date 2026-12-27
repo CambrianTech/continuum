@@ -119,6 +119,7 @@ pub async fn teacher_generate(
 ) -> Result<TeacherGeneration, CommandError> {
     let request_id = continuum_engine::ai::RequestId::mint();
     let request = TextGenerationRequest {
+        frames: None,
         messages,
         system_prompt: None,
         model: Some(model.to_string()),

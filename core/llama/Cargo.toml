@@ -13,7 +13,9 @@ path = "src/bin/bench.rs"
 [dependencies]
 continuum-blocks = { workspace = true }
 continuum-frame = { workspace = true }
+continuum-pass = { workspace = true }
 thiserror.workspace = true
+uuid.workspace = true
 parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
 tracing.workspace = true # a native throw's text goes to the node's own (non-blocking) log, never the engine thread's stderr
 

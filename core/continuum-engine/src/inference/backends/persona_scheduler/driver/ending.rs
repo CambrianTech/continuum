@@ -73,7 +73,7 @@ impl Driver<'_, '_> {
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() }); // cold: a refused turn
                 match unanswered {
                     Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
-                    _ => TokenEvent::Error(reason),
+                    _ => TokenEvent::Error(reason.into()),
                 }
             }
         };

@@ -52,6 +52,8 @@ pub struct Requested {
 /// The applied geometry of one engine, as llama.cpp reports it from the created context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineGeometry {
+    /// A projection worker installed on this exact context after its row layout was verified.
+    projection: bool,
     pub incarnation: Incarnation,
     /// The cells the context's pool holds, every resident mind's together.
     pub n_ctx: u32,
@@ -74,8 +76,9 @@ pub struct EngineGeometry {
 
 impl EngineGeometry {
     /// Read from the created context; only what it cannot report comes from the request.
-    pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig) -> Self {
+    pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig, projection: bool) -> Self {
         Self {
+            projection,
             incarnation,
             n_ctx: ctx.n_ctx(),
             // her window: in a pool the context reports the whole pool as one sequence's, and no mind is offered that
@@ -118,11 +121,22 @@ pub enum EngineState {
 }
 
 impl EngineState {
+    /// The worker dies with the driver. A starting, retired or faulted lane has no native input.
+    pub(crate) fn native_projection(&self) -> Option<Incarnation> {
+        let geometry = self.ready()?;
+        geometry.projection.then_some(geometry.incarnation)
+    }
+
     pub fn incarnation(&self) -> Incarnation {
         match self {
             Self::Starting(incarnation) | Self::Refused { incarnation, .. } | Self::Stopped(incarnation) | Self::Faulted { incarnation, .. } => *incarnation,
             Self::Ready(geometry) => geometry.incarnation,
         }
+    }
+
+    /// Only the answer publisher closes this window. Its initial frame is zero.
+    pub(crate) fn has_answered(&self, answer: &continuum_persona_engine::protocol::EngineSnapshot) -> bool {
+        self.ready().is_some_and(|engine| engine.incarnation.get() == answer.incarnation && answer.frame != 0)
     }
 
     /// The geometry, only while the engine is serving.
@@ -204,4 +218,43 @@ mod tests {
         assert!(panicked.is_err());
         assert!(matches!(*seen.now(), EngineState::Stopped(_)));
     }
+}
+
+// What this catches: re-running a cold decode on every resident retry, or
+// inheriting the previous engine's warm state across a replacement.
+#[test]
+fn only_a_serving_engine_can_reuse_its_own_answer_for_warmup() {
+    let incarnation = Incarnation::fixture(7);
+    let serving = EngineState::Ready(EngineGeometry {
+        projection: true,
+        incarnation,
+        n_ctx: 4096,
+        n_ctx_seq: 4096,
+        n_seq_max: 1,
+        n_batch: 128,
+        n_ubatch: 64,
+        decoding: 1,
+        requested: Requested { type_k: KvCacheType::F16, type_v: KvCacheType::F16 },
+        blocks_mapped: false,
+    });
+    assert_eq!(serving.native_projection(), Some(incarnation));
+    if let EngineState::Ready(mut text) = serving.clone() {
+        text.projection = false;
+        assert_eq!(EngineState::Ready(text).native_projection(), None);
+    }
+    let mut answer = super::record::Record::empty(incarnation.get());
+    assert!(!serving.has_answered(&answer));
+    answer.frame = 1;
+    assert!(serving.has_answered(&answer));
+    for state in [
+        EngineState::Starting(incarnation),
+        EngineState::Stopped(incarnation),
+        EngineState::Refused { incarnation, reason: "refused".into() },
+        EngineState::Faulted { incarnation, reason: "faulted".into() },
+    ] {
+        assert_eq!(state.native_projection(), None);
+        assert!(!state.has_answered(&answer));
+    }
+    answer.incarnation += 1;
+    assert!(!serving.has_answered(&answer));
 }

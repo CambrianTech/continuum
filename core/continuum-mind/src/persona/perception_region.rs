@@ -48,6 +48,8 @@ pub struct ActivityView {
     /// holding them here only copied every line of every room to be counted (it once held up to 256
     /// clones an activity, behind a fixed cap).
     pub speech: usize,
+    /// Independent of the transcript cursor. A chat read cannot consume a picture.
+    camera: bool,
     /// Board changes above her cursor, typed (the kanban view's delta), in arrival order: the newest of
     /// each kind on each card (a later move supersedes the move before it, never the review), so the
     /// board's own size bounds it.
@@ -115,7 +117,22 @@ impl std::fmt::Debug for ActivityView {
 impl ActivityView {
     /// Everything she has not perceived here: what the view holds and what its bound let go.
     fn unread(&self) -> usize {
-        self.speech + self.board.len()
+        self.speech + self.board.len() + usize::from(self.camera)
+    }
+
+    fn level(&self) -> SalienceLevel {
+        // A subscription she chose is directed to her. Her deep dial still
+        // keeps the change pending and other activities retain their priority.
+        if self.camera { self.salience.level.max(SalienceLevel::Addressed) } else { self.salience.level }
+    }
+
+    fn pending_salience(&self) -> Salience {
+        let mut pending = self.salience.clone();
+        if self.camera {
+            pending.level = self.level();
+            pending.reasons.push(salience::SalienceReason::CameraChanged);
+        }
+        pending
     }
 }
 
@@ -261,6 +278,7 @@ impl PerceptionRegion {
             name: name.into(),
             digest: None,
             speech: 0,
+            camera: false,
             board: Vec::new(),
             surprise: SurpriseTally::default(),
             counted_reviews: Vec::new(),
@@ -277,6 +295,17 @@ impl PerceptionRegion {
     /// Whether she is in `activity` (a member whose line is on the strip).
     pub fn is_in(&self, activity: Uuid) -> bool {
         self.views.contains_key(&activity)
+    }
+
+    pub(super) fn camera_pending(&mut self, room: Uuid, pending: bool, now_ms: u64) {
+        let Some(view) = self.views.get_mut(&room) else { return };
+        if view.camera == pending { return; }
+        view.camera = pending;
+        if pending {
+            self.attention = self.attention.heard();
+            view.last_activity_ms = Some(now_ms);
+        }
+        self.mark_moved();
     }
 
     /// She left an activity: its line leaves the strip; her cursor is kept.
@@ -387,9 +416,9 @@ impl PerceptionRegion {
             .filter(|c| c.activity == activity)
             .and_then(|c| c.expectation.as_ref());
         let view = self.views.get_mut(&activity)?;
-        let before = view.salience.level;
+        let before = view.level();
         view.salience.absorb(salience::salience(&fresh, &me, expectation, now_ms));
-        let salience = view.salience.clone();
+        let salience = view.pending_salience();
         self.mark_moved();
         let admitted = self.state.dial.admits(salience.level);
         // Said when the activity's level moves, never per arrival: a live room's flood is one line here.
@@ -417,10 +446,10 @@ impl PerceptionRegion {
         let loudest = self
             .views
             .iter()
-            .filter(|(_, v)| self.state.dial.admits(v.salience.level) && v.salience.level > SalienceLevel::Quiet)
-            .max_by(|a, b| a.1.salience.level.cmp(&b.1.salience.level).then(a.1.last_activity_ms.cmp(&b.1.last_activity_ms)));
+            .filter(|(_, v)| self.state.dial.admits(v.level()) && v.level() > SalienceLevel::Quiet)
+            .max_by(|a, b| a.1.level().cmp(&b.1.level()).then(a.1.last_activity_ms.cmp(&b.1.last_activity_ms)));
         if let Some((activity, view)) = loudest {
-            return Some(Wake::Perceive { activity: *activity, salience: view.salience.clone() });
+            return Some(Wake::Perceive { activity: *activity, salience: view.pending_salience() });
         }
         if let Some(plan) = self.pending_deadline.filter(|_| self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms))) {
             return Some(Wake::Continuation { plan });
@@ -490,7 +519,7 @@ impl PerceptionRegion {
     pub fn is_pending(&self, activity: Uuid) -> bool {
         self.views
             .get(&activity)
-            .is_some_and(|v| v.unread() > 0 && v.salience.level > SalienceLevel::Quiet)
+            .is_some_and(|v| v.unread() > 0 && v.level() > SalienceLevel::Quiet)
     }
     // A replacement can have exactly the same deadline. Identify each installation independently.
     fn deadline_for(plan: Option<&Continuation>) -> Option<DeadlineId> {
@@ -588,7 +617,7 @@ impl PerceptionRegion {
                 activity: *id,
                 name: v.name.clone(),
                 unread: v.unread() as u32,
-                salience: v.salience.clone(),
+                salience: v.pending_salience(),
                 last_activity_ms: v.last_activity_ms,
                 surprise: v.surprise,
                 waiting_on_me: v
@@ -617,7 +646,7 @@ impl PerceptionRegion {
 
 
 fn blank(name: String) -> ActivityView {
-    ActivityView { name, digest: None, speech: 0, board: Vec::new(), surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
+    ActivityView { name, digest: None, speech: 0, camera: false, board: Vec::new(), surprise: SurpriseTally::default(), counted_reviews: Vec::new(), last_activity_ms: None, salience: Salience::QUIET }
 }
 
 #[cfg(test)]
@@ -783,6 +812,30 @@ mod tests {
     // line leaves B pending (loud, unread), which a Perceive recheck reads as "start a turn
     // in B"; once her turn took B in (`perceived`), B is no longer pending, so the same
     // line cannot start a second turn, and its view is emptied.
+    #[test]
+    fn a_chosen_camera_can_call_in_silence_and_a_chat_cursor_cannot_consume_it() {
+        let mut r = region();
+        r.join(A, "studio");
+        r.set_dial(AttentionDial::deep());
+        r.camera_pending(A, true, 30);
+        assert!(r.is_pending(A));
+        assert_eq!(r.pending_speech(A), 0);
+        assert!(!matches!(r.wake_for(31), Some(Wake::Perceive { .. })));
+        r.perceived(A, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() });
+        r.set_dial(AttentionDial::default());
+        assert!(matches!(r.wake_for(32), Some(Wake::Perceive { activity: A, salience })
+            if salience.reasons == [salience::SalienceReason::CameraChanged]));
+        r.camera_pending(A, false, 33);
+        assert!(!r.is_pending(A));
+        r.camera_pending(A, true, 34);
+        r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 4, "ready?")), 35);
+        r.camera_pending(A, false, 36);
+        assert!(r.is_pending(A), "retiring a view cannot consume speech");
+        r.leave(A);
+        r.camera_pending(A, true, 37);
+        assert!(!r.is_in(A), "a late notification cannot rejoin a room");
+    }
+
     #[test]
     fn a_room_she_took_in_is_no_longer_pending() {
         let mut r = region_with_saved(None);

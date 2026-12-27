@@ -13,7 +13,7 @@ use crate::inference::learning::Lesson;
 /// A lesson's tokens and where its reply begins in them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Rendered {
-    pub tokens: Vec<i32>,
+    pub tokens: std::sync::Arc<[i32]>,
     /// The first reply token; `tokens[..reply_from]` is the context she saw.
     pub reply_from: usize,
 }
@@ -67,7 +67,7 @@ pub fn render(
     if reply_from == 0 || reply_from >= tokens.len() {
         return Err(LessonRefusal::EmptyReply);
     }
-    Ok(Rendered { tokens, reply_from })
+    Ok(Rendered { tokens: tokens.into(), reply_from })
 }
 
 /// Render `lesson` within `rows` (the whole lesson's rows a seat was loaded for: her context and the
@@ -176,6 +176,7 @@ mod tests {
             tools: None,
         };
         let rendered = render(&lesson, template, chars).expect("test: renders");
+        assert!(std::sync::Arc::ptr_eq(&rendered.tokens, &rendered.clone().tokens), "a resumed render shares its token allocation");
         let reply = text(&rendered.tokens[rendered.reply_from..]);
         assert_eq!(reply, "Topeka</assistant>", "the reply and its end, never her context or the generation prompt");
     }

@@ -361,3 +361,23 @@ async fn embedding_only_adapter_refuses_generation_before_model_loading() {
         "embedding-only adapter does not support text generation");
     assert!(adapter.backend.read().is_none());
 }
+
+#[tokio::test]
+async fn a_local_launch_keeps_vision_when_the_catalog_names_another_provider() {
+    let registry = crate::model_registry::init_global().expect("the bundled model registry");
+    let mut launch = lcd_compat_launch();
+    launch.model_id = "ggml-org/Qwen3.8-27B-GGUF".into();
+    let model = registry.model(&launch.model_id).expect("the served model");
+    assert_ne!(model.provider, LLAMACPP_PROVIDER_ID);
+    let adapter = LlamaCppAdapter::for_launch(&launch);
+    let info = adapter.model_metadata(&launch.model_id.to_lowercase()).expect("the launched model");
+    assert!(info.has(Capability::Vision));
+    assert_eq!(info.provider, LLAMACPP_PROVIDER_ID);
+    assert_eq!(info.id, launch.model_id);
+    let listed = adapter.get_available_models().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, info.id);
+    assert!(listed[0].has(Capability::Vision));
+    let other = registry.models_for_provider(LLAMACPP_PROVIDER_ID).next().expect("another model");
+    assert!(adapter.model_metadata(&other.id).is_none());
+}

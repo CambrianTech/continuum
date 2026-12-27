@@ -28,9 +28,9 @@ use super::optimizer_slots::{OptimizerLease, Role, Slot, Slots};
 mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod adapted;
-pub use adapted::{adapted_blocks, BlocksUnknown};
+pub use adapted::{adapted_blocks, lineage_of_file, BlocksUnknown};
 mod shadow;
-pub use shadow::{FreshGeometry, ShadowMeasure};
+pub use shadow::{FreshGeometry, WalkGeometry, ShadowMeasure};
 mod lesson;
 mod walk;
 pub use walk::{WalkUnit, Walked, Walking};
@@ -251,12 +251,19 @@ impl CallbackHolder {
 
 /// Learning over one serving context. Holds no state of its own: the context does.
 pub struct Learner<'c, 'm> {
+    replaces: Option<&'c LoraAdapter>,
     ctx: &'c mut Context<'m>,
 }
 
 impl<'c, 'm> Learner<'c, 'm> {
     pub fn new(ctx: &'c mut Context<'m>) -> Self {
-        Self { ctx }
+        Self { ctx, replaces: None }
+    }
+
+    /// The serving adapter whose contribution is replaced only on labelled rows.
+    pub fn replacing(mut self, parent: Option<&'c LoraAdapter>) -> Self {
+        self.replaces = parent;
+        self
     }
 
     fn holder(&mut self) -> &mut CallbackHolder {
@@ -392,7 +399,7 @@ impl<'c, 'm> Learner<'c, 'm> {
             holder.selected = Some(key);
             std::ptr::from_mut(holder).cast::<c_void>()
         };
-        let params = shadow_params(shadow, data);
+        let params = shadow_params(shadow, data, self.replaces);
         let selected = unsafe { sys::llama_opt_init(self.ctx.as_ptr(), self.ctx.model.as_ptr(), params) };
         // The init ended, admitted or refused: native code's own buffers say what survived.
         self.reconcile();
@@ -733,7 +740,7 @@ fn native_horizon(horizon: Option<NonZeroU32>) -> u32 {
     }
 }
 
-fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
+fn shadow_params(shadow: &Shadow, data: *mut c_void, replaces: Option<&LoraAdapter>) -> sys::llama_opt_params {
     sys::llama_opt_params {
         n_ctx_train: 0,
         param_filter: Some(sys::llama_opt_param_filter_all),
@@ -745,6 +752,7 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
             Optimizer::Sgd { .. } => sys::ggml_opt_optimizer_type_GGML_OPT_OPTIMIZER_TYPE_SGD,
         },
         adapter: shadow.adapter.ptr.as_ptr(),
+        replaces: replaces.map_or(std::ptr::null_mut(), |parent| parent.ptr.as_ptr()),
         recompute: shadow.recompute,
         walk_exact: true,
         walk_horizon: native_horizon(shadow.walk.horizon),

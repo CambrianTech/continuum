@@ -5,7 +5,14 @@ use super::*;
 /// A turn in flight: what she asked, its token ids, and how far it has come. The frame loop
 /// advances it a step at a time; between steps another mind may be bound, and her blocks hold
 /// exactly what her turn has computed so far.
+pub(super) enum Visual {
+    Ready(super::super::visual_input::VisualInput<llama::ProjectedVisual>),
+    Running(super::super::visual_turn::VisualTurn),
+}
+
 pub(super) struct Turn {
+    pub(super) visual: Option<Box<Visual>>,
+    pub(super) rows: usize,
     pub(super) req: TurnRequest,
     pub(super) id: PersonaId,
     pub(super) prompt: std::sync::Arc<[i32]>,

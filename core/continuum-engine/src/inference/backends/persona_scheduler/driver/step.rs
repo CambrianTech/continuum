@@ -34,14 +34,14 @@ impl Driver<'_, '_> {
             let resumed = self.resume(turn);
             self.record.send(record::Fact::Busy { started: resuming, ended: Instant::now(), work: Work::Resume, tokens: 0, frame: self.lane.frame() });
             let from = resumed?;
-            self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.prompt.len() as u64 });
-            if from >= turn.prompt.len() {
+            self.lane.observe(Observation::Reused { mind: turn.id, reused: from as u64, prompt: turn.rows as u64 });
+            if from >= turn.rows {
                 return Err(TurnError::NothingDecoded);
             }
             turn.phase = Phase::Prefilling { pos: from };
             if turn.spent.milestones.start() {
                 let since_admit_ms = record::whole_ms(turn.submitted.elapsed());
-                let started = transition::At::FrameStarted { since_admit_ms, reused_tokens: from, prompt_tokens: turn.prompt.len(), switched: turn.spent.switches > 0 };
+                let started = transition::At::FrameStarted { since_admit_ms, reused_tokens: from, prompt_tokens: turn.rows, switched: turn.spent.switches > 0 };
                 self.transition(turn, started);
             }
         }
@@ -80,7 +80,7 @@ impl Driver<'_, '_> {
         // what the step moved: one token decoded, or the prefill chunk up to where she now stands
         let tokens = match (prefill_from, &turn.phase) {
             (Some(from), Phase::Prefilling { pos }) => pos.saturating_sub(from),
-            (Some(from), Phase::Decoding { .. }) => turn.prompt.len().saturating_sub(from),
+            (Some(from), Phase::Decoding { .. }) => turn.rows.saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
@@ -215,14 +215,15 @@ impl Driver<'_, '_> {
     /// One chunk of her prompt from `pos`, alone on the Core. The last chunk asks for logits and samples her first
     /// token; only it is sampled, since the sampler accepts what it samples (Codex on #6140).
     pub(super) fn prefill_chunk(&mut self, turn: &mut Turn, pos: usize) -> Result<(), TurnError> {
+        if pos >= turn.prompt.len() {
+            return self.visual_chunk(turn, pos);
+        }
         let chunk = self.plan_chunk(turn, pos, 0)?;
         self.run_chunk(turn, chunk)
     }
 
-    /// Her next chunk from `pos`, leaving `room` of the engine's batch to other minds' rows in the same step.
-    pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
-        // A chunk never runs past her view's end, so she can be checkpointed exactly there.
-        let limit = turn.boundaries.next_end(pos, turn.prompt.len());
+    /// Both text and projected rows spend the same lane grant.
+    pub(super) fn prefill_grant(&self, room: usize) -> usize {
         // The whole batch less the rows riding with her: a waiter's bound never shrinks her chunk (the M5, 2026-12-16:
         // chunks sized to the waiters' slack ran 64 tokens, half of each step off the GPU, prefill at 75 tok/s)
         let most = self.batch_tokens().saturating_sub(room).max(1);
@@ -231,6 +232,14 @@ impl Driver<'_, '_> {
             Some(rows) => most.min(rows.get() as usize), // u32 to usize: lossless on every target this runs on
             None => most,
         };
+        most
+    }
+
+    /// Her next chunk from `pos`, leaving `room` of the engine's batch to other minds' rows in the same step.
+    pub(super) fn plan_chunk(&mut self, turn: &Turn, pos: usize, room: usize) -> Result<Chunk, TurnError> {
+        // A chunk never runs past her view's end, so she can be checkpointed exactly there.
+        let limit = turn.boundaries.next_end(pos, turn.prompt.len());
+        let most = self.prefill_grant(room);
         let end = pos.saturating_add(most).min(limit);
         // her own prefill with labels on, into her shadow (MIND-PARTS §8c): her newest rows at her pace. A step whose
         // only row is the one she samples from has nothing to learn.
@@ -243,7 +252,7 @@ impl Driver<'_, '_> {
         // in 17 min at 190 tok/s of prefill while no other turn ended).
         let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
         let learns = match turn.owner() {
-            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner),
+            Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner, &turn.genes),
             Some(_) | None => None,
         };
         // a labelled run ends its sequence's rows in a batch (the fork's batch init): the row she samples from
@@ -256,7 +265,7 @@ impl Driver<'_, '_> {
             Some(learns) => end.min(pos.saturating_add(learns.newest.get() as usize)), // u32 to usize: lossless
             None => end,
         };
-        let last = end == turn.prompt.len();
+        let last = end == turn.rows;
         let labelled = learns.as_ref().map(|learns| learns.newest);
         let from = Pos::try_from(pos).map_err(|_| TurnError::TooLong)?;
         Ok(Chunk { pos, end, last, labelled, from, learns })
@@ -372,7 +381,7 @@ impl Driver<'_, '_> {
             return done(generated, super::super::TurnEnd::AtCap);
         }
         // Her reply grows into the context; at its last position her turn ends, everything kept.
-        if !self.capacity.holds(pos) {
+        if !self.capacity.holds(pos) || self.capacity.admit(turn.rows.saturating_add(generated - 1)).is_err() {
             return done(generated, super::super::TurnEnd::CapacityReached);
         }
         Before::Goes(generated)

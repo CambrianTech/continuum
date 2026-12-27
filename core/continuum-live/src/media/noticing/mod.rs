@@ -9,6 +9,13 @@
 //! the call then ([`Noticed::is_for`]), and she looks, or does not, by the capture it names.
 
 mod scene;
+mod signal;
+pub use signal::CameraSignal;
+use continuum_flow::dataflow::TopicName;
+
+/// What changed in front of a camera, in order, each once ([`Noticed`]). A subscriber tells it to a mind only when
+/// [`Noticed::is_for`] says she is in its call.
+pub const NOTICED: TopicName = TopicName("live/camera/noticed");
 
 use std::collections::HashMap;
 use std::num::NonZeroU8;

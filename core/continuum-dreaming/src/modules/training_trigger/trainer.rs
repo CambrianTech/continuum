@@ -99,7 +99,7 @@ pub struct Trainer {
 
 impl Trainer {
     /// The trainer for `state` on `bus`. It claims the arrivals topic there and hands it to the
-    /// trigger, which says the current sequence at once, so the first wake recovers whatever was
+    /// trigger, which says the sequence once its journal is ready, so the first pass recovers whatever was
     /// already waiting at boot. A second trainer on one bus is refused.
     pub fn on(state: Arc<TrainingTriggerState>, bus: &Bus) -> Result<Self, Taken> {
         let mut no_shadows = Source::on(bus, SEATED, Key::ONE, "training-trigger")?;
@@ -135,6 +135,12 @@ impl Component for Trainer {
     }
 
     async fn handle(&mut self, wake: Wake, ctx: &mut Ctx<Self>) {
+        // The serving snapshot can precede module initialization. The journal
+        // publishes its own wake after recovery, which samples current serving.
+        // An interrupted setup with an installed provider can still be retried.
+        if matches!(&wake, Wake::Serving(_)) && !self.state.data.is_installed() && self.state.initial_adapter.get().is_none() {
+            return;
+        }
         ctx.need(Urgency::Want);
         let woke_by = match wake {
             Wake::Serving(_) => "serving",
@@ -194,6 +200,27 @@ mod tests {
             }
             telemetry.changed().await.expect("test: the bus outlives the trainer");
         }
+    }
+
+    // The 5090 saw serving before training-trigger::data existed. A cold
+    // journal must not advertise sequence zero, nor need another serving edge.
+    #[tokio::test]
+    async fn serving_before_storage_recovers_on_the_journals_own_edge() {
+        let (adapter, _dir) = crate::orm::store::fresh_adapter().await;
+        let trigger = super::super::TrainingTriggerModule::new(
+            crate::genome::learner::seat::Authority::isolated(1 << 30),
+            &crate::commands::training_trigger::test_support::fixture_catalog(),
+        );
+        let bus = Arc::new(Bus::new());
+        let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(uuid::Uuid::new_v4()), 0);
+        let _serving = crate::inference::llama_server::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: serving first");
+        let arrivals = bus.reader::<Arrivals>(ARRIVALS, Key::ONE);
+        let _teller = owner.start(trigger.trainer(&bus).expect("test: trainer"));
+        assert_eq!(handled(&bus, 1).await, 1);
+        assert!(arrivals.latest().is_none(), "unread is not empty");
+        trigger.state.initialize_storage(adapter).await.expect("test: journal");
+        assert_eq!(handled(&bus, 2).await, 2);
+        assert!(arrivals.latest().is_some());
     }
 
     // what this catches (the IntelMac 2026-11-23: a 30 s tick re-ran the pass 608 times in 40 min

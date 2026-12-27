@@ -45,19 +45,15 @@ impl<D: Queues> Fit<D> {
         let begun = {
             let Submission { source, fitting, into } = &mut submission;
             let mut lent = [D::lend(into)];
-            match fitting.holds(source.view().len(), D::lent_len(&lent[0])) {
+            match fitting.plan.holds(source.view().len(), D::lent_len(&lent[0])) {
                 Err(refused) => Err(refused),
                 Ok(()) => {
-                    let Fitting { steps, tables, working, .. } = fitting;
-                    let shared = [Read::View(source.view()), Read::Region(tables)];
-                    let mut scope = Scope { shared: &shared, held: &mut [working], lent: &mut lent };
-                    self.with_steps(steps, Slot::Lent(0), |steps| match steps {
-                        // SAFETY: everything `scope` borrows is the submission's: its regions and its permit's range
-                        // lie where they are wherever it is moved (`Hold`, `Region`), and from here it is moved only
-                        // into the landing, which gives it to nobody until the device has told it
-                        Ok(steps) => unsafe { device.begin(&mut scope, steps) }.map_err(FitRefused::from),
-                        Err(refused) => Err(refused.into()),
-                    })
+                    let Fitting { plan, working } = fitting;
+                    let super::Plan { steps, .. } = plan.as_ref();
+                    let shared = [Read::View(source.view()), Read::Tables(&plan.tables)];
+                    let mut scope = Scope { shared: &shared, held: &mut [crate::Writable::Scratch(working)], lent: &mut lent };
+                    // SAFETY: the submission owns all three ranges through Landing::land.
+                    self.with_steps(steps, Slot::Lent(0), |steps| unsafe { device.begin(&mut scope, steps) }).map_err(FitRefused::from)
                 }
             }
         };

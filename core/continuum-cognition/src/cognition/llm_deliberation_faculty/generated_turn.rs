@@ -124,6 +124,9 @@ impl LlmDeliberationFaculty {
         if !follows {
             return unfollowed("adapter_holds_no_stream");
         }
+        if request.needs_visual_render() {
+            return unfollowed("visual_occurrence");
+        }
         let written = surface(request);
         let turn = self.views.with(activity, |view| {
             let turn = view?.her_turn()?;

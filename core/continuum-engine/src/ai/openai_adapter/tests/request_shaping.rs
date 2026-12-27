@@ -12,7 +12,7 @@ fn image_message() -> Vec<ChatMessage> {
             ContentPart::Image {
                 image: ImageInput {
                     url: None,
-                    base64: Some("QUJD".into()),
+                    data: Some("QUJD".into()),
                     mime_type: Some("image/png".into()),
                 },
             },

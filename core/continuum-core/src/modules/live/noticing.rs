@@ -3,14 +3,10 @@
 
 use crate::media::luma_ring::rings;
 use crate::media::rings::Mark;
-use crate::media::noticing::{Noticed, Watch};
-use continuum_flow::dataflow::{Emitter, Snapshot, TopicName};
+use crate::media::noticing::{Noticed, Watch, NOTICED};
+use continuum_flow::dataflow::{Emitter, Snapshot};
 use continuum_flow::Qos;
 use continuum_sage::component::{Component, Ctx, Owner, Wiring};
-
-/// What changed in front of a camera, in order, each once ([`Noticed`]). A subscriber tells it to a mind only when
-/// [`Noticed::is_for`] says she is in its call.
-pub const NOTICED: TopicName = TopicName("live/camera/noticed");
 
 pub fn start_on(owner: &mut Owner) {
     match owner.bus().emitter(NOTICED) {

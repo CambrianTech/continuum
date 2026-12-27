@@ -11,6 +11,8 @@ use ts_rs::TS;
 
 pub use super::think::{DispatchTerms, Think, ThinkBudget};
 
+mod image_data;
+pub use image_data::ImageData;
 mod provider;
 pub use provider::{CostPer1kTokens, EmbeddingInput, EmbeddingRequest, EmbeddingResponse, HealthState, HealthStatus, ModelInfo};
 
@@ -84,9 +86,10 @@ pub struct ImageInput {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub base64: Option<String>,
+    #[serde(rename = "base64", skip_serializing_if = "Option::is_none")]
+    #[ts(optional, as = "Option<String>", rename = "base64")]
+    #[schemars(with = "Option<String>")]
+    pub data: Option<ImageData>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub mime_type: Option<String>,
@@ -274,6 +277,11 @@ impl std::fmt::Display for RequestId {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct TextGenerationRequest {
+    /// Local, leased views. No handles cross the wire.
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub frames: Option<crate::inference::llamacpp_adapter::frames::FrameInputs>,
     pub messages: Vec<ChatMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -430,10 +438,18 @@ pub struct TextGenerationRequest {
 }
 
 impl TextGenerationRequest {
+    /// A continuation carries text alone. Visual turns need the message layout.
+    pub fn needs_visual_render(&self) -> bool {
+        self.frames.is_some() || self.messages.iter().any(|message| {
+            matches!(&message.content, MessageContent::Parts(parts) if parts.iter().any(|p| matches!(p, ContentPart::Image { .. })))
+        })
+    }
+
     /// A request for `messages` under `request_id`, every option stated absent: a caller sets what it means with struct
     /// update (`..TextGenerationRequest::new(id, messages)`), never a default it did not choose.
     pub fn new(request_id: RequestId, messages: Vec<ChatMessage>) -> Self {
         Self {
+            frames: None,
             messages,
             system_prompt: None,
             model: None,

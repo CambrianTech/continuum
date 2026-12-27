@@ -30,6 +30,7 @@ use crate::resample::{Filter, Lattice, Taps};
 use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, Sealed, Slot};
 
 pub(crate) mod frame; // where a frame's planes lie, and the samples a part covers
+pub mod native;
 pub mod planes; // luma and chroma made colour at the projector's size
 mod queued; // the fit as an owned submission that nobody waits on
 #[cfg(any(test, feature = "test-fixtures"))]
@@ -45,6 +46,20 @@ use planes::{DownPlanes, PlaneParams};
 pub struct Norm {
     pub mean: [f32; 3],
     pub std: [f32; 3],
+}
+
+impl Norm {
+    /// Both the projector descriptor and the plan use this test before
+    /// comparing a cache key or constructing a normalization table.
+    pub fn validate(self) -> Result<(), FitRefused> {
+        if self.mean.iter().all(|v| v.is_finite())
+            && self.std.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            Ok(())
+        } else {
+            Err(FitRefused::Normalization)
+        }
+    }
 }
 
 /// How a fitted frame's three colours lie.
@@ -161,6 +176,8 @@ impl Kernel for Down {
 /// Why a frame was not fitted.
 #[derive(Debug, thiserror::Error)]
 pub enum FitRefused {
+    #[error("frame normalization requires finite means and positive finite deviations")]
+    Normalization,
     #[error("no region for the fitting: {0}")]
     Region(#[from] RegionRefusal),
     #[error(transparent)]
@@ -169,6 +186,8 @@ pub enum FitRefused {
     FrameShort { holds: usize, reads: usize },
     #[error("the fitted region holds {holds} bytes and the fit writes {writes}")]
     FittedShort { holds: usize, writes: usize },
+    #[error("the working region holds {holds} bytes and the fit writes {writes}")]
+    WorkingShort { holds: usize, writes: usize },
     #[error("a fitting this large is not addressable")]
     TooLarge,
     #[error("a {pixels:?} surface was described by {given} planes")]
@@ -228,16 +247,21 @@ struct Planar {
 }
 
 /// One frame layout fitted to one target: made once, reused for every frame of that layout.
-pub struct Fitting {
+pub struct Plan {
+    framed: Framed,
+    target: Target,
+
     steps: Steps,
-    tables: Region,
-    working: Region,
+
+    tables: crate::Coefficients,
+    working_bytes: usize,
     reads: usize,
     writes: usize,
 }
 
-impl Fitting {
+impl Plan {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
+        target.norm.validate()?;
         let (part, turn) = (framed.covered(), framed.rotation);
         let (wide, tall) = (target.width.get(), target.height.get());
         let fitted = target.channels.lies(wide, tall)?;
@@ -292,13 +316,14 @@ impl Fitting {
             }
         };
         let bytes = |count: u64| usize::try_from(count).map_err(|_| FitRefused::TooLarge);
-        let mut tables = regions.region(words.0.len() * 4)?;
+        let table_bytes = words.0.len().checked_mul(4).ok_or(FitRefused::TooLarge)?;
+        let mut tables = regions.region(table_bytes)?;
         // made once per layout, a few kilobytes
         for (stored, word) in tables.as_mut_slice().chunks_exact_mut(4).zip(&words.0) {
             stored.copy_from_slice(&word.to_ne_bytes());
         }
-        let working = regions.region(bytes(u64::from(wide) * working_rows * 4)?)?;
-        Ok(Self { steps, tables, working, reads: bytes(reads)?, writes: bytes(u64::from(wide) * u64::from(tall) * 12)? })
+        let working_bytes = bytes(u64::from(wide) * working_rows * 4)?;
+        Ok(Self { framed, target, steps, tables: crate::Coefficients::new(tables, table_bytes), working_bytes, reads: bytes(reads)?, writes: bytes(u64::from(wide) * u64::from(tall) * 12)? })
     }
 
     /// Refused when `frame` holds fewer bytes than this fitting reads, or its output (`fitted` bytes long)
@@ -316,6 +341,35 @@ impl Fitting {
     /// How many bytes a fitted frame is: three floats for each of `height` x `width` pixels, however they lie.
     pub fn fitted_bytes(&self) -> usize {
         self.writes
+    }
+}
+
+/// One exclusive set of intermediate rows. Concurrent views of the same layout
+/// share the plan, including the tables, and never write each other's rows.
+pub struct Fitting {
+    plan: std::sync::Arc<Plan>,
+    working: crate::Addressed<Region>,
+}
+
+impl Plan {
+    /// Bytes of writable scratch per in-flight fit. The shared tables are already accounted for.
+    pub fn working_bytes(&self) -> usize {
+        self.working_bytes
+    }
+
+    /// The resource owner supplies the working tier for this submission.
+    pub fn working(self: &std::sync::Arc<Self>, regions: &dyn Regions) -> Result<Fitting, FitRefused> {
+        Ok(Fitting { plan: self.clone(), working: crate::Addressed::new(regions.region(self.working_bytes)?) })
+    }
+}
+
+impl Fitting {
+    pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
+        std::sync::Arc::new(Plan::new(regions, framed, target)?).working(regions)
+    }
+
+    pub fn fitted_bytes(&self) -> usize {
+        self.plan.fitted_bytes()
     }
 }
 
@@ -393,45 +447,48 @@ impl<D: Device> Fit<D> {
     /// ```
     pub fn run<'f>(&self, device: &D, frame: impl Into<Read<'f>>, fitting: &mut Fitting, fitted: &mut Region) -> Result<Ran, FitRefused> {
         let frame = frame.into();
-        fitting.holds(frame.len(), fitted.len())?;
-        let Fitting { steps, tables, working, .. } = fitting;
-        self.submit(device, &mut Scope { shared: &[frame, Read::Region(tables)], held: &mut [working, fitted], lent: &mut [] }, steps, Slot::Held(1))
+        fitting.plan.holds(frame.len(), fitted.len())?;
+        let Fitting { plan, working } = fitting;
+        let Plan { steps, .. } = plan.as_ref();
+        self.submit(device, &mut Scope { shared: &[frame, Read::Tables(&plan.tables)], held: &mut [crate::Writable::Scratch(working), fitted.into()], lent: &mut [] }, steps, Slot::Held(1))
     }
 
     /// As [`Fit::run`], into a range lent by its owner (an engine's graph input on the device): the fitted
     /// frame is written there where it lies, and nothing copies it afterwards.
     pub fn run_into<'f>(&self, device: &D, frame: impl Into<Read<'f>>, fitting: &mut Fitting, fitted: D::Lent<'_>) -> Result<Ran, FitRefused> {
         let frame = frame.into();
-        fitting.holds(frame.len(), D::lent_len(&fitted))?;
-        let Fitting { steps, tables, working, .. } = fitting;
-        self.submit(device, &mut Scope { shared: &[frame, Read::Region(tables)], held: &mut [working], lent: &mut [fitted] }, steps, Slot::Lent(0))
+        fitting.plan.holds(frame.len(), D::lent_len(&fitted))?;
+        let Fitting { plan, working } = fitting;
+        let Plan { steps, .. } = plan.as_ref();
+        self.submit(device, &mut Scope { shared: &[frame, Read::Tables(&plan.tables)], held: &mut [crate::Writable::Scratch(working)], lent: &mut [fitted] }, steps, Slot::Lent(0))
     }
 
     /// One submission over `scope` (the frame and the tables shared, the working rows held first), the fitted
     /// frame written to `fitted`.
     fn submit(&self, device: &D, scope: &mut Scope<'_, '_, D>, steps: &Steps, fitted: Slot) -> Result<Ran, FitRefused> {
-        Ok(self.with_steps(steps, fitted, |steps| device.run(scope, steps?))?)
+        Ok(self.with_steps(steps, fitted, |steps| device.run(scope, steps))?)
     }
 
-    /// This plan's steps for one submission, in order, handed to `go` (or the refusal that made none of them).
-    fn with_steps<R>(&self, steps: &Steps, fitted: Slot, go: impl FnOnce(Result<&[crate::Step<'_, D>], Refused>) -> R) -> R {
+    /// This plan's steps for one submission, in order, validated before calling `go`.
+    fn with_steps<R>(&self, steps: &Steps, fitted: Slot, go: impl FnOnce(&[crate::Step<'_, D>]) -> Result<R, Refused>) -> Result<R, Refused> {
         let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0));
         let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
-        let made = match steps {
-            Steps::Packed(colour) => (|| Ok(vec![self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]))(),
-            Steps::Planar(planar) => (|| {
+        // The layout fixes the number of passes. Lend a stack slice for the duration of submission.
+        match steps {
+            Steps::Packed(colour) => {
+                let down = self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?;
+                go(&[self.plane(&reads, colour)?, down])
+            }
+            Steps::Planar(planar) => {
                 let Planar { luma, u, v, down } = &**planar;
-                let mut steps = vec![self.plane(&reads, luma)?, self.plane(&reads, u)?];
-                if let Some(v) = v {
-                    steps.push(self.plane(&reads, v)?);
+                let y = self.plane(&reads, luma)?;
+                let uv = self.plane(&reads, u)?;
+                let last = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
+                match v {
+                    Some(v) => go(&[y, uv, self.plane(&reads, v)?, last]),
+                    None => go(&[y, uv, last]),
                 }
-                steps.push(self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?);
-                Ok(steps)
-            })(),
-        };
-        match made {
-            Ok(steps) => go(Ok(&steps)),
-            Err(refused) => go(Err(refused)),
+            }
         }
     }
 }
@@ -449,6 +506,39 @@ mod tests {
 
     const PAGES: Pages = Pages(TierKind::Unified);
     const PLAIN: Norm = Norm { mean: [0.0; 3], std: [1.0; 3] };
+
+    // What this catches: simultaneous fits of different frames with one layout overwriting
+    // one another's working rows, or rebuilding the same coefficient tables for each view.
+    #[test]
+    fn shared_plan_independent_working_rows() -> Result<(), Box<dyn std::error::Error>> {
+        let case = &CASES[6]; // odd crop on three independent planes
+        let (framed, target) = case.layout()?;
+        let plan = std::sync::Arc::new(Plan::new(&PAGES, framed, target)?);
+        let left = case.frame(&PAGES)?;
+        let mut right = case.frame(&PAGES)?;
+        right.as_mut_slice().fill(0);
+        let mut a = plan.working(&PAGES)?;
+        let mut b = plan.working(&PAGES)?;
+        assert!(std::sync::Arc::ptr_eq(&a.plan, &b.plan));
+        assert_ne!(a.working.region().as_slice().as_ptr(), b.working.region().as_slice().as_ptr());
+        let reference = |frame| fit_of(&Cpu, &PAGES, &Fittable { frame, framed, target }, 1);
+        let (first, second) = (reference(&left)?.bits, reference(&right)?.bits);
+        assert_ne!(first, second);
+        let fit = Cpu.fit()?;
+        let run = |frame: &Region, fitting: &mut Fitting| -> Result<Vec<u32>, FitRefused> {
+            let mut out = PAGES.region(plan.fitted_bytes())?;
+            fit.run(&Cpu, frame, fitting, &mut out)?;
+            Ok(bytemuck::cast_slice(&out.as_slice()[..fitting.fitted_bytes()]).to_vec())
+        };
+        let (one, two) = std::thread::scope(|scope| {
+            let one = scope.spawn(|| run(&left, &mut a));
+            let two = run(&right, &mut b);
+            (one.join(), two)
+        });
+        assert!(one.map_err(|_| "first fit panicked")?? == first);
+        assert!(two? == second);
+        Ok(())
+    }
 
     fn proven(case: &Case) -> proof::Fitted {
         match fitted(&Cpu, &PAGES, case, 1) {
@@ -812,7 +902,7 @@ mod tests {
         let case = &CASES[0];
         let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
         let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
-        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let Ok(source) = proof::ringed(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
         let (Ok(fit), Ok(region)) = (Watched.fit(), PAGES.region(fitting.fitted_bytes())) else { panic!("test: the watched device fits") };
         let order = Order::default();
         let into = WatchedPermit { region, order: order.clone() };
@@ -827,15 +917,15 @@ mod tests {
         let case = &CASES[0];
         let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
         let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
-        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let Ok(source) = proof::ringed(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
         let (Ok(fit), Ok(short)) = (Cpu.fit(), PAGES.region(64)) else { panic!("test: the reference device fits") };
-        let given = (source.ring_len(), fitting.fitted_bytes(), short.len());
+        let given = (source.keeper().len(), fitting.fitted_bytes(), short.len());
         let (tell, told) = std::sync::mpsc::channel();
         let Err(unqueued) = fit.queue(&Cpu, Submission { source, fitting, into: short }, proof::Told(tell)) else {
             panic!("test: a destination shorter than the fitted frame is refused");
         };
         assert!(matches!(unqueued.refused, FitRefused::FittedShort { .. }), "refused for what was short: {:?}", unqueued.refused);
-        assert_eq!((unqueued.submission.source.ring_len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
+        assert_eq!((unqueued.submission.source.keeper().len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
         drop(unqueued.landed);
         assert!(told.recv().is_err(), "a refused submission tells no landing");
     }

@@ -195,7 +195,7 @@ mod tests {
         let pixels = MessageContent::Parts(vec![ContentPart::Image {
             image: ImageInput {
                 url: None,
-                base64: Some("a".repeat(10_000)),
+                data: Some("a".repeat(10_000).into()),
                 mime_type: Some("image/png".into()),
             },
         }]);

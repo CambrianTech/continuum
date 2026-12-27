@@ -2,7 +2,7 @@
 //! wants what it would make. A voice nobody asked for is not synthesized, and has no ring.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use continuum_flow::dataflow::{Reader, TopicName};
 use continuum_sage::component::Source;
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use super::luma_ring::{self, LumaRings};
 use super::openings::{Asks, ChannelKind, Offered, Wants};
-use super::perception_registry::in_audience;
+use super::perception_registry::attendance;
 use super::rings::Publication;
 use super::voice_ring::{self, VoiceRings};
 
@@ -21,8 +21,14 @@ const MOVED: TopicName = TopicName("live/channels/asked");
 #[derive(Clone, Copy, Debug)]
 pub struct Moved;
 
+/// The roster and a channel can change independently. Even if several
+/// edges coalesce, the current attendance identifies each uninterrupted visit.
+#[derive(Clone, Copy, Debug)]
+pub struct RosterChanged;
+
 struct Hers {
-    asks: HashMap<Uuid, HashMap<Uuid, Asks>>,
+    roster: Source<RosterChanged>,
+    asks: Arc<HashMap<Uuid, HashMap<Uuid, Asks>>>,
     moved: Source<Moved>,
 }
 
@@ -33,16 +39,29 @@ impl Default for Asked {
     fn default() -> Self {
         let mut moved = Source::unnamed(MOVED, "live.channels.asked");
         moved.say(Moved); // whoever reads it finds it said
-        Self(Mutex::new(Hers { asks: HashMap::new(), moved }))
+        let roster = Source::unnamed(TopicName("live/channels/roster"), "live.channels.roster");
+        Self(Mutex::new(Hers { asks: Arc::default(), moved, roster }))
     }
 }
 
 impl Asked {
+    pub fn roster(&self) -> Reader<RosterChanged> {
+        self.0.lock().roster.reader()
+    }
+
+    /// Roster commits also change effective demand for the producer.
+    pub(crate) fn roster_changed(&self) {
+        let mut hers = self.0.lock();
+        hers.roster.say(RosterChanged);
+        hers.moved.say(Moved);
+    }
+
     /// All `mind` asks now.
     pub fn says(&self, mind: Uuid, wants: &Wants) {
-        let (mut hers, asks) = (self.0.lock(), wants.asks());
+        let asks = wants.asks(); // copied before the lock every mind shares
+        let mut hers = self.0.lock();
         if hers.asks.get(&mind) != Some(&asks) {
-            hers.asks.insert(mind, asks);
+            Arc::make_mut(&mut hers.asks).insert(mind, asks);
             hers.moved.say(Moved);
         }
     }
@@ -50,7 +69,7 @@ impl Asked {
     /// `mind` stopped: nothing is made for her.
     pub fn stopped(&self, mind: Uuid) {
         let mut hers = self.0.lock();
-        if hers.asks.remove(&mind).is_some() {
+        if Arc::make_mut(&mut hers.asks).remove(&mind).is_some() {
             hers.moved.say(Moved);
         }
     }
@@ -62,9 +81,14 @@ impl Asked {
 
     /// Whether a mind other than `speaker`, in the activity now, asks for the voice or camera `of`.
     pub fn wanted(&self, of: &Publication, kind: ChannelKind, speaker: Uuid) -> bool {
-        let hers = self.0.lock();
-        let asks = |asks: &HashMap<Uuid, Asks>| asks.get(&of.activity).is_some_and(|asks| asks.takes(kind, &of.channel));
-        hers.asks.iter().any(|(mind, hers)| *mind != speaker && asks(hers) && in_audience(of.activity, *mind) == Some(true))
+        // Never call another owner under the demand lock. Concurrent updates
+        // publish a fresh snapshot and the producer receives the next edge.
+        let all = Arc::clone(&self.0.lock().asks);
+        all.iter().any(|(mind, asks)| {
+            *mind != speaker && attendance(of.activity, *mind)
+                .and_then(|here| asks.get(&here.room))
+                .is_some_and(|asked| asked.takes(kind, &of.channel))
+        })
     }
 }
 
@@ -77,6 +101,12 @@ pub struct Channels {
 }
 
 impl Channels {
+    /// Room-scoped demand, publication-scoped delivery. Release the ring
+    /// snapshots before consulting the roster, which may itself publish.
+    pub fn opened(&self, viewer: Uuid, wants: &mut Wants) -> super::openings::Openings {
+        wants.of(|call| attendance(call, viewer), &self.offered())
+    }
+
     /// Every channel offered now.
     pub fn offered(&self) -> Vec<Offered> {
         let mut offered = self.voices.channels();

@@ -276,9 +276,9 @@ impl continuum_sage::readiness::Served<PersonaId> for Lanes {
 /// history answers her costs.
 fn seen(turn: &Turn, holding: Option<(PersonaId, Duration)>) -> Seen<PersonaId> {
     let phase = match turn.phase {
-        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.prompt.len().saturating_sub(pos) as u64, at: pos as u64 },
+        Phase::Prefilling { pos } => lane::Phase::Prefill { remaining: turn.rows.saturating_sub(pos) as u64, at: pos as u64 },
         // before she resumes, her reuse is unknown: her chunk is sized as if it started at the deepest she can be
-        Phase::Waiting => lane::Phase::Prefill { remaining: turn.prompt.len() as u64, at: turn.prompt.len() as u64 },
+        Phase::Waiting => lane::Phase::Prefill { remaining: turn.rows as u64, at: turn.rows as u64 },
         Phase::Decoding { .. } => lane::Phase::Decode,
     };
     let held = match holding {

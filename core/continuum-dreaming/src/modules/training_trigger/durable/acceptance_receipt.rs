@@ -119,23 +119,24 @@ pub(in crate::modules::training_trigger) struct DurableStore {
     pub(super) retirements: OrmStore<Retirement>,
     pub(super) policy_corrections: OrmStore<policy::PolicyCorrection>,
     pub(super) learn_checkpoints: OrmStore<super::learn_checkpoint::LearnCheckpoint>,
+    pub(super) set_aside: OrmStore<super::set_aside::SetAside>,
     pub(super) adapter: Arc<dyn StorageAdapter>,
 }
 
+/// The store of one kind of row over `adapter`, its collection made ready.
+async fn opened<T: OrmEntity + Serialize + serde::de::DeserializeOwned>(adapter: &Arc<dyn StorageAdapter>) -> Result<OrmStore<T>, String> {
+    OrmStore::new(adapter.clone()).await.map_err(|e| e.to_string())
+}
+
 impl DurableStore {
-    pub(super) async fn new(adapter: Arc<dyn StorageAdapter>) -> Result<Self, String> {
+    pub(in crate::modules::training_trigger) async fn new(adapter: Arc<dyn StorageAdapter>) -> Result<Self, String> {
         Ok(Self {
-            submissions: OrmStore::new(adapter.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-            dispatches: OrmStore::new(adapter.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-            retirements: OrmStore::new(adapter.clone())
-                .await
-                .map_err(|e| e.to_string())?,
-            policy_corrections: OrmStore::new(adapter.clone()).await.map_err(|e| e.to_string())?,
-            learn_checkpoints: OrmStore::new(adapter.clone()).await.map_err(|e| e.to_string())?,
+            submissions: opened(&adapter).await?,
+            dispatches: opened(&adapter).await?,
+            retirements: opened(&adapter).await?,
+            policy_corrections: opened(&adapter).await?,
+            learn_checkpoints: opened(&adapter).await?,
+            set_aside: opened(&adapter).await?,
             adapter,
         })
     }

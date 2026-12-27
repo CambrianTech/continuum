@@ -170,26 +170,44 @@ async fn a_shutdown_step_announces_its_begin_before_it_runs_and_its_end_after() 
 
 // what this catches: an eviction that deletes a file it does not own (Codex on f13a6abea): the same
 // persona and trait learning on two bases in one train dir, a shadow, or a staged gene; and one that
-// keeps the bucket's superseded generations forever.
-#[test]
-fn eviction_deletes_only_this_buckets_superseded_generations() {
+// keeps the bucket's superseded generations forever. And one she set aside deleted once she has a newer (Codex): the only
+// copy of what she had learned.
+#[tokio::test]
+async fn eviction_deletes_only_this_buckets_superseded_generations() {
     let dir = tempfile::tempdir().expect("test: dir");
     let key = |base: &str| BucketKey { persona_id: Uuid::from_u128(1), trait_kind: "code".into(), base_model: base.into() };
     let (mine, other) = (bucket_stem(&key("qwen")), bucket_stem(&key("llama")));
-    let (old, newest, others_newest, seat) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (old, newest, others_newest, seat, set_aside) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
     let generation = |stem: &str, id: Uuid| format!("{stem}-{}.gguf.checkpoint", id.simple());
-    for name in [generation(&mine, old), generation(&mine, newest), generation(&other, others_newest), format!("{mine}-{}.gguf.pending", seat.simple())] {
+    for name in [generation(&mine, old), generation(&mine, set_aside), generation(&mine, newest), generation(&other, others_newest), format!("{mine}-{}.gguf.pending", seat.simple())] {
         std::fs::create_dir(dir.path().join(name)).expect("test: dir");
     }
     for name in [format!("{mine}-{}.gguf", seat.simple()), format!("gene-{}.gguf", "ab".repeat(32))] {
         std::fs::write(dir.path().join(name), b"kept").expect("test: file");
     }
     assert_eq!(evict::named_id(&mine, &format!("{mine}-{}.gguf", newest.simple())), Some(newest), "a checkpoint row's bare name");
-    assert_eq!(evict::sweep(dir.path(), &mine, newest).expect("test: swept"), 1, "only this bucket's superseded generation");
+    let (adapter, _db) = crate::orm::store::fresh_adapter().await;
+    let store = DurableStore::new(Arc::clone(&adapter)).await.expect("test: store");
+    let commit = async |id: Uuid| {
+        let path = dir.path().join(generation(&mine, id)).to_str().expect("test: utf8").to_owned();
+        let generation = crate::modules::training_trigger::durable::Generation { name: format!("{mine}-{}.gguf", id.simple()), path, binding: "b".into(), steps: 1, provenance: serde_json::json!({}), persona_name: "Kimi".into(), signature: None };
+        store.commit_checkpoint(&key("qwen"), generation, &[]).await.expect("test: committed");
+        store.checkpoint_of(&key("qwen")).await.expect("test: read").expect("test: row")
+    };
+    let old_kind = commit(set_aside).await;
+    assert!(store.set_aside(&key("qwen"), &old_kind.name).await.expect("test: set aside").row);
+    let current = commit(newest).await;
+    let standing = || std::fs::read_dir(dir.path()).expect("test: list").count();
+    let before = standing();
+    let unreadable = crate::orm::gated_adapter::GatedAdapter::not_answering_for(adapter, "training_trigger_generations_set_aside");
+    evict(&DurableStore::new(Arc::new(unreadable)).await.expect("test: store"), &key("qwen"), &current).await;
+    assert_eq!(standing(), before, "none is deleted while it cannot be asked which are kept");
+    evict(&store, &key("qwen"), &current).await;
     let mut left: Vec<String> = std::fs::read_dir(dir.path()).expect("test: list").map(|e| e.expect("test: entry").file_name().into_string().expect("test: utf8")).collect();
     left.sort();
     let mut want = vec![
         generation(&mine, newest),
+        generation(&mine, set_aside),
         generation(&other, others_newest),
         format!("{mine}-{}.gguf", seat.simple()),
         format!("{mine}-{}.gguf.pending", seat.simple()),

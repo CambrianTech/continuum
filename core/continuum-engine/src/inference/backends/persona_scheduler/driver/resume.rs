@@ -11,19 +11,24 @@ impl Driver<'_, '_> {
         self.agree_with_the_engine(turn)?;
         let basis = turn.basis.clone();
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
-        let reuse::Decision { shared, action: decided } = reuse_for(her, &turn.prompt, &basis);
+        let decision = reuse_for(her, &turn.prompt, &basis, turn.visual.is_some());
         // an act following a generation of hers starts at or past it or is refused: her stream moved between her acts
         // (a rewind below it, a restore, a genes change), and prefilling what she wrote again is what it exists to end
         if let Some(seam) = turn.seam {
-            if !decided.keeps(seam) {
-                return Err(TurnError::ContinuationLost(super::super::ContinuationLost::StreamMoved { shared, seam }));
+            if let Err(lost) = decision.require_seam(seam) {
+                continuum_base::probe!(class = "persona.engine.continuation_lost", persona = %turn.id.0, request = %turn.req.request,
+                    matched = decision.shared as u64, seam = seam as u64, action = ?decision.action,
+                    basis_changed = her.parts().genome != basis, held_genes = her.parts().genome.sources.len() as u64,
+                    requested_genes = basis.sources.len() as u64, "the selected reuse cannot continue her generation");
+                return Err(TurnError::ContinuationLost(lost));
             }
         }
+        let reuse::Decision { shared, action: decided } = decision;
         // her context matched and her genes did not: her blocks were computed under another phenotype, so what matched
         // is prefilled again (the M5, 2026-11-29 05:15Z: 75,919 tokens, 137 s, after a restart reweighted Atlas)
         let held = her.parts().tokens.tokens().len();
         if shared > 0 && her.parts().genome != basis {
-            continuum_base::probe!(class = "persona.engine.basis_changed", persona = %turn.id.0, matched = shared as u64, held = held as u64, prompt = turn.prompt.len() as u64, revision = her.parts().tokens.revision().0,
+            continuum_base::probe!(class = "persona.engine.basis_changed", persona = %turn.id.0, request = %turn.req.request, matched = shared as u64, held = held as u64, prompt = turn.rows as u64, revision = her.parts().tokens.revision().0,
                 held_basis = ?her.parts().genome, turn_basis = ?basis, "her context matched under other genes: what matched is prefilled again");
         }
         turn.spent.shared_prefix_tokens = shared;
@@ -67,6 +72,15 @@ impl Driver<'_, '_> {
                 self.keep_checkpoint(turn, super::history::Keep::At(kind), from)?;
             }
         }
+        // The composer can defer a proposal. Say which immutable basis the
+        // resident actually resumed under, once per resume, without paths or
+        // prompt contents. Mutable in-work steps have their own receipts.
+        if let Some(owner) = turn.owner() {
+            continuum_base::probe!(class = "persona.engine.resident_basis", request = %turn.req.request,
+                persona = %turn.id.0, owner = %owner.0, basis = %turn.basis.genes,
+                applied_genes = turn.genes.len() as u64, reused = from as u64,
+                "resident resumed under this adapter basis");
+        }
         Ok(from)
     }
 }
@@ -81,7 +95,7 @@ impl Driver<'_, '_> {
     fn agree_with_the_engine(&mut self, turn: &Turn) -> Result<(), TurnError> {
         let engine = self.engine.active_holds()? as usize; // u32 to usize: lossless
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
-        let record = her.parts().tokens.tokens().len();
+        let record = her.parts().tokens.positions().ok_or(TurnError::TooLong)?;
         // past her record an attention-only sequence is cut at the next step; a recurrent one never can be
         let agrees = engine == record || (engine > record && !self.model.has_recurrent_state());
         if agrees {
