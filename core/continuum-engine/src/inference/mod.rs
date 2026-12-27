@@ -24,6 +24,7 @@ pub mod batching_probe;
 pub mod child_log;
 pub mod embed_lane_memory;
 pub mod need;
+pub mod onto;
 pub mod prefill_watch;
 pub mod engine_client;
 pub use engine_client::engine_client;
