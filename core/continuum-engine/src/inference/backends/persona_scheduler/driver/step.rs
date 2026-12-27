@@ -115,6 +115,9 @@ impl Driver<'_, '_> {
     /// it while it moves her). A sealed point's rows are read where they lie — its extent pins her slab for the call
     /// (card ef91d28c): her ladder holds extents, not anonymous memory, across a rewind.
     pub(super) fn rewind_to_checkpoint(&mut self, end: usize) -> Result<(), TurnError> {
+        if let Some(her) = self.engine.active() {
+            self.let_go(her); // lessons reading her pages (`lesson_head.rs`): her rows past `end` are about to be cut
+        }
         let mut snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
         // §548's check at the only moment laziness can pay for it: a restored point proves its rows here, before her
         // first rewind reads them. A mismatch loses that rung — this snapshot is dropped, never put back, so her

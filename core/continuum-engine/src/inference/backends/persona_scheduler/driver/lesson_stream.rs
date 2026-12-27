@@ -69,8 +69,44 @@ impl Driver<'_, '_> {
     /// The seat's lesson stream is done with: it leaves the pool at the next switch, and nothing of it is parked.
     pub(super) fn end_lesson_stream(&mut self, seat: SeatId) {
         let stream = lesson_stream(seat);
+        if self.reads_a_head(stream) {
+            self.empty_lesson_stream(stream); // it reads its mind's pages until it is emptied, not until it leaves the pool
+        }
         self.live_one_offs.remove(&stream);
         self.parked.remove(&stream);
+    }
+
+    /// What the active lesson stream holds of `rendered`'s context under `basis`, anything else it held emptied by
+    /// its owner first (Astra, 2026-12-11: validate the exact context and the gene version before a yielded stream
+    /// resumes): rows of another lesson of the seat, or of this one under genes she no longer wears, are not its
+    /// context.
+    fn lesson_stream_kept(&mut self, rendered: &Rendered, basis: &super::basis::Basis, last_context: usize) -> Result<usize, Unbrought> {
+        let stream = self.engine.active_mut().ok_or("the lesson's stream is not bound")?;
+        let (lesson, held) = (stream.id(), stream.parts().tokens.tokens());
+        let shared = kept_of(held, &stream.parts().genome, rendered, basis, last_context);
+        if shared < held.len() {
+            if self.reads_a_head(lesson) {
+                self.empty_lesson_stream(lesson);
+            } else {
+                self.engine.clear_active().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+                self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            }
+        }
+        self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?; // cold: once a lesson's visit
+        Ok(shared)
+    }
+
+    /// Before its context is read: a lesson stream holding nothing of it takes the head of `donor`, the stream its
+    /// turn was lived on, where she keeps one (`driver/lesson_head.rs`). What it took, or why not, is said once here.
+    pub(super) fn head_for_lesson(&mut self, donor: PersonaId, rendered: &Rendered, basis: &super::basis::Basis) {
+        let Some(last_context) = rendered.reply_from.checked_sub(1) else { return };
+        let Some(context) = rendered.tokens.get(..last_context) else { return };
+        if !matches!(self.lesson_stream_kept(rendered, basis, last_context), Ok(0)) {
+            return; // it holds some of its context already (a yielded prefill), or could not be read: nothing to take
+        }
+        let taken = self.take_her_head(donor, context, basis);
+        continuum_base::probe!(class = "learning.lesson.head", donor = %donor.0, context = last_context as u64, taken = ?taken,
+            "a lesson's stream began at its mind's kept point, or says why it reads its context itself");
     }
 
     /// The active lesson stream brought to the lesson's context under `genes` (hers, of `basis`), forward
@@ -89,14 +125,7 @@ impl Driver<'_, '_> {
         rows: std::num::NonZeroU32,
     ) -> Result<(), Unbrought> {
         let last_context = rendered.reply_from.checked_sub(1).ok_or("the lesson has no context before its reply")?;
-        let stream = self.engine.active_mut().ok_or("the lesson's stream is not bound")?;
-        let held = stream.parts().tokens.tokens();
-        let shared = kept_of(held, &stream.parts().genome, rendered, basis, last_context);
-        if shared < held.len() {
-            self.engine.clear_active().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
-            self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
-        }
-        self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?;
+        let shared = self.lesson_stream_kept(rendered, basis, last_context)?;
         let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
         let mut pos = shared;
         let started = std::time::Instant::now();

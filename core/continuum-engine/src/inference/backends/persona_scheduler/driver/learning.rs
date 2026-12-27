@@ -159,6 +159,11 @@ impl Learning {
         self.walk.take()
     }
 
+    /// The stream the open walk learns on.
+    pub(super) fn walking_as(&self) -> Option<PersonaId> {
+        self.walk.as_ref().map(Walk::stream)
+    }
+
     /// Whether a Release of `seat` waits: its open walk drains.
     pub(super) fn releases(&self, seat: SeatId) -> bool {
         self.waiting.iter().any(|job| super::walk::releases(job, seat))
@@ -661,7 +666,10 @@ impl Driver<'_, '_> {
         let basis = her.parts().genome.clone();
         let brought = match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
             Ok(genes) => match self.bind_lesson_stream(seated.seat) {
-                Ok(stream) => self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream),
+                Ok(stream) => {
+                    self.head_for_lesson(hers, seated.rendered, &basis);
+                    self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream)
+                }
                 Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
             },
             Err(why) => Err(Unbrought::Refused(why)),

@@ -339,6 +339,11 @@ impl History {
     pub(super) fn deepest_at_or_below(&self, end: usize) -> Option<usize> {
         self.checkpoints().map(|kept| kept.end).filter(|&at| at <= end).max()
     }
+    /// Her deepest checkpoint at or below `end` taken under `basis`, past her first token: the head a lesson told under
+    /// those genes can take of her (`driver/lesson_head.rs`).
+    pub(super) fn head_at_or_below(&self, end: usize, basis: &Basis) -> Option<usize> {
+        self.checkpoints().filter(|kept| kept.end > 0 && kept.end <= end && kept.basis == *basis).map(|kept| kept.end).max()
+    }
     /// Whether she keeps a checkpoint at `end`, any kind.
     pub(super) fn keeps_at(&self, end: usize) -> bool {
         self.checkpoints().any(|kept| kept.end == end)
