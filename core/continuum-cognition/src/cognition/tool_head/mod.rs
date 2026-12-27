@@ -77,6 +77,17 @@ pub struct ToolHeadState {
     pub model: Logistic,
 }
 
+/// A call of hers refused because it lacked a field its command requires: the one refusal the head she holds can be
+/// the cause of (a build made the field required after her tool list was sent). Her deliberation faculty reads it
+/// against the text she holds; any other missing field is hers to correct and turns nothing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unmet {
+    /// Canonical command name (`work/note`).
+    pub verb: String,
+    /// The required field her call did not carry.
+    pub field: String,
+}
+
 /// What one ended epoch cost, the miss/waste receipt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct EpochCost {
@@ -108,6 +119,9 @@ pub struct ToolHead {
     reserved: Mutex<Option<HeadSet>>,
     /// Her row in her own store, attached for a resident mind (never a measurement fork).
     store: Mutex<Option<entity::ToolHeadStore>>,
+    /// The required fields her calls lacked this epoch ([`Unmet`]). Not kept across a restart: a head still stale
+    /// then is met again by her next such call, one refusal.
+    unmet: Mutex<Vec<Unmet>>,
 }
 
 impl ToolHead {
@@ -136,6 +150,19 @@ impl ToolHead {
     /// so do the commands a refusal she received names as her next moves.
     pub fn load(&self, verbs: &[String]) {
         load_into(&mut self.state.lock(), verbs);
+    }
+
+    /// A call of hers was refused for a required field it lacked.
+    pub fn refused_for(&self, unmet: &Unmet) {
+        let mut met = self.unmet.lock();
+        if !met.contains(unmet) {
+            met.extend_from_slice(std::slice::from_ref(unmet));
+        }
+    }
+
+    /// Whether any required field her calls lacked this epoch satisfies `is`.
+    pub fn any_unmet(&self, is: impl Fn(&Unmet) -> bool) -> bool {
+        self.unmet.lock().iter().any(is)
     }
 
     /// The head the next epoch would hold, were it to turn over now (her current epoch counted
@@ -183,6 +210,7 @@ impl ToolHead {
             }
         }
         state.loaded.clear();
+        self.unmet.lock().clear();
         let epoch = state.epochs.last().map_or(0, |start| start.epoch + 1); // map_or: the first turnover opens epoch 0
         state.epochs.push(EpochStart { epoch, start_ms: at.millis() });
         prune(&mut state, at);

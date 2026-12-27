@@ -181,6 +181,15 @@ pub(in super::super) struct ToolsChoice {
 
 /// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
 /// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
+/// Why her head turned over before its epoch ended: the two changes that leave her unable to act.
+#[derive(Clone, Copy, Debug)]
+enum HeadTurned {
+    /// A held card's deciding move names a verb her head lacks, on a server that takes no tail.
+    Moves,
+    /// A call of hers was refused for a parameter its verb now requires and the text she holds never declared.
+    Uncallable,
+}
+
 fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
     let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
     moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
@@ -206,24 +215,40 @@ impl LlmDeliberationFaculty {
         // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
         // resumed warm).
         let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
+        // A call of hers refused for a field this build requires and the head she holds never declared: said in her
+        // view it is still not in her tool list, and she writes the call her list shows, refused every time (Aris on
+        // the M5, 2026-12-27, `work/note` for hours). Her head turns when SHE meets it, never when the build changes:
+        // turned at the deploy, every stream of every mind was re-read whole for a verb most of them never called (the
+        // M5, 2026-12-27: 700k tokens, two acts by four residents in 54 minutes).
+        let uncallable = held.as_ref().zip(sent_head.as_ref()).zip(self.working_memory.as_deref()).is_some_and(|((held, sent), memory)| {
+            memory.tool_head().any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
+        });
+        let turned = if uncallable {
+            Some(HeadTurned::Uncallable)
+        } else if missing && !tail_rides {
+            Some(HeadTurned::Moves)
+        } else {
+            None
+        };
         let mut riding = 0;
-        let (surface, kept, adopt) = match held.as_ref() {
+        let (surface, kept, adopt) = match (held.as_ref(), turned) {
             // A move needs a verb her head lacks and the server takes no tail: it would reach her
             // only at her head's next epoch, hours away on a long context (Atlas on the M5,
             // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
-            // no way to give her verdict). A move she cannot make costs more than one cold prefill,
-            // so her head turns over now.
-            Some(held) if missing && !tail_rides => {
+            // no way to give her verdict). A move she cannot make, or a verb she cannot call, costs
+            // more than one cold prefill, so her head turns over now.
+            (Some(held), Some(why)) => {
                 continuum_base::probe!(
                     class = "delib.tools.epoch_turned_for_moves",
                     persona = %self.persona_name,
+                    why = ?why,
                     held_moves = %held.moves.join(","),
                     moves = %moves.join(","),
-                    "her held card's moves changed on a server that takes no tail tools: her head adopts the set they select now"
+                    "her head cannot do what she holds (a deciding move it lacks with no tail, or a verb that now requires a parameter it never declared): it adopts this build's set now"
                 );
                 (fresh, false, None)
             }
-            Some(held) => {
+            (Some(held), None) => {
                 if changed && held.waiting != moves {
                     continuum_base::probe!(
                         class = "delib.tools.epoch_moves_changed",
@@ -269,7 +294,7 @@ impl LlmDeliberationFaculty {
                 }
                 (sent, true, adopt)
             }
-            None => (fresh, false, None),
+            (None, _) => (fresh, false, None),
         };
         if !tail_rides {
             riding = 0; // a server that takes no tail makes none of them callable: nothing to say
@@ -282,6 +307,8 @@ impl LlmDeliberationFaculty {
         let Hands { surface, kept, moves, adopt, levels, .. } = hands;
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
+        // Her held levels price her head in the act that turns it over too, as they always have for the `Moves`
+        // turnover. What pricing a turned head as new would change is not measured (#6630).
         let held = levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels));
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }
@@ -361,7 +388,10 @@ impl LlmDeliberationFaculty {
         }
         let demand = set.render(&set.whole()).1;
         let mut sent = surface.clone().at_levels(&set, &levels).with_demand(demand);
-        let system = match self.held_text(&sent, &levels, &menu) {
+        // Her held text goes again only while her head is kept: a head turned over (`HeadTurned`) names the same verbs
+        // at the same levels, and it is this build's text she must be sent.
+        let held_text = if kept { self.held_text(&sent, &levels, &menu) } else { None };
+        let system = match held_text {
             Some(held) => {
                 if let Some(specs) = sent.specs.as_mut() {
                     *specs = held.specs;

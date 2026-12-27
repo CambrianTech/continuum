@@ -374,18 +374,32 @@ impl ToolSurface {
             .collect()
     }
 
-    /// This surface as a later build would offer it: `changed` with one more optional parameter, `removed` gone.
+    /// Whether the head `sent` holds is why a call of hers was refused: `unmet` names a verb of it and a field this
+    /// build requires that the text she was sent never declared. Every level keeps every parameter's name
+    /// (`tool_surface::levels`), so a name the held text lacks is one she was never shown.
+    pub(crate) fn never_declared(&self, held: &HeldTools, sent: &SentHead, unmet: &crate::cognition::tool_head::Unmet) -> bool {
+        held.names.iter().zip(sent.specs.iter()).any(|(name, was)| {
+            *name == unmet.verb
+                && was.input_schema.properties.get(&unmet.field).is_none()
+                && self.offered(name).is_some_and(|now| now.input_schema.required.iter().flatten().any(|required| *required == unmet.field))
+        })
+    }
+
+    /// This surface as a later build would offer it: `changed` with one more parameter (`added`), `removed` gone.
     #[cfg(test)]
-    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: &str) -> Self {
+    pub(crate) fn rebuilt_for_test(&self, changed: &str, removed: Option<&str>, added: AddedByBuild) -> Self {
         let rebuild = |names: &[String], offer: &Offer| {
             let kept: Vec<(String, NativeToolSpec)> = names
                 .iter()
                 .zip(offer.specs.iter())
-                .filter(|(name, _)| name.as_str() != removed)
+                .filter(|(name, _)| Some(name.as_str()) != removed)
                 .map(|(name, spec)| {
                     let mut spec = spec.clone();
                     if name == changed {
                         spec.input_schema.properties["added_by_this_build"] = serde_json::json!({ "type": "string" });
+                        if added == AddedByBuild::Required {
+                            spec.input_schema.required.get_or_insert_with(Vec::new).push("added_by_this_build".into());
+                        }
                     }
                     (name.clone(), spec)
                 })
@@ -528,6 +542,14 @@ impl SelectedSurface {
         self.tokens = tokens;
         self
     }
+}
+
+/// What a later build's new parameter is to a call ([`ToolSurface::rebuilt_for_test`]).
+#[cfg(test)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AddedByBuild {
+    Optional,
+    Required,
 }
 
 /// One verb of her held head this build changed ([`ToolSurface::changes_since`]).
