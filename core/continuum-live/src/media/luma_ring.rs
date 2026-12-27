@@ -15,7 +15,7 @@ use continuum_frame_block::luma::LumaNote;
 
 use super::frame_block::{LumaHeld, LumaReader, Opening};
 use super::openings::ChannelKind;
-use super::rings::{Ask, Kind, OpenedRing, Publication, RingEdge, RingRefused, Rings};
+use super::rings::{Ask, Kind, Publication, RingEdge, RingRefused, Rings};
 
 /// The kind of ring a camera's recent luma is.
 pub struct Luma;
@@ -260,6 +260,7 @@ pub fn rings() -> &'static LumaRings {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::rings::OpenedRing;
     use crate::media::frame_block::open_luma;
 
     /// A ring's mapping held as the core holds one, with no board to claim on.
