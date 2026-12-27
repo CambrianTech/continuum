@@ -21,7 +21,6 @@ use super::durable::{Counted, Generation, Position};
 use super::in_place::{bucket_stem, decide, start, Decided, Decision, Pending};
 use super::seat_run::{Heard, NotTold, SeatRun};
 use super::{BucketKey, TrainingTriggerState};
-use crate::genome::learner::example::learn_messages;
 use crate::genome::learner::seat::{lease_memory_within, Authority, LeasedMemory, SeatRefusal};
 use crate::inference::learning::{leased, Fit, LearnPort, Lesson, Measure, MemoryRow, Optimizer, PersonaId, Said, SeatId, SeatWork, ShadowSource};
 use crate::inference::training_admission::TrainingWait;
@@ -30,6 +29,7 @@ use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
 mod lesson_host;
+mod lived;
 mod lost;
 mod reserve;
 mod tenure;
@@ -50,6 +50,8 @@ pub(crate) enum OnEngineError {
     /// The learner could not read the journal's example counts.
     #[error("her rows: {0}")]
     Rows(#[from] super::durable::JournalRead),
+    #[error("what her lessons are owed: {0}")]
+    Demand(#[from] crate::genome::fine_tuning::training_demand::DemandError),
     #[error("her generations: {0}")]
     Generations(#[from] super::durable::GenerationsRefused),
     #[error("its memory was not leased: {0}")]
@@ -296,13 +298,6 @@ fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &H
     })
 }
 
-/// The lesson at `position`: the one example it names, read from its own row.
-async fn lesson_at(store: &super::durable::DurableStore, position: Position) -> Result<Lesson, OnEngineError> {
-    let row = store.arrival_of(position.submission).await?;
-    let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index));
-    example.map(learn_messages).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))
-}
-
 /// Tell `held` to save what it learned as a new generation in the engine train dir.
 fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngineError> {
     let train = ClassWriter::of(ENGINE_TRAIN).map_err(OnEngineError::TrainDir)?;
@@ -404,16 +399,17 @@ impl TrainingTriggerState {
 
     /// Decide and measure `key`'s seat, sized for her next lesson.
     async fn seat_on_engine(self: &Arc<Self>, port: &Arc<dyn LearnPort>, key: &BucketKey, rows: &[Counted]) -> Result<(), OnEngineError> {
-        let Some(first) = rows.first() else { return Ok(()) };
+        if rows.is_empty() {
+            return Ok(());
+        }
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
-        let first = store.arrival_of(first.id).await?;
         let free = free_now(&self.authority);
-        let signature = match self.signature_of(key, rows).await {
-            Ok(signature) => {
+        let lived::Lived { rows, signature } = match self.lived(key, rows).await {
+            Ok(Some(lived)) => {
                 self.on_engine.signed(key);
-                signature
+                lived
             }
+            Ok(None) => return Ok(()), // nothing in it was lived
             Err(OnEngineError::Unsigned(why)) => {
                 let wanted = wanted_by(&why);
                 continuum_base::probe!(class = "training.on_engine.unsigned", persona = %key.persona_id, trait_kind = %key.trait_kind, reason = %why, wanted = ?wanted,
@@ -423,6 +419,9 @@ impl TrainingTriggerState {
             }
             Err(why) => return Err(why),
         };
+        // her policy and name from her oldest pending row alone, one row decoded (card d1e5675c)
+        let Some(first) = rows.first() else { return Ok(()) };
+        let first = store.arrival_of(first.id).await?;
         let in_flight: Vec<(Uuid, crate::genome::signature::GeneSignature)> = {
             let seats = self.on_engine.seats.lock();
             super::in_place::in_flight(key, seats.iter().map(|(id, held)| (&held.key, id.0, held.signature.as_ref())))
@@ -432,16 +431,15 @@ impl TrainingTriggerState {
             return Ok(());
         };
         // a generation whose files are gone is lost: its lessons are pending again and she seats fresh (lost.rs)
-        let recounted;
-        let (generation, rows) = match lost::newest(&store, key, generation).await? {
+        let (generation, mut rows) = match lost::newest(&store, key, generation).await? {
             lost::Newest::Kept(generation) => (generation, rows),
-            lost::Newest::Lost => { recounted = self.counts_of(key).await?; (None, recounted.as_slice()) }
+            lost::Newest::Lost => (None, self.counts_of(key).await?),
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
-        let Some(position) = next_lesson(rows, &checkpointed, &HashMap::new()) else {
+        let next = |rows: &[Counted]| next_lesson(rows, &checkpointed, &HashMap::new());
+        let Some((_, sized_for)) = Self::next_lived(&store, &mut rows, next).await? else {
             return Ok(()); // everything pending is already in her newest generation
         };
-        let sized_for = lesson_at(&store, position).await?;
         let id = Uuid::new_v4();
         let shadow = match &generation {
             Some(generation) => ShadowSource::Generation(PathBuf::from(&generation.path)),
@@ -699,25 +697,17 @@ impl TrainingTriggerState {
             }
         }
         // counted, never decoded: on the 5090 each lesson read and freed her whole history (card d1e5675c)
-        let rows = self.counts_of(key).await?;
-        let next = {
-            let mut seats = self.on_engine.seats.lock();
-            let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
-            if !held.run.ready() || held.finishing {
-                None
-            } else {
-                next_lesson(&rows, &held.checkpointed, held.run.progress())
-            }
+        let mut rows = self.counts_of(key).await?;
+        // none for a seat that is gone, busy or finishing: told below
+        let next = |rows: &[Counted]| {
+            let seats = self.on_engine.seats.lock();
+            let held = seats.get(&seat).filter(|held| held.run.ready() && !held.finishing)?;
+            next_lesson(rows, &held.checkpointed, held.run.progress())
         };
         // the one example it names, read outside the seats lock. The bucket's gate is held across
         // both (its caller takes it), so no other answer of this bucket moves the seat in between.
-        let lesson = match next {
-            Some(position) => {
-                let store = self.durable.require().map_err(OnEngineError::Journal)?;
-                Some((position, lesson_at(&store, position).await?))
-            }
-            None => None,
-        };
+        let store = self.durable.require().map_err(OnEngineError::Journal)?;
+        let lesson = Self::next_lived(&store, &mut rows, next).await?;
         // her lesson's host memory is leased as it is told; short of it, the grant tells the lesson (`lesson_host`)
         let host = match lesson {
             Some(_) => match self.lesson_host(port, seat, key)? {
@@ -897,29 +887,6 @@ impl TrainingTriggerState {
                 Ok(LeasedMemory { rows: Vec::new(), leases: Vec::new(), held: Vec::new() }) // no row reserved: each allocation is said as growth
             }
         }
-    }
-
-    /// `key`'s competence signature over the rows `counted`: the one minted for these same rows if there
-    /// is one, otherwise minted now (every example of every pending row embedded) and kept for the next
-    /// pass. The rows are read one at a time and each is dropped once its examples are framed, so the
-    /// mint holds one row and her framed texts, never her history: on the 5090 a cold start read Kimi's
-    /// whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to mint and hit the host memory guard
-    /// at ~42 GiB (Codex, 2026-12-07).
-    async fn signature_of(&self, key: &BucketKey, counted: &[Counted]) -> Result<crate::genome::signature::GeneSignature, OnEngineError> {
-        let seen = RowsSeen::of(counted);
-        if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
-            if *minted_from == seen {
-                return Ok(signature.clone());
-            }
-        }
-        let store = self.durable.require().map_err(OnEngineError::Journal)?;
-        let mut mint = super::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
-        for row in counted {
-            mint.add(store.arrival_of(row.id).await?.examples.iter());
-        }
-        let minted = mint.finish().await?;
-        self.on_engine.signatures.lock().insert(key.clone(), (seen, minted.clone()));
-        Ok(minted)
     }
 
     /// `key`'s pending rows as counting reads them: no batch decoded (card d1e5675c).
