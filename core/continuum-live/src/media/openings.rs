@@ -73,13 +73,6 @@ pub struct Opened {
     pub after: Option<CaptureTime>,
 }
 
-impl Opened {
-    /// The moment, on its producer's clock, that what it says or shows is hers from.
-    pub fn since(&self) -> CaptureTime {
-        self.after.unwrap_or(CaptureTime(0)) // unwrap_or: it had said nothing when she opened it, so all of it is hers
-    }
-}
-
 /// Everything open to her.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Openings(pub Vec<Opened>);

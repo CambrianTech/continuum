@@ -10,7 +10,6 @@ use continuum_flow::dataflow::{OwnerId, Snapshot};
 use continuum_flow::Qos;
 use continuum_live::media::hearing::{HeardVoice, Hearing, HEARING};
 use continuum_live::media::openings::{ChannelKind, Opened, Openings, OPENED};
-use continuum_live::media::rings::Ask;
 use continuum_live::media::voice_ring::{Heeded, Listening, VoiceRings};
 use continuum_sage::component::{start, Bus, Component, Ctx, Key, Running, Source, State, StateReader, Taken, Wiring};
 use continuum_sage::mind::{Family, MindPart, Says};
@@ -46,8 +45,7 @@ impl Ears {
 
     /// Listen to `voice` from when it was hers. None when it ended, or she left, since it was opened: her openings say so next.
     fn listen(&self, voice: &Opened) -> Option<Running<Listening<Told>>> {
-        let ask = Ask { reader: self.persona, of: voice.of.clone() };
-        let listen = self.voices.listen(ask, voice.since()).ok()?;
+        let listen = self.voices.listen_to(self.persona, voice).ok()?;
         let (hearing, grant) = (self.hearing.clone(), voice.grant);
         let heeded: Told = Box::new(move |heeded| {
             hearing.change(|hears| hears.voice(grant).map(|voice| voice.heeds(&heeded)).is_some());
