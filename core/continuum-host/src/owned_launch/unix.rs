@@ -1,7 +1,9 @@
-//! Unix: the child of this process, in its group, its outputs redirected when the caller names files.
+//! Unix: the child of this process, in its group, ended when its owner lets it go, its outputs redirected when the caller names files.
 
 use std::io;
 use std::process::{Child, Command, ExitStatus, Stdio};
+
+use tokio::signal::unix::{signal, SignalKind};
 
 use super::Outputs;
 
@@ -12,9 +14,26 @@ impl Tree {
         self.0.id()
     }
 
-    pub(super) async fn wait(self) -> io::Result<ExitStatus> {
-        let mut child = self.0;
-        tokio::task::spawn_blocking(move || child.wait()).await.map_err(io::Error::other)?
+    pub(super) async fn wait(mut self) -> io::Result<ExitStatus> {
+        let mut ended = signal(SignalKind::child())?; // heard from before the first look, so no exit falls between them
+        loop {
+            if let Some(status) = self.0.try_wait()? {
+                return Ok(status);
+            }
+            ended.recv().await;
+        }
+    }
+}
+
+/// A child is this process's until it is waited for, so its id names no other process here.
+impl Drop for Tree {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return; // it ended by itself
+        }
+        match self.0.kill().and_then(|()| self.0.wait()) {
+            Ok(_) | Err(_) => {} // it has ended and is reaped; the one refusal left is a child already waited for
+        }
     }
 }
 

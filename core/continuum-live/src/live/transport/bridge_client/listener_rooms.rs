@@ -86,7 +86,7 @@ pub enum Step {
 /// Why a step was not done.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
-    /// No bridge to ask: none is listening, or its connection ended before it answered. A connection that
+    /// No bridge to ask: it could not be started, or its connection ended before it answered. A connection that
     /// opens is said as a change, and what is owed is asked for then.
     NoBridge(String),
     /// Asked, and not done now: no server answered the bridge, or the bridge did not answer in time. It is

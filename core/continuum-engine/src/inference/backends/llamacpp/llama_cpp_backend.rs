@@ -24,13 +24,16 @@ pub enum PromptText<'a> {
     /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
     /// when each turn was answered, never her turns re-rendered from text.
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
+    /// A replay arm (`inference::onto`): `prefix`, a prompt of hers in her own ids as her capture kept them, then
+    /// `tail` rendered as a continuation's is. Read whole, on whatever stream the replay names: never appended to hers.
+    Onto { prefix: &'a [i32], tail: &'a str, lived: &'a crate::inference::onto::Onto },
 }
 
 impl PromptText<'_> {
     /// The rendered characters this act sends (her spans are ids, not text).
     pub fn chars(self) -> usize {
         match self {
-            Self::Whole { text, .. } | Self::After { tail: text, .. } => text.len(),
+            Self::Whole { text, .. } | Self::After { tail: text, .. } | Self::Onto { tail: text, .. } => text.len(),
             Self::Spliced { parts } => parts.iter().map(|part| match part {
                 super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
                 super::super::persona_scheduler::PromptPart::Span(_) | super::super::persona_scheduler::PromptPart::Settled => 0,
@@ -571,6 +574,14 @@ impl LlamaCppBackend {
             PromptText::After { generation, tail } => {
                 stream.resident().ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
                 Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
+            }
+            PromptText::Onto { prefix, tail, lived } => {
+                let tail = self.model.tokenize(tail, false, true)?;
+                lived.tail_as_lived(&tail)?;
+                let mut tokens = Vec::with_capacity(prefix.len() + tail.len());
+                tokens.extend_from_slice(prefix);
+                tokens.extend(tail);
+                Prompt::Whole { tokens: tokens.into(), seams: Default::default() }
             }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;

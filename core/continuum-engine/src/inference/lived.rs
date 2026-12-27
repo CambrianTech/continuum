@@ -35,6 +35,21 @@ pub struct Served {
     pub held: u64,
 }
 
+/// How much of her prompt a captured request's messages hold. An act that follows a generation of hers sends only what is
+/// new, so its messages are the tail alone, and what she answered stands in the turns before it.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize, ts_rs::TS)]
+#[ts(export, export_to = "../../../protocol/typescript/genome/fine_tuning/PromptHeld.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum PromptHeld {
+    /// Nothing recorded says: captured or staged before it was asked.
+    #[default]
+    Unsaid,
+    /// All of it.
+    Whole,
+    /// Only what followed a generation of hers.
+    Tail,
+}
+
 /// What she was sent.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Sent {
