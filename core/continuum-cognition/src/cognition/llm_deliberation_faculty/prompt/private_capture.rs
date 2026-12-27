@@ -26,15 +26,29 @@ pub(in super::super) enum Hers {
     Unread,
     /// Read: which of the prompt's leading messages were rendered from her private blocks, each with its kind; empty
     /// when none were.
-    Read(Vec<(usize, String)>),
+    Read {
+        private: Vec<(usize, String)>,
+        /// Her act's tail follows her view from this message on, and an item of it is hers alone (her act from her
+        /// mind room, or a turn in it): every message from here is withheld. A fit moves and pages her tail, so
+        /// its items have no place of their own to name. `None` when all of her tail may be read.
+        tail_from: Option<usize>,
+    },
 }
 
 impl Hers {
     /// What `view` holds that is hers alone, by its place in the rendered order.
     pub(super) fn of(view: Option<&View<ContextMessage>>) -> Self {
         match view {
-            Some(view) => Self::Read(view.private_at().map(|(at, source)| (at, kind_of(source))).collect()), // cold: her private blocks alone, once per render of her view
+            Some(view) => Self::Read { private: view.private_at().map(|(at, source)| (at, kind_of(source))).collect(), tail_from: None }, // cold: her private blocks alone, once per render of her view
             None => Self::Unread,
+        }
+    }
+
+    /// Her act's tail, which follows her view's `view_len` leading messages, holds something hers alone. A prompt
+    /// nobody read stays unread.
+    pub(super) fn tail_is_hers(&mut self, view_len: usize) {
+        if let Self::Read { tail_from, .. } = self {
+            *tail_from = Some(view_len);
         }
     }
 
@@ -44,10 +58,13 @@ impl Hers {
     /// it was). A request longer than what was fitted was not read.
     pub(in super::super) fn as_sent(&self, fitted: usize, sent: usize) -> HersSent<'_> {
         let private = match (self, fitted.checked_sub(sent)) {
-            (Self::Read(private), Some(dropped)) => {
-                Some(private.iter().filter_map(|(at, kind)| Some((at.checked_sub(dropped)?, kind.as_str()))).collect()) // cold: her private blocks alone, once as her request leaves
+            (Self::Read { private, tail_from }, Some(dropped)) => {
+                let view = private.iter().filter_map(move |(at, kind)| Some((at.checked_sub(dropped)?, kind.as_str())));
+                // a follow that left none of her view leaves her tail alone: it then begins the request
+                let tail = tail_from.map(|from| from.saturating_sub(dropped)..sent).into_iter().flatten().map(|at| (at, "her act's tail"));
+                Some(view.chain(tail).collect()) // cold: her private messages alone, once as her request leaves
             }
-            (Self::Unread, _) | (Self::Read(_), None) => None,
+            (Self::Unread, _) | (Self::Read { .. }, None) => None,
         };
         HersSent { private }
     }
@@ -148,7 +165,7 @@ mod tests {
             ..TextGenerationRequest::mint(Vec::new())
         };
         for private_at in [0, 1] {
-            let hers = Hers::Read(vec![(private_at, kind_of(&SourceId::new("thoughts", "0a1b")))]);
+            let hers = Hers::Read { private: vec![(private_at, kind_of(&SourceId::new("thoughts", "0a1b")))], tail_from: None };
             let kept = shown(&hers.as_sent(3, 3).projected(&request));
             assert_eq!(kept[private_at], "[private: 16 chars of thoughts, withheld]");
             assert_eq!(kept[1 - private_at], "- check the base", "the public line of the same words is kept");
@@ -164,10 +181,10 @@ mod tests {
     #[test]
     fn whether_a_prompt_is_open_and_what_its_capture_keeps_are_one_reading() {
         let request = TextGenerationRequest { messages: vec![text("user", "- a thought"), text("user", "the ask")], ..TextGenerationRequest::mint(Vec::new()) };
-        let private = Hers::Read(vec![(0, "thoughts".into())]);
+        let private = Hers::Read { private: vec![(0, "thoughts".into())], tail_from: None };
         assert_eq!(private.as_sent(2, 2).privacy(), Privacy::Private);
         assert_eq!(shown(&private.as_sent(2, 2).projected(&request)), ["[private: 11 chars of thoughts, withheld]", "the ask"]);
-        let open = Hers::Read(Vec::new());
+        let open = Hers::Read { private: Vec::new(), tail_from: None };
         assert_eq!(open.as_sent(2, 2).privacy(), Privacy::Open);
         assert!(matches!(open.as_sent(2, 2).projected(&request), std::borrow::Cow::Borrowed(_)));
         // nobody read it, or more leaves than was fitted: hers alone, and none of its words kept
@@ -176,9 +193,18 @@ mod tests {
             assert!(shown(&unread.projected(&request)).iter().all(|kept| kept.starts_with("[withheld: ")));
         }
         // four were fitted with the private one third; the first two were followed, so it leaves first
-        let followed = Hers::Read(vec![(2, "thoughts".into())]);
+        let followed = Hers::Read { private: vec![(2, "thoughts".into())], tail_from: None };
         assert_eq!(shown(&followed.as_sent(4, 2).projected(&request)), ["[private: 11 chars of thoughts, withheld]", "the ask"]);
         // the private one was among those followed: what leaves holds nothing of hers
-        assert_eq!(Hers::Read(vec![(1, "thoughts".into())]).as_sent(4, 2).privacy(), Privacy::Open);
+        assert_eq!(Hers::Read { private: vec![(1, "thoughts".into())], tail_from: None }.as_sent(4, 2).privacy(), Privacy::Open);
+        // her tail holds something hers: every message after her view is withheld, wherever a follow left it
+        let mut tailed = Hers::Read { private: Vec::new(), tail_from: None };
+        tailed.tail_is_hers(1);
+        assert_eq!(tailed.as_sent(2, 2).privacy(), Privacy::Private);
+        assert_eq!(shown(&tailed.as_sent(2, 2).projected(&request)), ["- a thought", "[private: 7 chars of her act's tail, withheld]"]);
+        assert!(shown(&tailed.as_sent(4, 2).projected(&request)).iter().all(|kept| kept.starts_with("[private: ")), "her view was followed: both messages that leave are her tail");
+        let mut unread = Hers::Unread;
+        unread.tail_is_hers(1);
+        assert_eq!(unread, Hers::Unread, "a prompt nobody read stays unread");
     }
 }

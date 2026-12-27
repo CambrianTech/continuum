@@ -516,7 +516,7 @@ impl LlmDeliberationFaculty {
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
     pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: &str) -> Vec<continuum_context::view::Judged<ContextMessage>> {
-        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
+        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, crate::cognition::context_streams::visibility_in(self.persona_id, Some(activity.0)), block);
         let none = crate::cognition::context_streams::tail::Tail::default();
         self.views.with(activity, |view| match view {
             Some(view) => view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full),

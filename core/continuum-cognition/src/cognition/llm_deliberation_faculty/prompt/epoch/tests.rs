@@ -348,7 +348,7 @@ fn what_is_hers_in_a_prompt_is_what_was_rendered_into_it_whatever_her_view_does_
         .expect("test: one grant per source");
     let (messages, hers) = LlmDeliberationFaculty::render(Some(&view)).into_parts();
     let fitted = messages.len();
-    let super::super::Hers::Read(private) = &hers else { panic!("test: a rendered view is read") };
+    let super::super::Hers::Read { private, tail_from: None } = &hers else { panic!("test: a rendered view is read, and names no tail") };
     let is_private = |at: usize| private.iter().any(|(hers, _)| *hers == at);
     assert!(!private.is_empty() && private.len() < fitted, "what she did in her mind room is hers alone, and her blocks are not");
     assert!(view.render_visible().enumerate().all(|(at, (_, seen))| (seen == continuum_context::perceived::Visibility::Private) == is_private(at)));

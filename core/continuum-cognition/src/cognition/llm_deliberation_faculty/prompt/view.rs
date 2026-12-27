@@ -801,6 +801,10 @@ impl LlmDeliberationFaculty {
             }
             judged_tail.splice(0..0, judged);
         }
+        // Her tail as this prompt sends it follows her view; when an item of it is hers alone, the reading says so.
+        if judged_tail.iter().any(|item| item.visibility() == continuum_context::perceived::Visibility::Private) {
+            refit.hers.tail_is_hers(refit.view_len);
+        }
 
         // #266 KV-cache fix, THE SPLIT ACTUALLY APPLIED. The split composer
         // existed and its own docs called it "the live path" — but this view
