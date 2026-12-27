@@ -60,6 +60,7 @@ pub mod mind_parts;
 pub mod llm_deliberation_faculty;
 pub(crate) mod context_streams;
 pub mod tool_surface;
+pub mod digested_episodes;
 pub mod tool_head;
 pub mod model_binding;
 pub mod model_resolver;
