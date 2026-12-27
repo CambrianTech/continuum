@@ -19,6 +19,10 @@ use crate::sdk_codegen::CommandError;
 /// What a lived replay was laid onto, in lengths.
 #[derive(Debug, Serialize, TS)]
 pub struct LivedReplay {
+    /// The experiment this arm belongs to: give it to the next arm of the same source turn, and the engine reads
+    /// that arm on this one's stream and keeps what the two prompts share.
+    #[ts(type = "string")]
+    pub experiment: uuid::Uuid,
     /// The whole prompt the source turn was served from, in tokens: what an arm with no cut is sent.
     #[ts(type = "number")]
     pub source_prompt_tokens: u64,
@@ -57,8 +61,18 @@ impl From<LivedRefused> for CommandError {
     }
 }
 
+/// The mind an experiment's arms on one source turn are served as. It is derived, never given: no id a caller can
+/// name (a resident's, another experiment's mind) is one, so an arm cannot be read on a stream that is not its own.
+pub(super) fn replay_mind(persona: uuid::Uuid, experiment: uuid::Uuid, source: RequestId) -> uuid::Uuid {
+    let mut of = [0u8; 32];
+    let (handle, turn) = of.split_at_mut(16);
+    handle.copy_from_slice(experiment.as_bytes());
+    turn.copy_from_slice(source.as_uuid().as_bytes());
+    uuid::Uuid::new_v5(&persona, &of)
+}
+
 /// The prefix `source`'s tail is laid onto, with `cut` left out, and its lengths.
-pub(super) fn onto(playback: Playback, source: RequestId, cut: &[RequestId]) -> Result<(Arc<Onto>, LivedReplay), LivedRefused> {
+pub(super) fn onto(playback: Playback, experiment: uuid::Uuid, source: RequestId, cut: &[RequestId]) -> Result<(Arc<Onto>, LivedReplay), LivedRefused> {
     let turns = LivedTurns::of(playback)?;
     let laid = turns.laid(&turns.turn(source)?)?;
     let Some((_, last)) = laid.wrote.last() else { return Err(LivedRefused::SentWhole(source)) };
@@ -68,7 +82,7 @@ pub(super) fn onto(playback: Playback, source: RequestId, cut: &[RequestId]) -> 
     let spans = laid.wrote.iter().map(|(turn, at)| LivedSpan { request_id: *turn, wrote_tokens: at.len() as u64, cut: cut.contains(turn) });
     // `last` is a span of these tokens (`LivedTurns::laid`), so the split is inside them
     let (prefix, tail) = laid.tokens.split_at(last.end);
-    let lived = LivedReplay { source_prompt_tokens: laid.tokens.len() as u64, tail_tokens: tail.len() as u64, turns: Vec::from_iter(spans) };
+    let lived = LivedReplay { experiment, source_prompt_tokens: laid.tokens.len() as u64, tail_tokens: tail.len() as u64, turns: Vec::from_iter(spans) };
     let cuts = laid.wrote.iter().filter(|(turn, _)| cut.contains(turn)).map(|(_, at)| at.start..at.end);
-    Ok((Arc::new(Onto { tokens: Arc::from(prefix), cut: Vec::from_iter(cuts) }), lived))
+    Ok((Arc::new(Onto { tokens: Arc::from(prefix), cut: Vec::from_iter(cuts), tail: Arc::from(tail) }), lived))
 }

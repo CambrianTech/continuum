@@ -18,6 +18,8 @@ pub struct Onto {
     pub tokens: Arc<[i32]>,
     /// The spans of `tokens` to leave out, each one turn she wrote, oldest first.
     pub cut: Vec<Range<usize>>,
+    /// The replayed turn's own tail as her capture kept it: what its messages must render to again, id for id.
+    pub tail: Arc<[i32]>,
 }
 
 /// Why a prefix could not be laid with its cuts.
@@ -27,6 +29,14 @@ pub enum OntoRefused {
     NoSeam { at: usize },
     #[error("the cut {start}..{end} is not a span of her {held} tokens after the cut before it")]
     NotASpan { start: usize, end: usize, held: usize },
+    #[error("the turn's tail renders to {rendered} tokens now and her capture kept {lived}, first differing at {at}: the template, tokenizer or model is not the one she was served by, so this is not her prompt")]
+    TailDrift { at: usize, lived: usize, rendered: usize },
+}
+
+impl From<OntoRefused> for crate::ai::inference_error::InferenceError {
+    fn from(refused: OntoRefused) -> Self {
+        Self::Protocol(refused.to_string()) // cold: a replay arm's refusal, once
+    }
 }
 
 impl Onto {
@@ -45,6 +55,17 @@ impl Onto {
         }
         laid.extend_from_slice(self.tokens.get(from..).ok_or(OntoRefused::NotASpan { start: from, end: self.tokens.len(), held: self.tokens.len() })?);
         Ok(laid)
+    }
+
+    /// Whether the tail as rendered now is the tail she was sent. Every arm is read after it, the arm with no cut
+    /// being the control: a tail that differs by one id makes every arm a prompt she never had.
+    pub fn tail_as_lived(&self, rendered: &[i32]) -> Result<(), OntoRefused> {
+        let differs = self.tail.iter().zip(rendered).position(|(lived, now)| lived != now);
+        match (differs, self.tail.len() == rendered.len()) {
+            (None, true) => Ok(()),
+            (Some(at), _) => Err(OntoRefused::TailDrift { at, lived: self.tail.len(), rendered: rendered.len() }),
+            (None, false) => Err(OntoRefused::TailDrift { at: self.tail.len().min(rendered.len()), lived: self.tail.len(), rendered: rendered.len() }),
+        }
     }
 }
 
@@ -73,12 +94,19 @@ mod tests {
         let seam = [7, 8];
         // told, seam, her turn (20 21), told (30), seam, her turn (40)
         let tokens: Arc<[i32]> = [1, 2, 7, 8, 20, 21, 30, 7, 8, 40].into();
-        let onto = |cut: Vec<Range<usize>>| Onto { tokens: Arc::clone(&tokens), cut };
+        let onto = |cut: Vec<Range<usize>>| Onto { tokens: Arc::clone(&tokens), cut, tail: [50, 51, 52].into() };
         assert_eq!(onto(vec![]).laid(&seam), Ok(tokens.to_vec()), "no cut: as she was sent it");
         assert_eq!(onto(vec![4..6]).laid(&seam), Ok(vec![1, 2, 30, 7, 8, 40]));
         assert_eq!(onto(vec![4..6, 9..10]).laid(&seam), Ok(vec![1, 2, 30]), "the last turn too: the tail's own turn end follows");
         assert_eq!(onto(vec![5..6]).laid(&seam), Err(OntoRefused::NoSeam { at: 5 }));
         assert_eq!(onto(vec![9..10, 4..6]).laid(&seam), Err(OntoRefused::NotASpan { start: 4, end: 6, held: 10 }));
         assert_eq!(onto(vec![4..11]).laid(&seam), Err(OntoRefused::NotASpan { start: 4, end: 11, held: 10 }));
+        // what this catches: a control arm read after a tail that drifted (another template, tokenizer or model): one
+        // id differing at equal length, or a tail a token longer or shorter, served as if it were her prompt.
+        let control = onto(vec![]);
+        assert_eq!(control.tail_as_lived(&[50, 51, 52]), Ok(()));
+        assert_eq!(control.tail_as_lived(&[50, 99, 52]), Err(OntoRefused::TailDrift { at: 1, lived: 3, rendered: 3 }));
+        assert_eq!(control.tail_as_lived(&[50, 51]), Err(OntoRefused::TailDrift { at: 2, lived: 3, rendered: 2 }));
+        assert_eq!(control.tail_as_lived(&[50, 51, 52, 53]), Err(OntoRefused::TailDrift { at: 3, lived: 3, rendered: 4 }));
     }
 }

@@ -398,7 +398,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // from a continuation that holds no message.
         let onto_prefix = match (crate::inference::onto::current(), dispatched.terms().after, &chat_render) {
             (None, _, _) => None,
-            (Some(onto), Some(_), Some(_)) => Some(super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, &backend)?),
+            (Some(onto), Some(_), Some(_)) => Some((super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, &backend)?, onto)),
             (Some(_), _, _) => return Err(InferenceError::Protocol("a lived prefix was given to a turn that follows no generation of hers, or carries media: only a continuation's tail is laid onto one".into())),
         };
 
@@ -502,9 +502,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
                             Some(generation) => {
                                 let tail = super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))?; // cold: the refusal's text, only when a render refuses
-                                match onto_for_blocking.as_deref() {
-                                    // a replay arm: her lived ids with its cuts, then this turn's tail (`inference::onto`)
-                                    Some(prefix) => crate::inference::backends::llamacpp::PromptText::Onto { prefix, tail },
+                                match &onto_for_blocking {
+                                    // a replay arm: her lived ids with its cuts, then this turn's tail, which must
+                                    // render to the tail her capture kept (`inference::onto`)
+                                    Some((prefix, lived)) => crate::inference::backends::llamacpp::PromptText::Onto { prefix, tail, lived },
                                     None => crate::inference::backends::llamacpp::PromptText::After { generation, tail },
                                 }
                             }

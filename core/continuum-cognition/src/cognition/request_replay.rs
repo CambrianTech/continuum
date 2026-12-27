@@ -55,11 +55,12 @@ pub struct ReplayRequestParams {
     /// them, with their lengths). A cut turn goes with the seam that opened it.
     #[serde(default)]
     pub cut_turns: Vec<crate::ai::RequestId>,
-    /// `lived` only: the replay mind of an earlier lived replay (its `replay_persona_id`), so this arm is read on
-    /// the same stream and the engine keeps what the two prompts share. Absent: a fresh one.
+    /// `lived` only: the experiment of an earlier lived replay of this same turn (its `lived.experiment`), so this
+    /// arm is read on that arm's stream and the engine keeps what the two prompts share. Absent: a new experiment.
+    /// The replay mind is derived from her id, this handle and the source turn, never given.
     #[serde(default)]
     #[ts(optional, type = "string")]
-    pub replay_mind: Option<Uuid>,
+    pub experiment: Option<Uuid>,
 }
 
 /// Which mind the engine serves a replay as.
@@ -257,6 +258,8 @@ struct Prepared {
     provenance: Provenance,
     /// The captured turn's own id: what a lived replay reads its prompt back by.
     source: crate::ai::RequestId,
+    /// A lived replay's experiment: the one given, or a new one.
+    experiment: Uuid,
 }
 
 /// The source a replay reproduces.
@@ -307,8 +310,8 @@ fn prepare(
         (None, ReplayIdentity::Lived) => return Err(CommandError::Invalid("this call was sent whole: it follows no turn of hers, replay it isolated".into())),
         _ => {}
     }
-    if !matches!(p.identity, ReplayIdentity::Lived) && (!p.cut_turns.is_empty() || p.replay_mind.is_some()) {
-        return Err(CommandError::Invalid("cut_turns and replay_mind belong to a lived replay".into()));
+    if !matches!(p.identity, ReplayIdentity::Lived) && (!p.cut_turns.is_empty() || p.experiment.is_some()) {
+        return Err(CommandError::Invalid("cut_turns and experiment belong to a lived replay".into()));
     }
     let source = head.key.request_id;
     let input_comparison = compare_input(&mut request, p)?;
@@ -333,14 +336,18 @@ fn prepare(
     if let Some(tokens) = p.max_tokens {
         request.max_tokens = Some(tokens);
     }
-    // a lived arm may be read on an earlier arm's replay mind, in its one room, so the engine keeps what they share
-    let (replay, room) = match (p.identity, p.replay_mind) {
-        (ReplayIdentity::Lived, Some(mind)) => (mind, mind),
-        (ReplayIdentity::Lived, None) => {
-            let mind = Uuid::new_v4();
+    // the arms of one experiment on one source turn are one replay mind in one room, so the engine keeps what their
+    // prompts share; the mind is derived (`lived::replay_mind`), so no caller can name a resident's
+    let experiment = match p.experiment {
+        Some(experiment) => experiment,
+        None => Uuid::now_v7(),
+    };
+    let (replay, room) = match p.identity {
+        ReplayIdentity::Lived => {
+            let mind = lived::replay_mind(persona, experiment, source);
             (mind, mind)
         }
-        _ => (Uuid::new_v4(), Uuid::new_v4()),
+        ReplayIdentity::Isolated | ReplayIdentity::Resident => (Uuid::new_v4(), Uuid::new_v4()),
     };
     let request_id = crate::ai::RequestId::mint();
     // The capture is always owned by the fresh replay identity, so a replay never enters her
@@ -375,6 +382,7 @@ fn prepare(
         model,
         provenance,
         source,
+        experiment,
     })
 }
 
@@ -397,7 +405,7 @@ impl ActionCommand for CognitionReplayRequest {
                 .map_err(crate::cognition::introspect_commands::playback_refusal)?;
             let prepared = prepare(detail, &p, persona)?;
             let onto = match p.identity {
-                ReplayIdentity::Lived => Some(lived::onto(prompt_capture::Playback::of(&class, persona), prepared.source, &p.cut_turns)?),
+                ReplayIdentity::Lived => Some(lived::onto(prompt_capture::Playback::of(&class, persona), prepared.experiment, prepared.source, &p.cut_turns)?),
                 ReplayIdentity::Isolated | ReplayIdentity::Resident => None,
             };
             Ok::<_, CommandError>((prepared, onto))
@@ -551,7 +559,7 @@ mod tests {
             tool_schema_override: None,
             identity: ReplayIdentity::Isolated,
             cut_turns: Vec::new(),
-            replay_mind: None,
+            experiment: None,
         };
         let read = || prompt_capture::Playback::at(dir.path(), persona).detail(&cursor).expect("original capture");
         let ended = |response: TextGenerationResponse| prompt_capture::CapturedEnd {
@@ -599,6 +607,14 @@ mod tests {
         assert!(prepare(read(), &lived, persona).is_err(), "a call sent whole follows no turn of hers");
         let cut = ReplayRequestParams { cut_turns: vec![original], ..p.clone() };
         assert!(prepare(read(), &cut, persona).is_err(), "a cut belongs to a lived replay");
+        // what this catches: an arm served as a mind its caller named (a resident's id given as the handle reads the
+        // arm on her stream), two source turns sharing one replay stream, or one experiment's arms on two streams.
+        let (other_turn, handle) = (crate::ai::RequestId::mint(), Uuid::now_v7());
+        let mind = lived::replay_mind(persona, handle, original);
+        assert_eq!(mind, lived::replay_mind(persona, handle, original), "one experiment on one turn is one mind");
+        assert_ne!(mind, lived::replay_mind(persona, handle, other_turn), "another source turn is another mind");
+        assert_ne!(mind, lived::replay_mind(persona, Uuid::now_v7(), original), "another experiment is another mind");
+        assert_ne!(lived::replay_mind(persona, persona, original), persona, "her own id as the handle is not her");
         // A diagnostic changes only named historical pointers, never tool protocol or settings.
         let mut diagnostic = request.clone();
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);

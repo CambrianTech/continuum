@@ -26,7 +26,7 @@ pub enum PromptText<'a> {
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
     /// A replay arm (`inference::onto`): `prefix`, a prompt of hers in her own ids as her capture kept them, then
     /// `tail` rendered as a continuation's is. Read whole, on whatever stream the replay names: never appended to hers.
-    Onto { prefix: &'a [i32], tail: &'a str },
+    Onto { prefix: &'a [i32], tail: &'a str, lived: &'a crate::inference::onto::Onto },
 }
 
 impl PromptText<'_> {
@@ -575,10 +575,12 @@ impl LlamaCppBackend {
                 stream.resident().ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
                 Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
             }
-            PromptText::Onto { prefix, tail } => {
+            PromptText::Onto { prefix, tail, lived } => {
+                let tail = self.model.tokenize(tail, false, true)?;
+                lived.tail_as_lived(&tail)?;
                 let mut tokens = Vec::with_capacity(prefix.len() + tail.len());
                 tokens.extend_from_slice(prefix);
-                tokens.extend(self.model.tokenize(tail, false, true)?);
+                tokens.extend(tail);
                 Prompt::Whole { tokens: tokens.into(), seams: Default::default() }
             }
             PromptText::Spliced { parts } => {
