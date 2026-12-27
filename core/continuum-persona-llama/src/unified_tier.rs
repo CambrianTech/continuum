@@ -736,6 +736,14 @@ impl Execute for UnifiedTier<'_, '_> {
         head.pos().ok_or_else(|| refused(her, "the shared checkpoint holds no position"))
     }
 
+    fn share_from(&mut self, donor: MindId, her: MindId, head: &mut PersonaCheckpoint, src: &[u8]) -> Result<u32, TierRefusal> {
+        let from = self.stream_of(donor).ok_or_else(|| refused(donor, "the donor is not bound"))?;
+        let into = self.stream_of(her).ok_or_else(|| refused(her, "not bound"))?;
+        // as `share`; `src` is the bytes of one of the donor's extents, held by the caller for this call
+        head.share_from(&mut *self.ctx, from.seq(), into.seq(), src).map_err(|refusal| native(her, "the fork refused her the donor's kept point", refusal))?;
+        head.pos().ok_or_else(|| refused(her, "the shared checkpoint holds no position"))
+    }
+
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
         self.settle()?;

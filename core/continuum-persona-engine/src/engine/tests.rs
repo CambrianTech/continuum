@@ -131,6 +131,10 @@ impl Execute for Recording {
     fn share(&mut self, _donor: MindId, her: MindId, head: &Option<u32>) -> Result<u32, TierRefusal> {
         head.ok_or(TierRefusal { tier: "recording", mind: her, reason: "nothing taken", native: Native::NotAsked })
     }
+    fn share_from(&mut self, donor: MindId, her: MindId, head: &mut Option<u32>, _src: &[u8]) -> Result<u32, TierRefusal> {
+        // the log's checkpoint has no rows of its own to read
+        self.share(donor, her, head)
+    }
     fn clear(&mut self, _mind: MindId) -> Result<(), TierRefusal> {
         Ok(())
     }

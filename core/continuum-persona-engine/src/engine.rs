@@ -313,6 +313,27 @@ where
         Ok(self.tier.rewind_from(mind, from, src)?)
     }
 
+    /// The active mind, holding nothing, takes `donor`'s state as it stood at `head`, a point `donor` (bound beside
+    /// her) took and still holds: the fork verb ([`Execute::share`]). Her last position it leaves her holding. Both
+    /// sequences' work lands first; a refusal changes nothing.
+    pub fn take_head(&mut self, donor: PersonaId, head: &T::Checkpoint) -> Result<u32, DecodeError> {
+        let (from, her) = (self.bound_mind(donor)?, self.active_mind()?);
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.share(from, her, head)?)
+    }
+
+    /// [`Self::take_head`] for a kept point: its recurrent rows are read from `src`, the bytes of the donor's extent
+    /// they were taken into, held by the caller for this call.
+    pub fn take_head_from(&mut self, donor: PersonaId, head: &mut T::Checkpoint, src: &[u8]) -> Result<u32, DecodeError> {
+        let (from, her) = (self.bound_mind(donor)?, self.active_mind()?);
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.share_from(from, her, head, src)?)
+    }
+
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
     pub fn clear_bound(&mut self, persona: PersonaId) -> Result<(), DecodeError> {
         let mind = self.bound_mind(persona)?;

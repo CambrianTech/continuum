@@ -626,6 +626,14 @@ impl PersonaCheckpoint {
         status(unsafe { sys::llama_persona_share(ctx.as_ptr(), donor, her, self.ptr.as_ptr()) })
     }
 
+    /// [`Self::share`] for a head taken by [`Self::take_into`]: its recurrent rows are read from `src`, the bytes that
+    /// take wrote (held in place by the caller for this call; empty for a head taken with no recurrent state). A head
+    /// that holds its own rows is refused here, and one that does not is refused by [`Self::share`].
+    pub fn share_from(&mut self, ctx: &mut Context<'_>, donor: i32, her: i32, src: &[u8]) -> Result<(), PersonaRefusal> {
+        // SAFETY: the pointers are live; the fork reads `src` only until it returns, checks before writing and refuses whole.
+        status(unsafe { sys::llama_persona_share_from(ctx.as_ptr(), donor, her, self.ptr.as_ptr(), src.as_ptr(), src.len()) })
+    }
+
     /// Her last position the checkpoint holds through; `None` when nothing is taken.
     pub fn pos(&self) -> Option<u32> {
         // SAFETY: `self.ptr` is live for this handle.

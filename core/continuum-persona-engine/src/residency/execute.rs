@@ -84,6 +84,12 @@ pub trait Execute: Tier {
     /// sequences do not share one pool.
     fn share(&mut self, donor: MindId, her: MindId, head: &Self::Checkpoint) -> Result<u32, TierRefusal>;
 
+    /// [`Self::share`] for a head whose recurrent rows lie outside it: `src` is the bytes a take wrote into one of the
+    /// donor's extents ([`Self::checkpoint_into`]), held by the caller for this call (empty where the head was taken
+    /// without state). A kept point is such a head, so this is the share a lesson takes of her stream. Refused like
+    /// [`Self::share`], changing nothing.
+    fn share_from(&mut self, donor: MindId, her: MindId, head: &mut Self::Checkpoint, src: &[u8]) -> Result<u32, TierRefusal>;
+
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal>;
