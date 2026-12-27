@@ -1,8 +1,9 @@
 //! The node's journal of its minds' turns: one component, told each turn as it ends, writing each mind's book off every
 //! worker. Who tells it never waits; a mind's turns are written in the order they ended, and no mind waits on another's.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Instant;
 
 use continuum_flow::Qos;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
@@ -12,6 +13,9 @@ use uuid::Uuid;
 
 use crate::keeper::{Ended, Keeper, NotKept};
 use crate::{Book, BookError};
+
+mod backlog;
+use backlog::Backlog;
 
 /// A mind's seal on this node, when she has one: her own runtime seats it, replaces it and takes it away, so it is asked for at
 /// every write, and what was written under another is not gone on with (Codex, on e07617a5f4).
@@ -41,7 +45,7 @@ pub struct Under {
 enum Hers {
     Idle(Under),
     /// Her keeper is away writing; these wait, in order.
-    Writing(VecDeque<Told>),
+    Writing(Backlog),
 }
 
 /// The one writer of every book on this node.
@@ -57,35 +61,39 @@ impl Journal {
     }
 
     fn told(&mut self, mind: Uuid, told: Told, ctx: &Ctx<Self>) {
-        let under = match self.minds.remove(&mind) {
-            Some(Hers::Writing(mut waiting)) => {
-                waiting.push_back(told);
-                self.minds.insert(mind, Hers::Writing(waiting));
+        let (under, mut backlog) = match self.minds.remove(&mind) {
+            Some(Hers::Writing(mut backlog)) => {
+                backlog.push(told, Instant::now());
+                say_backlog(mind, &backlog);
+                self.minds.insert(mind, Hers::Writing(backlog));
                 return;
             }
-            Some(Hers::Idle(under)) => Some(under),
-            None => None,
+            Some(Hers::Idle(under)) => (Some(under), Backlog::default()),
+            None => (None, Backlog::default()),
         };
-        self.go_on(mind, under, VecDeque::from([told]), ctx);
+        backlog.push(told, Instant::now());
+        self.go_on(mind, under, backlog, ctx);
     }
 
     fn wrote(&mut self, mind: Uuid, under: Option<Under>, ctx: &Ctx<Self>) {
-        let waiting = match self.minds.remove(&mind) {
-            Some(Hers::Writing(waiting)) => waiting,
-            Some(Hers::Idle(_)) | None => VecDeque::new(),
+        let mut backlog = match self.minds.remove(&mind) {
+            Some(Hers::Writing(backlog)) => backlog,
+            Some(Hers::Idle(_)) | None => Backlog::default(),
         };
+        backlog.wrote();
         if under.is_none() {
             say(mind, &Outcome::Panicked); // her chains went with it: what waited begins again at her next whole prompt
         }
-        self.go_on(mind, under, waiting, ctx);
+        self.go_on(mind, under, backlog, ctx);
     }
 
     /// Write the next of what waits of `mind`, under the seal she has now.
-    fn go_on(&mut self, mind: Uuid, mut under: Option<Under>, mut waiting: VecDeque<Told>, ctx: &Ctx<Self>) {
-        while let Some(told) = waiting.pop_front() {
+    fn go_on(&mut self, mind: Uuid, mut under: Option<Under>, mut backlog: Backlog, ctx: &Ctx<Self>) {
+        while let Some(told) = backlog.next(Instant::now()) {
             let Some(seal) = (self.seals)(mind) else {
                 // never written plain, nor under a seal she no longer has: her chains end with the keeper that held them
                 under = None;
+                backlog.wrote();
                 say(mind, &Outcome::Unsealed);
                 continue;
             };
@@ -93,10 +101,12 @@ impl Journal {
                 Some(hers) if Arc::ptr_eq(&hers.seal, &seal) => hers,
                 Some(_) | None => Under { keeper: Keeper::new(Book::of(&self.class, mind, Arc::clone(&seal))), seal },
             };
-            self.minds.insert(mind, Hers::Writing(waiting));
+            say_backlog(mind, &backlog);
+            self.minds.insert(mind, Hers::Writing(backlog));
             write(mind, hers, told, ctx);
             return;
         }
+        say_backlog(mind, &backlog); // drained
         if let Some(under) = under {
             self.minds.insert(mind, Hers::Idle(under));
         }
@@ -126,6 +136,11 @@ enum Outcome {
 
 fn say(mind: Uuid, outcome: &Outcome) {
     continuum_base::probe!(class = "lived.journal", persona = %mind, outcome = %outcome, "what became of a turn of hers in her book");
+}
+
+fn say_backlog(mind: Uuid, backlog: &Backlog) {
+    let Some(now) = backlog.gauge(Instant::now()) else { return };
+    continuum_base::probe!(class = "lived.journal.backlog", persona = %mind, waiting = now.waiting, waiting_id_bytes = now.waiting_id_bytes, oldest = ?now.oldest, writing_id_bytes = now.writing_id_bytes, writing_for = ?now.writing_for, "turns of hers waiting on the one being written");
 }
 
 /// Write one thing told of `mind` off every worker, and bring her keeper back.
