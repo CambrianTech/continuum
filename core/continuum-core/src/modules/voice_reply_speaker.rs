@@ -1,18 +1,12 @@
-//! Reply speaker — a hosted persona's room line becomes her VOICE while the
-//! room has a live call.
+//! Reply speaker: a hosted mind's room line becomes her VOICE while someone is there to hear it.
 //!
-//! Before this, a call had twelve animated heads and hold music: citizens
-//! answered the human in TEXT (the room line, the token rail lit the tile)
-//! and nothing ever reached `voice/speak-in-call`, so nobody was audible
-//! (Joel, 2026-09-05: "they say they're talking … no output"). The room is
-//! the call (`call_id == room_id`, #193), so the seam is the bus: every
-//! `chat:posted` in a room with an active voice session, from a persona this
-//! node hosts, is spoken through ONE path — [`VoiceState::speak_in_room`].
+//! Every `chat:posted` from a persona this node hosts is said where it was posted, to whoever asked: another mind who opened
+//! her voice ([`Channels::asked`]) hears it on her own channel ([`OwnVoice`]), with no call and no person needed; a person's
+//! call hears it through [`VoiceState::speak_in_room`]. The words are synthesized once for both, and not at all for nobody.
 //!
 //! She speaks sentence by sentence (`utterances`, card 0878ec5d): the next is voiced as the one before it begins to be
-//! heard, so the listener waits for one sentence and not for the whole reply. What is heard is what the bridge says it
-//! played, never a duration. In one room minds are heard one after another, each when the call has gone quiet; two calls
-//! do not wait on each other.
+//! heard, so the listener waits for one sentence and not for the whole reply. What is heard is what was played, never a
+//! duration. Nobody's voice waits for another's: two minds may speak at once, and whether to is theirs.
 
 use continuum_base::time::EpochMs;
 use std::sync::Arc;
@@ -20,7 +14,7 @@ use std::sync::Arc;
 use continuum_flow::dataflow::Event;
 use continuum_flow::Qos;
 use continuum_sage::component::{node, start, Component, Ctx, Running, Wiring};
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::{error::RecvError, Receiver};
@@ -29,13 +23,18 @@ use uuid::Uuid;
 use crate::ipc::positron_source::parse_chat_posted;
 use crate::modules::live::VoiceState;
 use crate::live::audio::utterances::{Moment, Utterances};
-use crate::live::transport::bridge_client::{Playout, Speaking, Utterance, VoiceHeard, PLAYOUT};
+use crate::live::audio::her_voice::{synthesize, Words};
+use crate::live::audio::mouth::Line;
+use crate::live::audio::own_voice::{Opens, OwnVoice};
+use crate::live::transport::bridge_client::{mint, Playout, Speaking, Utterance, VoiceHeard, PLAYOUT};
+use crate::media::channels::{node as channels, Channels};
+use crate::media::openings::ChannelKind;
+use crate::media::rings::Publication;
 use crate::modules::live::Said;
 use crate::runtime::message_bus::{BusEvent, MessageBus};
 
-/// A reply older than this when it is due is not begun: it stays on screen as text. Replies are heard one after another, so
-/// twelve citizens answering one question queue up, and a fluent answer minutes late is worse than silence because the
-/// human cannot tell it is stale (BigMama's review of #3754). One she has begun ends when she does (Fable on #6600).
+/// A reply older than this when it is due is not begun: it stays on screen as text. A fluent answer minutes late is worse
+/// than silence because who hears it cannot tell it is stale (BigMama's review of #3754). One she has begun ends when she does (Fable on #6600).
 /// Dropped for a STATED reason (`live.tts.stale_dropped`), never because a buffer happened to fill.
 pub(crate) const MAX_LINE_AGE_MS: u64 = 20_000;
 
@@ -52,21 +51,25 @@ pub(crate) type SpeakerAtWork = Running<ReplySpeaker>;
 
 /// Speak the room lines of `bus` into the calls of `state`, for as long as what is returned is held.
 pub(crate) async fn speaking(bus: Arc<MessageBus>, state: Arc<VoiceState>) -> SpeakerAtWork {
-    let speaker = ReplySpeaker { state, bus, rooms: HashMap::new() };
+    let speaker = ReplySpeaker { state, bus, replies: HashMap::new(), voices: HashMap::new(), channels: channels() };
     let speaking = start(speaker, node(), continuum_flow::dataflow::OwnerId(Uuid::nil()), 0);
     speaking.teller().tell(Input::Begin).await; // told before anything it hears can stop it
     speaking
 }
 
-/// One mind's reply in a call.
+/// One mind's reply in an activity.
 struct Reply {
     by: Speaking,
-    name: String,
+    persona: Uuid,
+    /// Her voice's channel there.
+    of: Publication,
     /// When its newest line was posted, in epoch ms.
     posted: u64,
     says: Utterances,
-    /// Its newest sentence as sent, until the call hears it.
+    /// Its newest sentence as sent, until it is heard.
     sent: Option<Sent>,
+    /// Whether a call is to say when that is.
+    called: bool,
 }
 
 /// A sentence as it was voiced and sent.
@@ -77,6 +80,15 @@ pub(crate) struct Sent {
     audio_ms: u64,
 }
 
+/// A sentence as sound, sent to the call when one was there.
+pub(crate) struct Voicing {
+    sent: Sent,
+    words: String,
+    samples: Vec<i16>,
+    rate: u32,
+    called: bool,
+}
+
 /// Why a sentence stays text only.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum Unsaid {
@@ -84,13 +96,17 @@ pub(crate) enum Unsaid {
     Refused(String),
     #[error("the synthesizer panicked")]
     Panicked,
-    #[error("the call could not play the rest of it: {0}")]
+    #[error("the rest of it could not be played: {0}")]
     Unplayed(String),
+    #[error("her voice could not be opened: {0}")]
+    Voiceless(#[from] crate::live::audio::own_voice::Voiceless),
+    #[error("nobody took it: the call was gone and her own voice had stopped")]
+    Untaken,
 }
 
 impl Reply {
     fn unsaid(&self, why: &Unsaid) {
-        continuum_base::probe!(class = "live.tts.failed", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), error = %why, "a sentence was not heard — it stays text-only");
+        continuum_base::probe!(class = "live.tts.failed", module = "live", room = self.by.call.as_str(), persona = &*self.of.channel, error = %why, "a sentence was not heard — it stays text-only");
     }
 
     /// Its newest sentence was sent, or not. What the call has said of it already comes with it.
@@ -120,7 +136,7 @@ impl Reply {
         };
         let Some(sent) = self.sent.take() else { return };
         let since_posted = EpochMs::now().millis().saturating_sub(at.elapsed().as_millis() as u64).saturating_sub(self.posted);
-        continuum_base::probe!(class = "live.tts.spoken", module = "live", room = self.by.call.as_str(), persona = self.name.as_str(), chars = sent.chars as u64, audio_ms = sent.audio_ms,
+        continuum_base::probe!(class = "live.tts.spoken", module = "live", room = self.by.call.as_str(), persona = &*self.of.channel, chars = sent.chars as u64, audio_ms = sent.audio_ms,
             synth_ms = sent.synthesis.as_millis() as u64, since_posted_ms = since_posted, gap_ms = ?gap.map(|gap| gap.as_millis() as u64), "a sentence of a room line is heard in the call");
     }
 }
@@ -128,8 +144,11 @@ impl Reply {
 pub(crate) struct ReplySpeaker {
     state: Arc<VoiceState>,
     bus: Arc<MessageBus>,
-    /// Each call's replies, in the order posted; the first is being said.
-    rooms: HashMap<Uuid, VecDeque<Reply>>,
+    /// What each mind has still to say, by where.
+    replies: HashMap<Speaking, Reply>,
+    /// The voices open now, each while someone wants to hear it.
+    voices: HashMap<Speaking, OwnVoice>,
+    channels: Channels,
 }
 
 pub(crate) enum Input {
@@ -137,8 +156,8 @@ pub(crate) enum Input {
     Begin,
     Posted(Receiver<BusEvent>, Result<BusEvent, RecvError>),
     Heard(Arc<VoiceHeard>),
-    /// The sentence being voiced in a room was sent, or not.
-    Voiced(Uuid, Result<Sent, Unsaid>),
+    /// The sentence being voiced for a mind is sound, or not.
+    Voiced(Speaking, Result<Voicing, Unsaid>),
 }
 
 impl From<Event<VoiceHeard>> for Input {
@@ -156,72 +175,106 @@ impl ReplySpeaker {
         });
     }
 
-    /// `event` is a line one of this node's minds posted into a live call: hers to say.
-    fn admit(&mut self, event: &BusEvent) -> Option<Uuid> {
+    /// `event` is a line one of this node's minds posted where someone would hear it: hers to say.
+    fn admit(&mut self, event: &BusEvent) -> Option<Speaking> {
         let posted = parse_chat_posted(&event.name, &event.payload)?;
-        let room = posted.room_id;
-        let call = room.to_string();
-        if !self.state.has_active_session(&call) {
-            return None;
-        }
-        // Only a persona THIS node hosts speaks here — the human's line is her own voice already, a remote peer's line is
+        // Only a persona THIS node hosts speaks here: the human's line is their own voice already, a remote peer's line is
         // spoken on its host.
         let name = crate::persona::PersonaAircRuntimeRegistry::try_global()?.get(posted.sender_id)?.agent_name().to_string();
-        let text = speakable_text(&posted.content)?;
-        let by = Speaking { call, user: posted.sender_id.to_string() };
-        let replies = self.rooms.entry(room).or_default();
-        match replies.back_mut().filter(|last| last.by == by) {
-            Some(hers) => {
-                hers.says.post(&text);
-                hers.posted = posted.timestamp;
-            }
-            None => {
-                let mut says = Utterances::default();
-                says.post(&text);
-                replies.push_back(Reply { by, name, posted: posted.timestamp, says, sent: None });
-            }
+        let of = Publication { activity: posted.room_id, channel: name.into() };
+        let by = Speaking { call: posted.room_id.to_string(), user: posted.sender_id.to_string() };
+        if !self.state.has_active_session(&by.call) && !self.channels.asked.wanted(&of, ChannelKind::Voice, posted.sender_id) {
+            return None;
         }
-        Some(room)
+        let text = speakable_text(&posted.content)?;
+        let hers = self.replies.entry(by.clone()).or_insert_with(|| Reply { by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false });
+        hers.says.post(&text);
+        hers.posted = posted.timestamp;
+        Some(by)
     }
 
-    /// Voice what is due in `room`.
-    fn step(&mut self, room: Uuid, ctx: &mut Ctx<Self>) {
-        while let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut) {
-            if !self.state.has_active_session(&reply.by.call) {
-                self.rooms.remove(&room); // the call ended: what was not said stays text
-                return;
-            }
-            let now = EpochMs::now().millis();
-            if reply.says.is_unbegun() && !fresh_enough(reply.posted, now) {
-                continuum_base::probe!(class = "live.tts.stale_dropped", module = "live", room = reply.by.call.as_str(), persona = reply.name.as_str(), age_ms = now.saturating_sub(reply.posted),
-                    "a reply older than MAX_LINE_AGE_MS reached the speaker — stays text-only (backlog, not silence)");
-                self.next_reply(room);
-                continue;
-            }
-            let Some(sentence) = reply.says.next() else { return };
-            let (state, by, name, chars, began) = (Arc::clone(&self.state), reply.by.clone(), reply.name.clone(), sentence.chars().count(), Instant::now());
-            let voicing = async move { state.speak_in_room(&by.call, &by.user, &sentence, None, None, Some(&name)).await.map_err(Unsaid::Refused) };
-            ctx.run(voicing, move |ended| {
-                let sent = ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced);
-                Input::Voiced(room, sent.map(|said: Said| Sent { utterance: said.utterance, chars, synthesis: began.elapsed(), audio_ms: said.duration_ms }))
-            });
+    /// Voice what `by` has due, for whoever would hear it now.
+    fn step(&mut self, by: &Speaking, ctx: &mut Ctx<Self>) {
+        let Some(reply) = self.replies.get_mut(by) else { return };
+        let called = self.state.has_active_session(&by.call);
+        let wanted = self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona);
+        if !wanted {
+            self.voices.remove(by);
+        }
+        if !called && !wanted {
+            self.replies.remove(by); // nobody is left to hear it: what was not said stays text
             return;
         }
+        let now = EpochMs::now().millis();
+        if reply.says.is_unbegun() && !fresh_enough(reply.posted, now) {
+            continuum_base::probe!(class = "live.tts.stale_dropped", module = "live", room = by.call.as_str(), persona = &*reply.of.channel, age_ms = now.saturating_sub(reply.posted),
+                "a reply older than MAX_LINE_AGE_MS reached the speaker — stays text-only (backlog, not silence)");
+            self.replies.remove(by);
+            return;
+        }
+        let Some(words) = reply.says.next() else { return };
+        reply.called = called;
+        let (state, hers, name, began) = (Arc::clone(&self.state), by.clone(), Arc::clone(&reply.of.channel), Instant::now());
+        let voicing = async move {
+            let (utterance, samples, audio_ms, rate) = if called {
+                let Said { utterance, samples, duration_ms, sample_rate } = state.speak_in_room(&hers.call, &hers.user, &words, None, None, Some(&*name)).await.map_err(Unsaid::Refused)?;
+                (utterance, samples, duration_ms, sample_rate)
+            } else {
+                let sound = synthesize(Words { user_id: &hers.user, text: &words, voice: None, adapter: None }).await.map_err(Unsaid::Refused)?;
+                (mint(), sound.samples, sound.duration_ms, sound.sample_rate)
+            };
+            Ok(Voicing { sent: Sent { utterance, chars: words.chars().count(), synthesis: began.elapsed(), audio_ms }, words, samples, rate, called })
+        };
+        let by = by.clone();
+        ctx.run(voicing, move |ended| Input::Voiced(by, ended.map_err(|_| Unsaid::Panicked).and_then(|voiced| voiced)));
     }
 
-    fn voiced(&mut self, room: Uuid, sent: Result<Sent, Unsaid>, ctx: &mut Ctx<Self>) {
-        let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut) else { return };
+    /// A sentence of `by` is sound: her own channel says it to every mind who wants it, beside the call that has it already.
+    async fn voiced(&mut self, by: &Speaking, voicing: Result<Voicing, Unsaid>, ctx: &mut Ctx<Self>) {
+        let sent = match voicing {
+            Ok(voicing) => self.say(by, voicing).await,
+            Err(why) => Err(why),
+        };
+        let Some(reply) = self.replies.get_mut(by) else { return };
         reply.voiced(sent);
-        if reply.says.is_over() {
-            self.next_reply(room);
-        }
-        self.step(room, ctx);
+        self.after(by, ctx);
     }
 
-    fn next_reply(&mut self, room: Uuid) {
-        if let Some(replies) = self.rooms.get_mut(&room) {
-            replies.pop_front();
+    async fn say(&mut self, by: &Speaking, Voicing { sent, words, samples, rate, called }: Voicing) -> Result<Sent, Unsaid> {
+        let Some(reply) = self.replies.get(by) else { return Err(Unsaid::Untaken) };
+        if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
+            return if called { Ok(sent) } else { Err(Unsaid::Untaken) };
         }
+        let said = self.own_voice(by, reply.of.clone(), rate).map_err(Unsaid::from);
+        let line = Line { utterance: sent.utterance, text: words.into(), samples, tells: !called };
+        let taken = match said {
+            Ok(voice) => voice.say(line).await.then_some(()).ok_or(Unsaid::Untaken),
+            Err(why) => Err(why),
+        };
+        match taken {
+            Err(why) if called => {
+                continuum_base::probe!(class = "live.voice.unopened", room = by.call.as_str(), error = %why, "a voice other minds asked for is heard only by the call");
+                Ok(sent)
+            }
+            taken => taken.map(|()| sent),
+        }
+    }
+
+    /// Her voice there, at the rate she speaks at now.
+    fn own_voice(&mut self, by: &Speaking, of: Publication, rate: u32) -> Result<&OwnVoice, crate::live::audio::own_voice::Voiceless> {
+        if self.voices.get(by).is_none_or(|voice| voice.rate() != rate) {
+            let opens = Opens { by: by.clone(), of, rings: self.channels.voices, regions: crate::media::frame_block::node };
+            self.voices.insert(by.clone(), OwnVoice::open(opens, rate)?);
+        }
+        self.voices.get(by).ok_or(crate::live::audio::own_voice::Voiceless::Rate(rate))
+    }
+
+    /// Something came of `by`'s newest sentence: her reply is over, or its next is due.
+    fn after(&mut self, by: &Speaking, ctx: &mut Ctx<Self>) {
+        if self.replies.get(by).is_some_and(|reply| reply.says.is_over()) {
+            self.replies.remove(by);
+        }
+        self.step(by, ctx);
     }
 
     fn heard(&mut self, heard: &VoiceHeard, ctx: &mut Ctx<Self>) {
@@ -229,7 +282,7 @@ impl ReplySpeaker {
             VoiceHeard::Played { by, playout } => (by, playout),
             VoiceHeard::BridgeGone => {
                 self.state.livekit_manager.unheard();
-                self.rooms.clear();
+                self.replies.retain(|_, reply| !reply.called);
                 return;
             }
         };
@@ -238,15 +291,11 @@ impl ReplySpeaker {
             Playout::Failed { utterance, .. } => self.state.livekit_manager.failed(*utterance),
             Playout::Quiet { .. } => {}
         }
-        let Ok(room) = Uuid::parse_str(&by.call) else { return }; // a call that is no room has no lines to say
-        let Some(reply) = self.rooms.get_mut(&room).and_then(VecDeque::front_mut).filter(|reply| reply.by == *by) else { return };
+        let Some(reply) = self.replies.get_mut(by) else { return };
         if let Some(moment) = reply.says.said(playout, Instant::now()) {
             reply.came(moment);
         }
-        if reply.says.is_over() {
-            self.next_reply(room);
-        }
-        self.step(room, ctx);
+        self.after(by, ctx);
     }
 }
 
@@ -263,7 +312,7 @@ impl Component for ReplySpeaker {
         match input {
             Input::Begin => Self::listen(self.bus.receiver(), ctx),
             Input::Posted(posted, next) => {
-                let room = match next {
+                let by = match next {
                     Ok(event) => self.admit(&event),
                     Err(RecvError::Lagged(n)) => {
                         continuum_base::probe!(class = "live.tts.bus_lagged", module = "live", skipped = n, "reply speaker fell behind the bus — those lines stay text-only");
@@ -272,12 +321,12 @@ impl Component for ReplySpeaker {
                     Err(RecvError::Closed) => return, // the bus is gone, and every line with it
                 };
                 Self::listen(posted, ctx);
-                if let Some(room) = room {
-                    self.step(room, ctx);
+                if let Some(by) = by {
+                    self.step(&by, ctx);
                 }
             }
             Input::Heard(heard) => self.heard(&heard, ctx),
-            Input::Voiced(room, sent) => self.voiced(room, sent, ctx),
+            Input::Voiced(by, voicing) => self.voiced(&by, voicing, ctx).await,
         }
     }
 }

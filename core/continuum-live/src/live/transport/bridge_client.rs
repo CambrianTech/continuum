@@ -36,5 +36,5 @@ pub use live_kit_agent_manager::*;
 mod reader_loop;
 pub use reader_loop::*;
 mod playout;
-pub use playout::{Mouthing, Speaking, VoiceHeard, PLAYOUT};
+pub use playout::{mint, say as heard, Mouthing, Speaking, VoiceHeard, PLAYOUT};
 use playout::Unheard;

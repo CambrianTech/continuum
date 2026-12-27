@@ -57,7 +57,7 @@ impl VoiceModule {
         // TODO: Use for Rust-side TTS output scheduling (ordering + stale detection).
         let _timeline_seq = p.u64_opt("timeline_seq");
 
-        let Said { samples: num_samples, duration_ms, sample_rate, .. } = self
+        let Said { samples, duration_ms, sample_rate, .. } = self
             .state
             .speak_in_room(&call_id, user_id, text, voice, adapter, display_name)
             .await
@@ -70,6 +70,7 @@ impl VoiceModule {
                 );
                 format!("Speak-in-call failed: {}", e)
             })?;
+        let num_samples = samples.len();
 
         log_info!(
             "module",

@@ -81,15 +81,14 @@ impl VoiceState {
             .livekit_manager
             .speak_in_call(call_id, user_id, text, voice, adapter, display_name)
             .await?;
-        let samples_said = samples.len();
         // #193 audio convergence: tee the SAME synthesized voice into the
         // native call plane so native clients (positron web, glass-box harness)
         // HEAR her instead of the hold-music the lonely-listener mixer plays.
         // Sibling of the avatar-video tee. No-op if no native client is on the call.
         self.call_manager
-            .push_persona_audio(call_id, user_id, display_name.unwrap_or(user_id), samples) // unwrap_or: no display name → the identity string labels the audio, honest and unique
+            .push_persona_audio(call_id, user_id, display_name.unwrap_or(user_id), samples.clone()) // unwrap_or: no display name → the identity string labels the audio, honest and unique
             .await;
-        Ok(Said { utterance, samples: samples_said, duration_ms, sample_rate })
+        Ok(Said { utterance, samples, duration_ms, sample_rate })
     }
 
     pub(super) fn canonical_call_id(&self, id: &str) -> String {
@@ -103,7 +102,7 @@ impl VoiceState {
 /// What a mind was given to say in a room, and how much of it there is.
 pub struct Said {
     pub utterance: Utterance,
-    pub samples: usize,
+    pub samples: Vec<i16>,
     pub duration_ms: u64,
     pub sample_rate: u32,
 }

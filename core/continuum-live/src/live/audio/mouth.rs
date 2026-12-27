@@ -37,6 +37,8 @@ pub struct Line {
     /// Its words.
     pub text: Arc<str>,
     pub samples: Vec<i16>,
+    /// Whether when it is heard is told from here. Not when a call plays the same words and tells it.
+    pub tells: bool,
 }
 
 struct Saying {
@@ -83,7 +85,9 @@ impl Mouth {
         let line = self.waiting.pop_front()?;
         let (from, channels) = (self.voice.next(), usize::from(self.voice.ring().geometry.channels.get()));
         said(Said::Begins(Sentence { text: Arc::clone(&line.text), from, to: from + (line.samples.len() / channels) as u64 }));
-        said(Said::Playout(Playout::Began { utterance: line.utterance }));
+        if line.tells {
+            said(Said::Playout(Playout::Began { utterance: line.utterance }));
+        }
         self.saying = Some(Saying { line, began: at, frames: 0 });
         Some(())
     }
@@ -105,10 +109,12 @@ impl Mouth {
                 if due > now {
                     return Some(due);
                 }
-                let after = saying.line.utterance;
+                let (after, tells) = (saying.line.utterance, saying.line.tells);
                 self.saying = None;
                 if self.begin(due, said).is_none() {
-                    said(Said::Playout(Playout::Quiet { after }));
+                    if tells {
+                        said(Said::Playout(Playout::Quiet { after }));
+                    }
                     return None;
                 }
                 continue;
@@ -179,7 +185,7 @@ mod tests {
     }
 
     fn line(utterance: u64, frames: i16) -> Line {
-        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), samples: (0..frames).collect() }
+        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), samples: (0..frames).collect(), tells: true }
     }
 
     // what this catches: a voice that drifts because each wake sets the next, one that comes out all at once because it was

@@ -26,8 +26,14 @@ pub enum VoiceHeard {
     BridgeGone,
 }
 
+/// The one utterance after the last: an id only, it orders nothing.
+pub fn mint() -> Utterance {
+    static MINTED: AtomicU64 = AtomicU64::new(1);
+    Utterance(MINTED.fetch_add(1, Ordering::Relaxed))
+}
+
 /// Say `heard`. An emit never waits.
-pub(super) fn say(heard: VoiceHeard) {
+pub fn say(heard: VoiceHeard) {
     static SAID: OnceLock<Option<Mutex<Emitter<VoiceHeard>>>> = OnceLock::new();
     let emitter = SAID.get_or_init(|| continuum_sage::component::node().emitter::<VoiceHeard>(PLAYOUT).ok().map(Mutex::new));
     match emitter {
@@ -73,12 +79,11 @@ pub(super) struct Unheard(Mutex<HashMap<Utterance, Waiting>>);
 impl Unheard {
     /// Take an utterance of `by`'s, to be sent now.
     pub(super) fn admit(&self, by: Speaking, mouthing: Option<Mouthing>) -> Result<Utterance, StillUnheard> {
-        static MINTED: AtomicU64 = AtomicU64::new(1);
         let mut waiting = self.0.lock();
         if waiting.values().any(|held| held.by == by) {
             return Err(StillUnheard);
         }
-        let utterance = Utterance(MINTED.fetch_add(1, Ordering::Relaxed)); // an id only: it orders nothing
+        let utterance = mint();
         waiting.insert(utterance, Waiting { by, mouthing });
         Ok(utterance)
     }
