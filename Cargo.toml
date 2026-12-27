@@ -43,7 +43,6 @@ members = [
     "core/continuum-host",
     "core/continuum-fetch",
     "core/continuum-frame-block",
-    "core/continuum-lived",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -76,6 +75,7 @@ members = [
 
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
     "core/continuum-process",
