@@ -134,7 +134,9 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
             Ok(AdmissionDecision::Admit { engram, .. }) => {
-                digested.mark(persona_id, shown, engram.id, &reflector.admission).await;
+                if let Err(error) = digested.mark(persona_id, shown, engram.id, &reflector.admission).await {
+                    digested::unanswered(persona_id, &error);
+                }
                 facts.push(engram);
                 // Apply the model's supersession verdict (#221 slice 2):
                 // the replaced beliefs drop to the salience floor NOW —
@@ -152,7 +154,9 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
                 // Content-hash dedup already has this fact (e.g. a
                 // post-restart re-distillation). Mark the sources
                 // consolidated so we stop re-spending inference on them.
-                digested.mark(persona_id, shown, existing_engram_id, &reflector.admission).await;
+                if let Err(error) = digested.mark(persona_id, shown, existing_engram_id, &reflector.admission).await {
+                    digested::unanswered(persona_id, &error);
+                }
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
@@ -324,15 +328,7 @@ pub(super) async fn review_pass(
     };
     let superseded: Vec<Uuid> = fact.supersedes.iter().copied().filter(|id| *id != survivor).collect();
     apply_supersessions(reflector, persona_id, &superseded);
-    let (covered, superseded_n) = (fact.reviewed, superseded.len());
-    reviewed.lock().entry(persona_id).or_default().extend(covered.iter().copied());
-    tracing::info!(
-        persona = %persona_id,
-        reviewed = covered.len(),
-        superseded = superseded_n,
-        probe_class = "persona.dream.review_pass",
-        "dream: quiet-day belief review complete"
-    );
+    reviewed.lock().entry(persona_id).or_default().extend(fact.reviewed);
     Ok(())
 }
 
@@ -346,20 +342,4 @@ pub(super) fn reviewable(
 ) -> Vec<Engram> {
     let before = continuum_base::time::EpochMs::now().millis().saturating_sub(REVIEW_MIN_AGE_MS);
     admission.semantic_beliefs_oldest_where(exclude, before, batch, |belief| distiller.can_review(belief))
-}
-
-/// Episodics not yet folded into a fact for this persona.
-#[cfg(test)]
-pub(super) async fn fresh_episodics(
-    digested: &Digested,
-    persona_id: Uuid,
-    held: &AdmissionState,
-    episodics: &[Engram],
-) -> Vec<Engram> {
-    let seen = digested.of(persona_id, held).await;
-    episodics
-        .iter()
-        .filter(|e| !seen.contains(&e.id))
-        .cloned()
-        .collect()
 }

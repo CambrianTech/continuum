@@ -221,12 +221,12 @@ pub fn install_consolidate_executor(executor: Arc<crate::runtime::CommandExecuto
 }
 
 impl DreamConsolidationRegion {
-    /// `digested` is what her dreams have read before; `engine` says when a later engine became ready, so what an engine failed is asked again.
-    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady, digested: Digested) -> Self {
+    /// `engine` says when a later engine became ready, so what an engine failed is asked again.
+    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady) -> Self {
         Self {
             source,
             hosts,
-            digested: Arc::new(digested),
+            digested: Arc::default(),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]

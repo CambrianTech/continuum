@@ -42,7 +42,7 @@ impl Dreamer {
             boundary_store: None,
             credit_unavailable: false,
         };
-        let region = DreamConsolidationRegion::new(Arc::new(source), hosts, Some(engine.subscribe()), Digested::in_dir(None));
+        let region = DreamConsolidationRegion::new(Arc::new(source), hosts, Some(engine.subscribe()));
         Self { region, persona, admission, host, engine, asked }
     }
 

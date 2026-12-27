@@ -253,6 +253,12 @@ fn the_lesson_schema_and_its_instruction_are_one_shape() {
 }
 
 pub(crate) mod region;
+/// The episodes `persona` has not digested yet.
+async fn fresh_episodics(digested: &Digested, persona: Uuid, mind: &AdmissionState, episodes: &[Engram]) -> Vec<Engram> {
+    let seen = digested.of(persona, mind).await.unwrap_or_else(|error| panic!("test: her row answers: {error}")); // unwrap_or_else: a row that cannot be read fails the test by name
+    episodes.iter().filter(|e| !seen.contains(&e.id)).cloned().collect()
+}
+
 mod digested;
 mod lesson_room;
 mod lifetime;

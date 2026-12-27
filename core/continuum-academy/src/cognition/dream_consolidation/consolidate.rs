@@ -139,10 +139,15 @@ impl DreamConsolidationRegion {
             );
             return rest();
         }
-        let (fresh, limited) = {
-            let seen = self.digested.of(persona_id, &reflector.admission).await;
-            reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes())
+        // Not known, never read as nothing: that would dream her whole history again.
+        let seen = match self.digested.of(persona_id, &reflector.admission).await {
+            Ok(seen) => seen,
+            Err(error) => {
+                digested::unanswered(persona_id, &error);
+                return rest();
+            }
         };
+        let (fresh, limited) = reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes());
         if limited {
             continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
                 episodes = fresh.len(), bytes = reflector.observation_bytes(),

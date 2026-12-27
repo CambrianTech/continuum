@@ -2722,7 +2722,6 @@ dependencies = [
  "continuum-positron",
  "continuum-process",
  "continuum-sage",
- "continuum-saved-state",
  "dashmap",
  "dirs 5.0.1",
  "fs2",

@@ -37,6 +37,7 @@ impl AdmissionState {
             owner_id: RwLock::new(None),
             graph: crate::cognition::engram_graph::EngramGraph::new(),
             tool_heads: None,
+            digested: None,
         }
     }
 
@@ -86,12 +87,18 @@ impl AdmissionState {
             // persistence is the next slice (CAUSAL-MEMORY-GRAPH.md §4).
             graph: crate::cognition::engram_graph::EngramGraph::new(),
             tool_heads: None,
+            digested: None,
         }
     }
 
     /// Her tool head's row store, when this state has a disk.
     pub fn tool_heads(&self) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>> {
         self.tool_heads.as_ref()
+    }
+
+    /// The row store of the episodes her dreams digested, when this state has a disk.
+    pub fn digested(&self) -> Option<&Arc<crate::orm::OrmStore<crate::cognition::digested_episodes::DigestedRecord>>> {
+        self.digested.as_ref()
     }
 
     /// Borrow the shared recall metadata registry. Recall + decay tick
@@ -242,6 +249,9 @@ impl AdmissionState {
         let tool_heads = Arc::new(
             OrmStore::<crate::cognition::tool_head::entity::ToolHeadRecord>::new(Arc::clone(&adapter)).await?,
         );
+        let digested = Arc::new(
+            OrmStore::<crate::cognition::digested_episodes::DigestedRecord>::new(Arc::clone(&adapter)).await?,
+        );
         let mut state = Self::new_rehydrated(
             recall_metadata,
             sink_concrete
@@ -250,6 +260,7 @@ impl AdmissionState {
             metadata,
         );
         state.tool_heads = Some(tool_heads);
+        state.digested = Some(digested);
         Ok(state)
     }
 

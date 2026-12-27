@@ -42,7 +42,7 @@ async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInfere
     let distiller = SemanticDistiller::new(Arc::clone(&adapter), TWO_EPISODES);
     let admission = seeded_admission(&[cluster, beliefs].concat());
     let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
-    let (digested, reviewed) = (Arc::new(Digested::in_dir(None)), Arc::default());
+    let (digested, reviewed) = (Arc::default(), Arc::default());
     let dream = Dream { reflector, distiller, persona_id: persona, digested: Arc::clone(&digested), reviewed: Arc::clone(&reviewed) };
     let end = dream_pass(dream, vec![cluster.to_vec()], None).await;
     let reviewed = reviewed.lock().remove(&persona).into_iter().flatten().collect();
