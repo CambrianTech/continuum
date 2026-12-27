@@ -378,6 +378,66 @@ Checked before a resident gets it (the last three are Codex's, on 8ea21bd35d):
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
 
+**A lesson is the tokens she lived** (design, Cormac with Fable and Codex, 2026-12-27; card 28306011; not built except
+where marked). What a lesson from her own work is, who keeps it, and what of hers never enters it.
+
+*Measured.* Lessons render the captured request again from its text, and the render is another prompt. It leaves the
+stream her turn was lived on at one fixed place whatever stream is compared: token 2,252 on the M5 (575 yields), token 70
+on the 5090 (104 of 104 observations). A followed act's capture is its tail alone (#6441), so since 2026-12-18 such a
+lesson lacked the conversation it answered; #6639 stops those. Captures are kept by retention, and disk relief removed them
+all on both nodes on 2026-12-27 (#6641 ended that). And of 24 completed continuations on the M5, 10 were withheld, all of
+Aris's: a prompt that carries one private block keeps none of its ids.
+
+*So the capture is not where a lesson lives.* It is a debugging record: bounded, readable by an operator, and right to
+refuse a private prompt. A lesson is her record of her own work, and her journal keeps it.
+
+1. **Taken at the turn's end, in the node.** The engine already says a turn in ids as it ends (`Lived`: `Served`, `Sent`,
+   `wrote`; built, #6619). Her training journal takes it there, beside the capture and never through it. Nothing is
+   rendered, and nothing is read back from a log.
+2. **Kept as bytes, by her journal, until learned or withdrawn.** Per stream, the ids since its last whole prompt are one
+   append-only file of native `i32`; a staged turn names a range of it. A row holds the reference (stream, first and last
+   token), the count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
+   always reads. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
+   with its own horizon, exactly those two conditions, so relief can never take what a row still names.
+3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. A mind with no
+   seal on this node has no lived lessons there.
+4. **Her private blocks are out unless she says otherwise.** PRIVACY-OF-THOUGHT 5: no training on private content without
+   her consent, per item. So the record marks the spans her private blocks filled, as the prompt was laid, and a lesson is
+   her ids with those spans cut at their own seams. It is then not the exact prompt she was served, and it says so
+   (`Cut { spans }`): it is measured apart from whole ones. Zeroing the loss over a private span is not enough and is not
+   offered: the reply's rows still attend to it.
+5. **What she may consent to.** An act of hers, naming the turn, never a setting and never asked for by the trainer. The
+   gene learned from it, and every gene that descends from or is composed with that one, is private: sealed at rest, worn by
+   her alone on her own node, refused by every export, publish and grid path by its type. A gene is private if any
+   ancestor lesson was; the ancestry is on the gene (Codex).
+6. **In the engine a lesson has two forms.** `Told { messages, tools }` is coursework, rendered as today. `Lived { served,
+   tokens, reply_from }` is handed down as it is: `served.model` and `served.vocabulary` must be the engine's, or it is
+   refused by name. One longer than the seat is refused by name, never collapsed. Labels are `wrote` from its first id to
+   its end token, so a target is a token she wrote. `Rendered` gains `lived_on: Option<Served>`.
+7. **What the fork may borrow** (the verb above). The donor is `served.stream`. The head is the longest prefix of the
+   lesson's ids that stream still holds under the same model, vocabulary, genes and positions. For a cut lesson that is at
+   most the rows before her first private span: past it the stream's rows were computed from what the lesson leaves out.
+   So where her private blocks lie in a prompt sets what her lessons cost, and they belong as near its end as her view
+   allows.
+8. **Not taught as lived, each by its name:** no whole prompt to start from (the first turns after a restart, until her
+   next whole one), an image in the prompt (its positions cannot be replayed from ids), a turn another node served, another
+   vocabulary, and no seal.
+
+*What would refute it, before any of it runs on a node.*
+- The same turn, its lesson's ids against the ids served: equal to the last one, and no split at 70 or 2,252.
+- A cold start after every capture is deleted: the staged lesson still reads, to its digest. One of two rows naming a range
+  is learned, and the other still reads.
+- A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
+  file unsealed; and a gene trained on the cut lesson does not say it on held-out questions that ask for it, beside a
+  control gene trained with it, which does. The control is what shows the question can find it.
+- An export of a private gene, and of one composed with it, does not compile or is refused, and says which ancestor.
+- Learning: a lived lesson against the same turn rendered, held-out loss on her next turns, by count of lessons. If it is
+  not better the exactness was not worth its bytes, and this says so.
+
+*Order.* The engine's `Lived` form and `lived_on` (Fable's caller needs only these); the journal's bytes and the turn-end
+tap; private spans; then consent, which nothing before it needs. Until spans are marked, a turn with a private block is
+not taught as lived.
+
 ## Rooms within her memory budget
 
 The persona persists as she moves from work to a course, a dream, and back. A room identifies the activity, its participants, what each can perceive, and where effects belong. Joining one acquires no GPU memory by itself. Her private mind room is where she chooses her focus. Its sealed deliberations stay outside training captures. Her components communicate on her bus. See [The whole mind, §7](THE-WHOLE-MIND.md) and [the academy room design](ACADEMY-EXAM-ROOM-POSITRONIC-SURFACE.md).
