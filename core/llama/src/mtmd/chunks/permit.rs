@@ -119,7 +119,9 @@ pub(super) unsafe extern "C" fn fill(user: *mut c_void, into: *mut sys::mtmd_fra
 
 pub(super) unsafe extern "C" fn landed(user: *mut c_void, success: bool) {
     if let Some(writer) = unsafe { user.cast::<Box<dyn FrameWriter>>().as_mut() } {
-        let _ = catch_unwind(AssertUnwindSafe(|| writer.landed(success)));
+        if catch_unwind(AssertUnwindSafe(|| writer.landed(success))).is_err() {
+            tracing::error!(success, "frame writer panicked while settling the native permit");
+        }
     }
 }
 

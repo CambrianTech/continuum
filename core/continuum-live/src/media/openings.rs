@@ -235,6 +235,16 @@ impl CameraOffers {
     }
 }
 
+/// The directory and a live call can change independently. Account for the
+/// first unsatisfied condition during the same traversal as the grant.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct CameraReach {
+    pub absent: usize,
+    pub outside_activity: usize,
+    pub available: usize,
+    pub selected: usize,
+}
+
 impl Wants {
     /// The activities she is in, all of them. What she asked of one she left ends with that stay.
     pub fn members(&mut self, activities: &[Uuid]) {
@@ -268,13 +278,24 @@ impl Wants {
 
     /// What is open to her of what is `offered`.
     pub fn of<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
+        self.resolve(attends, offered, &mut CameraReach::default())
+    }
+
+    pub(super) fn resolve<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>, reach: &mut CameraReach) -> Openings {
         self.1.0.clear();
         let mut open = Vec::new();
         for channel in offered {
-            let Some(attendance) = attends(channel.of.activity) else { continue };
-            let Some(staying) = self.0.get(&attendance.room) else { continue };
+            let Some(attendance) = attends(channel.of.activity) else {
+                if channel.kind == ChannelKind::Camera { reach.absent += 1; }
+                continue;
+            };
+            let Some(staying) = self.0.get(&attendance.room) else {
+                if channel.kind == ChannelKind::Camera { reach.outside_activity += 1; }
+                continue;
+            };
             let selected = staying.asks.takes(channel.kind, &channel.of.channel);
             if channel.kind == ChannelKind::Camera {
+                if selected { reach.selected += 1; } else { reach.available += 1; }
                 self.1.0.entry(attendance.room).or_default().insert(channel.opening, selected);
             }
             if !selected {
@@ -300,6 +321,32 @@ mod tests {
     use crate::media::frame_block::camera;
     use continuum_frame::SourceId;
     use std::num::NonZeroU32;
+
+    #[test]
+    fn live_attendance_and_activity_membership_must_intersect_before_a_camera_is_offered() {
+        let room = Uuid::from_u128(5);
+        let call = Uuid::from_u128(9);
+        let camera = offered(call, "desk", ChannelKind::Camera);
+        let voice = offered(call, "desk", ChannelKind::Voice);
+        let mut wants = Wants::default();
+        let mut reach = CameraReach::default();
+        let attendee = Attendance::joined(room);
+        wants.members(&[call]);
+        assert!(wants.resolve(|_| Some(attendee), [&camera, &voice], &mut reach).0.is_empty());
+        assert_eq!(reach, CameraReach { outside_activity: 1, ..Default::default() });
+        assert!(!wants.take_offers().available(room));
+        wants.members(&[room]);
+        let mut reach = CameraReach::default();
+        assert!(wants.resolve(|_| None, [&camera, &voice], &mut reach).0.is_empty());
+        assert_eq!(reach.absent, 1);
+        assert!(!wants.take_offers().available(room));
+        assert!(wants.resolve(|_| Some(attendee), [&camera], &mut reach).0.is_empty());
+        assert!(wants.take_offers().available(room));
+        assert_eq!(reach.available, 1);
+        wants.open(room, Wanted::Every(ChannelKind::Camera)).unwrap();
+        assert_eq!(wants.resolve(|_| Some(attendee), [&camera], &mut reach).0.len(), 1);
+        assert_eq!(reach.selected, 1);
+    }
 
     #[test]
     fn camera_availability_is_scoped_and_never_opens_a_channel() {

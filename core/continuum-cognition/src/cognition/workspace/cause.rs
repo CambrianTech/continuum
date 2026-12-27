@@ -98,11 +98,11 @@ impl Burst {
 
     /// A silent look carries its own perception turn. Bind it in one operation
     /// so the caller cannot accidentally use the last speaker as the image slot.
-    pub fn with_notice(
-        mut self,
+    pub fn attach_notice(
+        &mut self,
         views: continuum_live::media::NoticedViews,
         content: impl Into<String>,
-    ) -> Result<Self, continuum_engine::ai::inference_error::InferenceError> {
+    ) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
         let (id, selection) = views.into_parts();
         if self.camera.is_some() || id.is_nil() || self.turns.iter().any(|turn| turn.notice.is_some()) {
             return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
@@ -113,7 +113,7 @@ impl Burst {
         turn.write_line(&mut self.rendered);
         self.turns.push(turn);
         self.camera = Some(CameraStimulus { source: CameraCause::Notice(id), selection });
-        Ok(self)
+        Ok(())
     }
 
     /// Assemble an attributed burst: a `[room {room}]` header followed by each

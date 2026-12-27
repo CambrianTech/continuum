@@ -50,6 +50,8 @@ pub struct ActivityView {
     pub speech: usize,
     /// Independent of the transcript cursor. A chat read cannot consume a picture.
     camera: bool,
+    // Local ordering only. A fresh frame must not move a waiting room to the back.
+    last_served: u64,
     camera_available: bool,
     /// Board changes above her cursor, typed (the kanban view's delta), in arrival order: the newest of
     /// each kind on each card (a later move supersedes the move before it, never the review), so the
@@ -158,6 +160,8 @@ pub struct PerceptionRegion {
     strip: Strip,
     turn_budget_tokens: u32,
     resumed: bool,
+    service_order: u64,
+    after_look: bool,
     /// A deadline calls once. Taking it leaves the plan intact and other wakes eligible.
     pending_deadline: Option<DeadlineId>,
     /// What has reached her and whether a turn of hers runs (`Attention`).
@@ -232,7 +236,7 @@ impl PerceptionRegion {
             Self::record_resume(me, state.continuation.as_ref().map(|c| c.activity));
         }
         let pending_deadline = Self::deadline_for(state.continuation.as_ref());
-        Self { offers: Arc::default(), me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
+        Self { service_order: 0, after_look: false, offers: Arc::default(), me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -462,15 +466,21 @@ impl PerceptionRegion {
             self.resumed = true;
             return Some(Wake::Resume);
         }
+        let due = self.pending_deadline.filter(|_| self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms)));
+        let own = !self.is_running() && self.attention != Attention::Asleep && !self.waits_by_choice(now_ms);
+        // A continuing feed may not displace her own work indefinitely. Only
+        // yield the camera boost when another wake is actually available.
+        let yield_picture = self.after_look && (due.is_some() || own);
         let loudest = self
             .views
             .iter()
             .filter(|(_, v)| self.state.dial.admits(v.level()) && v.level() > SalienceLevel::Quiet)
-            .max_by(|a, b| a.1.level().cmp(&b.1.level()).then(a.1.last_activity_ms.cmp(&b.1.last_activity_ms)));
+            .filter(|(_, v)| !yield_picture || !v.camera || v.salience.level >= SalienceLevel::Addressed)
+            .max_by_key(|(_, v)| (v.level(), std::cmp::Reverse(v.last_served), std::cmp::Reverse(v.last_activity_ms)));
         if let Some((activity, view)) = loudest {
             return Some(Wake::Perceive { activity: *activity, salience: view.pending_salience() });
         }
-        if let Some(plan) = self.pending_deadline.filter(|_| self.state.continuation.as_ref().is_some_and(|c| c.is_due(now_ms))) {
+        if let Some(plan) = due {
             return Some(Wake::Continuation { plan });
         }
         // She is never off (Joel, 2026-12-09: "If she wants to stay up reading she can or them chatting together.
@@ -481,7 +491,7 @@ impl PerceptionRegion {
         // How much of the Core her turns get is the lane's sharing between minds, never whether she thinks. Her own
         // pass is her other way to rest (`yield_turn` promises her "sleep until something new reaches you"; Aris on
         // the M5 14:54-15:00Z, passing every 5-48 s because her own time called her straight back).
-        if !self.is_running() && self.attention != Attention::Asleep && !self.waits_by_choice(now_ms) {
+        if own {
             return Some(Wake::Own);
         }
         None
@@ -499,6 +509,7 @@ impl PerceptionRegion {
 
     /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
+        self.after_look = false;
         self.attention = Attention::Running;
     }
 
@@ -558,7 +569,23 @@ impl PerceptionRegion {
     pub fn continuation_due_ms(&self) -> Option<u64> {
         self.state.continuation.as_ref().and_then(|c| c.expectation.as_ref()).and_then(|e| e.by_ms)
     }
+    // Rotate on actual service, never on reading the wake snapshot.
+    fn served(&mut self, activity: Uuid) {
+        if let Some(view) = self.views.get_mut(&activity) {
+            self.service_order += 1;
+            view.last_served = self.service_order;
+        }
+    }
+
+    pub(super) fn camera_settled(&mut self, room: Uuid, pending: bool, now: u64) {
+        if !self.views.contains_key(&room) { return; }
+        self.served(room);
+        self.after_look = true;
+        self.camera_pending(room, pending, now);
+    }
+
     pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor) {
+        self.served(activity);
         self.state.perceived(activity, cursor);
         if let Some(view) = self.views.get_mut(&activity) {
             view.camera_available = false;
@@ -671,6 +698,7 @@ fn blank(name: String, camera_available: bool) -> ActivityView {
             digest: None,
             speech: 0,
             camera: false,
+            last_served: 0,
             camera_available,
             board: Vec::new(),
             surprise: SurpriseTally::default(),

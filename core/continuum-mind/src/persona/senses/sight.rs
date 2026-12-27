@@ -118,7 +118,7 @@ impl CameraChanges {
 
 impl super::Handle {
     /// Selection borrows the offer. It cannot acknowledge delivery.
-    pub(crate) fn glance(&self, room: Uuid) -> Option<NoticedViews> {
+    pub(crate) async fn glance(&self, room: Uuid) -> Option<NoticedViews> {
         let offer = self.cameras().while_open()?.value.next(room)?;
 
         let id = offer.id;
@@ -126,8 +126,15 @@ impl super::Handle {
             Ok(views) => Some(views),
             Err(error) => {
                 continuum_base::probe!(class="mind.sight.withdrawn", %room, %id, %error, "the selected view retired");
+                self.missed_camera(room, id).await;
                 None
             }
+        }
+    }
+
+    pub(crate) async fn missed_camera(&self, room: Uuid, id: Uuid) {
+        if !self.tell(super::Sensed::CameraMissed { room, id }).await {
+            continuum_base::probe!(class="mind.sight.unclaimed", %room, %id, "her senses stopped before retiring the missed look");
         }
     }
 
@@ -246,7 +253,7 @@ impl Watching {
         Some(view.channel.grant.room())
     }
 
-    pub(super) fn considered(&mut self, room: Uuid, id: Uuid, ctx: &Ctx<Owner>) -> bool {
+    pub(super) fn retire(&mut self, room: Uuid, id: Uuid, ctx: &Ctx<Owner>) -> bool {
         let mut pending = false;
         for view in self
             .views

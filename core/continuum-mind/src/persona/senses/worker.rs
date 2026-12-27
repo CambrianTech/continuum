@@ -28,6 +28,7 @@ pub enum Sensed {
     Camera(Event<CameraSignal>),
     Surface(Result<Option<(Arc<CameraSignal>, continuum_live::media::Observation)>, continuum_sage::component::Panicked>),
     Considered { room: Uuid, id: Uuid },
+    CameraMissed { room: Uuid, id: Uuid },
     OpeningsChanged,
     Available(Arc<CameraOffers>),
     /// A room event of her rooms from the one feed (classified once there), after her thread took it in.
@@ -135,8 +136,9 @@ impl Component for Senses {
                 continuum_base::probe!(class="mind.sight.failed", persona=%self.identity.id, "surface readiness failed");
                 return;
             }
-            Sensed::Considered { room, id } => {
-                self.region.camera_pending(room, self.cameras.considered(room, id, ctx), now);
+            // Retire only this revision. A miss cannot acknowledge a newer image.
+            Sensed::Considered { room, id } | Sensed::CameraMissed { room, id } => {
+                self.region.camera_settled(room, self.cameras.retire(room, id, ctx), now);
             }
             Sensed::Available(offers) => self.region.camera_offers(offers, now),
             Sensed::OpeningsChanged => {

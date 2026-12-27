@@ -377,3 +377,45 @@ fn her_surprise_is_a_number_with_its_counts_and_only_her_expectations_move_it() 
     r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::from_u128(0xabd) }], 32);
     assert_eq!(r.views[&A].surprise.contradicted, once.contradicted + 1, "a new review counts");
 }
+
+#[test]
+fn changing_cameras_share_attention_with_each_other_and_her_own_time() {
+    let mut r = region();
+    r.join(A, "one");
+    r.join(B, "two");
+    r.camera_pending(A, true, 1);
+    r.camera_pending(B, true, 2);
+    for n in 0..6 {
+        let next = if n % 2 == 0 { A } else { B };
+        let now = 3 + n * 4;
+        for _ in 0..2 {
+            assert!(matches!(r.wake_for(now), Some(Wake::Perceive { activity, .. }) if activity == next));
+        }
+        r.turned();
+        // The just-served channel already has a newer frame.
+        r.camera_settled(next, true, now + 1);
+        r.turn_ended(TurnEnd::Went);
+        assert_eq!(r.wake_for(now + 2), Some(Wake::Own));
+        r.turned();
+        r.turn_ended(TurnEnd::Went);
+    }
+}
+
+#[test]
+fn a_waiting_plan_yields_to_a_picture_until_the_plan_is_due() {
+    let mut r = region();
+    r.join(A, "studio");
+    r.set_continuation(Some(Continuation {
+        activity: A,
+        note: "check result".into(),
+        expectation: Some(Expectation { text: "delivery".into(), by_ms: Some(100), verdict: None }),
+        written_at_ms: 1,
+    }));
+    r.camera_pending(A, true, 5);
+    r.turned();
+    r.camera_settled(A, true, 10);
+    r.turn_ended(TurnEnd::Went);
+    assert!(matches!(r.wake_for(11), Some(Wake::Perceive { activity: A, .. })));
+    assert!(matches!(r.wake_for(101), Some(Wake::Continuation { .. })));
+    assert!(r.is_pending(A));
+}

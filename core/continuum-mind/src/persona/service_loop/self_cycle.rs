@@ -444,17 +444,17 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     // A picture belongs to this activity and has its own turn. No speaker is
     // invented. The selected opening is rechecked at acquisition and dispatch.
     let mut camera = None;
-    if let Some((mind, views)) = crate::persona::senses::of(ctx.identity.peer_id.as_uuid())
-        .and_then(|mind| mind.glance(tick_room).map(|views| (mind, views)))
-    {
-        camera = Some((mind, views.consumption()));
-        burst = match burst.with_notice(views, "A view from your open camera.") {
-            Ok(with_view) => with_view,
-            Err(error) => {
-                continuum_base::probe!(class="mind.sight.binding_failed", %tick_room, %error, "could not place a camera observation");
-                return Momentum::Rest;
+    if let Some(mind) = crate::persona::senses::of(ctx.identity.peer_id.as_uuid()) {
+        if let Some(views) = mind.glance(tick_room).await {
+            let (id, receipt) = views.consumption();
+            match burst.attach_notice(views, "A view from your open camera.") {
+                Ok(()) => camera = Some((mind, (id, receipt))),
+                Err(error) => {
+                    continuum_base::probe!(class="mind.sight.binding_failed", %tick_room, %id, %error, "could not place a camera observation");
+                    mind.missed_camera(tick_room, id).await;
+                }
             }
-        };
+        }
     }
     // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
     // hand this turn a token sink so the deliberation faculty forwards each decoded
@@ -503,6 +503,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             mind.considered_camera(tick_room, id).await;
         } else {
             continuum_base::probe!(class="mind.sight.unconsumed", %tick_room, %id, "the visual walk did not finish");
+            mind.missed_camera(tick_room, id).await;
         }
     }
     if let Err(lost) = forwarder.await {

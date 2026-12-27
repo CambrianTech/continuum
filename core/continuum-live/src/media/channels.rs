@@ -104,7 +104,15 @@ impl Channels {
     /// Room-scoped demand, publication-scoped delivery. Release the ring
     /// snapshots before consulting the roster, which may itself publish.
     pub fn opened(&self, viewer: Uuid, wants: &mut Wants) -> super::openings::Openings {
-        wants.of(|call| attendance(call, viewer), &self.offered())
+        let mut reach = super::openings::CameraReach::default();
+        let open = wants.resolve(|call| attendance(call, viewer), &self.offered(), &mut reach);
+        if reach != Default::default() {
+            continuum_base::probe!(class="mind.camera.reach", persona=%viewer,
+                absent=reach.absent as u64, outside_activity=reach.outside_activity as u64,
+                available=reach.available as u64, selected=reach.selected as u64,
+                "camera directory intersected with attendance, membership and choice");
+        }
+        open
     }
 
     /// Every channel offered now.
