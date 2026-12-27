@@ -610,8 +610,13 @@ impl Driver<'_, '_> {
                 return refused("a lesson for a seat not seated".into());
             }
         };
-        // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
-        match self.learn_placed(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait) {
+        // Taken out while she learns (binding her needs the whole driver); put back whatever happens. A lesson its seat
+        // cannot hold ends here, before she is bound or a row of it is read.
+        let placed = match past_seat(&rendered, rows) {
+            Some(outcome) => Placed::Ended(outcome),
+            None => self.learn_placed(Seated { seat, mind, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait),
+        };
+        match placed {
             // her reply is open: the seat is the walk's until it ends
             Placed::Open { learns_as, tile, context } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, Opened { learns_as, tile, context }), go_on, turns_wait),
             Placed::Ended(outcome) => {
@@ -688,14 +693,6 @@ impl Driver<'_, '_> {
         let Some(reply) = reply else {
             return refused("the lesson has no reply past its context".into());
         };
-        // her workspace was sized for a tile of her reply over a lesson of these rows: a reply of any length learns in
-        // those tiles; a longer lesson is measured again
-        let Some(lesson) = seated.rendered.rows() else {
-            return refused("the lesson renders to no rows a seat can hold".into());
-        };
-        if lesson.whole() > seated.rows.whole() {
-            return Placed::Ended(StepOutcome::TooLong { need: lesson.whole() });
-        }
         if let Err(refusal) = self.engine.attach_shadow(mind, seated.shadow) {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
@@ -707,6 +704,16 @@ impl Driver<'_, '_> {
                 Err(attached) => refused(format!("{refusal}; and her shadow would not come off: {attached}")), // cold: a refused learning step
             },
         }
+    }
+}
+
+/// Why the seat measured for `seat` cannot hold `lesson`, by its length alone. Her workspace was sized for a tile of her reply
+/// over a lesson of these rows: a reply of any length learns in those tiles; a longer lesson is measured again.
+fn past_seat(lesson: &Rendered, seat: LessonRows) -> Option<StepOutcome> {
+    match lesson.rows() {
+        None => Some(StepOutcome::Refused { why: "the lesson renders to no rows a seat can hold".into() }),
+        Some(rows) if rows.whole() > seat.whole() => Some(StepOutcome::TooLong { need: rows.whole() }),
+        Some(_) => None,
     }
 }
 
@@ -744,11 +751,10 @@ struct Fitted {
     workspace: TileLine,
 }
 
-/// A seated lesson's inputs: whose, how long a lesson it was measured for, its shadow and its tokens.
+/// A seated lesson's inputs: whose, its shadow and its tokens. That the seat holds one this long is settled ([`past_seat`]).
 struct Seated<'a> {
     seat: SeatId,
     mind: PersonaId,
-    rows: LessonRows,
     /// The reply rows a tile learns at once, as the trainer sized it from what her lease holds now.
     tile: std::num::NonZeroU32,
     shadow: &'a Shadow,
@@ -781,6 +787,18 @@ mod tests {
         let fresh = crate::inference::learning::FreshShadow { name: "waits".into(), rank: 4, alpha: 8.0, targets: Vec::new(), top_layers: 0, seed: 7 };
         let rows = LessonRows::new(std::num::NonZeroU32::MIN, std::num::NonZeroU32::MIN).expect("test: one row");
         Measuring { seat: SeatId(uuid::Uuid::new_v4()), mind: PersonaId(uuid::Uuid::from_u128(mind)), shadow: ShadowSource::Fresh(fresh), optimizer: Optimizer::adamw(1e-3), rows }
+    }
+
+    // what this catches (Codex on #6647): a lesson longer than its seat read whole before it is refused, up to the hours a
+    // 192k context takes. Its length says so before the engine is touched: at the seat's own rows it goes on, one past them
+    // it is measured again at what it needs.
+    #[test]
+    fn a_lesson_past_its_seat_is_known_by_its_length_alone() {
+        let lesson = |tokens: usize| Rendered { tokens: vec![1; tokens].into(), reply_from: 4, lived_on: None };
+        let seat = lesson(8).rows().expect("test: rows");
+        assert!(past_seat(&lesson(8), seat).is_none() && past_seat(&lesson(5), seat).is_none());
+        let need = lesson(9).rows().expect("test: rows").whole();
+        assert_eq!(past_seat(&lesson(9), seat), Some(StepOutcome::TooLong { need }));
     }
 
     // what this catches: a reply that labels her context (teaching her what she was told), misses
