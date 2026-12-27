@@ -260,7 +260,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Some(Composed { proposed: Phenotype::default(), held: holds });
+        return Some(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -293,7 +293,8 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     // memory on the node's board (`llamacpp/gene_load.rs`).
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    Some(Composed { proposed: selection.phenotype, held: holds })
+    let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
+    Some(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
 }
 
 /// Why her genes could not be read.
@@ -333,6 +334,10 @@ fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
 /// One turn's composition: the phenotype the composer chose, and what the blocks her turn continues hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Composed {
+    /// The stream it was composed for.
+    pub blocks: Stream,
+    /// The paths of every gene she may run now: what was chosen before and is not among them was retired since.
+    pub runnable: Vec<String>,
     pub proposed: Phenotype,
     /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
     /// longer in her pool, so its request cannot be rebuilt and the proposal applies.

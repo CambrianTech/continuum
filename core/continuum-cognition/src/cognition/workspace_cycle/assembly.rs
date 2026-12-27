@@ -302,7 +302,7 @@ impl WorkspaceCycle {
         };
         let agent_name = &body.persona_name;
         let Some(composed) = crate::genome::composer::compose(blocks, line).await else {
-            return;
+            return self.genome.unread();
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
@@ -314,6 +314,7 @@ impl WorkspaceCycle {
             class = "persona.genome.turn_genes",
             persona = %agent_name,
             genes = proposed_genes,
+            applied = self.genome.applied().len() as u64,
             phenotype = %phenotype,
             outcome = ?outcome,
             "the phenotype the composer chose: applied, or deferred to her view's next start while her blocks keep theirs"
