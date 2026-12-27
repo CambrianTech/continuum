@@ -771,7 +771,7 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, first.tools.specs, "her own slip leaves her head as it was sent");
     // her call of the changed verb, refused for the field her head never declared
     resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
-    let mut next = served_tools_view(&after, &ws, 200_000);
+    let next = served_tools_view(&after, &ws, 200_000);
     let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
     let now = after.surface.offered(changed).expect("test: her surface offers it");
     // every level of a verb keeps its required list (`tool_surface::levels`), whatever detail her head holds it at
@@ -781,11 +781,9 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     // across the turnover her prompt is the same view under another head: every byte after the head as it was sent
     // (the engine re-reads it all, so a view laid out again would be a second cost on top of the first)
     assert_eq!(said(&next), said(&kept), "the view she held goes again byte for byte under the turned head");
-    // the turned head is hers once sent: the same refusal, still on record or told again, turns nothing a second time
-    let Some(head) = next.pending_tools.take() else {
-        panic!("test: the act that turned her head holds it to commit");
-    };
-    after.commit_tools(head);
+    // the turned head is hers once served (`served_tools_view` committed it): the same refusal, still on record or told
+    // again, turns nothing a second time
+    assert!(next.pending_tools.is_none(), "the served act committed the head it turned");
     assert_eq!(after.head_changes(), None, "her head now says the verb as it is: nothing is left to say");
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "the refusal on record does not turn the head that answers it");
     resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
