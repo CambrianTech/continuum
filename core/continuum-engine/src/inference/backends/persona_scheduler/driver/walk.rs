@@ -91,6 +91,11 @@ impl Walk {
     /// A turn took a step while this walk was open.
     pub(super) fn turn_stepped(&mut self) {
         self.beside += 1;
+        self.asks_again();
+    }
+
+    /// Something gave memory back: whether its next unit fits is asked again.
+    pub(super) fn asks_again(&mut self) {
         self.waits = None;
     }
 

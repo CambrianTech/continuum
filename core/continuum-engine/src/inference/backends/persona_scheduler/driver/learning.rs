@@ -71,6 +71,23 @@ impl Job {
         }
     }
 
+    /// The seat it is for.
+    fn seat(&self) -> SeatId {
+        match self {
+            Job::Learn(Lesson { seat, .. }) | Job::Measure(Measuring { seat, .. }) | Job::Unmeasured { seat, .. } => *seat,
+            Job::Told(Told::Learn(learn)) => learn.seat,
+            Job::Told(Told::Measure(measure)) => measure.seat,
+            Job::Told(Told::Seat(seated)) => seated.seat,
+            Job::Told(Told::Load { seat, .. } | Told::Checkpoint { seat, .. } | Told::Release { seat } | Told::Demote { seat }) => *seat,
+        }
+    }
+
+    /// Whether it gives the device's memory back and needs nothing of the open reply's optimizer: another seat's release or
+    /// page-out.
+    fn gives_back(&self) -> bool {
+        matches!(self, Job::Told(Told::Release { .. } | Told::Demote { .. }))
+    }
+
     /// Say this job refused for `why`, nothing having been done.
     pub(crate) fn refuse(self, why: &str) {
         let why: Arc<str> = Arc::from(why);
@@ -140,9 +157,21 @@ impl Learning {
     }
 
     /// Whether learning can take the Core with the room as `room` says. A walk none of whose units fits it takes nothing up,
-    /// and what waits behind it waits on: the walk holds the context's optimizer. Its own release is taken up always.
+    /// and what waits behind it waits on, since the walk holds the context's optimizer: all but its own release, and what
+    /// would make it room.
     pub(super) fn ready(&self, room: super::walk::Room) -> bool {
-        self.waiting() && !self.walk.as_ref().is_some_and(|walk| walk.waits_on(room) && !self.releases(walk.seat()))
+        self.waiting() && (self.held(room).is_none() || self.gives_back_at(room).is_some())
+    }
+
+    /// The seat of the open walk, when no unit of it fits `room` and its release is not told.
+    fn held(&self, room: super::walk::Room) -> Option<SeatId> {
+        self.walk.as_ref().filter(|walk| walk.waits_on(room)).map(Walk::seat).filter(|seat| !self.releases(*seat))
+    }
+
+    /// Where the first job lies that gives memory back to a walk with no room. Each seat's jobs keep the order they were told.
+    fn gives_back_at(&self, room: super::walk::Room) -> Option<usize> {
+        let walking = self.held(room)?;
+        first_giving_back(&self.waiting, walking)
     }
 
     /// The optimizer's visit in the job being worked.
@@ -154,6 +183,13 @@ impl Learning {
     pub(super) fn turn_stepped(&mut self) {
         if let Some(walk) = &mut self.walk {
             walk.turn_stepped();
+        }
+    }
+
+    /// Memory was given back: a walk with no room asks again.
+    fn freed(&mut self) {
+        if let Some(walk) = &mut self.walk {
+            walk.asks_again();
         }
     }
 
@@ -311,6 +347,15 @@ impl Driver<'_, '_> {
     }
 
     fn work_next(&mut self, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) {
+        // no unit of the open walk fits: what would make it room comes first, and then the walk is asked again
+        if let Some(job) = self.learning.gives_back_at(self.arrival.room()).and_then(|at| self.learning.waiting.remove(at)) {
+            self.learning.freed();
+            return match job {
+                Job::Told(Told::Release { seat }) => self.release(seat),
+                Job::Told(Told::Demote { seat }) => self.demote(seat),
+                other => self.learning.waiting.push_front(other), // `gives_back` names these two
+            };
+        }
         // an open walk holds the context's optimizer: its next unit comes before anything that waits
         if let Some(walk) = self.learning.take_walk() {
             return self.walk_on(walk, go_on, turns_wait);
@@ -775,9 +820,29 @@ fn reply_for(mind: MindId, held: &[i32], rendered: &Rendered, tile: std::num::No
     Some(LearnReply { mind, n_cached: i32::try_from(n_cached).ok()?, tokens, labels, restore, tile })
 }
 
+/// The first of `jobs` that gives memory back, is not of the seat `walking`, and has no job of its own seat before it.
+fn first_giving_back(jobs: &VecDeque<Job>, walking: SeatId) -> Option<usize> {
+    jobs.iter().enumerate().find_map(|(at, job)| {
+        let first_of_its_seat = || !jobs.iter().take(at).any(|before| before.seat() == job.seat());
+        (job.gives_back() && job.seat() != walking && first_of_its_seat()).then_some(at)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex on afbd5eb576): a walk with no room holding back the release that would make it some, so both
+    // wait for ever; a release let past what was told for its own seat before it; and the walk's own page-out taken for relief.
+    #[test]
+    fn a_walk_with_no_room_lets_by_what_would_make_it_room() {
+        let [walking, idle, busy] = [(); 3].map(|()| SeatId(uuid::Uuid::new_v4()));
+        let (release, demote) = (|seat| Job::Told(Told::Release { seat }), |seat| Job::Told(Told::Demote { seat }));
+        let unmeasured = |seat| Job::Unmeasured { seat, why: "unrendered".into() };
+        assert_eq!(first_giving_back(&[unmeasured(busy), demote(walking), release(idle)].into(), walking), Some(2));
+        assert_eq!(first_giving_back(&[unmeasured(busy), release(busy), demote(idle)].into(), walking), Some(2), "busy's own work is told first");
+        assert_eq!(first_giving_back(&[demote(walking), unmeasured(idle)].into(), walking), None);
+    }
 
     /// A seat told for the mind numbered `mind`, sized for one row.
     fn told(mind: u128) -> Measuring {
