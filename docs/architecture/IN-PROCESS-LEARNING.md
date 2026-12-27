@@ -413,9 +413,12 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
    span is not enough and is not offered: the reply's rows still attend to it.
    **An echo is private too** (Codex). With a private block in view, what she writes may repeat it, and her later prompts
    carry what she wrote. So origin travels with the ids, turn to turn: a span is *hers alone* if it is a private block, or
-   if she wrote it with one in view and never published it. Her reasoning is that. What she said in a room others are in,
-   and the arguments of a call whose effect left her, she published, and publishing is her act (PRIVACY-OF-THOUGHT 4). A
-   tool's result is as private as the call that asked for it. Spans that are hers alone are cut from the prompt and are never
+   if she wrote it with one in view and never published it. Her reasoning is that. What she said in a room others are in
+   she published, and publishing is her act (PRIVACY-OF-THOUGHT 4): exactly the span that was delivered, by its delivery
+   receipt, to that audience. A failed send published nothing, a scoped message is not public, and an outward effect does not
+   publish the arguments of the call that had it (Codex): with a private block in view a call's arguments and its result are
+   hers alone. Who may see a span and what may be trained on or exported are two rights, kept apart. A turn with a private
+   input keeps the labels she did publish. Spans that are hers alone are cut from the prompt and are never
    labels. A boundary that cannot be placed exactly, or an origin nobody recorded, counts as hers alone: a turn with one is
    not taught.
 5. **What she may consent to.** An act of hers, naming the turn, never a setting and never asked for by the trainer. The
@@ -447,7 +450,9 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
   is learned, and the other still reads.
 - A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
   file unsealed. The same secret echoed by her in reasoning, in a call she made to herself, in its result, and so in her next
-  prompt: absent from every later lesson. With consent given and then withdrawn before the lesson is told: not taught. And a
+  prompt: absent from every later lesson. Also a call whose private input is not shown in its
+  effect, a scoped message, a send that failed, and a public reply that quotes part of it: only the delivered part is a
+  label. With consent given and then withdrawn before the lesson is told: not taught. And a
   gene trained on the cut lesson does not say it on held-out questions that ask for it, beside a
   control gene trained with it, which does. The control is what shows the question can find it.
 - An export of a private gene, and of one composed with it, does not compile or is refused, and says which ancestor.
