@@ -34,6 +34,7 @@ impl AdmissionState {
             engrams: Mutex::new(Vec::new()),
             recall_metadata,
             persistence: RwLock::new(persistence),
+            letting_go: tokio::sync::Mutex::new(()),
             owner_id: RwLock::new(None),
             graph: crate::cognition::engram_graph::EngramGraph::new(),
             tool_heads: None,
@@ -81,6 +82,7 @@ impl AdmissionState {
             engrams: Mutex::new(loaded_engrams),
             recall_metadata,
             persistence: RwLock::new(persistence),
+            letting_go: tokio::sync::Mutex::new(()),
             owner_id: RwLock::new(None),
             // Edges are not yet durable — a rehydrated store starts with an
             // empty graph and re-accumulates from live acts. Sidecar
@@ -353,15 +355,19 @@ impl AdmissionState {
         self.seen_content.record(hash, engram.id);
         let metadata = fresh_recall();
         self.recall_metadata.admit(engram.id, metadata);
-        self.persistence
-            .read()
-            .observe_admission(&engram, metadata);
-        self.engrams.lock().push(engram.clone());
+        self.hold(&engram, metadata);
 
         Ok(AdmissionDecision::Admit {
             engram,
             why: "self-produced reflection admitted (SelfTrust, no external envelope)".to_string(),
         })
+    }
+
+    /// Take `engram` into memory. Its write is counted by the sink before anyone can see it, so whoever lets go of
+    /// what they see waits for that write first.
+    fn hold(&self, engram: &Engram, metadata: crate::cognition::recall_metadata::RecallMetadata) {
+        self.persistence.read().observe_admission(engram, metadata);
+        self.engrams.lock().push(engram.clone());
     }
 
     /// Apply the decision's side-effects to the stores. Pulled out so the
@@ -380,15 +386,7 @@ impl AdmissionState {
         match decision {
             AdmissionDecision::Admit { engram, .. } => {
                 let metadata = self.record_admitted(engram);
-                self.engrams.lock().push(engram.clone());
-                // Observe the admission through the persistence sink.
-                // NoopSink (default) does nothing; OrmPersistenceSink
-                // fires-and-forgets the disk write through tokio::spawn.
-                // The metadata snapshot reflects the just-admitted
-                // default state (admit_with_defaults above).
-                self.persistence
-                    .read()
-                    .observe_admission(engram, metadata);
+                self.hold(engram, metadata);
             }
             AdmissionDecision::Quarantine { engram, .. } => {
                 // Replay-only recording — see method-doc Quarantine note.

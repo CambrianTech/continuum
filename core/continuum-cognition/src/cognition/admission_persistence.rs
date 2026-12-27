@@ -36,6 +36,7 @@
 //! than restart-amnesia of today). A future BatchingSink with
 //! explicit drain-on-shutdown semantics removes even that window.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Arc;
 
@@ -129,15 +130,27 @@ pub struct OrmPersistenceSink {
     /// (concurrent recall hits no longer both decide to INSERT).
     row_id_by_engram: DashMap<Uuid, Uuid>,
     /// Writes handed to a task and not yet landed: a scrub that ran before one of them would be undone by it.
-    in_flight: Arc<watch::Sender<usize>>,
+    in_flight: Arc<watch::Sender<InFlight>>,
 }
 
-/// One write in flight, counted out when its task ends or is dropped.
-struct InFlight(Arc<watch::Sender<usize>>);
+/// The writes sent and not yet landed, by the order they were sent in.
+#[derive(Default)]
+struct InFlight {
+    sent: u64,
+    open: BTreeSet<u64>,
+}
 
-impl Drop for InFlight {
+/// One write in flight, taken off when its task ends or is dropped.
+struct Landing {
+    write: u64,
+    writes: Arc<watch::Sender<InFlight>>,
+}
+
+impl Drop for Landing {
     fn drop(&mut self) {
-        self.0.send_modify(|writes| *writes -= 1);
+        self.writes.send_modify(|writes| {
+            writes.open.remove(&self.write);
+        });
     }
 }
 
@@ -152,23 +165,30 @@ impl OrmPersistenceSink {
             engram_store,
             metadata_store,
             row_id_by_engram: DashMap::new(),
-            in_flight: Arc::new(watch::Sender::new(0)),
+            in_flight: Arc::new(watch::Sender::new(InFlight::default())),
         }
     }
 
-    /// Run `write` on its own task, counted from now.
+    /// Run `write` on its own task, in flight from now.
     fn send(&self, write: impl Future<Output = ()> + Send + 'static) {
-        self.in_flight.send_modify(|writes| *writes += 1);
-        let landing = InFlight(Arc::clone(&self.in_flight));
+        let mut landing = Landing { write: 0, writes: Arc::clone(&self.in_flight) };
+        self.in_flight.send_modify(|writes| {
+            writes.sent += 1;
+            landing.write = writes.sent;
+            writes.open.insert(writes.sent);
+        });
         tokio::spawn(async move {
             write.await;
             drop(landing);
         });
     }
 
+    /// Every write sent before this call has landed. One sent later is not waited for, so steady admissions cannot hold
+    /// it off.
     async fn landed(&self) {
         let mut writes = self.in_flight.subscribe();
-        while *writes.borrow_and_update() > 0 {
+        let sent = writes.borrow().sent;
+        while writes.borrow_and_update().open.first().is_some_and(|write| *write <= sent) {
             if writes.changed().await.is_err() {
                 return; // the sender is this sink's own: closed only with it
             }

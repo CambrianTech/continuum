@@ -15,6 +15,7 @@ impl AdmissionState {
     /// Drop every engram of the episode `context_id`; returns how many. A proctored exam's episode goes this way: she
     /// sits it with her whole memory, and its answer key stays out of what she carries on.
     pub async fn forget_context(&self, context_id: Uuid) -> Result<usize, OrmStoreError> {
+        let _turn = self.letting_go.lock().await;
         let ids: Vec<Uuid> = self.engrams.lock().iter().filter(|e| e.context_id == Some(context_id)).map(|e| e.id).collect();
         if ids.is_empty() {
             return Ok(0);
@@ -35,6 +36,7 @@ impl AdmissionState {
         if policy.is_noop() {
             return Ok(total);
         }
+        let _turn = self.letting_go.lock().await;
         let scrubbed: Vec<Engram> = self.engrams.lock().iter().filter_map(|engram| scrub(engram, policy, &mut total)).collect();
         if scrubbed.is_empty() {
             return Ok(total);
@@ -44,7 +46,8 @@ impl AdmissionState {
         let mut scrubbed: HashMap<Uuid, Engram> = scrubbed.into_iter().map(|engram| (engram.id, engram)).collect();
         for engram in self.engrams.lock().iter_mut() {
             if let Some(clean) = scrubbed.remove(&engram.id) {
-                *engram = clean;
+                engram.content = clean.content;
+                engram.recall_keys = clean.recall_keys;
             }
         }
         Ok(total)
