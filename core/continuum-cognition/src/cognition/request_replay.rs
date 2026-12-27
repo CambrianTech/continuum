@@ -15,7 +15,7 @@ use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 #[path = "request_replay/lived.rs"]
 mod lived;
-pub use lived::{LivedReplay, LivedSpan};
+pub use lived::LivedReplay;
 
 #[derive(Default)]
 pub struct CognitionReplayRequest;
