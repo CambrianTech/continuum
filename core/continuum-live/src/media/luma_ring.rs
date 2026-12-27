@@ -193,7 +193,8 @@ impl Rings<Luma> {
         ask.permitted()?;
         let rings = self.rings.lock();
         let recent = rings.get(&ask.of).ok_or(RingRefused::NoRing)?;
-        Ok(Glance { ask, opening: recent.ring.opened_by, newest_first: window.pick(&recent.notes.lock()) })
+        let newest_first = window.pick(&recent.notes.lock());
+        Ok(Glance { opening: recent.ring.opened_by, newest_first, ask })
     }
 
     /// Oldest first. Check the audience again on delivery, even after a long queue.

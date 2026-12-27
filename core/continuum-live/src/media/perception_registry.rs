@@ -171,35 +171,6 @@ pub fn registry() -> Arc<PerceptionRegistry> {
         .clone()
 }
 
-/// The process's audience as its tests share it: who has entered which activity and not left. Each test uses ids of its own.
-#[cfg(test)]
-pub(crate) mod audience {
-    use super::{install_audience, Uuid};
-    use parking_lot::Mutex;
-    use std::collections::HashSet;
-
-    static PRESENT: Mutex<Option<HashSet<(Uuid, Uuid)>>> = Mutex::new(None);
-
-    pub(crate) fn enters(activity: Uuid, who: Uuid) {
-        PRESENT
-            .lock()
-            .get_or_insert_with(|| {
-                assert!(install_audience(|activity, who| PRESENT.lock().as_ref().is_some_and(|present| present.contains(&(activity, who)))));
-                HashSet::new()
-            })
-            .insert((activity, who));
-    }
-
-    pub(crate) fn leaves(activity: Uuid, who: Uuid) {
-        if let Some(present) = PRESENT.lock().as_mut() {
-            present.remove(&(activity, who));
-        }
-    }
-}
-
-#[cfg(test)]
-pub(crate) use tests::audience;
-
 #[cfg(test)]
 pub(crate) use tests::audience;
 
