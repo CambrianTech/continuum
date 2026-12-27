@@ -143,13 +143,13 @@ pub enum Input {
 }
 
 /// The mouth at work: it wakes when a span is due, and not at all while she is quiet.
-pub struct Speaking<F> {
+pub struct Speaking {
     pub mouth: Mouth,
     /// Told of each moment, in order, on this component's worker.
-    pub said: F,
+    pub said: Box<dyn FnMut(Said) + Send>,
 }
 
-impl<F: FnMut(Said) + Send + 'static> Component for Speaking<F> {
+impl Component for Speaking {
     type Input = Input;
     const NAME: &'static str = "live.mouth";
     const QOS: Qos = Qos::Work;
@@ -243,7 +243,7 @@ mod tests {
         let (mouth, _reader) = mouth(dir.path(), began.into_std());
         let (tell, mut told) = tokio::sync::mpsc::unbounded_channel();
         let said = move |one| assert!(tell.send((tokio::time::Instant::now(), one)).is_ok(), "the test reads every moment");
-        let speaking = continuum_sage::component::start(Speaking { mouth, said }, &continuum_sage::component::Bus::new(), continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
+        let speaking = continuum_sage::component::start(Speaking { mouth, said: Box::new(said) }, &continuum_sage::component::Bus::new(), continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
         assert!(speaking.tell(Input::Say(line(7, 25))).await);
         let mut spans = 0;
         let quiet = loop {

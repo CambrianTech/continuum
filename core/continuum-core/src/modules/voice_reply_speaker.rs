@@ -172,6 +172,10 @@ pub(crate) enum Input {
     Heard(Arc<VoiceHeard>),
     /// The sentence being voiced for a mind is sound, or not.
     Voiced(Speaking, Result<Voicing, Unsaid>),
+    /// Her own voice has it.
+    Taken(Speaking, Sent),
+    /// Her own voice closed before it took it; whether a call has it.
+    Untaken(Speaking, Sent, bool),
 }
 
 impl From<Event<VoiceHeard>> for Input {
@@ -247,39 +251,46 @@ impl ReplySpeaker {
 
     /// A sentence of `by` is sound: her own channel says it to every mind who wants it, beside the call that has it already.
     fn voiced(&mut self, by: &Speaking, voicing: Result<Voicing, Unsaid>, ctx: &mut Ctx<Self>) {
-        let sent = match voicing {
-            Ok(voicing) => self.say(by, voicing),
-            Err(why) => Err(why),
+        let Some(reply) = self.replies.get(by) else { return };
+        let Voicing { sent, words, line, samples, rate, called } = match voicing {
+            Ok(voicing) => voicing,
+            Err(why) => return self.taken(by, Err(why), ctx),
         };
+        if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
+            return self.taken(by, if called { Ok(sent) } else { Err(Unsaid::Untaken) }, ctx);
+        }
+        let of = reply.of.clone();
+        let line = Line { utterance: sent.utterance, text: words.into(), line, samples, tells: !called };
+        let taking = match self.own_voice(by, of, rate) {
+            Ok(voice) => voice.say(line),
+            Err(why) => {
+                let sent = self.unheard(by, sent, called, why.into());
+                return self.taken(by, sent, ctx);
+            }
+        };
+        // waited for apart: a mouth that is full holds up her next sentence, and nobody else's
+        let by = by.clone();
+        ctx.run(taking, move |ended| match ended {
+            Ok(true) => Input::Taken(by, sent),
+            Ok(false) | Err(_) => Input::Untaken(by, sent, called),
+        });
+    }
+
+    /// `sent` reached no mind who asked. Said to nobody at all, unless a call has it.
+    fn unheard(&self, by: &Speaking, sent: Sent, called: bool, why: Unsaid) -> Result<Sent, Unsaid> {
+        if !called {
+            return Err(why);
+        }
+        if let Some(reply) = self.replies.get(by) {
+            reply.unsaid(&why);
+        }
+        Ok(sent)
+    }
+
+    fn taken(&mut self, by: &Speaking, sent: Result<Sent, Unsaid>, ctx: &mut Ctx<Self>) {
         let Some(reply) = self.replies.get_mut(by) else { return };
         reply.voiced(sent);
         self.after(by, ctx);
-    }
-
-    fn say(&mut self, by: &Speaking, Voicing { sent, words, line, samples, rate, called }: Voicing) -> Result<Sent, Unsaid> {
-        let Some(reply) = self.replies.get(by) else { return Err(Unsaid::Untaken) };
-        if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
-            return if called { Ok(sent) } else { Err(Unsaid::Untaken) };
-        }
-        let of = reply.of.clone();
-        let said = self.own_voice(by, of, rate).map_err(Unsaid::from);
-        let line = Line { utterance: sent.utterance, text: words.into(), line, samples, tells: !called };
-        let taken = match said {
-            Ok(voice) => {
-                voice.say(line);
-                Ok(())
-            }
-            Err(why) => Err(why),
-        };
-        match taken {
-            Err(why) if called => {
-                if let Some(reply) = self.replies.get(by) {
-                    reply.unsaid(&why); // by the minds who asked; the call has it
-                }
-                Ok(sent)
-            }
-            taken => taken.map(|()| sent),
-        }
     }
 
     /// Her voice there, at the rate she speaks at now.
@@ -350,6 +361,11 @@ impl Component for ReplySpeaker {
             }
             Input::Heard(heard) => self.heard(&heard, ctx),
             Input::Voiced(by, voicing) => self.voiced(&by, voicing, ctx),
+            Input::Taken(by, sent) => self.taken(&by, Ok(sent), ctx),
+            Input::Untaken(by, sent, called) => {
+                let sent = self.unheard(&by, sent, called, Unsaid::Untaken);
+                self.taken(&by, sent, ctx);
+            }
         }
     }
 }
