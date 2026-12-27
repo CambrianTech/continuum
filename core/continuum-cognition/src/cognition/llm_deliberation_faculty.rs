@@ -469,24 +469,12 @@ impl LlmDeliberationFaculty {
         ws.held.holds_in_progress()
     }
 
-    /// This mind's next call's bound on the lane: prefill of the prompt she did not have
-    /// cached last turn at this box's measured prefill rate, plus her last output at its
-    /// measured decode rate. Read from her LAST turn's shape (`LAST_TURN_SHAPE`) — the
-    /// prompt is rendered after the gate, so the previous turn is the honest predictor.
-    /// `None` when any term is unmeasured: an absence is not a number (the probe says so).
-    fn expected_occupancy(&self) -> Option<std::time::Duration> {
-        expected_occupancy_for(self.persona_id)
-    }
-
-    /// The bound this turn carries on the wire (`TextGenerationRequest::turn_bound`):
-    /// her expected occupancy with headroom (`inference::turn_bound`). Every waiting
-    /// seam — the header wait, the stream's queue budget, the remote deadline — takes
-    /// `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first
-    /// byte) is waited out, never read as dead (card ba82d0a0). `None` until her first
-    /// measured turn on a measured box: the floors govern alone, an absence is not a
-    /// number.
-    fn turn_bound(&self) -> Option<std::time::Duration> {
-        let expected = self.expected_occupancy();
+    /// The bound a turn expected to take `expected` carries on the wire (`TextGenerationRequest::turn_bound`), with
+    /// headroom (`inference::turn_bound`). Every waiting seam — the header wait, the stream's queue budget, the remote
+    /// deadline — takes `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first byte) is waited
+    /// out, never read as dead (card ba82d0a0). `None` until her first measured turn on a measured box: the floors
+    /// govern alone, an absence is not a number.
+    fn turn_bound(&self, expected: Option<std::time::Duration>) -> Option<std::time::Duration> {
         let bound = crate::inference::turn_bound::from_expectation(expected);
         if let (Some(expected), Some(bound)) = (expected, bound) {
             continuum_base::probe!(
@@ -614,30 +602,6 @@ impl LlmDeliberationFaculty {
 
 static LAST_TURN_SHAPE: std::sync::LazyLock<dashmap::DashMap<uuid::Uuid, TurnShape>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
-
-/// A MIND'S MEASURED TURN, READABLE FROM OUTSIDE HER FACULTY (card ebce2ba0). The same
-/// number [`LlmDeliberationFaculty::expected_occupancy`] serves — her last turn's shape at
-/// this box's measured prefill and decode rates — exposed so the seams ABOVE the faculty
-/// can size their own bounds from it instead of from a constant. The act deadline
-/// (`act_observe::settle`) is the first such caller: it was reaping generations that were
-/// still inside the bound the request itself carried.
-///
-/// `None` when any term is unmeasured (her first turn, an unmeasured box): an absence is
-/// not a number, and the named constant then governs alone.
-///
-/// The rates come through the SAME ladder the fill cap reads (fresh → stale → the box's
-/// most conservative → none), not the fresh-only read: a stale 63 t/s point was good
-/// enough to ADMIT a 1907-token prompt on the IntelMac (card c30a4757) while this
-/// function, asking for fresh only, returned `None` and left the 300 s floor to govern
-/// the wait for the prompt that rate had sized. One rate, one meaning: what sizes the
-/// prompt sizes its wait.
-pub(crate) fn expected_occupancy_for(persona_id: uuid::Uuid) -> Option<std::time::Duration> {
-    let shape = LAST_TURN_SHAPE.get(&persona_id).map(|s| *s)?;
-    let model = crate::inference::llama_server::current_serving().active_model?;
-    let prefill_tps = crate::inference::prefill_rate::measured_rate_for(&model).tps?;
-    let decode_tps = crate::inference::decode_knee::rate_for(&model).tps?;
-    occupancy_of(shape, prefill_tps, decode_tps)
-}
 
 /// PURE: the wall time one turn of `shape` is expected to occupy the lane at this box's
 /// measured rates — the UNCACHED prompt at `prefill_tps` plus the output at `decode_tps`.

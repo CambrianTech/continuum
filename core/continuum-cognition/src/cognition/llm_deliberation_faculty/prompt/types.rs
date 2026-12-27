@@ -624,6 +624,8 @@ pub struct DeliberationPromptView {
     pub input_identity: [u8; 32],
     /// Cached pre-calibration cost, including selected schemas and framing.
     pub estimated_prompt_tokens: usize,
+    /// How many of them are new to the engine: past her view as it holds her and a head her epoch holds.
+    pub fresh_tokens: usize,
     /// How its messages were estimated (`PromptCalibration::estimate`): a refusal's refit prices
     /// with the same owner.
     pub pricing: PromptCalibration,

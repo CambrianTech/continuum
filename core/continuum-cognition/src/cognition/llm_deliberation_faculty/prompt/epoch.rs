@@ -54,8 +54,8 @@ impl ViewPlacement {
 impl LlmDeliberationFaculty {
     /// Lead `prompt.history` with her view, advanced by this act. What follows it (standing
     /// grounding, facts, the clock) is this act's fresh tail.
-    pub(in super::super) fn place_view(&self, prompt: &mut PromptMessages) -> ViewPlacement {
-        let (messages, started) = self.advance_view(&prompt.streams);
+    pub(in super::super) fn place_view(&self, prompt: &mut PromptMessages, reads: Option<u32>) -> ViewPlacement {
+        let (messages, started) = self.advance_view(&prompt.streams, reads);
         let len = messages.len();
         prompt.history.splice(0..0, messages);
         prompt.grounding_at = len;
@@ -363,7 +363,7 @@ impl LlmDeliberationFaculty {
     /// Append this act's changes to her view and return its messages, and whether this act
     /// started the view (the first act after a start or a restart renders it whole, for the
     /// caller to size).
-    fn advance_view(&self, streams: &Streams) -> (Vec<ChatMessage>, bool) {
+    fn advance_view(&self, streams: &Streams, reads: Option<u32>) -> (Vec<ChatMessage>, bool) {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -377,11 +377,15 @@ impl LlmDeliberationFaculty {
         let started = held.is_none();
         if let Some(view) = held.as_mut() {
             // the tail her last act handed the engine and never got answered is hers first, in the order it was sent:
-            // what arrived since lands after it, so the engine resumes where it stopped
-            if let Some(held_tail) = view.hold_offered() {
-                continuum_base::probe!(class = "delib.view.offered_held", persona = %self.persona_name, epoch = view.epoch_id(),
-                    items = held_tail.items, chars = held_tail.chars,
-                    "her last act's tail was sent and never answered: held as sent, so this act extends that prompt");
+            // what arrived since lands after it, so the engine resumes where it stopped. One she could not read in an
+            // act is offered again instead, sized by what she can
+            let released = view.release_unreadable(reads, &AllocationEstimate::uncalibrated());
+            let held_tail = view.hold_offered();
+            if released.is_some() || held_tail.is_some() {
+                continuum_base::probe!(class = "delib.view.offered_resumed", persona = %self.persona_name, epoch = view.epoch_id(),
+                    held_items = ?held_tail.as_ref().map(|held| held.items), held_chars = ?held_tail.as_ref().map(|held| held.chars),
+                    released_tokens = ?released, reads = ?reads,
+                    "her last act's tail was sent and never answered: held as sent, so this act extends that prompt, or let go to be shown as a page");
             }
             let advance = view.advance(&sources);
             // What the engine holds of her view going into this act: all but this act's appends.

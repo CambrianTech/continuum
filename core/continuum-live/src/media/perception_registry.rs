@@ -172,8 +172,31 @@ pub fn registry() -> Arc<PerceptionRegistry> {
 }
 
 #[cfg(test)]
+pub(crate) use tests::audience;
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A test node has one audience too. Fresh activity ids isolate parallel subscriptions.
+    pub(crate) mod audience {
+        use super::{install_audience, Uuid};
+        use parking_lot::RwLock;
+        use std::{collections::HashSet, sync::LazyLock};
+
+        static PRESENT: LazyLock<RwLock<HashSet<(Uuid, Uuid)>>> = LazyLock::new(|| {
+            assert!(install_audience(|activity, viewer| PRESENT.read().contains(&(activity, viewer))));
+            RwLock::default()
+        });
+
+        pub(crate) fn enters(activity: Uuid, viewer: Uuid) {
+            PRESENT.write().insert((activity, viewer));
+        }
+
+        pub(crate) fn leaves(activity: Uuid, viewer: Uuid) {
+            PRESENT.write().remove(&(activity, viewer));
+        }
+    }
 
     // what this catches: get-or-create is idempotent — the SAME persona resolves to
     // the SAME buffer Arc from both reachers (ingest warms exactly what the source
@@ -223,12 +246,12 @@ mod tests {
 
     // what this catches: a frame id used as permission. A viewer is handed the planes of the newest frame in
     // its own buffer only while it is in that frame's call NOW: one who has left, one with no buffer, and an
-    // id that was superseded are each refused by name. (The one test that installs the process's audience.)
+    // id that was superseded are each refused by name.
     #[test]
     fn a_viewer_is_handed_planes_only_while_it_is_in_the_frames_call() {
         use crate::media::{frame_block, LookScope, MediaFrame, VideoSource};
         let (present, left, call) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(7));
-        assert!(install_audience(move |of_call, viewer| of_call == call && viewer == present));
+        audience::enters(call, present);
         let reg = PerceptionRegistry::new();
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).unwrap();
         let mut camera = frame_block::camera(continuum_frame::SourceId(1), size, 3).unwrap();

@@ -43,7 +43,7 @@ fn source(name: &str, priority: u8, floor: u32, want: u32, consumer: Consumer) -
 /// An act whose view wants far more than it needs (a conversation of 300k, results of 100k),
 /// with twenty verbs she acts through and her held card.
 fn act(newest: Newest, price: ContextPrice) -> ActClaims {
-    ActClaims {
+    ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(4_000))),
         required: Leveled::one(Rungs::whole(500)),
         newest,
