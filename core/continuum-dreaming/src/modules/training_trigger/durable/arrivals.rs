@@ -10,6 +10,8 @@ use crate::genome::fine_tuning::types::{LoRAHyperparams, ScheduleParams, Trainin
 /// Where it sits and how far it was learned are its [`Counted`] columns.
 #[derive(Debug, Clone)]
 pub(crate) struct Arrival {
+    /// When the journal took it (ISO 8601, the row's own stamp).
+    pub(crate) accepted_at: String,
     pub(crate) persona_name: String,
     pub(crate) examples: Vec<TrainingExample>,
     pub(crate) lora: Option<LoRAHyperparams>,
@@ -98,6 +100,7 @@ impl BucketColumns {
 /// Submission `row`'s payload, as the learner reads it.
 fn arrival_at(row: Submission) -> Arrival {
     Arrival {
+        accepted_at: row.base.created_at,
         persona_name: row.batch.persona_name,
         lora: row.batch.lora,
         schedule: row.batch.schedule,

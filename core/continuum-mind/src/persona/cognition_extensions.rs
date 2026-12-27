@@ -71,10 +71,6 @@ fn quiesce_fleet() -> Option<FleetLease> {
 struct TrainingCredit;
 
 impl CreditSink for TrainingCredit {
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-        crate::persona::training_producer::produce_speech_discipline(persona_id, persona_name, base_model, burst, marker);
-    }
-
     fn settle_instance(&self, instance: &str, passed: bool) {
         crate::persona::training_producer::settle_instance_credit(instance, passed);
     }

@@ -15,6 +15,7 @@ use serde_json::Value;
 
 use crate::ai::types::{CallEnding, ToolCall, UnparsedArguments};
 use crate::sdk_codegen::{command_descriptor, AccessLevel, ArgumentsRefusal};
+use continuum_kernel::runtime::arguments::{FieldProblem, Segment};
 use continuum_kernel::runtime::arguments::accepted_shape::wrapped_call::{self, wrapped_call, WrappedCall};
 
 /// A committed call as it runs: the command (`Some` when her arguments wrapped a call to another
@@ -71,6 +72,21 @@ pub(crate) fn refusal_of_held(call: &ToolCall, ending: CallEnding) -> ArgumentsR
                 CallEnding::Cut | CallEnding::Malformed | CallEnding::Committed => UnparsedArguments::Cut { raw },
             })
         }
+    }
+}
+
+/// The required field `refused` says her call lacked, when that is the whole refusal: a field of the command's own
+/// params, absent at the root. A field inside a value she did send, or one sent under another name, is hers to
+/// correct and is not the head's doing.
+pub(crate) fn unmet_of(refused: &super::dispatch::Refused) -> Option<crate::cognition::tool_head::Unmet> {
+    let super::dispatch::Refused::Arguments { canonical, refusal: ArgumentsRefusal::Field(field) } = refused else {
+        return None;
+    };
+    match (field.path.0.as_slice(), &field.problem) {
+        ([Segment::Key(name)], FieldProblem::Missing { sent_as: None, .. }) => {
+            Some(crate::cognition::tool_head::Unmet { verb: canonical.into(), field: name.into() })
+        }
+        _ => None,
     }
 }
 

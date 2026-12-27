@@ -27,7 +27,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::{MindId, PersonaId};
 use continuum_persona_engine::residency::{LessonRows, Unit};
-use continuum_sage::decide::cases::lane_core::WholeUnits;
+use continuum_sage::decide::cases::lane_core::Trained;
 use llama::{Finished, Optimizer, Shadow};
 
 use super::learning::{Job, Optimized};
@@ -59,15 +59,21 @@ pub(super) struct Walk {
     units: u32,
     decoded: u64,
     trained: u64,
-    /// The rows a unit of it learns from, as the lane sized them when it opened, and the context they lie past.
-    unit: std::num::NonZeroU32,
+    /// The rows of its tiles, and the context they lie past.
+    tile: std::num::NonZeroU32,
     context: u64,
+    /// The most rows the next unit that trains may, decided when the one before it said what it took.
+    width: Option<std::num::NonZeroU32>,
+    /// The time of the units that decoded again to reach its rows.
+    again: Duration,
+    /// The most rows one of its units trained.
+    widest: u32,
 }
 
-/// A reply as it opened on the tier: the mind it learns as, its unit, and the context before it.
+/// A reply as it opened on the tier: the mind it learns as, its tile, and the context before it.
 pub(super) struct Opened {
     pub(super) learns_as: MindId,
-    pub(super) unit: std::num::NonZeroU32,
+    pub(super) tile: std::num::NonZeroU32,
     pub(super) context: u64,
 }
 
@@ -78,8 +84,8 @@ impl Walk {
     }
 
     pub(super) fn new(walker: Walker, step: StepId, opened: Opened) -> Self {
-        let Opened { learns_as, unit, context } = opened;
-        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, unit, context }
+        let Opened { learns_as, tile, context } = opened;
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, tile, context, width: None, again: Duration::ZERO, widest: 0 }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -94,6 +100,8 @@ enum Stuck {
     Unbound(#[from] super::TurnError),
     #[error("the unit was refused: {0}")]
     Refused(#[from] continuum_persona_engine::engine::DecodeError),
+    #[error("a unit trained {trained} rows and was told {width:?} at most")]
+    Unbounded { trained: u32, width: Option<std::num::NonZeroU32> },
 }
 
 /// How a visit left the walk.
@@ -112,17 +120,19 @@ impl Driver<'_, '_> {
         }
         let visiting = Instant::now();
         let mut units = Duration::ZERO;
-        let mut whole = WholeUnits::default();
         let before = (walk.units, walk.decoded, walk.trained);
         let visit = loop {
-            match self.walk_unit(&walk) {
+            match self.walk_unit(&mut walk) {
                 Ok((Unit::More { decoded, trained }, took)) => {
                     units += took;
                     walk.units += 1;
                     walk.decoded += u64::from(decoded);
                     walk.trained += u64::from(trained);
-                    if trained == walk.unit.get() {
-                        whole.add(took, u64::from(decoded.saturating_sub(trained)));
+                    if trained > 0 {
+                        self.lane.trained(Trained { rows: trained, took, again: std::mem::take(&mut walk.again) });
+                        walk.widest = walk.widest.max(trained);
+                    } else if walk.trained > 0 {
+                        walk.again += took; // back from a checkpoint to the next unit's rows
                     }
                     if turns_wait || !go_on() {
                         break Visit::Open;
@@ -148,7 +158,7 @@ impl Driver<'_, '_> {
         walk.compute += units;
         walk.moving += took.saturating_sub(units);
         walk.visits += 1;
-        self.learning.optimized(Optimized { took, compute: units, units: walk.units - before.0, decoded: walk.decoded - before.1, trained: walk.trained - before.2, whole });
+        self.learning.optimized(Optimized { took, compute: units, units: walk.units - before.0, decoded: walk.decoded - before.1, trained: walk.trained - before.2 });
         match visit {
             Visit::Open => self.learning.keep_walk(walk),
             Visit::Ended(outcome, quarantined) => self.end_walk(walk, outcome, quarantined),
@@ -173,19 +183,34 @@ impl Driver<'_, '_> {
             }
         };
         // a cancelled walk ran no unit in this job: its time is the cancel's own
-        self.learning.optimized(Optimized { took: cancelling.elapsed(), compute: Duration::ZERO, units: 0, decoded: 0, trained: 0, whole: WholeUnits::default() });
+        self.learning.optimized(Optimized { took: cancelling.elapsed(), compute: Duration::ZERO, units: 0, decoded: 0, trained: 0 });
         if let Visit::Ended(outcome, quarantined) = visit {
             self.end_walk(walk, outcome, quarantined);
         }
     }
 
-    fn walk_unit(&mut self, walk: &Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
+    /// The next unit, her stream bound and its width told again before it: the engine holds what it was told with the open
+    /// reply, and nothing here rests on what a bind leaves of that. The engine takes no width once nothing is left to
+    /// train; one that trains past what it took is a hold nobody sized, and ends the walk.
+    fn walk_unit(&mut self, walk: &mut Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
         self.bind_lesson_stream(walk.seat())?;
-        Ok(self.engine.learn_unit()?)
+        let width = match walk.width {
+            Some(width) => width,
+            None => *walk.width.insert(self.lane.learning_unit(walk.context, walk.tile)),
+        };
+        let told = self.engine.learn_widest(width).then_some(width);
+        let (unit, took) = self.engine.learn_unit()?;
+        if let Unit::More { trained: trained @ 1.., .. } = unit {
+            if told.is_none_or(|width| trained > width.get()) {
+                return Err(Stuck::Unbounded { trained, width: told });
+            }
+            walk.width = None;
+        }
+        Ok((unit, took))
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, unit, context } = walk;
+        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, tile, context, widest, .. } = walk;
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -196,7 +221,7 @@ impl Driver<'_, '_> {
         }
         continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0,
             units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
-            unit_rows = unit.get(), context = context,
+            tile = tile.get(), widest = widest, context = context,
             compute_ms = compute.as_millis() as u64, moving_ms = moving.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;

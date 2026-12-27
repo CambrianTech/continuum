@@ -288,11 +288,13 @@ pub struct WorkingMemory {
     /// What holding context costs her acts, per engine and model ([`act_times`]): checkpointed so
     /// a restart keeps the price her allocation holds its window at.
     act_times: Mutex<act_times::ActTimes>,
-    /// The tool set her head holds across her view's turnovers ([`held_tools`]): checkpointed beside her views,
-    /// taken once by the act that resumes it.
-    held_tools: Mutex<Option<held_tools::HeldTools>>,
-    /// The text that head was sent with ([`held_tools::SentHead`]).
-    sent_head: Mutex<Option<held_tools::SentHead>>,
+    /// Her head across her view's turnovers ([`held_tools::KeptHead`]): the tool set it holds and the text it was
+    /// sent with, ONE value under one lock, so no reader sees the tools of one head beside the text of another.
+    /// Checkpointed beside her views, read once by the act that resumes it.
+    head: Mutex<held_tools::KeptHead>,
+    /// Held across a change of several parts that belong to one generation of her checkpoint (a head and the tail
+    /// sent behind it) and by `snapshot`, so a checkpoint keeps all of such a change or none ([`Self::together`]).
+    whole: Mutex<()>,
     /// Entries of her checkpoint this build cannot read ([`unread`]), carried into every later one.
     unread: Mutex<Vec<Unread>>,
     /// Her learned tool head: every call she makes is noted here, and the deliberation faculty
