@@ -135,7 +135,7 @@ select_core_features() {
   # a Windows NVIDIA box without MSVC on PATH: it cannot compile CUDA, but runs CI's CUDA
   # core (cargo-features.sh, CARGO_GPU_HARDWARE_FEATURES).
   case "$platform" in
-    Darwin*)
+    "Darwin arm64"|"Darwin x86_64")
       gpu="metal,accelerate"
       hardware_gpu="$gpu"
       ;;
