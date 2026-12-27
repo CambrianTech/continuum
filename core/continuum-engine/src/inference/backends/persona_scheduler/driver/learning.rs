@@ -139,6 +139,12 @@ impl Learning {
         self.walk.is_some() || !self.waiting.is_empty()
     }
 
+    /// Whether learning can take the Core with the room as `room` says. A walk none of whose units fits it takes nothing up,
+    /// and what waits behind it waits on: the walk holds the context's optimizer. Its own release is taken up always.
+    pub(super) fn ready(&self, room: super::walk::Room) -> bool {
+        self.waiting() && !self.walk.as_ref().is_some_and(|walk| walk.waits_on(room) && !self.releases(walk.seat()))
+    }
+
     /// The optimizer's visit in the job being worked.
     pub(super) fn optimized(&mut self, visit: Optimized) {
         self.optimized = Some(visit);

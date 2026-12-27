@@ -510,7 +510,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             driver.lane.rest(); // no turn on the Core: what runs until the next decision is nobody's cost
         }
         let takes = walk::Beside { waiting, owed: driver.lane.learning_owed() }.takes();
-        if !holding && driver.learning.waiting() && takes != walk::Takes::Nothing {
+        if !holding && driver.learning.ready(driver.arrival.room()) && takes != walk::Takes::Nothing {
             busy.begin(Doing::Learning);
             driver.learn_next(&mut || requests.is_empty(), takes == walk::Takes::OneUnit);
             continue;

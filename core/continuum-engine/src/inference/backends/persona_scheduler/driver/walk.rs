@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::{MindId, PersonaId};
-use continuum_persona_engine::residency::{LessonRows, Unit};
+use continuum_persona_engine::residency::{LessonRows, Unit, UnitFit};
 use continuum_sage::decide::cases::lane_core::Trained;
 use llama::{Finished, Optimizer, Shadow};
 
@@ -68,7 +68,17 @@ pub(super) struct Walk {
     again: Duration,
     /// The most rows one of its units trained.
     widest: u32,
+    /// What asking whether its units fit has cost, and how often one did not at the size first chosen.
+    asking: Duration,
+    refitted: u32,
+    /// No unit of it fits now: what the room said when that was found. It goes on when the room says something newer, or a
+    /// turn has stepped since, for a step is what gives the device's memory back.
+    waits: Option<Room>,
 }
+
+/// The revision of the room's state a refusal was found under; none when the room has said nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Room(pub(super) Option<u64>);
 
 /// A reply as it opened on the tier: the mind it learns as, its tile, and the context before it.
 pub(super) struct Opened {
@@ -81,15 +91,21 @@ impl Walk {
     /// A turn took a step while this walk was open.
     pub(super) fn turn_stepped(&mut self) {
         self.beside += 1;
+        self.waits = None;
     }
 
     pub(super) fn new(walker: Walker, step: StepId, opened: Opened) -> Self {
         let Opened { learns_as, tile, context } = opened;
-        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, tile, context, width: None, again: Duration::ZERO, widest: 0 }
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, tile, context, width: None, again: Duration::ZERO, widest: 0, asking: Duration::ZERO, refitted: 0, waits: None }
     }
 
     pub(super) fn seat(&self) -> SeatId {
         self.walker.seat
+    }
+
+    /// Whether none of its units fits while the room is still as `room` says.
+    pub(super) fn waits_on(&self, room: Room) -> bool {
+        self.waits == Some(room)
     }
 }
 
@@ -104,9 +120,26 @@ enum Stuck {
     Unbounded { trained: u32, width: Option<std::num::NonZeroU32> },
 }
 
+/// What the engine takes for the walk's next unit.
+enum Fits {
+    /// It trains this many rows at most.
+    Rows(std::num::NonZeroU32),
+    /// It trains none: a forward tile, a replay, the tail put back.
+    Untrained,
+    /// Not even one row fits now.
+    NoRoom,
+}
+
+/// What asking for the next unit came to.
+enum Next {
+    Ran(Unit<Finished>, Duration),
+    /// None fits, under the room as it stood before it was asked.
+    NoRoom(Room),
+}
+
 /// How a visit left the walk.
 enum Visit {
-    /// Paused between two units: a turn waits.
+    /// Paused between two units: a turn waits, or the room does not hold one.
     Open,
     Ended(StepOutcome, Option<Arc<str>>),
 }
@@ -123,7 +156,13 @@ impl Driver<'_, '_> {
         let before = (walk.units, walk.decoded, walk.trained);
         let visit = loop {
             match self.walk_unit(&mut walk) {
-                Ok((Unit::More { decoded, trained }, took)) => {
+                Ok(Next::NoRoom(room)) => {
+                    walk.waits = Some(room);
+                    continuum_base::probe!(class = "learning.walk.no_room", seat = %walk.walker.seat.0, trained = walk.trained, units = walk.units,
+                        "no unit of the open walk fits the device now: it stays open, what it learned kept, until the room changes or a turn has stepped");
+                    break Visit::Open;
+                }
+                Ok(Next::Ran(Unit::More { decoded, trained }, took)) => {
                     units += took;
                     walk.units += 1;
                     walk.decoded += u64::from(decoded);
@@ -138,7 +177,7 @@ impl Driver<'_, '_> {
                         break Visit::Open;
                     }
                 }
-                Ok((Unit::Finished(finished), took)) => {
+                Ok(Next::Ran(Unit::Finished(finished), took)) => {
                     units += took;
                     break ended(finished);
                 }
@@ -189,16 +228,17 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// The next unit, her stream bound and its width told again before it: the engine holds what it was told with the open
-    /// reply, and nothing here rests on what a bind leaves of that. The engine takes no width once nothing is left to
-    /// train; one that trains past what it took is a hold nobody sized, and ends the walk.
-    fn walk_unit(&mut self, walk: &mut Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
+    /// The next unit, her stream bound and what it may train settled before it: the engine holds what it was told with the
+    /// open reply, and nothing here rests on what a bind leaves of that. One that trains past what the engine took is a
+    /// hold nobody sized, and ends the walk.
+    fn walk_unit(&mut self, walk: &mut Walk) -> Result<Next, Stuck> {
         self.bind_lesson_stream(walk.seat())?;
-        let width = match walk.width {
-            Some(width) => width,
-            None => *walk.width.insert(self.lane.learning_unit(walk.context, walk.tile)),
+        let room = self.arrival.room(); // before the asking: a change that comes meanwhile is newer than this
+        let told = match self.fitted(walk)? {
+            Fits::Rows(rows) => Some(rows),
+            Fits::Untrained => None,
+            Fits::NoRoom => return Ok(Next::NoRoom(room)),
         };
-        let told = self.engine.learn_widest(width).then_some(width);
         let (unit, took) = self.engine.learn_unit()?;
         if let Unit::More { trained: trained @ 1.., .. } = unit {
             if told.is_none_or(|width| trained > width.get()) {
@@ -206,11 +246,44 @@ impl Driver<'_, '_> {
             }
             walk.width = None;
         }
-        Ok((unit, took))
+        Ok(Next::Ran(unit, took))
+    }
+
+    /// The rows of the next unit: chosen by what the units before it took, then held to what the device has room for now.
+    /// The room is asked of the very size that runs. One that fits says nothing of a smaller one (a graph packs as it
+    /// packs), so when fewer fit the lane chooses again among those, and that size is asked: each time fewer, so it ends.
+    fn fitted(&mut self, walk: &mut Walk) -> Result<Fits, Stuck> {
+        let mut most = walk.tile;
+        loop {
+            let width = match walk.width {
+                Some(width) => width,
+                None => *walk.width.insert(self.lane.learning_unit(walk.context, most)),
+            };
+            let (fit, took) = self.engine.learn_fit(width)?;
+            walk.asking += took;
+            let fits = match fit {
+                UnitFit::Ready(fits) => fits,
+                // settled when the unit was rewound: nothing chosen now moves it
+                UnitFit::Fixed(rows) => return Ok(Fits::Rows(rows)),
+                UnitFit::Forward => return Ok(Fits::Untrained),
+                UnitFit::NoRoom => {
+                    walk.width = None; // chosen again when there is room
+                    return Ok(Fits::NoRoom);
+                }
+                // the engine cannot say on this device: told as chosen, and its own admission decides as it runs
+                UnitFit::Unknown => width,
+            };
+            if fits >= width {
+                return Ok(if self.engine.learn_widest(width) { Fits::Rows(width) } else { Fits::Untrained });
+            }
+            walk.refitted += 1;
+            walk.width = None;
+            most = fits;
+        }
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
-        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, tile, context, widest, .. } = walk;
+        let Walk { walker, step, learns_as, began, compute, moving, visits, beside, units, decoded, trained, tile, context, widest, asking, refitted, .. } = walk;
         let quarantined = match self.engine.detach_shadow(learns_as) {
             Ok(()) => quarantined,
             Err(attached) => Some(attached.to_string().into()), // cold: a gene that would not come off
@@ -221,7 +294,7 @@ impl Driver<'_, '_> {
         }
         continuum_base::probe!(class = "learning.walk", seat = %walker.seat.0, persona = %walker.mind.0,
             units = units, visits = visits, beside = beside, decoded = decoded, trained = trained,
-            tile = tile.get(), widest = widest, context = context,
+            tile = tile.get(), widest = widest, context = context, refitted = refitted, asking_us = asking.as_micros() as u64,
             compute_ms = compute.as_millis() as u64, moving_ms = moving.as_millis() as u64, open_ms = began.elapsed().as_millis() as u64, outcome = ?outcome,
             "a lesson's walk ended: its units' own Core time apart from the time it was open");
         let seat = walker.seat;

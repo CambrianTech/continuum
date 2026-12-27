@@ -132,6 +132,11 @@ impl Arrivals {
         Self { room: node().reader::<KvRoom>(KV_ROOM, Key::ONE), said: None, attempts: 0, asleep: false, _waker: waker }
     }
 
+    /// The room as it stands: what an open walk no unit of which fits waits to see change.
+    pub(super) fn room(&self) -> super::walk::Room {
+        super::walk::Room(self.revision())
+    }
+
     fn revision(&self) -> Option<u64> {
         self.room.latest().map(|snapshot| snapshot.revision.through)
     }
