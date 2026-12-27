@@ -88,8 +88,8 @@ impl OwnVoice {
         self.rate
     }
 
-    /// Say `line` after what she is saying. Ends once her mouth has it, or false when this voice closed first and it was
-    /// never taken. It is the caller's to run, apart from any voice but hers; her next line follows its end.
+    /// Say `line` after what she is saying. Ends once her mouth has taken it in, or false when this voice closed first and it
+    /// never was. That it was heard is told by its playout, never by this. It is the caller's to run, apart from any voice but hers; her next line follows its end.
     pub fn say(&self, line: Line) -> impl std::future::Future<Output = bool> + Send + 'static {
         let mouth = self.mouth.teller();
         async move { mouth.tell(Input::Say(line)).await }
