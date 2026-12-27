@@ -35,7 +35,7 @@ mod staging;
 pub(super) fn shown<T: airc_core::shown_id::ShownKind>(
     id: Uuid,
 ) -> Result<airc_core::shown_id::Shown<T>, airc_core::shown_id::ShownIdError> {
-    airc_core::shown_id::Shown::try_from(id.to_string().as_str())
+    id.to_string().parse()
 }
 
 pub(super) fn data_runtime() -> Arc<CommandExecutor> {
