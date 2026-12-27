@@ -518,6 +518,7 @@ impl LlmDeliberationFaculty {
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
     pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
         // an act served without being offered first holds the head it was sent behind now
         if let Some(held) = view.pending_tools.take() {
             self.commit_tools(held);
@@ -549,7 +550,10 @@ impl LlmDeliberationFaculty {
     /// Her prompt is handed to the engine now: its tail as sent is offered to her view (`View::offer_tail`) and kept
     /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it. The head
     /// it is sent behind is hers from now too (`offer_tools`): the act that follows asks for the same first bytes.
+    /// Head and tail reach her checkpoint as one change (`WorkingMemory::together`): one written meanwhile keeps
+    /// both or neither, never a head beside the tail of another (Codex on #6636).
     pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
         if let Some(head) = view.pending_tools.take() {
             self.offer_tools(head);
         }
@@ -559,6 +563,7 @@ impl LlmDeliberationFaculty {
 
     /// The engine refused her prompt before holding any of it: her next render judges her tail afresh.
     pub(in super::super) fn view_withdrawn(&self, activity: continuum_persona_engine::protocol::ActivityId) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
         self.withdraw_tools();
         self.offer_view(activity, continuum_context::view::View::withdraw_tail);
     }

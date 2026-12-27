@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::cognition::tool_head::Unmet;
-use crate::cognition::working_memory::held_tools::HeldTools;
+use crate::cognition::working_memory::held_tools::{HeldTools, KeptHead};
 use crate::cognition::working_memory::WorkingMemory;
 
 /// Her working memory after a restart: what its checkpoint kept, decoded into a new one.
@@ -31,6 +31,21 @@ impl Sent {
     }
 }
 
+/// What a checkpoint written now would keep of her head and of her views.
+#[derive(Debug, PartialEq)]
+struct Checkpointed {
+    head: KeptHead,
+    views: String,
+}
+
+impl Checkpointed {
+    fn of(memory: &WorkingMemory) -> Self {
+        let snapshot = memory.snapshot();
+        let views = serde_json::to_string(&snapshot.context_views).expect("her views encode");
+        Self { head: KeptHead { tools: snapshot.held_tools, sent: snapshot.sent_head }, views }
+    }
+}
+
 /// Her first act held a head; then the build changed, her call met the change, and the act that turned her head was
 /// handed to the engine and not answered.
 struct Unanswered {
@@ -42,6 +57,8 @@ struct Unanswered {
     /// The head her first act held, and the schemas it was sent with.
     held: HeldTools,
     first_specs: Option<Arc<[NativeToolSpec]>>,
+    /// Her checkpoint as it stood with that act rendered and not yet handed over.
+    unsent: Checkpointed,
     /// The act that turned her head, as sent.
     turned: DeliberationPromptView,
 }
@@ -58,8 +75,9 @@ impl Unanswered {
         let mut turned = faculty.prompt_view_within(&ws, 200_000);
         assert!(turned.capacity_error.is_none() && turned.budget_fault.is_none());
         assert_ne!(turned.tools.specs, first.tools.specs, "her refused call turned her head");
+        let unsent = Checkpointed::of(&memory);
         faculty.view_offered(turned.activity, &mut turned);
-        Self { ws, memory, faculty, held, first_specs: first.tools.specs, turned }
+        Self { ws, memory, faculty, held, first_specs: first.tools.specs, unsent, turned }
     }
 
     /// Asha on `memory`, in a build that requires of the first verb `held` names a field its text never declared.
@@ -114,4 +132,28 @@ fn the_act_after_a_restart_sends_the_request_the_engine_was_reading_and_keeps_it
     // and the act after that one, with nothing answered still: the same again, no head turned by asking twice
     let twice = faculty.prompt_view_within(&sent.ws, 200_000);
     assert_eq!(Sent::of(&twice), Sent::of(&sent.turned));
+}
+
+// what this catches (Codex on #6636 at 861ef686d6): her head's tools and its text sat under two locks and her tail under a
+// third, each published on its own, so a checkpoint written between them kept the tools of one head with the text of
+// another, or a head beside the tail sent behind a different one. They are one change: a checkpoint after an offer
+// keeps the offered head AND its tail, one after the engine refused it before holding any keeps neither, and a prompt
+// offered and refused twice leaves her exactly where the first refusal did.
+#[test]
+fn a_checkpoint_keeps_an_offered_head_with_its_tail_and_a_refused_one_with_neither() {
+    let sent = Unanswered::new();
+    let offered = Checkpointed::of(&sent.memory);
+    assert_eq!(offered.head.sent.as_ref().map(|head| &head.specs), sent.turned.tools.specs.as_ref(), "the head it was sent behind");
+    assert_ne!(offered.head, sent.unsent.head);
+    assert_ne!(offered.views, sent.unsent.views, "and the tail sent behind it");
+    sent.faculty.view_withdrawn(sent.turned.activity);
+    assert_eq!(Checkpointed::of(&sent.memory), sent.unsent, "refused before the engine held any: as if never handed over");
+    // the same act again, refused again
+    let mut again = sent.faculty.prompt_view_within(&sent.ws, 200_000);
+    let unsent = Checkpointed::of(&sent.memory);
+    assert_eq!(unsent.head, sent.unsent.head, "rendering holds no head");
+    sent.faculty.view_offered(again.activity, &mut again);
+    assert_eq!(Checkpointed::of(&sent.memory).head, offered.head, "the head her refused call turned is offered again");
+    sent.faculty.view_withdrawn(again.activity);
+    assert_eq!(Checkpointed::of(&sent.memory), unsent, "and withdrawn to the one she began with");
 }

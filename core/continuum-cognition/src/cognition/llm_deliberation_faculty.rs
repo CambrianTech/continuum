@@ -218,10 +218,9 @@ pub struct LlmDeliberationFaculty {
     /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
     /// that only appends, turned over when it outgrows her history's grant.
     views: prompt::Views,
-    /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
-    tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
-    /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
-    sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
+    /// The head her epoch holds (`prompt/tools_epoch.rs`): the tool set it chose and the text it was sent with, one
+    /// value under one lock, changed only where her head is.
+    head: parking_lot::Mutex<crate::cognition::working_memory::held_tools::KeptHead>,
     /// The head her last offered prompt replaced, until the engine answers or refuses it (`prompt/tools_epoch.rs`).
     replaced_head: parking_lot::Mutex<Option<prompt::Replaced>>,
     /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
@@ -265,8 +264,7 @@ impl LlmDeliberationFaculty {
             decoding: relaxed_decoding(),
             working_set: None,
             views: prompt::Views::default(),
-            tools_epoch: parking_lot::Mutex::new(None),
-            sent_head: parking_lot::Mutex::new(None),
+            head: parking_lot::Mutex::new(Default::default()),
             replaced_head: parking_lot::Mutex::new(None),
             hands_seen: parking_lot::Mutex::new(None),
             tools_resumed: std::sync::atomic::AtomicBool::new(false),
