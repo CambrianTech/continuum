@@ -5,8 +5,15 @@ fn gene(path: &str, scale: f64) -> ActiveAdapterRequest {
     ActiveAdapterRequest { name: path.to_owned(), path: path.to_owned(), domain: String::new(), scale }
 }
 
+/// What the composer answers for a turn in `activity`, where she may run `runnable`.
+fn composed_in(activity: u128, runnable: &[&str], proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
+    let blocks = Stream::of(uuid::Uuid::from_u128(7), uuid::Uuid::from_u128(activity));
+    let runnable = runnable.iter().map(|path| (*path).to_owned()).collect();
+    Composed { blocks, runnable, proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }) }
+}
+
 fn composed(proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
-    Composed { proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }) }
+    composed_in(1, &[], proposed, held)
 }
 
 // what this catches (card c4905d7f; Benchy on the M5, 2026-11-29: 131,083 tokens re-prefilled at a
@@ -70,20 +77,37 @@ fn a_page_in_and_an_adoption_are_ordered_steps() {
 
 // what this catches (the M5, 2026-12-25: 16 moves between two rooms prefilled 539,039 tokens again; each activity
 // now continues its own stream): a turn with nothing said carrying the genes of the activity her last turn was in to
-// another activity's blocks, which the engine then clears; and that turn dropping the proposal that waits for her
-// view's start, so a changed set would never be adopted (most turns have no line).
+// another activity's blocks, which the engine then clears; and that turn dropping the set that waits for its view's start,
+// so a changed set would never be adopted (most turns have no line). And (Codex on #6633) a view of one activity adopting
+// the set chosen for another, or one with a gene retired since, in her live cycle or in her mind cycle, its mirror.
 #[test]
-fn a_turn_with_no_line_carries_what_its_own_blocks_hold_and_keeps_what_waits() {
+fn what_waits_is_adopted_only_by_its_own_activity_and_only_while_it_may_run() {
+    let (a, b) = (1, 2);
+    let (here, there, routed) = ([gene("code/owner", 0.5)], [gene("speech", 0.25)], [gene("routed", 1.0)]);
+    let all = ["code/owner", "speech", "routed"];
     let slot = GenomeSlot::default();
-    let (here, there) = ([gene("code/owner", 0.5)], [gene("speech", 0.25)]);
-    slot.propose(composed(&[gene("routed", 1.0)], Some(&here)));
+    assert_eq!(slot.propose(composed_in(a, &all, &routed, Some(&here))), Proposed::Deferred);
     assert_eq!(*slot.applied(), here, "in one activity her request carries what its blocks hold");
-    slot.keep(Some(Phenotype { genes: there.to_vec() }));
+
+    slot.keep(composed_in(b, &all, &there, Some(&there)));
     assert_eq!(*slot.applied(), there, "a turn in another carries that activity's, never the last one's");
-    slot.keep(None);
-    assert_eq!(*slot.applied(), there, "an activity holding no blocks has nothing to keep: her request is as it was");
-    let adopted = slot.adopt_at_start().expect("test: the proposal still waits"); // JUSTIFIED: test fixture
-    assert_eq!(*adopted, [gene("routed", 1.0)], "the proposal waited through both turns");
+    let mind = GenomeSlot::default();
+    mind.mirror(&slot);
+    for (whose, slot) in [("live", &slot), ("mirror", &mind)] {
+        assert_eq!(slot.adopt_at_start(), None, "{whose}: its view starts, and adopts nothing chosen for the first");
+        assert_eq!(*slot.applied(), there, "{whose}");
+    }
+
+    slot.unread();
+    assert_eq!(slot.adopt_at_start(), None, "her genes could not be read: nothing is adopted unchecked");
+    slot.keep(composed_in(a, &all, &here, Some(&here)));
+    assert_eq!(slot.adopt_at_start().as_deref(), Some(&routed.to_vec()), "it waited through the turns elsewhere");
+
+    slot.propose(composed_in(a, &all, &routed, Some(&here)));
+    slot.keep(composed_in(a, &["code/owner", "speech"], &here, Some(&here)));
+    assert_eq!(slot.adopt_at_start(), None, "a gene of it was retired while it waited");
+    slot.keep(composed_in(a, &["speech"], &[], None));
+    assert!(slot.applied().is_empty(), "the gene its blocks hold was retired: it is not carried on");
 }
 
 // what this catches: an ask answered by two ticks (a second composition for a turn that asked once), or carried
@@ -148,7 +172,7 @@ mod stress {
             while !done.load(std::sync::atomic::Ordering::Acquire) {
                 mind.mirror(&live);
                 let held = mind.applied()[0].path.trim_start_matches('h').to_owned();
-                let pending = mind.pending.lock().as_ref().map(|genes| genes[0].path.trim_start_matches('p').to_owned());
+                let pending = mind.pending.lock().sets.values().next().map(|genes| genes[0].path.trim_start_matches('p').to_owned());
                 assert_eq!(pending.as_deref(), Some(held.as_str()), "the mirror paired two revisions");
             }
         });
