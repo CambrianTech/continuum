@@ -173,7 +173,9 @@ mod tests {
         for name in [&pair.adapter, &pair.optimizer] {
             std::fs::write(kept.dir.join(name), b"old").expect("test: previous file");
         }
-        kept.store.save(&old, &kept.served, &Positional(pair.clone())).expect("test: previous record");
+        let saved = Positional(pair);
+        kept.store.save(&old, &kept.served, &saved).expect("test: previous record");
+        let Positional(pair) = saved;
         assert!(kept.last(HER).expect("test: first start").is_none());
         commit(&kept, dir.path(), HER, b"new").expect("test: commit");
         assert_eq!(kept.store.load(&old, &kept.served).matched().expect("test: previous record").0, pair);

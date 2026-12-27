@@ -338,7 +338,7 @@ and is emptied before anything else runs (`Execute::submit_branched`, the tier's
 `driver/in_work/branch.rs`). The branch holds nothing between steps and leaves its stream at the next switch as a
 finished one-off does. It costs the labelled rows a second decode and one checkpoint take a step. A chunk whose
 branch cannot be had (every stream taken, her point refused) is served and not learned, said as
-`learning.in_work.unbranched` with its reason; her turn never waits and no mind at work is moved out for a branch.
+`learning.in_work.unlearned` with its reason; her turn never waits and no mind at work is moved out for a branch.
 A branch that will not empty stays on the lease list of `driver/lesson_head.rs`, so her next cut lets it go first.
 The gate is `tests/shadow_cells.rs` in `continuum-persona-llama`: the row served after a step reads the same whether
 or not that step learned, on Metal and CUDA. Not built: both decodes in one engine step.
