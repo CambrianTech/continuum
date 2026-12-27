@@ -7,7 +7,9 @@
 //! claim is `continuum_kernel`'s `Topology`; this names the pair once so every holder of a frame says one type.
 
 use continuum_blocks::{Region, RegionRefusal, Regions, TierKind};
-use continuum_frame_block::luma::{AnnouncedLuma, LumaRingError};
+use continuum_frame_block::luma::AnnouncedLuma;
+use continuum_frame_block::voice::VoiceRing;
+use continuum_frame_block::RingError;
 use continuum_frame_block::{Announced, Release};
 use continuum_kernel::resources::topology::{NoNode, Topology};
 
@@ -20,6 +22,10 @@ pub type Lease = continuum_frame_block::Lease<Region>;
 pub type LumaReader = continuum_frame_block::luma::LumaReader<Region>;
 /// One entry of such a ring, held.
 pub type LumaHeld = continuum_frame_block::luma::LumaHeld<Region>;
+/// A voice's mapped ring of samples, claimed the same way.
+pub type VoiceReader = continuum_frame_block::voice::VoiceReader<Region>;
+/// One span of such a ring, held.
+pub type VoiceHeld = continuum_frame_block::voice::VoiceHeld<Region>;
 /// Which opening of a publication's block a reader, a lease or a ring is of, and what the close of one ends.
 pub use continuum_frame_block::{Close, Opening};
 
@@ -40,7 +46,7 @@ pub enum Unheld {
     #[error("the announced file could not be mapped: {0}")]
     File(#[from] std::io::Error),
     #[error(transparent)]
-    Ring(#[from] LumaRingError),
+    Ring(#[from] RingError),
     #[error("the node's regions could not be reached: {0}")]
     Node(#[from] NoNode),
     #[error("the node refused the mapping's memory: {0}")]
@@ -57,6 +63,11 @@ pub fn open(regions: &dyn Regions, announced: Announced, released: impl Fn(Relea
 /// Map the luma ring a track announced and claim its memory in `regions`.
 pub fn open_luma(regions: &dyn Regions, announced: &AnnouncedLuma) -> Result<LumaReader, Unheld> {
     Ok(LumaReader::over(regions.opened(announced.map()?)?, announced)?)
+}
+
+/// Map the ring a voice announced and claim its memory in `regions`.
+pub fn open_voice(regions: &dyn Regions, announced: &VoiceRing) -> Result<VoiceReader, Unheld> {
+    Ok(VoiceReader::over(regions.opened(announced.map()?)?, announced)?)
 }
 
 /// A real camera block for tests that hold a frame's planes, its mapping held as the core holds one (unclaimed:

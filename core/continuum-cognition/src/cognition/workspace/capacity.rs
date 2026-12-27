@@ -383,7 +383,7 @@ mod tests {
         let served = |model: Option<&str>| ServingSnapshot { active_model: model.map(str::to_owned), ..ServingSnapshot::empty() };
         let (binding, bound) = tokio::sync::watch::channel(());
         let (serving, serves) = tokio::sync::watch::channel(served(None));
-        let mut file = continuum_sage::component::Source::<crate::genome::known_trials::Reading>::of_its_owner(continuum_flow::dataflow::TopicName("test/trials"), "test");
+        let mut file = continuum_sage::component::Source::<crate::genome::known_trials::Reading>::unnamed(continuum_flow::dataflow::TopicName("test/trials"), "test");
         file.say(Err(crate::genome::known_trials::damaged("half a file")));
         let (says, asked) = (file.reader(), AtomicU32::new(0));
         let ready = || {

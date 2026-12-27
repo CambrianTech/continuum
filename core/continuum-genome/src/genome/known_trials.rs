@@ -54,7 +54,7 @@ impl Known {
             return Arc::clone(known);
         }
         let path = file.path().to_path_buf();
-        let source = Source::of_its_owner(TRIALS, "genome.trials");
+        let source = Source::unnamed(TRIALS, "genome.trials");
         let reader = source.reader();
         let this = Arc::new(Self { path: path.clone(), source: Mutex::new(Said { source, stood: false }), reader, changes: OnceLock::new() });
         let unwatched = this.watch().err(); // before the first reading, so a change between the two is told
