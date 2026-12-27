@@ -62,8 +62,6 @@ pub(crate) enum OnEngineError {
     /// Whether a queued example holds her whole prompt could not be read: it waits, and is not withdrawn for it.
     #[error("the capture of a lesson of hers: {0}")]
     Capture(#[from] crate::cognition::prompt_capture::PlaybackError),
-    #[error("the capture of a lesson of hers does not read: {}", .0.join("; "))]
-    CaptureUnread(Vec<String>),
     #[error("the capture class: {0}")]
     CaptureClass(#[source] std::io::Error),
     /// The leases do not cover what the engine measured.

@@ -36,8 +36,10 @@ pub(super) enum NotTaught {
     Flattened,
     #[error("only what followed her last generation was captured: her answer, without the conversation it answered")]
     Tail,
-    #[error("nothing says it holds her whole prompt, and its capture is gone")]
+    #[error("nothing says it holds her whole prompt: it was captured before a call kept its terms")]
     Unproven,
+    #[error("nothing says it holds her whole prompt, and retention removed its capture")]
+    CaptureGone,
 }
 
 /// Why `example` of `persona`'s is not taught, if it is not. One staged before a call said how much of her prompt it holds
@@ -52,27 +54,25 @@ async fn not_taught(persona: Uuid, example: &TrainingExample) -> Result<Option<N
     };
     let held = match call.prompt_held() {
         PromptHeld::Unsaid => captured(persona, &call.capture).await?,
-        said => said,
+        said => Some(said),
     };
     Ok(match held {
-        PromptHeld::Whole => None,
-        PromptHeld::Tail => Some(NotTaught::Tail),
-        PromptHeld::Unsaid => Some(NotTaught::Unproven),
+        Some(PromptHeld::Whole) => None,
+        Some(PromptHeld::Tail) => Some(NotTaught::Tail),
+        Some(PromptHeld::Unsaid) => Some(NotTaught::Unproven),
+        None => Some(NotTaught::CaptureGone),
     })
 }
 
-/// How much of her prompt the call at `cursor` holds, as its capture says: unsaid when retention took it, or when it is from
-/// before its terms were kept.
-async fn captured(persona: Uuid, cursor: &str) -> Result<PromptHeld, OnEngineError> {
+/// How much of her prompt the call at `cursor` holds, by the terms in its capture's head; `None` when the capture is gone.
+/// A lived call exists only because its capture was read back whole, its end included, so one that is not there now was
+/// removed by retention: never an append still on its way.
+async fn captured(persona: Uuid, cursor: &str) -> Result<Option<PromptHeld>, OnEngineError> {
     let cursor = cursor.to_owned();
     let class = crate::cognition::capture::prompt_class().map_err(OnEngineError::CaptureClass)?;
-    match Playback::of(&class, persona).reading(move |playback| playback.detail(&cursor)).await? {
-        Ok(detail) => match detail.submitted {
-            Some(submitted) => Ok(submitted.head.prompt_held()),
-            None if detail.issues.is_empty() => Ok(PromptHeld::Unsaid), // its submission was removed by retention
-            None => Err(OnEngineError::CaptureUnread(detail.issues)),
-        },
-        Err(PlaybackError::NotCaptured(_) | PlaybackError::BadCursor(_)) => Ok(PromptHeld::Unsaid),
+    match Playback::of(&class, persona).reading(move |playback| playback.submitted_head(&cursor)).await? {
+        Ok(head) => Ok(head.map(|head| head.prompt_held())),
+        Err(PlaybackError::NotCaptured(_) | PlaybackError::BadCursor(_)) => Ok(None),
         Err(unread) => Err(unread.into()),
     }
 }

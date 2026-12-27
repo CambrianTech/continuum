@@ -189,10 +189,24 @@ impl Playback {
         Ok(call_frames::read(&frame)?)
     }
 
+    /// A submission's typed fields, read without its request.
+    fn head(&self, submitted: Placed) -> Result<SubmittedHead, PlaybackError> {
+        let (_, raw) = capture_log::frame_head(&self.writer, submitted.cursor.generation, &submitted.entry)?;
+        Ok(rmp_serde::from_slice(&raw).map_err(FrameError::from)?)
+    }
+
+    /// The typed fields the call `cursor` names was submitted with, and nothing else of it read. `None` when retention
+    /// removed its submission and its end still stands.
+    pub fn submitted_head(&self, cursor: &str) -> Result<Option<SubmittedHead>, PlaybackError> {
+        let key = key_of(cursor)?;
+        let index = self.index()?;
+        let places = index.lock().get(&key).cloned().ok_or(PlaybackError::NotCaptured(key))?;
+        places.submitted.map(|submitted| self.head(submitted)).transpose()
+    }
+
     fn header(&self, key: &CallKey, places: &CallPlaces) -> Result<CallHeader, PlaybackError> {
         let submitted = places.submitted.ok_or_else(|| PlaybackError::NotCaptured(key.clone()))?;
-        let (_, raw) = capture_log::frame_head(&self.writer, submitted.cursor.generation, &submitted.entry)?;
-        let head: SubmittedHead = rmp_serde::from_slice(&raw).map_err(FrameError::from)?;
+        let head = self.head(submitted)?;
         let newest = [places.submitted, places.terminal, places.incomplete].iter().flatten().map(|p| p.entry.captured_at_ms).max();
         Ok(CallHeader {
             cursor: cursor_of(key),
