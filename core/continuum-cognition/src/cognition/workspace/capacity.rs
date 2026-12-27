@@ -235,7 +235,7 @@ impl CapacityReadiness {
             if !self.handle.load().adapter.serves_on_shared_pool() {
                 return Some("placement"); // served elsewhere, she has no genes to wait for
             }
-            return crate::genome::composer::readable(self.persona).then_some("genes");
+            return crate::genome::composer::readable().then_some("genes");
         }
         if self.room_freed() {
             return Some("room");
@@ -414,6 +414,24 @@ mod tests {
         let told = GenesToldBy { binding: binding.subscribe(), serving: None, trials: Some(reader) };
         let mut wait = std::pin::pin!(told.until(ready));
         assert!(std::future::Future::poll(wait.as_mut(), &mut cx).is_ready(), "a repair made during the asking is not lost");
+
+        // a file that cannot be read where the OS tells of no changes: its directory is a file
+        let dir = tempfile::tempdir().expect("test: dir");
+        std::fs::write(dir.path().join("genome"), "a file").expect("test: written");
+        let known = crate::genome::known_trials::Known::of(&crate::genome::gene_trial::GeneTrials::at(dir.path().join("genome/trials.json")));
+        assert!(known.read().is_err());
+        let (reader, asked) = (known.reader(), AtomicU32::new(0));
+        let said = reader.latest().expect("test: said").revision;
+        let ready = || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            known.said().is_ok()
+        };
+        let told = GenesToldBy { binding: binding.subscribe(), serving: None, trials: Some(reader.clone()) };
+        let mut wait = std::pin::pin!(told.until(ready));
+        let mut parked = || std::future::Future::poll(wait.as_mut(), &mut cx).is_pending();
+        assert!(parked() && parked() && parked());
+        assert!(asked.load(Ordering::Relaxed) <= 2, "asked once, and once more for what was said before it subscribed");
+        assert_eq!(reader.latest().expect("test: said").revision, said, "its asking says nothing");
     }
 
     /// A readiness at the window the one determiner decides for this binding (a test adapter is

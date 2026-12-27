@@ -30,7 +30,7 @@ pub type Reading = Result<Arc<[GeneTrial]>, Damaged>;
 /// One trial file, as this process knows it.
 pub struct Known {
     path: PathBuf,
-    said: Mutex<Said>,
+    source: Mutex<Said>,
     /// What was said last, read without the lock a reading of the disk is made under.
     reader: Reader<Reading>,
     /// The OS's word of changes. Empty where it gives none: then each composition reads the file itself, and asks again.
@@ -56,7 +56,7 @@ impl Known {
         let path = file.path().to_path_buf();
         let source = Source::of_its_owner(TRIALS, "genome.trials");
         let reader = source.reader();
-        let this = Arc::new(Self { path: path.clone(), said: Mutex::new(Said { source, stood: false }), reader, changes: OnceLock::new() });
+        let this = Arc::new(Self { path: path.clone(), source: Mutex::new(Said { source, stood: false }), reader, changes: OnceLock::new() });
         let unwatched = this.watch().err(); // before the first reading, so a change between the two is told
         this.read_again(unwatched);
         known.insert(path, Arc::clone(&this));
@@ -66,7 +66,7 @@ impl Known {
     /// Read the file and say what it holds. One read decides it: a file deleted meanwhile is missing, never empty. A damaged
     /// file nobody will tell of says that too: a turn waiting for it is woken only by another that composes.
     fn read_again(&self, unwatched: Option<file_changes::Error>) {
-        let mut said = self.said.lock();
+        let mut said = self.source.lock();
         let read = std::fs::read(&self.path);
         let missing = matches!(&read, Err(e) if e.kind() == ErrorKind::NotFound);
         let at = self.path.display();
@@ -97,12 +97,18 @@ impl Known {
         Ok(())
     }
 
-    /// What the file says now.
-    pub fn now(self: &Arc<Self>) -> Reading {
+    /// What the file says, for a turn composing: where the OS tells of no changes it is read again here, and said.
+    pub fn read(self: &Arc<Self>) -> Reading {
         if self.changes.get().is_none() {
             let unwatched = self.watch().err();
             self.read_again(unwatched);
         }
+        self.said()
+    }
+
+    /// What was said of the file last. It reads nothing and says nothing, so whoever waits on [`Self::reader`] can ask it
+    /// without waking itself.
+    pub fn said(&self) -> Reading {
         self.reader.latest().map_or_else(|| Err(damaged("gene trials were never read")), |said| Reading::clone(&said.value)) // map_or_else: `of` reads before it hands one out
     }
 
@@ -140,12 +146,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("test: dir");
         let file = GeneTrials::at(dir.path().join("trials.json"));
         let known = Known::of(&file);
-        assert_eq!(known.now().expect("test: read").len(), 0, "no file yet is no trials");
+        assert_eq!(known.read().expect("test: read").len(), 0, "no file yet is no trials");
         std::fs::write(file.path(), "[]").expect("test: an empty list");
         known.read_again(None);
         std::fs::remove_file(file.path()).expect("test: gone");
         known.read_again(None);
-        assert!(known.now().is_err(), "an empty list stood here, and is gone");
+        assert!(known.read().is_err(), "an empty list stood here, and is gone");
         let beside = |name: &str| Ok(file_changes::Event::new(EventKind::Any).add_path(dir.path().join(name)));
         assert!(concerns(&beside("trials.json"), OsStr::new("trials.json")) && !concerns(&beside("manifest.json"), OsStr::new("trials.json")));
         file.open(Uuid::from_u128(1), "code", Path::new("/genes/code.gguf"), "base", 1).expect("test: saved");
@@ -157,7 +163,7 @@ mod tests {
         reader.wait_for(|said| said.is_err()).await.expect("test: the damage is said");
         std::fs::remove_file(file.path()).expect("test: gone");
         known.read_again(None);
-        assert!(known.now().is_err(), "gone where one stood is not a mind with no genes");
+        assert!(known.read().is_err(), "gone where one stood is not a mind with no genes");
         let beside = dir.path().join("beside");
         std::fs::write(&beside, &whole).expect("test: written");
         std::fs::rename(&beside, file.path()).expect("test: put back whole");
