@@ -64,8 +64,8 @@ pub use stamp::{CapturedCredit, ClaimReceipt, CreditRole, OutcomeStamp, ServedPr
 
 mod executor;
 pub use executor::*;
-mod speech_discipline_trait;
-pub use speech_discipline_trait::*;
+mod submit;
+pub use submit::*;
 mod redrive;
 mod credit_acceptance_region;
 mod settle_slots;

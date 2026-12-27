@@ -206,38 +206,6 @@
         }
     }
 
-    // what this catches (card 657e74de): the speech-discipline plan is exactly {burst →
-    // PASS} in its OWN bucket at the curated floor — never the chat domain, never a
-    // stamp, never a completion other than the silence token the parser reads.
-    #[test]
-    pub(super) fn a_gated_echo_plans_as_burst_to_pass_in_its_own_bucket() {
-        let plan = plan_speech_discipline("[wake] You are Paige, awake on the continuum grid.");
-        assert_eq!(plan.trait_kind, SPEECH_DISCIPLINE_TRAIT);
-        assert_eq!(
-            plan.bucket_key(),
-            SPEECH_DISCIPLINE_TRAIT,
-            "unstamped: the bare bucket"
-        );
-        assert_eq!(plan.completion, SILENCE_COMPLETION);
-        assert!(plan.prompt.starts_with("[wake]"));
-        assert!(
-            plan.quality >= TRAINING_QUALITY_BAR,
-            "curated floor clears the chat gate"
-        );
-        assert!(plan.stamp.is_none());
-        // and the token is the one the Speak seam decides silence on
-        assert_eq!(
-            crate::cognition::deliberation_parse::decision_from_response(
-                SILENCE_COMPLETION,
-                None,
-                &[]
-            ),
-            crate::cognition::workspace::Decision::pass()
-        );
-        // the bucket is measurable: its gym exists, so the sentinel can adopt or refuse
-        assert!(crate::cognition::gym::gym_for_trait(SPEECH_DISCIPLINE_TRAIT).is_some());
-    }
-
     // what this catches: card 3eaabbc6 — a successful transport can carry a
     // refused submit; absent/malformed receipts must never look like acceptance.
     #[tokio::test]
