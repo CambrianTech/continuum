@@ -115,14 +115,16 @@ impl HeardVoice {
     }
 
     /// What she is told of it speaking now, for her awareness: who, and how far. The words are in the room's line; one that
-    /// is no line of the room is quoted once it has been said.
+    /// is no line of the room is quoted once it has been said, and only when she heard all of it: words that went by her are
+    /// not hers to have.
     pub fn told(&self) -> Option<String> {
         let line = self.line.as_ref()?;
-        let who = continuum_base::shown_text::shown_text(&self.of.channel);
+        let who = &self.of.channel;
         let missed = if line.missed == 0 { String::new() } else { format!(", and you missed {} of it", tenths(line.missed, line.frames)) };
         match (line.said, line.line) {
             (Said::Now, _) if self.open => Some(format!("{who} is speaking aloud now: {} of this line is said{missed}", tenths(line.heard + line.missed, line.frames))),
-            (Said::Whole, None) => Some(format!("{who} said aloud: \"{}\"{}", continuum_base::shown_text::shown_text(&line.text), missed)),
+            (Said::Whole, None) if line.missed == 0 => Some(format!("{who} said aloud: {:?}", line.text)), // {:?}: one line, its quotes and breaks escaped
+            (Said::Whole, None) => Some(format!("{who} said something aloud{missed}")),
             (Said::BrokenOff, _) => Some(format!("{who} broke off after {} of a line{missed}", tenths(line.heard + line.missed, line.frames))),
             _ => None,
         }
@@ -202,7 +204,11 @@ mod tests {
         assert_eq!(asha.line(), (20, 10, Said::Whole));
         asha.span(&person, true, None);
         assert_eq!(asha.2.told().as_deref(), Some("asha said aloud: \"Wait for me.\""), "nobody posted it: its words are hers from here");
-        asha.span(&sentence("And then", Some(2), 70, 110), true, None);
+        let aside = sentence("Never mind the deploy.", None, 70, 90);
+        asha.span(&aside, false, None);
+        asha.span(&aside, true, Some(Unheard { expected: 70, next: 80 }));
+        assert_eq!((asha.line(), asha.2.told().as_deref()), ((10, 10, Said::Whole), Some("asha said something aloud, and you missed 50% of it")), "words she did not hear are not quoted to her");
+        asha.span(&sentence("And then", Some(2), 90, 130), true, None);
         asha.2.heeds(&Heeded::Closed);
         assert_eq!((asha.line(), asha.2.is_speaking()), ((10, 0, Said::BrokenOff), false));
         assert_eq!(asha.2.told().as_deref(), Some("asha broke off after 20% of a line"));
