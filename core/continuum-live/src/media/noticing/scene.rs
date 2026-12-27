@@ -15,8 +15,10 @@
 
 use std::num::NonZeroU8;
 
-/// The side of a cell, in luma pixels of an entry at most 80 wide: about a face across a room.
-const CELL: usize = 8;
+/// The cells along a picture's longer edge: one is about a face across a room, whatever the entry's resolution.
+const ACROSS: usize = 10;
+/// The least pixels a cell is wide: a picture under `ACROSS` of these is cut into fewer cells, never into noisier ones.
+const CELL_PIXELS: usize = 8;
 /// How often a camera watching nothing may say that something changed.
 const FALSE_PER_HOUR: f64 = 1.0;
 /// How much of its past a cell calls usual.
@@ -84,13 +86,35 @@ enum Phase {
     Changing { passing: Vec<Usual>, before: Option<Vec<Usual>> },
 }
 
+/// One edge of the picture, cut into cells of nearly equal whole pixels.
+#[derive(Debug, Clone, Copy)]
+struct Cut {
+    pixels: usize,
+    cells: usize,
+}
+
+impl Cut {
+    /// `pixels` in the nearest count of cells `side` wide, at least one.
+    fn of(pixels: usize, side: f64) -> Self {
+        Self { pixels, cells: (pixels as f64 / side).round().max(1.0) as usize }
+    }
+
+    /// The pixel cell `index` begins at.
+    fn edge(&self, index: usize) -> usize {
+        index * self.pixels / self.cells
+    }
+
+    /// Where cell `index` begins, as a share of the edge.
+    fn share(&self, index: usize) -> f32 {
+        index as f32 / self.cells as f32
+    }
+}
+
 /// One camera's picture as it usually is. A new opening or generation of the camera is a new scene.
 #[derive(Debug)]
 pub struct Scene {
-    columns: usize,
-    rows: usize,
-    width: usize,
-    height: usize,
+    across: Cut,
+    down: Cut,
     cells: Vec<Usual>,
     shared: Usual,
     phase: Phase,
@@ -107,17 +131,17 @@ pub struct Scene {
 impl Scene {
     /// A camera whose entries are `width` by `height`, about `per_second` of them, `slots` kept.
     pub fn new(width: u16, height: u16, per_second: NonZeroU8, slots: u16) -> Self {
-        let (width, height) = (usize::from(width), usize::from(height));
-        let (columns, rows) = (width.div_ceil(CELL), height.div_ceil(CELL));
-        let cells = columns * rows;
+        let longest = usize::from(width.max(height));
+        // a cell is square: as wide as the longer edge's
+        let side = longest as f64 / (longest / CELL_PIXELS).clamp(1, ACROSS) as f64;
+        let (across, down) = (Cut::of(width.into(), side), Cut::of(height.into(), side));
+        let cells = across.cells * down.cells;
         let memory = USUAL_SECONDS * f64::from(per_second.get());
         // Gaussian tail: each cell and the share they have in common judged at every entry of an hour
         let judged = (cells + 1) as f64 * f64::from(per_second.get()) * 3_600.0 / FALSE_PER_HOUR;
         Self {
-            columns,
-            rows,
-            width,
-            height,
+            across,
+            down,
             cells: vec![Usual::default(); cells],
             shared: Usual::default(),
             phase: Phase::Learning,
@@ -131,7 +155,7 @@ impl Scene {
 
     /// The next entry, tight rows of `width` bytes. `None` when it says nothing new, or is not an entry of this size.
     pub fn see(&mut self, luma: &[u8]) -> Option<Change> {
-        if luma.len() != self.width * self.height || luma.is_empty() {
+        if luma.len() != self.across.pixels * self.down.pixels || luma.is_empty() {
             return None;
         }
         self.reduce(luma);
@@ -175,14 +199,15 @@ impl Scene {
         }
     }
 
-    /// Each cell's mean, into `now`: one pass over the entry.
+    /// Each cell's mean, into `now`: one pass over the entry where it lies.
     fn reduce(&mut self, luma: &[u8]) {
-        for row in 0..self.rows {
-            let (top, bottom) = (row * CELL, ((row + 1) * CELL).min(self.height));
-            for column in 0..self.columns {
-                let (left, right) = (column * CELL, ((column + 1) * CELL).min(self.width));
-                let sum: u32 = (top..bottom).map(|y| luma[y * self.width + left..y * self.width + right].iter().map(|&p| u32::from(p)).sum::<u32>()).sum();
-                self.now[row * self.columns + column] = f64::from(sum) / ((bottom - top) * (right - left)) as f64;
+        for row in 0..self.down.cells {
+            let (top, bottom) = (self.down.edge(row), self.down.edge(row + 1));
+            for column in 0..self.across.cells {
+                let (left, right) = (self.across.edge(column), self.across.edge(column + 1));
+                let lines = luma[top * self.across.pixels..bottom * self.across.pixels].chunks_exact(self.across.pixels);
+                let sum: u64 = lines.map(|line| u64::from(line[left..right].iter().map(|&p| u32::from(p)).sum::<u32>())).sum();
+                self.now[row * self.across.cells + column] = sum as f64 / ((bottom - top) * (right - left)) as f64;
             }
         }
     }
@@ -200,15 +225,14 @@ impl Scene {
         let mut found: Option<(usize, usize, usize, usize)> = None;
         for (at, (usual, value)) in self.cells.iter().zip(&self.now).enumerate() {
             if usual.strays(value - shared, self.far) {
-                let (column, row) = (at % self.columns, at / self.columns);
+                let (column, row) = (at % self.across.cells, at / self.across.cells);
                 found = Some(match found {
                     None => (column, row, column, row),
                     Some((l, t, r, b)) => (l.min(column), t.min(row), r.max(column), b.max(row)),
                 });
             }
         }
-        let share = |cells: usize, of: usize| (cells * CELL).min(of) as f32 / of as f32;
-        found.map(|(l, t, r, b)| Region { left: share(l, self.width), top: share(t, self.height), right: share(r + 1, self.width), bottom: share(b + 1, self.height) })
+        found.map(|(l, t, r, b)| Region { left: self.across.share(l), top: self.down.share(t), right: self.across.share(r + 1), bottom: self.down.share(b + 1) })
     }
 
     fn learn(&mut self, shared: f64) {
@@ -251,9 +275,14 @@ mod tests {
         }
 
         fn entry(&mut self, draw: impl Fn(usize, usize) -> f64) -> Vec<u8> {
-            (0..WIDE * HIGH)
+            self.entry_of((WIDE, HIGH), draw)
+        }
+
+        /// The same room at `size`: `draw` is asked in the coordinates of the 80 by 45 one.
+        fn entry_of(&mut self, (wide, high): (usize, usize), draw: impl Fn(usize, usize) -> f64) -> Vec<u8> {
+            (0..wide * high)
                 .map(|at| {
-                    let (x, y) = (at % WIDE, at / WIDE);
+                    let (x, y) = (at % wide * WIDE / wide, at / wide * HIGH / high);
                     (60.0 + x as f64 + draw(x, y) + self.noise * self.roll()).clamp(0.0, 255.0) as u8
                 })
                 .collect()
@@ -340,6 +369,29 @@ mod tests {
         let entry = room.entry(|x, y| if (60..70).contains(&x) && y > 15 { 40.0 } else { screen(true)(x, y) });
         let Some(Change::Began(Extent::Part(place))) = scene.see(&entry) else { panic!("test: unnoticed") };
         assert!(place.left > 0.6, "the person, not the screen: {place:?}");
+    }
+
+    // what this catches: a sharper luma ring (Joel, 2026-12-27: under VGA nothing is really seen) cut into cells of the same
+    // pixels, which are over a hundred times as many and each a scrap of a face: what is said, and when, would change with the
+    // camera's resolution. One person enters and stays, upright and on its side, at three sizes.
+    #[test]
+    fn what_is_noticed_does_not_depend_on_the_resolution() {
+        let told = |size: (usize, usize)| {
+            let mut room = Room { seed: 9, noise: 2.0 };
+            let mut scene = Scene::new(size.0 as u16, size.1 as u16, NonZeroU8::new(5).expect("test: 5"), 32);
+            // eight entries of each picture, round and round: the noise is there and the test stays quick
+            let empty: Vec<_> = (0..8).map(|_| room.entry_of(size, still)).collect();
+            let someone: Vec<_> = (0..8).map(|_| room.entry_of(size, |x, y| if (40..56).contains(&x) && y >= 15 { 40.0 } else { 0.0 })).collect();
+            let pictures = (0..500usize).map(|step| if step < 300 { &empty[step % 8] } else { &someone[step % 8] });
+            pictures.enumerate().filter_map(|(step, entry)| scene.see(entry).map(|change| (step, change))).collect::<Vec<_>>()
+        };
+        let small = told((80, 45));
+        let [(300, Change::Began(Extent::Part(place))), (_, Change::Settled)] = small[..] else { panic!("test: {small:?}") };
+        assert_eq!((place.left, place.right, place.bottom), (0.5, 0.7, 1.0));
+        for size in [(320, 180), (853, 480)] {
+            assert_eq!(told(size), small, "{size:?}");
+        }
+        assert!(matches!(told((480, 853))[..], [(300, Change::Began(Extent::Part(_))), (_, Change::Settled)]), "a portrait camera");
     }
 
     // what this catches: an entry of another size read as this one's, past its end.
