@@ -480,6 +480,7 @@ impl LlmDeliberationFaculty {
             },
             result_pointers: Vec::new(),
             grounding_at: 0,
+            hers: Default::default(), // unread until her view is laid
             stimulus: None,
             latest_result: Vec::new(),
             action_statement: None,

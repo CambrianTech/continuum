@@ -148,7 +148,7 @@ impl LlmDeliberationFaculty {
         request: TextGenerationRequest,
         // What the adapter enforces at dispatch (`DispatchTerms`): her think budget and admission.
         terms: crate::ai::types::DispatchTerms,
-        planned: Planned,
+        planned: Planned<'_>,
         receipts: &mut Vec<crate::ai::provenance::GenerationReceipt>,
     ) -> Option<Result<TextGenerationResponse, crate::ai::inference_error::InferenceError>> {
         // Identity belongs to the submitted adapter request. Provider response IDs
@@ -163,7 +163,8 @@ impl LlmDeliberationFaculty {
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
         // Whether this prompt carries what only she may keep, said to the engine on every turn, captured or not: who
         // keeps her turns reads it there (`inference::kept_turns`).
-        let hers = self.hers_in_view(crate::cognition::context_streams::activity::of_step(ws));
+        // Read where her view was rendered into this prompt and carried with it here: her view is not read again.
+        let hers = planned.hers.as_sent(planned.fitted, request.messages.len());
         let privacy = hers.privacy();
         let terms = crate::ai::types::DispatchTerms { privacy, ..terms };
         let mut capture = self.prompt_capture.as_ref().map(|sink| {
@@ -444,7 +445,12 @@ impl LlmDeliberationFaculty {
 }
 
 /// What a prompt's plan says of the call that sends it.
-pub(super) struct Planned {
+pub(super) struct Planned<'p> {
+    /// What in the fitted prompt is hers alone, as read when her view was rendered into it.
+    pub(super) hers: &'p super::prompt::Hers,
+    /// How many messages the prompt had as fitted: the request leaves with these, or without its leading ones when
+    /// it follows a generation of hers.
+    pub(super) fitted: usize,
     /// The allocation her prompt was fitted under: the receipt carries it with the capture.
     pub(super) allocation: Option<crate::ai::provenance::AllocationReceipt>,
     /// What this prompt is expected to take (`expected_occupancy`).

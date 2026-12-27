@@ -314,6 +314,7 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
         streams: Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
+        hers: Default::default(),
         grounding_at: 0,
         history: sequence.clone(),
         stimulus: None,

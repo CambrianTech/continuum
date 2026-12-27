@@ -364,7 +364,7 @@ impl LlmDeliberationFaculty {
             let activity = crate::cognition::context_streams::activity::of_step(ws);
             self.view_offered(activity, &mut view);
             let result = self
-                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected }, receipts)
+                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected, hers: &view.refit.hers, fitted: view.messages.len() }, receipts)
                 .await?;
             gen_await_ms = gen_await_ms.saturating_add(started.elapsed().as_millis() as u64);
             // refused before the engine held any of it: her next render judges her tail afresh. Any other failure
