@@ -62,13 +62,6 @@ impl Driver<'_, '_> {
                 stream.parts_mut().tokens.cut(0);
             }
         }
-        continuum_base::probe!(class = "learning.lesson.head_let_go", lesson = %lesson.0, refused = ?emptied.as_ref().err(),
-            "a lesson's stream let go of its mind's pages and holds nothing, or would not empty: it reads them still, and her next cut below them is refused by name");
         emptied
-    }
-
-    /// Whether `lesson`'s stream reads another stream's pages.
-    pub(super) fn reads_a_head(&self, lesson: PersonaId) -> bool {
-        self.heads.iter().any(|head| head.lesson == lesson)
     }
 }

@@ -20,6 +20,15 @@ pub enum Recovered {
     StillFailed,
 }
 
+/// Where branched work runs ([`Execute::submit_branched`]): on `branch`, from `donor`'s state at `head`, a checkpoint
+/// the donor took and still holds (`None` where the donor held nothing there, so the branch starts at 0).
+#[derive(Debug)]
+pub struct Branch<'h, C> {
+    pub donor: MindId,
+    pub branch: MindId,
+    pub head: Option<&'h C>,
+}
+
 /// A tier that also runs the bound mind's decode.
 pub trait Execute: Tier {
     /// One step of her work: her tokens and their positions, never where she is bound.
@@ -84,13 +93,14 @@ pub trait Execute: Tier {
     /// sequences do not share one pool.
     fn share(&mut self, donor: MindId, her: MindId, head: &Self::Checkpoint) -> Result<u32, TierRefusal>;
 
-    /// `work` decoded on `branch`, a sequence bound here that holds nothing before this call and nothing after it: it
-    /// takes `donor`'s state as it stood at `head` ([`Self::share`]; `None` where the donor held nothing there), decodes
-    /// `work` after it, and is emptied whatever the decode said. The donor's own sequence is not written, so work that
-    /// changes what a row computes (a labelled row adds her shadow) leaves no cell of it in her context
-    /// (IN-PROCESS-LEARNING.md, "Her work learns beside her stream"). Refused by the first step that refused; a branch
-    /// that would not empty is a refusal too, since it reads the donor's pages still and the caller must end it.
-    fn submit_branched(&mut self, donor: MindId, branch: MindId, head: Option<&Self::Checkpoint>, work: Self::Work) -> Result<(), TierRefusal> {
+    /// `work` decoded on `on.branch`, a sequence bound here that holds nothing before this call and nothing after it:
+    /// it takes `on.donor`'s state as it stood at `on.head` ([`Self::share`]), decodes `work` after it, and is emptied
+    /// whatever the decode said. The donor's own sequence is not written, so work that changes what a row computes (a
+    /// labelled row adds her shadow) leaves no cell of it in her context (IN-PROCESS-LEARNING.md, "Her work learns
+    /// beside her stream"). Refused by the first step that refused; a branch that would not empty is a refusal too,
+    /// since it reads the donor's pages still and the caller must end it.
+    fn submit_branched(&mut self, on: Branch<'_, Self::Checkpoint>, work: Self::Work) -> Result<(), TierRefusal> {
+        let Branch { donor, branch, head } = on;
         let decoded = match head {
             Some(head) => self.share(donor, branch, head).map(|_stands_at| ()),
             None => Ok(()),

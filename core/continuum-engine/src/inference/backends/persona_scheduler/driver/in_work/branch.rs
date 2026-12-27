@@ -10,8 +10,8 @@
 //! switch as any finished one-off does.
 //!
 //! What it costs: the labelled rows are decoded twice, and her point is taken once a learning step into one buffer
-//! kept for her. A chunk whose branch cannot be had is served and not learned, said by its reason: her turn never
-//! waits on her learning.
+//! kept for her. A chunk whose branch cannot be had is served and not learned, said by its reason (`Unlearned`): her turn
+//! never waits on her learning.
 
 use std::num::NonZeroU32;
 
@@ -78,13 +78,12 @@ impl Driver<'_, '_> {
     /// `None` (said by its reason) when the chunk was served and not learned. Only a failed device is the turn's
     /// error: its recovery is the turn's.
     pub(in super::super) fn learn_beside(&mut self, begins: Result<(PersonaId, Begins), Unbranched>, labelled: NonZeroU32, step: Step) -> Result<Option<NonZeroU32>, TurnError> {
-        let learned = begins.and_then(|(owner, begins)| self.branch_step(owner, begins, step)).map(|()| labelled);
-        match learned {
-            Ok(labelled) => Ok(Some(labelled)),
+        let owner = begins.as_ref().ok().map(|(owner, _)| *owner);
+        match begins.and_then(|(owner, begins)| self.branch_step(owner, begins, step)) {
+            Ok(()) => Ok(Some(labelled)),
             Err(Unbranched::Refused(failed)) if failed.device_failed() => Err(failed),
             Err(why) => {
-                continuum_base::probe!(class = "learning.in_work.unbranched", stream = ?self.engine.active().map(|her| her.0), reason = %why,
-                    "a chunk of her work was served and not learned: its labelled rows had no branch beside her stream");
+                self.unlearned(owner, &super::Unlearned::Unbranched(why));
                 Ok(None)
             }
         }

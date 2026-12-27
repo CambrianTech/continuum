@@ -65,7 +65,7 @@ enum Ungrowable {
 
 /// A failed resume leaves the saved pair intact.
 #[derive(Debug, thiserror::Error)]
-enum Unresumable {
+pub(super) enum Unresumable {
     #[error("her learning record could not be resumed: {0}")]
     Record(continuum_saved_state::Loaded<std::convert::Infallible>),
     #[error("her kept moments could not be copied into her block: {0}")]
@@ -74,6 +74,22 @@ enum Unresumable {
     Weights(llama::LearnRefusal),
     #[error("her saved shadow has no verified lineage")]
     MissingLineage,
+}
+
+/// Why a step of hers was served and did not learn. Her turn goes on either way; this is said once, by its reason
+/// (`Driver::unlearned`).
+#[derive(Debug, thiserror::Error)]
+pub(super) enum Unlearned {
+    #[error("her saved pair requires recovery, and her turns go on without updating it: {0}")]
+    KeptUnreadable(Unresumable),
+    #[error("her route cannot train this shadow: {0}")]
+    Route(&'static str),
+    #[error("her update left a value that is not finite and was undone: her shadow stands at its commit {steps} (the engine's log names the tensor)")]
+    Undone { steps: u64 },
+    #[error("her shadow's committed steps could not be read: {0}")]
+    Unread(continuum_persona_engine::residency::TierRefusal),
+    #[error("her labelled rows had no branch beside her stream: {0}")]
+    Unbranched(branch::Unbranched),
 }
 
 impl std::fmt::Display for Ungrowable {
@@ -124,8 +140,7 @@ impl Driver<'_, '_> {
                     Growth::Learning { shadow, pace: pace::LearnPace::within(ceiling), said: 0, kept: 0, refused: None }
                 }
                 Err(Ungrowable::Resume(why)) => {
-                    continuum_base::probe!(class = "learning.in_work.kept_unreadable", persona = %owner.0, reason = %why,
-                        "her saved pair requires recovery; her turns continue without updating it");
+                    self.unlearned(Some(owner), &Unlearned::KeptUnreadable(why));
                     Growth::Unreadable
                 }
                 Err(why) => {
@@ -144,8 +159,7 @@ impl Driver<'_, '_> {
                 }
                 if let Err(why) = continuum_persona_llama::Learns::check_route(shadow, genes) {
                     *refused = Some(Arc::downgrade(genes));
-                    continuum_base::probe!(class = "learning.in_work.route_refused", persona = %owner.0, stream = %stream.0, reason = why,
-                        "her route cannot train this shadow; serve her full step without labels");
+                    self.unlearned(Some(owner), &Unlearned::Route(why));
                     return None;
                 }
                 *refused = None;
@@ -153,6 +167,12 @@ impl Driver<'_, '_> {
             }
             Growth::Ungrown { .. } | Growth::Unreadable => None,
         }
+    }
+
+    /// A step of `owner`'s was served and did not learn: said once here, by its reason.
+    pub(super) fn unlearned(&self, owner: Option<PersonaId>, why: &Unlearned) {
+        continuum_base::probe!(class = "learning.in_work.unlearned", persona = ?owner.map(|her| her.0), stream = ?self.engine.active().map(|her| her.0), reason = %why,
+            "a step of her work was served and did not learn");
     }
 
     /// A prefill step of `stream` (a stream of `owner`'s) of `rows` rows, `labelled` of them learning, took `took`: her
@@ -180,10 +200,8 @@ impl Driver<'_, '_> {
                 self.keep_at_commit(owner, &shadow, steps);
             }
             // a lesson commits at the step that carries its rows, unless its update was not finite and was put back
-            Ok(steps) => continuum_base::probe!(class = "learning.in_work.update_undone", persona = %owner.0, stream = %stream.0, steps, rows, labelled = labelled.get(),
-                "her update left a value that is not finite and was undone: her shadow stands at its last commit (the engine's log names the tensor)"),
-            Err(refusal) => continuum_base::probe!(class = "learning.committed_unread", persona = %owner.0, stream = %stream.0, refusal = %refusal,
-                "her shadow's committed steps could not be read"),
+            Ok(steps) => self.unlearned(Some(owner), &Unlearned::Undone { steps }),
+            Err(refusal) => self.unlearned(Some(owner), &Unlearned::Unread(refusal)),
         }
     }
 

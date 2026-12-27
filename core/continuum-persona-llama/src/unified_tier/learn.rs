@@ -161,7 +161,7 @@ impl Learns for UnifiedTier<'_, '_> {
         if let Err(unsettled) = self.settle() {
             return Err((unsettled, admission));
         }
-        let Some(genes) = self.worn(stream).and_then(|set| set.clone()) else {
+        let Some(genes) = self.worn(stream).and_then(|set| set.as_ref().map(Arc::clone)) else {
             return Err((refused(mind, "the lesson has no applied mixture"), admission));
         };
         let native = Reply { seq: stream.seq(), n_cached: reply.n_cached, tokens: &reply.tokens, labels: &reply.labels, restore: &reply.restore };

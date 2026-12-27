@@ -4,7 +4,7 @@
 //! `in_work/branch.rs`): served unlabelled on her sequence, then again with their labels on a branch that takes
 //! her point before them and is emptied after its step.
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::{Direction, Execute, Tier};
+use continuum_persona_engine::residency::{Branch, Direction, Execute, Tier};
 use continuum_persona_llama::{base_genes, KvHome, Learns, LiveFiles, Step, Tokens, UnifiedTier};
 use llama::{
     ContextParams, FlashAttn, FreshGeometry, KvLayout, Model, ModelParams, Optimizer,
@@ -93,12 +93,12 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
         let prompt: Arc<[i32]> = (1..=17).collect::<Vec<_>>().into();
         for (pos, end, labelled) in [(0u16, 8usize, true), (8, 16, label_middle), (16, 17, false)] {
             let learns = labelled.then(|| Learns {
-                shadow: current.clone(),
+                shadow: Arc::clone(&current),
                 weight: 1.0,
                 newest: std::num::NonZeroU32::new(7).unwrap(),
             });
             let span = || Tokens::Span {
-                of: prompt.clone(),
+                of: Arc::clone(&prompt),
                 from: usize::from(pos),
                 to: end,
             };
@@ -123,9 +123,11 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
             tier.settle()?;
             if let Some(learns) = learns {
                 tier.submit_branched(
-                    id,
-                    branch,
-                    head,
+                    Branch {
+                        donor: id,
+                        branch,
+                        head,
+                    },
                     Step {
                         tokens: span(),
                         from: Pos::at(pos),

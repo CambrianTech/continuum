@@ -442,9 +442,9 @@ impl Driver<'_, '_> {
 
     /// Both measurement and execution must start from an activity she actually owns.
     /// A resident can have several streams and can be parked between the two calls.
-    fn bind_learning_owner(&mut self, owner: PersonaId) -> Result<PersonaId, String> {
-        let stream = self.hosted.on(owner).ok_or_else(|| "the lesson owner has no hosted stream".to_owned())?;
-        self.switch_to(stream, Tenure::Resident).map_err(|why| format!("she could not be bound to learn: {why}"))?;
+    fn bind_learning_owner(&mut self, owner: PersonaId) -> Result<PersonaId, OwnerUnbound> {
+        let stream = self.hosted.on(owner).ok_or(OwnerUnbound::NotHosted)?;
+        self.switch_to(stream, Tenure::Resident).map_err(OwnerUnbound::Switch)?;
         Ok(stream)
     }
 
@@ -452,12 +452,13 @@ impl Driver<'_, '_> {
     /// a smaller fit because what it measured no longer leases beside what others took since.
     fn measure_seat(&mut self, seat: SeatId, entry: Unmeasured, shadow: Arc<Shadow>, fit: Fit) {
         let Unmeasured { mind: persona, optimizer: rate, rows: entry_rows } = entry;
-        let bound = self.bind_learning_owner(persona).and_then(|stream| {
-            let unit = self.engine.active_mut().filter(|unit| unit.id() == stream)
-                .ok_or_else(|| "the hosted stream is not active".to_owned())?;
-            let genes = unit.parts_mut().genome.held_or_loaded(self.model, &self.genes)?;
-            Ok((mind_of(stream), genes))
-        });
+        let bound = match self.bind_learning_owner(persona) {
+            Ok(stream) => match self.engine.active_mut().filter(|unit| unit.id() == stream) {
+                Some(unit) => unit.parts_mut().genome.held_or_loaded(self.model, &self.genes).map(|genes| (mind_of(stream), genes)),
+                None => Err(String::from("the hosted stream is not active")),
+            },
+            Err(unbound) => Err(unbound.to_string()), // cold: a seat whose owner could not be bound is refused once
+        };
         let (mind, mixture) = match bound {
             Ok(bound) => bound,
             Err(why) => return say(Said::Seat { seat, state: SeatState::Refused { why: why.into() } }),
@@ -648,8 +649,8 @@ impl Driver<'_, '_> {
     /// turn between two batches of its prefill (`Unchanged`: told again, it starts where it stopped).
     fn learn_placed(&mut self, seated: Seated<'_>, admission: Box<dyn ReplyAdmission>, go_on: &mut dyn FnMut() -> bool, turns_wait: bool) -> Placed {
         let refused = |why: String| Placed::Ended(StepOutcome::Refused { why: why.into() });
-        if let Err(why) = self.bind_learning_owner(seated.mind) {
-            return refused(why);
+        if let Err(unbound) = self.bind_learning_owner(seated.mind) {
+            return refused(unbound.to_string()); // cold: a lesson whose owner could not be bound ends here
         }
         // her genes and what she holds, read while she is the active mind: a resumed mind's adapters are loaded again
         // from the files kept with her blocks, so she learns whether or not a turn of hers has handed them back
@@ -731,6 +732,15 @@ enum Placed {
 
 /// Why a lesson's context was not reached: a turn waited between two batches of its prefill, or the
 /// engine refused a step of it.
+/// Why a lesson's owner was not bound to learn.
+#[derive(Debug, thiserror::Error)]
+enum OwnerUnbound {
+    #[error("the lesson owner has no hosted stream")]
+    NotHosted,
+    #[error("she could not be bound to learn: {0}")]
+    Switch(super::TurnError),
+}
+
 pub(super) enum Unbrought {
     Yielded,
     Refused(String),

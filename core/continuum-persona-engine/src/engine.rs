@@ -321,7 +321,7 @@ where
         self.tier.settle()?;
         self.served();
         self.decoding = None;
-        Ok(self.tier.submit_branched(her, on, head, work)?)
+        Ok(self.tier.submit_branched(crate::residency::Branch { donor: her, branch: on, head }, work)?)
     }
 
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
