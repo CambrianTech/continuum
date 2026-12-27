@@ -243,21 +243,18 @@ grep -q 'names `avatars`' "$scratch/output"
 rm -f "$fixture_home/.continuum/config.env"
 echo "PASS an unrecognized node profile refuses the build, naming the word"
 
-# ── A Mac's avatar frame converter is the metal backend's (core-features.sh) ──
-# what this catches: a Mac build with avatars and calls but no `metal`. The Metal converter
-# is gated on that feature (continuum-live, live/video/mod.rs), so such a build would publish
-# through an IOSurface bridge nothing fills; the profile refuses it and names the feature.
+# ── Every Mac builds its GPU backend (core-features.sh) ──
+# what this catches: an Intel Mac sent back to a CPU-only engine, which left its Radeon unused for months; and a Mac
+# build with avatars but no `metal`, whose frame converter is that backend's (continuum-live, live/video/mod.rs).
 (
   . "$script_dir/../lib/core-features.sh"
-  export CONTINUUM_NODE_FEATURES=livekit-webrtc,avatar-3d
-  select_core_features "Darwin arm64" 2>/dev/null
-  [ "$CONTINUUM_FEATURES" = "--features metal,accelerate,livekit-webrtc,avatar-3d" ]
-  status=0
-  select_core_features "Darwin x86_64" 2> "$scratch/refused" || status=$?
-  [ "$status" != 0 ]
-  grep -q 'avatar-3d' "$scratch/refused"
-  export CONTINUUM_NODE_FEATURES=livekit-webrtc
-  select_core_features "Darwin x86_64" 2>/dev/null
-  [ "$CONTINUUM_FEATURES" = "--features llama/mac-cpu-only,livekit-webrtc" ]
+  for mac in "Darwin arm64" "Darwin x86_64"; do
+    export CONTINUUM_NODE_FEATURES=livekit-webrtc,avatar-3d
+    select_core_features "$mac" 2>/dev/null
+    [ "$CONTINUUM_FEATURES" = "--features metal,accelerate,livekit-webrtc,avatar-3d" ]
+    export CONTINUUM_NODE_FEATURES=livekit-webrtc
+    select_core_features "$mac" 2>/dev/null
+    [ "$CONTINUUM_FEATURES" = "--features metal,accelerate,livekit-webrtc" ]
+  done
 )
-echo "PASS a Mac with avatars and calls builds with metal, and one without metal is refused by name"
+echo "PASS every Mac, Intel included, builds the metal backend"

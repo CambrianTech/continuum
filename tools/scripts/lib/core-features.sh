@@ -43,6 +43,7 @@ CONTINUUM_NODE_FEATURE_VOCABULARY="livekit-webrtc avatar-3d logs-off tracing-off
 published_node_features() {
   case "$1" in
     "Darwin arm64"|"Windows-NVIDIA x86_64") printf '%s' "livekit-webrtc,avatar-3d" ;;
+    # an Intel Mac hosts no 3D avatar: bevy was ~16% of its core binary (card 0bff1a0a)
     "Darwin x86_64")                        printf '%s' "livekit-webrtc" ;;
   esac
 }
@@ -104,8 +105,11 @@ _core_features_subset() {
   return 0
 }
 
-# Mac Intel can't use Metal (task #131 — ggml_metal_device_init hangs on
-# Intel + AMD discrete). Force mac-cpu-only on Intel Mac.
+# An Intel Mac builds the engine with Metal like any other Mac since the fork at 63839a7cc (the
+# 2026-12-04 upstream sync: every kernel at any simdgroup width, per-GPU devices, the AMD compiler
+# workarounds; test-backend-ops 15702/15702 on the Intel UHD 630 and 15270/15270 on the Radeon
+# Pro 560X). The CPU-only rule it replaces (task #131, "ggml_metal_device_init hangs on Intel +
+# AMD discrete") described the pre-sync fork.
 #
 # CONTINUUM_CLI_FEATURES is the GPU-FREE set for the `continuum` CLI, which is a
 # socket client and must never link a GPU runtime (see the CLI build in start-server.sh for why
@@ -131,14 +135,7 @@ select_core_features() {
   # a Windows NVIDIA box without MSVC on PATH: it cannot compile CUDA, but runs CI's CUDA
   # core (cargo-features.sh, CARGO_GPU_HARDWARE_FEATURES).
   case "$platform" in
-    "Darwin x86_64")
-      # Not `avatar-3d` in the published set (the Bevy 3D renderer): a CPU-only Intel Mac
-      # doesn't render 3D avatars, and bevy was ~16% of the core binary (card 0bff1a0a).
-      # Requests for a 3D face fail loudly naming the feature.
-      gpu="llama/mac-cpu-only"
-      hardware_gpu="$gpu"
-      ;;
-    "Darwin arm64")
+    Darwin*)
       gpu="metal,accelerate"
       hardware_gpu="$gpu"
       ;;
@@ -155,18 +152,6 @@ select_core_features() {
       fi
       # A Windows node judges CI's Windows-NVIDIA core by the profile CI publishes for it.
       case "$platform" in MINGW*|MSYS*|CYGWIN*) published="$(published_node_features "Windows-NVIDIA x86_64")" ;; esac
-      ;;
-  esac
-  # A Mac's avatar frames are converted by the metal backend's adapter (continuum-live,
-  # live/video/metal_gpu_convert, in a build with avatar-3d, livekit-webrtc and metal) and
-  # published through the IOSurface bridge it fills. A Mac build with avatars and calls but
-  # no `metal` has the bridge and nothing filling it, so it is refused here, by name.
-  case "$platform" in
-    Darwin*)
-      if _core_features_subset "livekit-webrtc,avatar-3d" "$node" && ! _core_features_subset "metal" "$gpu"; then
-        echo "✗ CONTINUUM_NODE_FEATURES names avatar-3d with livekit-webrtc, and this Mac builds without \`metal\` ($gpu): its avatar frame converter is the metal backend's. Host calls without avatar-3d here." >&2
-        return 1
-      fi
       ;;
   esac
   CONTINUUM_FEATURES="$(_core_feature_flags "$gpu" "$node")"

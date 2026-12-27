@@ -242,21 +242,24 @@ For 16GB MBA: chat-only OOTB works (smaller model). For 32GB+: full multimodal e
       info "Hardware tier: primary (${PHYS_GB}GB) — full multimodal + Qwen 4B code-forged"
     fi
 
-    # Mac Intel override — RAM-based tier alone misclassifies Mac Intel +
-    # discrete AMD or integrated Intel UHD as full/primary, but the
-    # llama.cpp Metal-AMD shader path produces incoherent tokens on this
-    # hardware (continuum 2026-05-30 evidence on MacBookPro15,1 / Radeon
-    # Pro 560X: 0.8 tok/s + multilingual garbage + hundreds of nil
-    # tensor buffer errors). Force the small CPU-runnable model tier
-    # regardless of RAM until our CambrianTech/llama.cpp fork patches
-    # the Metal-AMD kernels OR grid-share routes to an Apple-Silicon /
-    # NVIDIA peer. Mirrors the Rust HwCapabilityTier::MacIntelMetalDiscrete
-    # branch and the `mac_intel_discrete` tier in src/shared/models.json.
+    # Mac Intel override — the RAM-based tier alone misclassifies a Mac Intel with a
+    # discrete AMD (4 GB) or integrated Intel UHD GPU as full/primary. Its GPUs serve
+    # since the fork at 63839a7cc (the 2026-12-04 upstream sync; both pass the full
+    # test-backend-ops suite), so this tier only sizes the model to that memory; it no
+    # longer forces the CPU. Mirrors the `mac_intel_discrete` tier in models.json.
     CPU_BRAND=$(sysctl -n machdep.cpu.brand_string 2>/dev/null || echo "")
     if [[ "$CPU_BRAND" == *"Intel"* ]]; then
-      info "Mac Intel detected ($CPU_BRAND) — overriding to mac_intel_discrete tier (Metal-AMD shaders unreliable; smallest forged model + CPU-only floor)"
+      info "Mac Intel detected ($CPU_BRAND) — overriding to mac_intel_discrete tier (a 4 GB-class GPU: the smallest forged model)"
       CONTINUUM_TIER="mac_intel_discrete"
       NATIVE_RESERVE_MIB=$((5 * 1024))
+      # Under automatic graphics switching (pmset gpuswitch 2) the discrete GPU's first Metal device
+      # open has hung inside the AMD driver on this hardware (IntelMac 2026-12-05 02:22Z, 13 min,
+      # uninterruptible). The engine owns the answer (a bounded device open that falls to the next
+      # device loudly); until it lands this only names the state. Never a sudo step for a user.
+      gpuswitch_mode="$(pmset -g 2>/dev/null | awk '/gpuswitch/ {print $2}')"
+      if [ "$gpuswitch_mode" != "1" ]; then
+        warn "GPU switching is automatic (pmset gpuswitch $gpuswitch_mode): the discrete GPU may sleep between acts; the engine's device open is bounded, and 'sudo pmset -a gpuswitch 1' keeps it powered if you prefer"
+      fi
     fi
     export CONTINUUM_TIER
     MACOS_RESERVE_MIB=$((6 * 1024))
@@ -448,7 +451,7 @@ EOF
       # src/shared/models.json. When CambrianTech/llama.cpp lands the
       # Metal-AMD shader patch, this branch can promote to mid or full.
       PERSONA_MODEL="hf.co/continuum-ai/qwen3.5-0.8b-general-forged"
-      info "Persona model tier: mac_intel_discrete → qwen3.5-0.8b-general-forged (~500MB, CPU-only)"
+      info "Persona model tier: mac_intel_discrete → qwen3.5-0.8b-general-forged (~500MB, a 4 GB-class GPU)"
       ;;
     *)
       # 32GB+: original code-forged 4B (~2.7GB GGUF). Multimodal headroom.

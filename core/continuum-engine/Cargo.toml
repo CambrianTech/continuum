@@ -62,15 +62,9 @@ wide = { workspace = true }  # Portable SIMD (f32x8) for embedding similarity ma
 
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = { workspace = true }
-
-# The llama crate's backend follows the target, stated here and nowhere else: Metal on Apple Silicon; the CPU
-# profile on an Intel Mac, where ggml-metal device init hangs (#129). So a plain `cargo check` / `cargo test`
-# of any crate builds the right engine: no `--features metal` to remember, no CPU-only build on an M-series.
-[target.'cfg(all(target_os = "macos", target_arch = "aarch64"))'.dependencies]
+# Every Mac's engine is Metal, stated here and nowhere else: a plain `cargo check` / `cargo test` of any crate builds
+# the right one, with no `--features metal` to remember.
 llama = { workspace = true, features = ["metal"] }
-
-[target.'cfg(all(target_os = "macos", target_arch = "x86_64"))'.dependencies]
-llama = { workspace = true, features = ["mac-cpu-only"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Security", "Win32_Security_AppLocker", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
