@@ -61,6 +61,8 @@ pub struct Listened {
     pub span: VoiceHeld,
     /// The sentences whose last sample this span has: said now, whole, and never before.
     pub words: Vec<Worded>,
+    /// The sentence this span is of, begun and perhaps not over.
+    pub during: Option<Sentence>,
 }
 
 /// A sentence as one listener came by it.
@@ -110,7 +112,8 @@ impl Listen {
                 Follows::Behind => continue,
             };
             self.lost.extend(unheard);
-            return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()) }));
+            let during = self.words.lock().iter().find(|sentence| (sentence.from..sentence.to).contains(&note.span.first)).cloned();
+            return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()), during }));
         }
     }
 
@@ -294,7 +297,7 @@ mod tests {
         let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 2);
         let listen = |speaker: &Speaker, reader| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(0)).unwrap();
         let (mut quick, mut slow) = (listen(&asha, quick), listen(&asha, slow));
-        let sentence = |text: &str, from, to| Sentence { text: text.into(), from, to };
+        let sentence = |text: &str, from, to| Sentence { text: text.into(), line: None, from, to };
         let words = |heard: Result<Option<Listened>, RingRefused>| heard.unwrap().unwrap().words.into_iter().map(|said| (said.sentence.text.to_string(), said.missed)).collect::<Vec<_>>();
         let (first, second) = (sentence("It is up.", 0, 30), sentence("Shall I merge?", 30, 50));
         assert!(rings.begins(&asha.of(), asha.opening, first));

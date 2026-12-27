@@ -117,7 +117,7 @@ mod tests {
 
     /// `ms` of `value` at 16 kHz.
     fn line(id: u64, text: &str, value: i16, ms: usize) -> Line {
-        Line { utterance: Utterance(id), text: text.into(), samples: vec![value; 16 * ms], tells: true }
+        Line { utterance: Utterance(id), text: text.into(), line: None, samples: vec![value; 16 * ms], tells: true }
     }
 
     /// What `reader` hears of `of`, a sentence at a time with its last sample, as a part of hers is told it.

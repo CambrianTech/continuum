@@ -1,0 +1,232 @@
+//! How one mind hears one voice: which sentence, how far, what of it she missed, and how it ended.
+//!
+//! A line said aloud is a line of the room first, so whoever is in the room has its words before a sample of it is said. What
+//! hearing adds is what the text cannot say, and it is a state, not a message: her attention reads who is speaking now and
+//! chooses; nothing here waits, interrupts or repeats a word to her. Only what she was given counts as heard: what the
+//! speaker played while she was behind is missed, and said so.
+//!
+//! PURE: it is told each moment of one [`super::voice_ring::Listen`], in order.
+
+use std::sync::Arc;
+
+use continuum_flow::dataflow::TopicName;
+use uuid::Uuid;
+
+use super::frame_block::Opening;
+use super::rings::Publication;
+use super::voice_ring::{Heeded, Listened};
+
+/// What she hears, on her own bus.
+pub const HEARING: TopicName = TopicName("mind/hearing");
+
+/// Each voice she has open, as she hears it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Hearing(pub Vec<HeardVoice>);
+
+impl Hearing {
+    pub fn voice(&mut self, opening: Opening) -> Option<&mut HeardVoice> {
+        self.0.iter_mut().find(|voice| voice.opening == opening)
+    }
+
+    /// Only the voices of `openings` are hers now. True when one was let go.
+    pub fn keep(&mut self, openings: &[Opening]) -> bool {
+        let before = self.0.len();
+        self.0.retain(|voice| openings.contains(&voice.opening));
+        self.0.len() != before
+    }
+
+    /// Who she hears speaking now in `activity`: more than one when they speak over each other.
+    pub fn speaking(&self, activity: Uuid) -> impl Iterator<Item = &HeardVoice> {
+        self.0.iter().filter(move |voice| voice.of.activity == activity && voice.is_speaking())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Said {
+    /// It is being said.
+    Now,
+    /// To its end.
+    Whole,
+    /// The voice closed, or went on to another, before its end.
+    BrokenOff,
+}
+
+/// A sentence as she heard it. In sample frames of its voice: `heard` and `missed` are of the `frames` it has, and what is
+/// neither has not been said to her yet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeardLine {
+    pub text: Arc<str>,
+    /// The room line it is of; `None` when nobody posted it, and then its words are hers from here.
+    pub line: Option<u128>,
+    pub frames: u64,
+    pub heard: u64,
+    pub missed: u64,
+    pub said: Said,
+}
+
+/// One voice, as she hears it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeardVoice {
+    pub of: Publication,
+    pub opening: Opening,
+    /// What it says now, or said last.
+    pub line: Option<HeardLine>,
+    /// Whether it is open to her still.
+    pub open: bool,
+    /// Where on the voice's own count its line began.
+    from: u64,
+}
+
+impl HeardVoice {
+    pub fn of(of: &Publication, opening: Opening) -> Self {
+        Self { of: of.clone(), opening, line: None, open: true, from: 0 }
+    }
+
+    /// Whether she hears it speaking now.
+    pub fn is_speaking(&self) -> bool {
+        self.open && self.line.as_ref().is_some_and(|line| line.said == Said::Now)
+    }
+
+    pub fn heeds(&mut self, heeded: &Heeded) {
+        match heeded {
+            Heeded::Span(Listened { unheard, span, words, during }) => {
+                if let Some(sentence) = during {
+                    if self.line.is_none() || self.from != sentence.from {
+                        self.break_off();
+                        self.from = sentence.from;
+                        let missed = span.span().first - sentence.from; // `during` holds the span's first: said before she had any of it
+                        self.line = Some(HeardLine { text: Arc::clone(&sentence.text), line: sentence.line, frames: sentence.to - sentence.from, heard: 0, missed, said: Said::Now });
+                    } else if let (Some(line), Some(unheard)) = (&mut self.line, unheard) {
+                        line.missed += unheard.within(sentence);
+                    }
+                    if let Some(line) = &mut self.line {
+                        line.heard += u64::from(span.span().frames.get()).min(sentence.to - span.span().first);
+                    }
+                }
+                if let (Some(line), Some(_)) = (&mut self.line, words.iter().find(|said| said.sentence.from == self.from)) {
+                    line.said = Said::Whole;
+                }
+            }
+            Heeded::Closed | Heeded::Refused(_) => {
+                self.break_off();
+                self.open = false;
+            }
+        }
+    }
+
+    /// What she is told of it speaking now, for her awareness: who, and how far. The words are in the room's line; one that
+    /// is no line of the room is quoted once it has been said.
+    pub fn told(&self) -> Option<String> {
+        let line = self.line.as_ref()?;
+        let who = continuum_base::shown_text::shown_text(&self.of.channel);
+        let missed = if line.missed == 0 { String::new() } else { format!(", and you missed {} of it", tenths(line.missed, line.frames)) };
+        match (line.said, line.line) {
+            (Said::Now, _) if self.open => Some(format!("{who} is speaking aloud now: {} of this line is said{missed}", tenths(line.heard + line.missed, line.frames))),
+            (Said::Whole, None) => Some(format!("{who} said aloud: \"{}\"{}", continuum_base::shown_text::shown_text(&line.text), missed)),
+            (Said::BrokenOff, _) => Some(format!("{who} broke off after {} of a line{missed}", tenths(line.heard + line.missed, line.frames))),
+            _ => None,
+        }
+    }
+
+    fn break_off(&mut self) {
+        if let Some(line) = self.line.as_mut().filter(|line| line.said == Said::Now) {
+            line.said = Said::BrokenOff;
+        }
+    }
+}
+
+/// `part` of `whole` in tenths, the finest she is told it: it moves ten times a line and not fifty times a second.
+fn tenths(part: u64, whole: u64) -> String {
+    format!("{}%", part.saturating_mul(10).checked_div(whole).map_or(100, |tenths| tenths.min(10) * 10)) // map_or: a line of no length is said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::frame_block::{camera, open_voice};
+    use continuum_blocks::{fixtures::Pages, TierKind};
+    use continuum_frame::{CaptureTime, Generation, Sentence, SourceId, Unheard, VoiceGeometry};
+    use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
+    use crate::media::voice_ring::Worded;
+    use std::num::{NonZeroU16, NonZeroU32};
+
+    /// A voice of ten sample frames a span, written and held as a listener is given it.
+    struct Said10(VoiceWriter, crate::media::frame_block::VoiceReader, HeardVoice);
+
+    impl Said10 {
+        fn new(dir: &std::path::Path) -> Self {
+            let ten = NonZeroU16::new(10).unwrap();
+            let geometry = VoiceGeometry { rate: NonZeroU32::new(1000).unwrap(), channels: NonZeroU16::MIN, span: ten, slots: ten };
+            let writer = VoiceWriter::create(VoiceRing { path: dir.join("v"), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
+            let reader = open_voice(&Pages(TierKind::Ram), writer.ring()).unwrap();
+            let hears = HeardVoice::of(&Publication { activity: Uuid::new_v4(), channel: "asha".into() }, reader.opening());
+            Self(writer, reader, hears)
+        }
+
+        /// The next ten frames are said; she is given them when `hers`, after `unheard`.
+        fn span(&mut self, during: &Sentence, hers: bool, unheard: Option<Unheard>) {
+            let note = self.0.open(NonZeroU16::new(10).unwrap(), CaptureTime(0)).unwrap().commit();
+            if hers {
+                let span = self.1.hold(note).unwrap();
+                let words = if note.span.end() == during.to { vec![Worded { sentence: during.clone(), missed: 0 }] } else { Vec::new() };
+                self.2.heeds(&Heeded::Span(Listened { unheard, span, words, during: Some(during.clone()) }));
+            }
+        }
+
+        fn line(&self) -> (u64, u64, Said) {
+            let line = self.2.line.as_ref().unwrap();
+            (line.heard, line.missed, line.said)
+        }
+    }
+
+    fn sentence(text: &str, line: Option<u128>, from: u64, to: u64) -> Sentence {
+        Sentence { text: text.into(), line, from, to }
+    }
+
+    // what this catches: what she missed counted as heard, so she answers words she never had; a line that ended read as
+    // still being said, so she waits for ever; one broken off read as finished; and her own room's words said to her twice.
+    #[test]
+    fn she_knows_how_far_a_voice_is_what_she_missed_and_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut asha = Said10::new(dir.path());
+        let (up, merge, person) = (sentence("It is up.", Some(1), 0, 30), sentence("Shall I merge?", Some(1), 30, 60), sentence("Wait for me.", None, 60, 70));
+        asha.span(&up, false, None); // before she turned to it
+        asha.span(&up, true, None);
+        assert_eq!(asha.line(), (10, 10, Said::Now));
+        assert_eq!(asha.2.told().as_deref(), Some("asha is speaking aloud now: 60% of this line is said, and you missed 30% of it"));
+        asha.span(&up, true, None);
+        assert_eq!((asha.line(), asha.2.told()), ((20, 10, Said::Whole), None), "the room has the words: said once");
+        asha.span(&merge, true, None);
+        asha.span(&merge, false, None);
+        asha.span(&merge, true, Some(Unheard { expected: 40, next: 50 }));
+        assert_eq!(asha.line(), (20, 10, Said::Whole));
+        asha.span(&person, true, None);
+        assert_eq!(asha.2.told().as_deref(), Some("asha said aloud: \"Wait for me.\""), "nobody posted it: its words are hers from here");
+        asha.span(&sentence("And then", Some(2), 70, 110), true, None);
+        asha.2.heeds(&Heeded::Closed);
+        assert_eq!((asha.line(), asha.2.is_speaking()), ((10, 0, Said::BrokenOff), false));
+        assert_eq!(asha.2.told().as_deref(), Some("asha broke off after 20% of a line"));
+    }
+
+    // what this catches: two voices at once heard as one, a voice let go still heard, and a voice of another activity counted.
+    #[test]
+    fn voices_over_each_other_are_each_heard() {
+        let dirs = [(); 2].map(|()| tempfile::tempdir().unwrap());
+        let line = sentence("Both.", Some(1), 0, 20);
+        let mut hears = Hearing::default();
+        let mut room = None;
+        for dir in &dirs {
+            let mut voice = Said10::new(dir.path());
+            voice.2.of.activity = *room.get_or_insert(voice.2.of.activity);
+            voice.span(&line, true, None);
+            hears.0.push(voice.2);
+        }
+        let room = room.unwrap();
+        assert_eq!((hears.speaking(room).count(), hears.speaking(Uuid::new_v4()).count()), (2, 0));
+        let first = hears.0[0].opening;
+        assert!(hears.keep(&[first]) && !hears.keep(&[first]));
+        assert_eq!(hears.speaking(room).count(), 1);
+        let gone = camera(SourceId(9), NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap(), 1).unwrap().opening();
+        assert!(hears.voice(gone).is_none());
+    }
+}

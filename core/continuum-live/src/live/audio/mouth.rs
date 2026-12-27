@@ -36,6 +36,8 @@ pub struct Line {
     pub utterance: Utterance,
     /// Its words.
     pub text: Arc<str>,
+    /// The room line they are of ([`Sentence::line`]).
+    pub line: Option<u128>,
     pub samples: Vec<i16>,
     /// Whether when it is heard is told from here. Not when a call plays the same words and tells it.
     pub tells: bool,
@@ -84,7 +86,7 @@ impl Mouth {
     fn begin(&mut self, at: Instant, said: &mut impl FnMut(Said)) -> Option<()> {
         let line = self.waiting.pop_front()?;
         let (from, channels) = (self.voice.next(), usize::from(self.voice.ring().geometry.channels.get()));
-        said(Said::Begins(Sentence { text: Arc::clone(&line.text), from, to: from + (line.samples.len() / channels) as u64 }));
+        said(Said::Begins(Sentence { text: Arc::clone(&line.text), line: line.line, from, to: from + (line.samples.len() / channels) as u64 }));
         if line.tells {
             said(Said::Playout(Playout::Began { utterance: line.utterance }));
         }
@@ -185,7 +187,7 @@ mod tests {
     }
 
     fn line(utterance: u64, frames: i16) -> Line {
-        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), samples: (0..frames).collect(), tells: true }
+        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), line: None, samples: (0..frames).collect(), tells: true }
     }
 
     // what this catches: a voice that drifts because each wake sets the next, one that comes out all at once because it was
