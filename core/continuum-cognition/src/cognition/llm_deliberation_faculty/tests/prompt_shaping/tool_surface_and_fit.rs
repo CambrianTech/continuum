@@ -731,10 +731,9 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     assert!(text.contains("no longer available"), "{text}");
     // said where her view ends, never among what the engine already holds (Codex, the 5090, 2026-12-27: a stream
     // of 147,877 tokens left its held prompt at this block)
-    let sent: Vec<String> = first.messages.iter().map(|m| m.content_text()).collect();
     let at = next.messages.iter().position(|m| m.content_text().contains("[Changed tools]")).expect("the block is a message of her view");
-    let held = next.messages.iter().zip(&sent).take_while(|(now, then)| now.content_text() == **then).count();
-    assert_eq!(held, sent.len(), "every message she was sent is sent again, in place");
+    let held = next.messages.iter().zip(&first.messages).take_while(|(now, then)| now.content_text() == then.content_text()).count();
+    assert_eq!(held, first.messages.len(), "every message she was sent is sent again, in place");
     assert!(at >= held, "the block is message {at}, after the {held} the engine holds");
     // her head's next epoch renders this build's text
     let (choice, _) = tools_within(&after, &ws, 200_000);

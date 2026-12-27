@@ -16,19 +16,14 @@ fn restarted(prior: &WorkingMemory) -> Arc<WorkingMemory> {
     next
 }
 
-/// What the engine is sent for a view, as the wire carries it: her system text, her tool schemas, each message.
-#[derive(Debug, PartialEq)]
-struct Sent {
-    system: String,
-    tools: String,
-    messages: Vec<String>,
-}
-
-impl Sent {
-    fn of(view: &DeliberationPromptView) -> Self {
-        let messages = view.messages.iter().map(|message| serde_json::to_string(message).expect("a message encodes")).collect();
-        Self { system: view.system.clone(), tools: wire(&view.tools), messages }
-    }
+/// Whether two views send the engine the same request, as the wire carries it: her system text, her tool schemas and
+/// every message, in order.
+fn same_request(one: &DeliberationPromptView, other: &DeliberationPromptView) -> bool {
+    let encoded = |message| serde_json::to_string(message).expect("a message encodes");
+    one.system == other.system
+        && wire(&one.tools) == wire(&other.tools)
+        && one.messages.len() == other.messages.len()
+        && one.messages.iter().map(encoded).eq(other.messages.iter().map(encoded))
 }
 
 /// What a checkpoint written now would keep of her head and of her views.
@@ -127,11 +122,11 @@ fn the_act_after_a_restart_sends_the_request_the_engine_was_reading_and_keeps_it
     let (_memory, faculty) = sent.after_restart();
     assert!(faculty.hands(&sent.ws).kept(), "her head is the one she holds: nothing is selected again");
     let again = faculty.prompt_view_within(&sent.ws, 200_000);
-    assert_eq!(Sent::of(&again), Sent::of(&sent.turned), "the bytes the engine was reading are the bytes it is sent");
+    assert!(same_request(&again, &sent.turned), "the bytes the engine was reading are the bytes it is sent");
     assert_eq!(again.input_identity, sent.turned.input_identity, "one prompt, by its identity");
     // and the act after that one, with nothing answered still: the same again, no head turned by asking twice
     let twice = faculty.prompt_view_within(&sent.ws, 200_000);
-    assert_eq!(Sent::of(&twice), Sent::of(&sent.turned));
+    assert!(same_request(&twice, &sent.turned));
 }
 
 // what this catches (Codex on #6636 at 861ef686d6): her head's tools and its text sat under two locks and her tail under a
