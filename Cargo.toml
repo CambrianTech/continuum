@@ -75,6 +75,7 @@ members = [
 
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
     "core/continuum-process",
@@ -188,20 +189,20 @@ continuum-serving = { path = "core/continuum-serving" }
 # never from the node's installed airc CLI. Bump every line together; the reason for a bump is its commit
 # message (`git log -L '/^airc-lib = /,+1:Cargo.toml'`), never a note here. tools/scripts/check-airc-pin-fresh.sh
 # (CI: airc-pin-freshness.yml) refuses a pin that has fallen behind airc's canary.
-airc-core = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
-airc-identity = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-core = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-blobs = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-protocol = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-ipc = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-bus = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-lib = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
+airc-identity = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
 # The peer trust store's tier writes. Test fixtures only: TwoAircLoopback enrols its two peers at
 # `own_account`, the tier the command ingress contract requires.
-airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-trust = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
 # The work-board domain (cards, lanes, PRs). `Airc::work_board` returns a `WorkBoardProjection` the positron
 # kanban projector maps to `KanbanViewState`. Only continuum-core depends on it; the neutral
 # continuum-positron contract crate mirrors these enums and must NOT depend on airc-work.
-airc-work = { git = "https://github.com/CambrianTech/airc", rev = "52941c83da5395b440accbaafb8c3ebb54ee61f6" }
+airc-work = { git = "https://github.com/CambrianTech/airc", rev = "2e30a80039a4dc37e76e8869b233419e311534d3" }
 
 # ── Every target, by purpose ────────────────────────────────────────────────────────────────────────────
 # Runtime and concurrency

@@ -22,6 +22,10 @@
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+mod registration;
+#[cfg(test)]
+mod registration_tests;
+pub use registration::{Addressed, Coefficients, OpeningOwner, Registers, Writable};
 pub mod cpu;
 pub mod fit;
 pub mod luma;
@@ -103,6 +107,8 @@ pub struct Ran {
 /// condition to retry or to route around on another device.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum Refused {
+    #[error("the registration handle type differs from the one bound to this device")]
+    RegistrationType,
     #[error("this node has no device of this kind")]
     NoDevice,
     /// The device has memory of its own (a discrete GPU): a region cannot be viewed there where it lies, and
@@ -170,8 +176,8 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut first = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
-/// let mut second = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] }; // `out` is already held alone
+/// let mut first = Scope { shared: &[], held: &mut [(&mut out).into()], lent: &mut [] };
+/// let mut second = Scope { shared: &[], held: &mut [(&mut out).into()], lent: &mut [] }; // `out` is already held alone
 /// Cpu.run(&mut first, &[])?;
 /// Cpu.run(&mut second, &[])?;
 /// # Ok(()) }
@@ -181,8 +187,8 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let (mut out, mut other) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
-/// let mut first = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
-/// let mut second = Scope { shared: &[], held: &mut [&mut other], lent: &mut [] };
+/// let mut first = Scope { shared: &[], held: &mut [(&mut out).into()], lent: &mut [] };
+/// let mut second = Scope { shared: &[], held: &mut [(&mut other).into()], lent: &mut [] };
 /// Cpu.run(&mut first, &[])?;
 /// Cpu.run(&mut second, &[])?;
 /// # Ok(()) }
@@ -194,7 +200,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope, Slot};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
+/// let mut scope = Scope { shared: &[], held: &mut [(&mut out).into()], lent: &mut [] };
 /// let before = scope.region(Slot::Held(0))?.as_slice();
 /// Cpu.run(&mut scope, &[])?; // the scope is borrowed alone here, and `before` still reads it
 /// assert_eq!(before[0], 0);
@@ -205,7 +211,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope, Slot};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[], held: &mut [&mut out], lent: &mut [] };
+/// let mut scope = Scope { shared: &[], held: &mut [(&mut out).into()], lent: &mut [] };
 /// Cpu.run(&mut scope, &[])?;
 /// let after = scope.region(Slot::Held(0))?.as_slice(); // read once the work has completed
 /// assert_eq!(after[0], 0);
@@ -220,8 +226,8 @@ pub enum NotAddressable {
 /// let source = Region::host(TierKind::Ram, 4096, 4096)?;
 /// let (mut left, mut right) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
 /// let ran = std::thread::scope(|threads| {
-///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [&mut left], lent: &mut [] }, &[]));
-///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [&mut right], lent: &mut [] }, &[]));
+///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [(&mut left).into()], lent: &mut [] }, &[]));
+///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [(&mut right).into()], lent: &mut [] }, &[]));
 ///     (first.join(), second.join())
 /// });
 /// assert!(matches!(ran, (Ok(Ok(_)), Ok(Ok(_)))));
@@ -234,7 +240,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[(&out).into()], held: &mut [&mut out], lent: &mut [] };
+/// let mut scope = Scope { shared: &[(&out).into()], held: &mut [(&mut out).into()], lent: &mut [] };
 /// Cpu.run(&mut scope, &[])?;
 /// # Ok(()) }
 /// ```
@@ -244,7 +250,7 @@ pub enum NotAddressable {
 /// borrow, and a step only writes it ([`Refused::ReadsLent`]): nothing here reads back what its owner will.
 pub struct Scope<'a, 'lent, D: Device> {
     pub shared: &'a [Read<'a>],
-    pub held: &'a mut [&'a mut Region],
+    pub held: &'a mut [Writable<'a>],
     pub lent: &'a mut [D::Lent<'lent>],
 }
 
@@ -263,6 +269,7 @@ impl<D: Device> Scope<'_, '_, D> {
         let found = match slot {
             Slot::Shared(at) => match self.shared.get(at) {
                 Some(Read::Region(region)) => Some(*region),
+                Some(Read::Tables(plan)) => Some(plan.table_region()),
                 Some(Read::View(_)) | None => None,
             },
             Slot::Held(at) => self.held.get(at).map(|held| &**held),
@@ -448,3 +455,8 @@ mod tests {
         assert_eq!(scope.region(Slot::Held(1)).err(), Some(Refused::NoSuchSlot { slot: Slot::Held(1) }));
     }
 }
+
+
+
+
+

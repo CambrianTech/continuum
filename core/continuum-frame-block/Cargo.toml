@@ -13,7 +13,11 @@ tempfile = { workspace = true, optional = true } # fixture: the block's temporar
 
 [dev-dependencies]
 tempfile = { workspace = true }
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # the regions a fit of a held frame works in
+continuum-pass = { workspace = true, features = ["test-fixtures"] } # fit::proof: a target every device is checked against
 
 [features]
 # A real block in a temporary directory for tests in this crate's dependents; never in a release.
 test-fixtures = ["dep:tempfile"]
+# The Apple GPU adapter, for this crate's proof that a camera's opening is wrapped once on it (tests only).
+metal = ["continuum-pass/metal"]

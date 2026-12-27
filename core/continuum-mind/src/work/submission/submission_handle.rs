@@ -30,7 +30,7 @@ impl<'de> Deserialize<'de> for SubmissionHandle {
         if raw.trim() == LATEST {
             return Ok(Self::Latest);
         }
-        Shown::try_from(raw.as_str()).map(Self::Id).map_err(serde::de::Error::custom)
+        raw.parse::<Shown<airc_work::SubmissionId>>().map(Self::Id).map_err(serde::de::Error::custom)
     }
 }
 

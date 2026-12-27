@@ -151,3 +151,19 @@ fn a_read_copy_is_every_byte_once_and_never_replaces() {
     assert!(std::fs::read(&to).unwrap() == bytes, "the copy is the source, byte for byte");
     assert_eq!(copy_read_new(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
 }
+
+// what this catches (regression for card 18b9fe3f, CI job 161128322521): a dropped lock that stays held while a copy
+// of its open file description lives, as a child forked on another thread has until it execs. The store that just
+// closed was then refused its own directory as a second writer.
+#[test]
+fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.writer");
+    let held = lock_path(&path, false)?;
+    let copy = held.description()?;
+    assert_eq!(lock_path(&path, false).map(drop).map_err(|refused| refused.kind()), Err(std::io::ErrorKind::WouldBlock), "held, it refuses a second locker");
+    drop(held);
+    lock_path(&path, false).map(drop)?;
+    drop(copy);
+    Ok(())
+}

@@ -119,7 +119,7 @@
         let cards: Vec<airc_work::WorkCardId> = board.snapshot().cards.iter().map(|c| c.card_id).collect();
         let (mut found, mut none_yet, mut guessed, mut undecodable, mut off_board) = (0, 0, 0, 0, 0);
         for row in rows.iter().filter(|r| r["verb"] == "work/submission") {
-            let Ok(card_id) = Shown::<airc_work::WorkCardId>::try_from(row["card_id"].as_str().ok_or("card_id")?)?.resolve(cards.iter().copied()) else {
+            let Ok(card_id) = row["card_id"].as_str().ok_or("card_id")?.parse::<Shown<airc_work::WorkCardId>>()?.resolve(cards.iter().copied()) else {
                 off_board += 1; // a card this board never held: refused before any handle is read
                 continue;
             };
@@ -167,7 +167,7 @@
         let none = || SubmissionRefusal::NoneYet { card: empty.card_id };
         assert_eq!(next(super::submission_refused(none(), &SubmissionHandle::Latest, empty.card_id, empty, author, at)), Some("work/submit"));
         assert_eq!(next(super::submission_refused(none(), &SubmissionHandle::Latest, empty.card_id, empty, reviewer, at)), Some("work/get"));
-        let named = SubmissionHandle::Id(Shown::try_from(airc_work::SubmissionId::new().as_uuid().to_string().as_str())?);
+        let named = SubmissionHandle::Id(airc_work::SubmissionId::new().as_uuid().to_string().parse::<Shown<airc_work::SubmissionId>>()?);
         let missed = UnreadSubmission::NotOnCard { submission: airc_work::SubmissionId::new(), card: empty.card_id };
         assert_eq!(next(super::submission_refused(SubmissionRefusal::Unread(missed), &named, empty.card_id, empty, author, at)), Some("work/submission"));
         Ok(())
@@ -187,7 +187,7 @@
         let her = airc_core::PeerId::from_uuid(uuid::Uuid::from_u128(1));
         let parent = WorkCardId::from_u128(7);
         let review = fixture_card(airc_work::CardState::Claimed, Some(her), Some(parent), "review of a card on another board");
-        let named = SubmissionHandle::Id(Shown::try_from(SubmissionId::from_u128(0xabcd).as_uuid().to_string().as_str())?);
+        let named = SubmissionHandle::Id(SubmissionId::from_u128(0xabcd).as_uuid().to_string().parse::<Shown<SubmissionId>>()?);
         let wire = |handle: &SubmissionHandle| serde_json::to_value(handle);
         let cases = [
             (UnreadSubmission::ParentAbsent(parent), SubmissionHandle::Latest, "work/get"),
