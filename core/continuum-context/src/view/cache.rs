@@ -150,6 +150,7 @@ impl<T: Block> View<T> {
         // Every source is granted its whole: the pinned levels decide, and the log never refolds.
         let start = self.start_over(cost, Vec::new(), sources, |claims| vec![usize::MAX; claims.len()], Some(&level_of))?;
         let kept_blocks = before.iter().zip(self.epoch.events()).take_while(|(held, event)| **held == fingerprint(&event.source, &event.text)).count();
+        self.lowered.keep(lowered);
         self.decide(kept_blocks);
         Ok(Relaid { start, kept_blocks })
     }
@@ -224,6 +225,37 @@ mod tests {
         // Priced again, nothing is left to lower: the decision cannot repeat.
         let cached = view.cached(&crate::cost::Chars, &[&results], Pricing { allowed: 10, hold: None })?;
         assert!(cached.lowers(&cached.settled().lowered).get(&b).is_none(), "an item at its pointer is not lowered again");
+        Ok(())
+    }
+
+    // what this catches (card 731ccca6): two owners of one item's level. Her priced decision lowered an item because
+    // holding it cost more than re-reading it; the next sized start had room, rendered it whole again in place, and
+    // everything behind it was read again (Delia, IntelMac, 2026-12-27: lowered 12:26Z, raised 13:18Z with
+    // restored_items 57, 24.8k tokens and 28 minutes; lowered again 17:52Z). What the decision lowered stays lowered
+    // across every start, a saved view included; an item no decision lowered is still given back when room returns.
+    #[test]
+    fn a_start_with_room_never_raises_what_her_decision_lowered() -> Result<(), Box<dyn std::error::Error>> {
+        let mut intro = Fake::new("intro", 0);
+        intro.push("a", &"a".repeat(1_000));
+        let mut results = Fake::new("results", 0);
+        for (key, size) in [("b", 50_000), ("c", 1_000), ("d", 1_000)] {
+            results.push(key, &key.repeat(size));
+        }
+        let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
+        view.sent();
+        let cached = view.cached(&crate::cost::Chars, &[&intro, &results], Pricing { allowed: 10_000, hold: None })?;
+        view.relay(&crate::cost::Chars, &[&intro, &results], &cached.lowers(&cached.settled().lowered))?;
+        view.sent();
+        let before = view.render().fold(String::new(), |mut all, text| { all.push_str(text); all.push('\n'); all });
+        assert!(view.render().nth(1).is_some_and(|text| text.len() < 1_000), "the decision lowered b");
+        // Saved and restored between the decision and the start, as a restart does.
+        let mut view: View<String> = serde_json::from_str(&serde_json::to_string(&view)?)?;
+        let start = view.turn_over(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
+        assert_eq!((start.restored_items, start.restored_chars), (0, 0), "room for it whole, and it stays as she holds it");
+        assert_eq!(view.render().fold(String::new(), |mut all, text| { all.push_str(text); all.push('\n'); all }), before, "nothing she was sent moved");
+        // The other direction is untouched: an item only a squeezed start collapsed comes back when room returns.
+        let (mut squeezed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], |_| vec![0])?;
+        assert!(squeezed.turn_over(&crate::cost::Chars, Vec::new(), &[&results], all)?.restored_items > 0, "no decision lowered these: a start with room gives them back");
         Ok(())
     }
 

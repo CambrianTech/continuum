@@ -28,6 +28,7 @@ mod decided;
 mod generated;
 mod held;
 mod log;
+mod lowered;
 mod repeat;
 mod settled;
 mod shown;
@@ -188,6 +189,10 @@ pub struct View<T: Block> {
     /// which withheld nothing.
     #[serde(default)]
     withheld: HashSet<SourceId>,
+    /// What her priced cache decision lowered (`view/lowered.rs`): the ceiling every later start renders those items
+    /// under. Absent in a view saved before it, which holds no such ceiling.
+    #[serde(default)]
+    lowered: lowered::Lowered,
     /// Her collapsed history, in the order it collapsed, each block as first rendered: laid down
     /// again byte for byte at every start (`view/log.rs`). Absent in a view saved before it, which
     /// starts its log at its next start.
@@ -318,7 +323,7 @@ impl<T: Block> View<T> {
         sources: &[&dyn Source<T>],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
     ) -> Result<(Self, Start), GrantMismatch> {
-        Self::begin(cost, head, sources, allocate, Carried { id: 1, motion: Motion::default(), previous: None, log: Vec::new(), pinned: None }).map_err(|refused| refused.0)
+        Self::begin(cost, head, sources, allocate, Carried { id: 1, motion: Motion::default(), previous: None, log: Vec::new(), pinned: None, ceiling: None }).map_err(|refused| refused.0)
     }
 
     /// Replace this epoch with a fresh one rendered from the sources' current state at the
@@ -343,12 +348,14 @@ impl<T: Block> View<T> {
     ) -> Result<Start, GrantMismatch> {
         let motion = std::mem::take(&mut self.motion);
         let log = std::mem::take(&mut self.log);
-        let (next, mut start) = match Self::begin(cost, head, sources, allocate, Carried { id: self.epoch.id() + 1, motion, previous: Some(&self.epoch), log, pinned }) {
+        let lowered = std::mem::take(&mut self.lowered);
+        let (next, mut start) = match Self::begin(cost, head, sources, allocate, Carried { id: self.epoch.id() + 1, motion, previous: Some(&self.epoch), log, pinned, ceiling: Some(&lowered) }) {
             Ok(begun) => begun,
             Err(refused) => {
                 let (mismatch, motion, log) = *refused;
                 self.motion = motion;
                 self.log = log;
+                self.lowered = lowered;
                 return Err(mismatch);
             }
         };
@@ -361,6 +368,7 @@ impl<T: Block> View<T> {
         let served = self.served.carried(self.epoch.events(), next.epoch.events());
         *self = next;
         self.served = served;
+        self.lowered = lowered;
         Ok(start)
     }
 
@@ -405,7 +413,7 @@ impl<T: Block> View<T> {
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
         carried: Carried<'_, T>,
     ) -> Result<(Self, Start), Box<(GrantMismatch, Motion, Vec<log::Logged<T>>)>> {
-        let Carried { id, mut motion, previous, log, pinned } = carried;
+        let Carried { id, mut motion, previous, log, pinned, ceiling } = carried;
         motion.close_epoch();
         let arranged = log::arrange(cost, &motion, sources, &log);
         {
@@ -445,6 +453,7 @@ impl<T: Block> View<T> {
             repeats: HashSet::new(),
             covered: HashSet::new(),
             withheld: HashSet::new(),
+            lowered: lowered::Lowered::default(),
             log: Vec::new(),
             appended: Vec::new(),
             motion: Motion::default(),
@@ -478,10 +487,14 @@ impl<T: Block> View<T> {
         for (index, (source, items)) in arranged.sources.iter().zip(arranged.items).enumerate() {
             let name = source.name();
             let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
-            let allot::Allotment { levels, mut fold } = match pinned {
+            let allot::Allotment { mut levels, mut fold } = match pinned {
                 Some(level_of) => allot::pinned(&**source, &items, |item| level_of(&key(name, &item.key))),
                 None => allot(&**source, &items, grant, cost),
             };
+            // The grants allot; what her priced decision lowered stays under its ceiling (a re-lay pins every level).
+            if let (None, Some(ceiling)) = (pinned, ceiling) {
+                ceiling.hold(name, &items, &mut levels);
+            }
             let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
             // A fold block stands for its run: private when any item it covers is.
             let fold_visibility = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).fold(crate::perceived::Visibility::Shared, |seen, (item, _)| seen.with(item.visibility));
@@ -770,6 +783,7 @@ impl<T: Block> View<T> {
     pub fn release(&mut self, source: &str, left: impl Fn(&str) -> bool) {
         let gone = |id: &SourceId| id.is_of(source) && left(id.key());
         self.folded.retain(|id| !gone(id));
+        self.lowered.release(gone);
         for entry in &mut self.log {
             entry.covers.retain(|id| !gone(id));
         }
@@ -820,6 +834,8 @@ struct Carried<'a, T> {
     log: Vec<log::Logged<T>>,
     /// A re-lay's level for every item (`view/cache.rs`), in place of the grants' allotment.
     pinned: Option<&'a dyn Fn(&SourceId) -> Level>,
+    /// What her priced decision lowered before this start: the grants' allotment stays under it (`view/lowered.rs`).
+    ceiling: Option<&'a lowered::Lowered>,
 }
 
 /// One block a start renders: which source (its index in the start's order), its id, its level

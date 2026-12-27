@@ -526,6 +526,15 @@ is a context `Source`. The contract:
   arrive mid-epoch; a later start restores them only for a rise to summary or whole.
   A fold, like a pointer, must name how one of its items reopens (her acts:
   `tool/output` with `act`). `fold` has no default: a source states its decision.
+- **A level her cache decision lowered never rises in place** (`view/lowered.rs`). The
+  priced decision lowers an item because holding it costs her more than reading it
+  again; that level is a ceiling for every start after it, a restored view included.
+  A start with room would otherwise render the item whole where it stood, and
+  everything behind it is read again (IntelMac, 2026-12-27: lowered 12:26Z, raised
+  13:18Z by a `sized` turnover, 57 items, 24.8k tokens, 28 minutes, lowered again
+  17:52Z). The item rises only when she reopens it, and then it arrives whole at her
+  tail. An item a start collapsed only for want of room is not under this ceiling: a
+  start with room still gives it back.
 - **Admission instead of turnovers.** An arrival that does not fit is admitted at the
   level the room allows (`View::readmit`), so overflow does not cost a re-prefill.
 - **Collapse only at a start, oldest first.** Between starts the view only appends.
