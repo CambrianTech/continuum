@@ -303,19 +303,34 @@ pub async fn held(blocks: Stream) -> Option<Phenotype> {
     held_phenotype(blocks, runnable(&all))
 }
 
-/// Every gene of `persona`'s on the serving base with its standing, or `None` when her genome cannot be read (no
-/// serving base, an unreadable trial file: named on the probe stream).
+/// Why her genes could not be read.
+#[derive(Debug, thiserror::Error)]
+enum Unread {
+    #[error("no model is served yet")]
+    NoBase,
+    #[error("there is no continuum home")]
+    NoHome,
+    #[error("{0}")]
+    Trials(String),
+}
+
+/// Every gene of `persona`'s on the serving base with its standing.
+fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
+    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?.load().map_err(Unread::Trials)?;
+    Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
+}
+
+/// [`read_pool`], or `None` with the reason on the probe stream.
 fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
-    let base = crate::inference::llama_server::current_serving().active_model?;
-    let store = crate::genome::gene_trial::GeneTrials::default_store()?;
-    match store.load() {
-        Ok(trials) => Some(crate::genome::gene_trial::her_genes(&trials, persona, &base)),
-        Err(error) => {
+    match read_pool(persona) {
+        Ok(pool) => Some(pool),
+        Err(why) => {
             continuum_base::probe!(
                 class = "genome.trial.unreadable",
                 persona = %persona,
-                error = error.as_str(),
-                "the gene trial file did not read: this turn keeps the genome she has"
+                error = %why,
+                "her genes could not be read: this turn keeps the genome she has, which after a restart is none"
             );
             None
         }
