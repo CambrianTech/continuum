@@ -5,6 +5,7 @@
 //! one range of it the holder keeps. A device binds at that range's first byte, and a kernel's entry proves every
 //! read against the range's length before any call, so no kernel can name a neighbour's bytes.
 
+use continuum_host::mapped_region::Mapping;
 use std::marker::PhantomData;
 use std::ops::Range;
 use std::ptr::NonNull;
@@ -16,6 +17,7 @@ use crate::{NotAddressable, Refused};
 /// One range of a mapping, held by someone for `'a`: read where it lies, and nothing outside it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct View<'a> {
+    pub(crate) devices: Option<&'a crate::registration::Bindings>,
     base: NonNull<u8>,
     mapped_len: usize,
     start: usize,
@@ -36,7 +38,7 @@ impl<'a> View<'a> {
     /// during `'a`. The rest of the mapping may be written by anyone: nothing here reads it.
     pub unsafe fn new(base: NonNull<u8>, mapped_len: usize, held: Range<usize>) -> Result<Self, Refused> {
         match held.end.checked_sub(held.start) {
-            Some(len) if held.end <= mapped_len => Ok(Self { base, mapped_len, start: held.start, len, hold: PhantomData }),
+            Some(len) if held.end <= mapped_len => Ok(Self { devices: None, base, mapped_len, start: held.start, len, hold: PhantomData }),
             _ => Err(Refused::NotAddressable(NotAddressable::PastItsMapping)),
         }
     }
@@ -50,9 +52,7 @@ impl<'a> View<'a> {
         self.len == 0
     }
 
-    /// The mapping a device wraps once, and where in it this view starts. Only an adapter that wraps host memory
-    /// asks (Metal today); a build without one has no caller, so it is not compiled there.
-    #[cfg(feature = "metal")]
+    /// The mapping a device wraps once, and where in it this view starts.
     pub(crate) fn mapping(&self) -> (NonNull<u8>, usize, usize) {
         (self.base, self.mapped_len, self.start)
     }
@@ -69,6 +69,7 @@ impl<'a> View<'a> {
 #[derive(Clone, Copy)]
 pub enum Read<'a> {
     Region(&'a Region),
+    Tables(&'a crate::Coefficients),
     View(View<'a>),
 }
 
@@ -89,6 +90,7 @@ impl<'a> Read<'a> {
     pub fn len(&self) -> usize {
         match self {
             Self::Region(region) => region.len(),
+            Self::Tables(plan) => plan.table_region().len(),
             Self::View(view) => view.len(),
         }
     }
@@ -100,7 +102,37 @@ impl<'a> Read<'a> {
     pub(crate) fn bytes(&self) -> &'a [u8] {
         match self {
             Self::Region(region) => region.as_slice(),
+            Self::Tables(plan) => plan.table_region().as_slice(),
             Self::View(view) => view.bytes(),
         }
     }
 }
+
+impl<M: continuum_host::mapped_region::Mapping> crate::Addressed<M> {
+    /// Always validate the mapping, including on a warm hit. The lease must
+    /// still be held through completion of any reads of this view.
+    pub fn registered<'a, D: crate::Registers>(&'a self, device: &D, view: View<'a>) -> Result<&'a D::Registered, Refused> {
+        let (base, bytes, _) = view.mapping();
+        if self.base() != base || self.mapped_len() != bytes || view.is_empty() {
+            return Err(Refused::NotAddressable(NotAddressable::PastItsMapping));
+        }
+        // SAFETY: devices drop before mapping. Registration reads no slots.
+        self.devices.get(device, || unsafe { device.register(base, bytes) })
+    }
+}
+
+impl View<'_> {
+    /// A ring carries its own registrations. A standalone borrowed view
+    /// has no opening on which to keep one.
+    pub fn registration<D: crate::Registers>(&self, device: &D) -> Result<Option<&D::Registered>, Refused> {
+        let (base, bytes, _) = self.mapping();
+        // SAFETY: Kept::addressed derives both address and bindings from the
+        // same owner, held through the life of this view.
+        self.devices.map(|bindings| bindings.get(device, || unsafe { device.register(base, bytes) })).transpose()
+    }
+}
+
+
+
+
+

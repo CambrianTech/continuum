@@ -3307,6 +3307,7 @@ dependencies = [
 name = "continuum-frame-block"
 version = "0.1.0"
 dependencies = [
+ "continuum-blocks",
  "continuum-frame",
  "continuum-host",
  "continuum-pass",
@@ -3725,6 +3726,7 @@ dependencies = [
  "continuum-host",
  "metal 0.32.0",
  "objc",
+ "once_cell",
  "thiserror 2.0.18",
 ]
 

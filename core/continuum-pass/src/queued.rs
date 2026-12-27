@@ -35,6 +35,7 @@ pub unsafe trait Hold: Send + 'static {
 pub struct Kept<K> {
     keeper: K,
     view: View<'static>,
+    devices: Option<fn(&K) -> &crate::registration::Bindings>,
 }
 
 impl<K: Send + 'static> Kept<K> {
@@ -47,9 +48,23 @@ impl<K: Send + 'static> Kept<K> {
     pub unsafe fn new(keeper: K, base: std::ptr::NonNull<u8>, mapped_len: usize, held: std::ops::Range<usize>) -> Result<Self, Refused> {
         // SAFETY: the caller's promise, for the keeper's life; the view is handed out only for a borrow of this hold
         let view = unsafe { View::new(base, mapped_len, held) }?;
-        Ok(Self { keeper, view })
+        Ok(Self { keeper, view, devices: None })
     }
 
+    /// Hold a range under its opening's own registrations.
+    ///
+    /// # Safety
+    /// The accessor must always return the same opening, including after
+    /// moves. No writer may touch the range for the life of the keeper.
+    pub unsafe fn addressed(
+        keeper: K, held: std::ops::Range<usize>,
+    ) -> Result<Self, Refused> where K: crate::OpeningOwner {
+        use continuum_host::mapped_region::Mapping;
+        let mapping = keeper.addressed();
+        // SAFETY: owner lives through keeper and the caller holds the slot.
+        let view = unsafe { View::new(mapping.base(), mapping.mapped_len(), held) }?;
+        Ok(Self { keeper, view, devices: Some(|k| &k.addressed().devices) })
+    }
     /// What keeps the range: read where a landing needs to know which frame it fitted.
     pub fn keeper(&self) -> &K {
         &self.keeper
@@ -65,7 +80,9 @@ impl<K: Send + 'static> Kept<K> {
 // and the keeper is dropped only with this hold.
 unsafe impl<K: Send + 'static> Hold for Kept<K> {
     fn view(&self) -> View<'_> {
-        self.view
+        let mut view: View<'_> = self.view;
+        view.devices = self.devices.map(|lookup| lookup(&self.keeper));
+        view
     }
 }
 
@@ -109,3 +126,6 @@ pub trait Queues: Device + 'static {
     /// Commit `begun` if it waits, and tell `landed` once, when the device reports the work's final status.
     fn finish<L: Lands>(&self, begun: Self::Begun, landed: L);
 }
+
+
+

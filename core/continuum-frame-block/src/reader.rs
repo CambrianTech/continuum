@@ -45,7 +45,7 @@ enum Seat<M> {
 }
 
 struct Block<M> {
-    region: M,
+    region: continuum_pass::Addressed<M>,
     source: SourceId,
     generation: Generation,
     opening: Opening,
@@ -102,7 +102,7 @@ impl<M: Mapping> Reader<M> {
         released: impl Fn(Release) + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Block {
-            region: mapping,
+            region: continuum_pass::Addressed::new(mapping),
             source,
             generation,
             opening: Opening::next(),
@@ -288,5 +288,12 @@ impl<M: Mapping> Lease<M> {
         // from the lease. No reference is ever formed over the rest of the block, which the producer may be
         // writing.
         Some(unsafe { std::slice::from_raw_parts(held.block.region.base().as_ptr().add(start), end - start) })
+    }
+}
+
+impl<M: Mapping> continuum_pass::OpeningOwner for Lease<M> {
+    type Memory = M;
+    fn addressed(&self) -> &continuum_pass::Addressed<M> {
+        &self.0.block.region
     }
 }
