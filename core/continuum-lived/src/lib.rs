@@ -20,7 +20,9 @@
 
 mod book;
 mod frame;
+mod journal;
 mod keeper;
 
 pub use book::{Book, BookError, Chain, Kept, Origin, Passage, Turn};
+pub use journal::{Arrived, Journal, Seals, Told};
 pub use keeper::{Ended, Keeper, NotKept, Sent};

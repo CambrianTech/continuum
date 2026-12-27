@@ -7,6 +7,10 @@ description = "A mind's own record of her turns in tokens (IN-PROCESS-LEARNING.m
 
 [dependencies]
 continuum-kernel = { workspace = true } # ClassWriter: the tracked class her files are placed through
+continuum-sage = { workspace = true } # the journal is a component: heard in order, writing off every worker
+continuum-flow = { workspace = true } # its class of work
+continuum-base = { workspace = true } # probes
+tracing = { workspace = true } # the probe! macro expands to tracing events
 continuum-saved-state = { workspace = true } # Seal: her key, handed in, never named here
 bytemuck = { workspace = true } # ids to bytes and back as one copy
 parking_lot = { workspace = true }
@@ -15,4 +19,5 @@ thiserror = { workspace = true }
 uuid = { workspace = true }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 tempfile = { workspace = true }
