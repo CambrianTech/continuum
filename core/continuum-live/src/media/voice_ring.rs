@@ -165,7 +165,8 @@ mod tests {
 
     struct Speaker {
         voice: VoiceWriter,
-        of: Publication,
+        activity: Uuid,
+        name: String,
         opening: Opening,
     }
 
@@ -179,9 +180,14 @@ mod tests {
             };
             let voice = VoiceWriter::create(VoiceRing { path: dir.join(name), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
             let reader = open_voice(&Pages(TierKind::Ram), voice.ring()).unwrap();
-            let (of, opening) = (Publication { activity, channel: name.into() }, reader.opening());
-            rings.open(of.clone(), OpenedRing { reader, per_second: 100, opened_by: opening });
-            Self { voice, of, opening }
+            let opening = reader.opening();
+            let speaker = Self { voice, activity, name: name.to_owned(), opening };
+            rings.open(speaker.of(), OpenedRing { reader, per_second: 100, opened_by: opening });
+            speaker
+        }
+
+        fn of(&self) -> Publication {
+            Publication { activity: self.activity, channel: self.name.as_str().into() }
         }
 
         /// Ten sample frames of `value`, captured at `ms`.
@@ -189,7 +195,7 @@ mod tests {
             let mut open = self.voice.open(NonZeroU16::new(10).unwrap(), CaptureTime(ms * 1000)).unwrap();
             open.samples().fill(value);
             let note = open.commit();
-            assert!(rings.note(&self.of, self.opening, note));
+            assert!(rings.note(&self.of(), self.opening, note));
         }
     }
 
@@ -207,8 +213,8 @@ mod tests {
         let (activity, quick, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [quick, slow].map(|who| audience::enters(activity, who));
         let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
-        let listen = |reader, since| rings.listen(Ask { reader, of: asha.of.clone() }, CaptureTime(since)).unwrap();
-        let (mut quick, mut slow, mut late) = (listen(quick, 0), listen(slow, 0), listen(quick, 20_000));
+        let listen = |speaker: &Speaker, reader, since| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(since)).unwrap();
+        let (mut quick, mut slow, mut late) = (listen(&asha, quick, 0), listen(&asha, slow, 0), listen(&asha, quick, 20_000));
         assert!(quick.next().unwrap().is_none(), "nothing said yet");
         asha.say(&rings, 1, 0);
         assert_eq!([said(quick.next()), said(slow.next())], [(1, None); 2]);
@@ -217,7 +223,7 @@ mod tests {
             assert_eq!(said(quick.next()), (value, None));
         }
         assert_eq!(said(slow.next()), (3, Some(Unheard { expected: 10, next: 20 })), "2 was written over");
-        assert_eq!(rings.close(&asha.of, asha.opening), Close::Ended);
+        assert_eq!(rings.close(&asha.of(), asha.opening), Close::Ended);
         assert_eq!([said(slow.next()), said(slow.next())], [(4, None), (5, None)], "her last words are still heard");
         assert!(slow.next().unwrap().is_none() && quick.next().unwrap().is_none());
         assert_eq!(said(late.next()), (3, None), "from the time it asked for, and that is no loss");
@@ -231,7 +237,8 @@ mod tests {
         let (activity, stays, leaves, never) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [stays, leaves].map(|who| audience::enters(activity, who));
         let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
-        let ask = |reader| Ask { reader, of: asha.of.clone() };
+        let of = asha.of();
+        let ask = |reader| Ask { reader, of: Publication { activity, channel: Arc::clone(&of.channel) } };
         assert!(matches!(rings.listen(ask(never), CaptureTime(0)), Err(RingRefused::NotInAudience)));
         let attend = |reader| {
             let (tell, told) = tokio::sync::mpsc::unbounded_channel();
@@ -248,7 +255,7 @@ mod tests {
         asha.say(&rings, 2, 10);
         assert!(matches!(left.recv().await, Some(Heeded::Refused(RingRefused::NotInAudience))));
         assert!(matches!(stayed.recv().await, Some(Heeded::Span(one)) if one.span.samples()[0] == 2 && one.unheard.is_none()));
-        assert_eq!(rings.close(&asha.of, asha.opening), Close::Ended);
+        assert_eq!(rings.close(&asha.of(), asha.opening), Close::Ended);
         assert!(matches!(stayed.recv().await, Some(Heeded::Closed)));
     }
 }

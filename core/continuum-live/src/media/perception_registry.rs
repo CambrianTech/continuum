@@ -201,6 +201,9 @@ pub(crate) mod audience {
 pub(crate) use tests::audience;
 
 #[cfg(test)]
+pub(crate) use tests::audience;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
