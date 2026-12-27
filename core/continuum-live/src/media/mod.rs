@@ -32,6 +32,7 @@ pub mod image_ops;
 mod luma_watch;
 pub mod luma_ring;
 pub mod noticing;
+pub mod openings;
 pub mod perception_buffer;
 mod plane_ops;
 pub mod perception_ingest;

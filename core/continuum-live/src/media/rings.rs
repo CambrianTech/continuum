@@ -172,11 +172,13 @@ pub struct Rings<K: Kind> {
     pub(super) rings: Mutex<HashMap<Publication, Recent<K>>>,
     /// Moves with every entry named, whichever publication's: a wake for who reads them all.
     any: Mutex<Marks>,
+    /// Moves with every ring opened or closed: a wake for who asked for channels that begin later.
+    offered: Mutex<Marks>,
 }
 
 impl<K: Kind> Default for Rings<K> {
     fn default() -> Self {
-        Self { rings: Mutex::default(), any: Mutex::new(Marks::new("live-rings")) }
+        Self { rings: Mutex::default(), any: Mutex::new(Marks::new("live-rings")), offered: Mutex::new(Marks::new("live-rings-offered")) }
     }
 }
 
@@ -185,6 +187,7 @@ impl<K: Kind> Rings<K> {
     pub fn open(&self, of: Publication, ring: OpenedRing<K>) {
         let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
         self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), marks: Marks::new("live-ring") });
+        self.offered.lock().another();
     }
 
     /// The producer of `opening` closed. Only the ring of that opening is removed: a producer that closes after its
@@ -193,8 +196,10 @@ impl<K: Kind> Rings<K> {
     pub fn close(&self, of: &Publication, opening: Opening) -> Close {
         let mut rings = self.rings.lock();
         let close = opening.closes(rings.get(of).map(|recent| recent.ring.opened_by));
-        if close == Close::Ended {
-            rings.remove(of);
+        let ended = (close == Close::Ended).then(|| rings.remove(of));
+        drop(rings);
+        if ended.is_some() {
+            self.offered.lock().another(); // after the table is let go
         }
         close
     }
@@ -228,6 +233,16 @@ impl<K: Kind> Rings<K> {
     /// For a component that reads every publication to be woken by: the change monitor.
     pub fn any(&self) -> Reader<Mark> {
         self.any.lock().said.reader()
+    }
+
+    /// Woken when what the rings offer changes: a ring opened, or one closed.
+    pub fn offered(&self) -> Reader<Mark> {
+        self.offered.lock().said.reader()
+    }
+
+    /// Every channel offered now, with the opening its ring is of.
+    pub fn openings(&self) -> Vec<(Publication, Opening)> {
+        self.rings.lock().iter().map(|(of, recent)| (of.clone(), recent.ring.opened_by)).collect()
     }
 
     /// The publication's edge: see [`RingEdge`].
