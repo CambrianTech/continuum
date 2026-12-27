@@ -147,9 +147,8 @@ mod tests {
             messages: vec![text("user", "- check the base"), text("user", "- check the base"), text("user", "merge #6342")],
             ..TextGenerationRequest::mint(Vec::new())
         };
-        let kind = kind_of(&SourceId::new("thoughts", "0a1b"));
         for private_at in [0, 1] {
-            let hers = Hers::Read(vec![(private_at, kind.clone())]);
+            let hers = Hers::Read(vec![(private_at, kind_of(&SourceId::new("thoughts", "0a1b")))]);
             let kept = shown(&hers.as_sent(3, 3).projected(&request));
             assert_eq!(kept[private_at], "[private: 16 chars of thoughts, withheld]");
             assert_eq!(kept[1 - private_at], "- check the base", "the public line of the same words is kept");
