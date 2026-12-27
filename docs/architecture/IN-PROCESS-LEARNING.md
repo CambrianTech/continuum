@@ -399,7 +399,10 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
    append-only file of native `i32`; a staged turn names a range of it. A row holds the reference (stream, first and last
    token, and the generation that wrote the file, so numbers reused after a rewind or a new start name nothing old), the
    count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
-   always reads. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
+   always reads. **A restart does not break the chain** (Fable): a stream resumes in place holding its ids, so its file is
+   compared with them, count and digest, and goes on where it was; the first turn after a restart is then readable. A stream
+   with no file is seeded from the ids the engine holds, and since nobody recorded their origin they count as hers alone (4)
+   until her next whole prompt. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
    with its own horizon, exactly those two conditions, so relief can never take what a row still names.
 3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. A mind with no
    seal on this node has no lived lessons there.
@@ -425,14 +428,18 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
    tokens, reply_from }` is handed down as it is: `served.model` and `served.vocabulary` must be the engine's, or it is
    refused by name. One longer than the seat is refused by name, never collapsed. Labels are `wrote` from its first id to
    its end token, so a target is a token she wrote. `Rendered` gains `lived_on: Option<Served>`.
-7. **What the fork may borrow** (the verb above). The donor is `served.stream`. The head is the longest prefix of the
-   lesson's ids that stream still holds under the same model, vocabulary, genes and positions. For a cut lesson that is at
+7. **What the fork may borrow** (the verb above). The donor is `served.stream`, seated, or the fork is *unavailable* and the
+   lesson reads. The two share the longest prefix of the lesson's ids that stream still holds under the same model, vocabulary,
+   genes and positions; the head is her nearest CHECKPOINT at or below its end, because her recurrent state exists nowhere
+   else (Fable). Whole pages below the head are read in place and the rest is decoded forward. "The same genes" read strictly
+   is no row at all once her first step commits, since every step changes them: what a shadow a few steps on may borrow from
+   the genes before it is open, Codex's to price, and its validator is the loss and gradient against a full read. For a cut lesson that is at
    most the rows before her first private span: past it the stream's rows were computed from what the lesson leaves out.
    So where her private blocks lie in a prompt sets what her lessons cost, and they belong as near its end as her view
    allows.
-8. **Not taught as lived, each by its name:** no whole prompt to start from (the first turns after a restart, until her
-   next whole one), an image in the prompt (its positions cannot be replayed from ids), a turn another node served, another
-   vocabulary, and no seal.
+8. **Not taught as lived, each by its name and counted by node:** a chain that does not verify, a turn another node served,
+   another vocabulary, no seal, and an image in the prompt. The image is open, not decided: its positions cannot be replayed
+   from ids, and its span would have to bind the capture, the crop and the projector it was read through (Cormac).
 
 *What would refute it, before any of it runs on a node.*
 - The same turn, its lesson's ids against the ids served: equal to the last one, and no split at 70 or 2,252.
