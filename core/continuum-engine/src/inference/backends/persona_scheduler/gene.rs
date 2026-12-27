@@ -17,7 +17,7 @@ pub struct Gene {
 /// What a gene IS: the SHA-256 of its file's bytes. Two names over one file are one gene; one name over two
 /// trainings are two (Codex on #6420: two Kimi trials both named `code`, b227a8b9 and a039ef95, resolved to
 /// whichever loaded first, across minds).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Artifact([u8; 32]);
 
 impl Artifact {

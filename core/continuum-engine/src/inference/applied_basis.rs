@@ -14,7 +14,9 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 
 use continuum_sage::component::{node, Bus, Key, Source};
-use continuum_flow::dataflow::TopicName;
+use continuum_flow::dataflow::{Emitter, TopicName};
+use crate::ai::RequestId;
+use crate::inference::backends::persona_scheduler::Artifact;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
@@ -32,6 +34,13 @@ pub struct AppliedGene {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct AppliedBasis {
     pub genes: Vec<AppliedGene>,
+    /// What each of `genes` is, in their order, read once when the engine loaded it (`gene::Artifact`); shared with
+    /// the engine's own basis, never copied per gene. `None` for a mind resumed from disk until her genes are loaded
+    /// again: her blocks keep her genes and their set signature, not each artifact.
+    pub artifacts: Option<std::sync::Arc<[Artifact]>>,
+    /// The request whose turn made this basis hers. `None` for a mind resumed from disk: no request of this
+    /// process applied it, so nothing said about a request can be joined to it (`continuum-genome` `last_applied`).
+    pub request: Option<RequestId>,
 }
 
 /// What the topic says of a mind: her blocks and their basis, or that she holds none here.
@@ -42,6 +51,17 @@ pub enum HeldBasis {
     /// She holds no blocks here: a driver started without resuming her (Codex on the design: a
     /// relaunch must not leave an old snapshot speaking for blocks that are gone).
     Cold,
+}
+
+/// Every saying as it is said, in order, for whoever keeps a record of them: the state above is the newest per
+/// mind, and a part cannot watch a state under every mind's key (`continuum-genome` `last_applied` hears this).
+pub const APPLIED_SAID: TopicName = TopicName("genome.applied_said");
+
+/// One saying: whose blocks (her stream's id), and what was said of them (the state's own value, shared).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Said {
+    pub stream: Uuid,
+    pub held: std::sync::Arc<HeldBasis>,
 }
 
 /// What the composer knows of a mind's basis.
@@ -58,6 +78,8 @@ pub enum Applied {
 pub struct Sayings {
     bus: &'static Bus,
     sources: Mutex<HashMap<Uuid, Source<HeldBasis>>>,
+    /// The one emitter of [`APPLIED_SAID`] on this bus, or `None` when another claimed it (said once, in `on`).
+    said: Mutex<Option<Emitter<Said>>>,
 }
 
 impl Sayings {
@@ -69,7 +91,9 @@ impl Sayings {
 
     /// Sayings on `bus`, with no writer claimed yet.
     pub fn on(bus: &'static Bus) -> Self {
-        Self { bus, sources: Mutex::default() }
+        // claimed once per bus; a second `Sayings` on one bus says the state and no events, as its second writer would
+        let said = bus.emitter::<Said>(APPLIED_SAID).map_err(|taken| taken_elsewhere(Uuid::nil(), taken)).ok(); // ok: the refusal was said
+        Self { bus, sources: Mutex::default(), said: Mutex::new(said) }
     }
 
     /// Say `basis` as what `persona`'s blocks hold now.
@@ -101,21 +125,37 @@ impl Sayings {
     }
 
     fn say_held(&self, sources: &mut HashMap<Uuid, Source<HeldBasis>>, persona: Uuid, held: HeldBasis) {
+        let held = std::sync::Arc::new(held);
         if let Some(source) = sources.get_mut(&persona) {
-            source.say(held);
-            return;
+            source.say_shared(std::sync::Arc::clone(&held));
+            return self.emit(persona, held);
         }
         match Source::on(self.bus, APPLIED_BASIS, Key::of(persona), "engine.applied_basis") {
             Ok(mut source) => {
-                source.say(held);
+                source.say_shared(std::sync::Arc::clone(&held));
                 sources.insert(persona, source);
+                self.emit(persona, held);
             }
             // Only these sayings claim the topic, under the lock above; a claim they did not make is a
             // second writer somewhere, said loudly and never overwritten.
-            Err(taken) => continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
-                "another writer holds this mind's applied basis; the engine's is not said"),
+            Err(taken) => taken_elsewhere(persona, taken),
         }
     }
+}
+
+impl Sayings {
+    /// The saying, as an event after its state: a hearer that reads the state on the event reads this one or a newer.
+    fn emit(&self, stream: Uuid, held: std::sync::Arc<HeldBasis>) {
+        if let Some(emitter) = self.said.lock().as_mut() {
+            emitter.emit(Said { stream, held });
+        }
+    }
+}
+
+/// A topic of these sayings is held by someone else: said, never overwritten (`persona` nil: the event topic).
+fn taken_elsewhere(persona: Uuid, taken: continuum_sage::component::Taken) {
+    continuum_base::probe!(class = "engine.applied_basis.taken", persona = %persona, topic = taken.0 .0,
+        "another writer holds this mind's applied basis; the engine's is not said");
 }
 
 /// Say `basis` as what `persona`'s blocks hold now, on the node.
@@ -141,7 +181,7 @@ mod tests {
     use super::*;
 
     fn one_gene(path: &str, scale: f32) -> AppliedBasis {
-        AppliedBasis { genes: vec![AppliedGene { path: PathBuf::from(path), scale }] }
+        AppliedBasis { genes: vec![AppliedGene { path: PathBuf::from(path), scale }], artifacts: None, request: None }
     }
 
     // what this catches (card 81af5ae5; Codex on the design): a mind the engine never spoke of read as one

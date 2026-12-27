@@ -201,7 +201,7 @@ fn a_restart_keeps_the_scales_her_blocks_hold() {
     let persona = Uuid::new_v4();
     assert_eq!(Held::of(persona), Held::default(), "a mind the engine never said holds nothing");
     let applied = first.phenotype.genes.iter().map(|gene| crate::inference::applied_basis::AppliedGene { path: gene.path.clone().into(), scale: gene.scale as f32 });
-    crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes: applied.collect() });
+    crate::inference::applied_basis::say(persona, crate::inference::applied_basis::AppliedBasis { genes: applied.collect(), artifacts: None, request: None });
     let after = select(
         Some(&Need { embedder_id: SPACE, vector: &unit([1.0, 0.45, 0.0]), unrelated_null: None }),
         &genes.iter().map(|(n, s)| Candidate { gene: gene(n), signature: *s }).collect::<Vec<_>>(),

@@ -259,7 +259,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Some(Composed { proposed: Phenotype::default(), held: holds });
+        return Some(Composed { proposed: Phenotype::default(), held: holds, perception: Perception::Missing }); // she has no gene to route: nothing was measured
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -292,7 +292,8 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     // memory on the node's board (`llamacpp/gene_load.rs`).
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    Some(Composed { proposed: selection.phenotype, held: holds })
+    let perception = if need.is_some() { Perception::Measured } else { Perception::Missing };
+    Some(Composed { proposed: selection.phenotype, held: holds, perception })
 }
 
 /// What the blocks of `blocks` hold, as requests (see [`Composed::held`]): what a turn with no line to choose by
@@ -329,6 +330,19 @@ pub struct Composed {
     /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
     /// longer in her pool, so its request cannot be rebuilt and the proposal applies.
     pub held: Option<Phenotype>,
+    /// Whether `proposed` was routed by what her mind is on, or stands in for a perception that was not read.
+    pub perception: Perception,
+}
+
+/// What a composition was chosen by. Only a measured one says which genes she needs: a missing one keeps what her
+/// blocks hold, and holding none it proposes none, which is not her retiring them (the 5090, 2026-12-27: Kimi ran
+/// the base after her embedder was refused its memory). `last_applied` records measured choices alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Perception {
+    /// Her perception embedded and every signed gene was routed by its distance from it.
+    Measured,
+    /// Her perception did not embed (`genome.select.unperceived`): nothing was routed.
+    Missing,
 }
 
 /// What the blocks of `blocks` hold, as requests rebuilt from her gene `pool` at the scales the engine

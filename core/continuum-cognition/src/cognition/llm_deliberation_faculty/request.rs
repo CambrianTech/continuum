@@ -158,6 +158,7 @@ impl LlmDeliberationFaculty {
         crate::cognition::prompt_prefix::observe(self.persona_id, &request);
         // Stage the request for the reuse split (card 9e4d61e8); settled below on its result.
         crate::cognition::prompt_prefix::stage_reuse(self.persona_id, request_id, &request);
+        self.say_carried(ws, &request);
         // The genome this turn runs on, read before the request moves: the receipt names it,
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
@@ -322,6 +323,25 @@ impl LlmDeliberationFaculty {
                 .with_allocation(planned.allocation),
         );
         Some(gen_result)
+    }
+
+    /// Say what `request` carries as genes and why (`genome::carried`), before the engine can apply it: the record
+    /// of her last measured choice joins the engine's saying to this one by the request's id. Said only while her
+    /// slot still holds the set the request was built with, so a reason is never said of other genes; unsaid, the
+    /// application is simply not recorded.
+    fn say_carried(&self, ws: &Workspace, request: &TextGenerationRequest) {
+        let worn = self.genome.worn();
+        let built_with: &[crate::ai::types::ActiveAdapterRequest] = match &request.active_adapters {
+            Some(genes) => genes,
+            None => &[],
+        };
+        if worn.genes.as_slice() != built_with {
+            return;
+        }
+        let stream = continuum_base::mind_room::Stream::of(self.persona_id, ws.activity_room_id);
+        let carried = crate::genome::carried::Carried { request: request.request_id, why: worn.why, genes: std::sync::Arc::clone(&worn.genes) };
+        // a refusal is kept there and named in the recorder's outcome for this stream (`Unrecorded::Refused`)
+        crate::genome::carried::Carrying::node().say_or_note(stream.id(), carried);
     }
 
     pub fn build_request_within(

@@ -46,6 +46,28 @@ impl Default for GenomeModule {
     }
 }
 
+/// Why the genome module's stores did not open.
+#[derive(Debug, thiserror::Error)]
+enum Unopened {
+    #[error(transparent)]
+    Store(#[from] crate::orm::OrmStoreError),
+    #[error("the last-applied recorder's outcome topic {0} is already claimed")]
+    RecorderTaken(&'static str),
+}
+
+impl GenomeModule {
+    /// Open the decision log and the record of each stream's last measured gene choice, whose one writer hears
+    /// the engine from here on.
+    async fn open(&self, decisions: Arc<dyn crate::orm::StorageAdapter>, last_applied: Arc<dyn crate::orm::StorageAdapter>) -> Result<(), Unopened> {
+        self.decisions.install(Arc::new(crate::orm::OrmStore::new(decisions).await?));
+        let rows = Arc::new(crate::orm::OrmStore::new(last_applied).await?);
+        match crate::genome::last_applied::start_node(crate::genome::last_applied::LastAppliedStore::new(rows)) {
+            Ok(_started) => Ok(()),
+            Err(taken) => Err(Unopened::RecorderTaken(taken.0 .0)),
+        }
+    }
+}
+
 #[async_trait]
 impl ServiceModule for GenomeModule {
     fn config(&self) -> ModuleConfig {
@@ -61,12 +83,9 @@ impl ServiceModule for GenomeModule {
     }
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
-        let adapter = ctx.storage("genome")?.adapter("main").await?;
-        let store = crate::orm::OrmStore::new(adapter)
-            .await
-            .map_err(|e| e.to_string())?;
-        self.decisions.install(Arc::new(store));
-        Ok(())
+        let storage = ctx.storage("genome")?;
+        let (decisions, last_applied) = (storage.adapter("main").await?, storage.adapter("main").await?);
+        self.open(decisions, last_applied).await.map_err(|unopened| unopened.to_string())
     }
 
     fn commands(&self) -> Vec<Arc<dyn DynCommand>> {

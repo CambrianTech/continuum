@@ -56,7 +56,7 @@ impl Driver<'_, '_> {
             Tenure::OneOff => basis::Holder::OneOff,
             Tenure::External => basis::Holder::External,
             Tenure::Resident => basis::Holder::Resident(turn.id.0),
-        });
+        }, Some(turn.req.request));
         turn.spent.reused = from;
         turn.spent.start = Some(start);
         // a boundary where her prefill starts (a follow appends at its seam) is kept now: no chunk ends there, so it

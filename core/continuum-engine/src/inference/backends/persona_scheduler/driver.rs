@@ -304,7 +304,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
                     "a mind came back from her preserved files, under the genes her blocks were computed with");
                 // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
+                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona), None); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
                 if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }

@@ -6,7 +6,7 @@ fn gene(path: &str, scale: f64) -> ActiveAdapterRequest {
 }
 
 fn composed(proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
-    Composed { proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }) }
+    Composed { proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }), perception: Perception::Measured }
 }
 
 // what this catches (card c4905d7f; Benchy on the M5, 2026-11-29: 131,083 tokens re-prefilled at a
@@ -153,4 +153,25 @@ mod stress {
             }
         });
     }
+}
+
+// what this catches: a request's genes said under the wrong reason, so the record of her last measured choice
+// (`genome::last_applied`) keeps a set she did not choose: one kept from her blocks, an exam's, or one chosen
+// without her perception; and a deferred proposal losing the perception it was chosen by before her view adopts it.
+#[test]
+fn the_slot_says_why_its_set_is_applied() {
+    let slot = GenomeSlot::default();
+    assert_eq!(slot.worn().why, Why::Held, "a fresh slot chose nothing");
+    let (held, routed) = ([gene("speech", 0.2)], [gene("code/owner", 0.4)]);
+    assert_eq!(slot.propose(composed(&routed, Some(&held))), Proposed::Deferred);
+    assert_eq!((slot.worn().why, slot.applied().as_slice()), (Why::Held, &held[..]), "deferred: her request carries what her blocks hold");
+    assert!(slot.adopt_at_start().is_some());
+    assert_eq!((slot.worn().why, slot.applied().as_slice()), (Why::Composed(Perception::Measured), &routed[..]), "adopted: her measured choice");
+    let unperceived = Composed { perception: Perception::Missing, ..composed(&[], None) };
+    assert_eq!(slot.propose(unperceived), Proposed::Applied);
+    assert_eq!(slot.worn().why, Why::Composed(Perception::Missing), "no perception: not a choice");
+    slot.page_in(Arc::new(routed.to_vec()));
+    assert_eq!(slot.worn().why, Why::Exam);
+    slot.keep(Some(Phenotype { genes: held.to_vec() }));
+    assert_eq!(slot.worn().why, Why::Held);
 }
