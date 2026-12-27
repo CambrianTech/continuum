@@ -50,7 +50,7 @@ pub(super) struct Dream {
     pub(super) reflector: PersonaReflector,
     pub(super) distiller: SemanticDistiller,
     pub(super) persona_id: Uuid,
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    pub(super) digested: Arc<Digested>,
     pub(super) reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 }
 
@@ -59,8 +59,8 @@ pub(super) struct Dream {
 /// Finished when every selected episode cluster was admitted or deduplicated; otherwise the first reason one was not.
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
-pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: Vec<Engram>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
-    let Dream { reflector, distiller, persona_id, consolidated, reviewed } = dream;
+pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
+    let Dream { reflector, distiller, persona_id, digested, reviewed } = dream;
     if let Some(captured) = &settlement {
         for id in captured.ids {
             continuum_base::probe!(class = "dream.review_selected", persona = %persona_id,
@@ -68,7 +68,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                 "review selected for this pass");
         }
     }
-    let mut published = 0usize;
+    let mut facts: Vec<Engram> = Vec::new();
     let mut unfinished: Option<Unfinished> = None;
     let mut historian_admitted = false;
     // A cluster larger than one generation is read in turns: what one was not shown is the next one's.
@@ -133,9 +133,9 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         reviewed.lock().entry(persona_id).or_default().extend(rotating.into_iter().filter(|id| fact.reviewed.contains(id)));
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
-            Ok(AdmissionDecision::Admit { .. }) => {
-                published += 1;
-                mark_consolidated(&consolidated, persona_id, shown);
+            Ok(AdmissionDecision::Admit { engram, .. }) => {
+                facts.push(engram);
+                digested.mark(persona_id, shown, &reflector.admission.episode_ids());
                 // Apply the model's supersession verdict (#221 slice 2):
                 // the replaced beliefs drop to the salience floor NOW —
                 // the new fact out-ranks them in recall immediately, and
@@ -152,7 +152,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                 // Content-hash dedup already has this fact (e.g. a
                 // post-restart re-distillation). Mark the sources
                 // consolidated so we stop re-spending inference on them.
-                mark_consolidated(&consolidated, persona_id, shown);
+                digested.mark(persona_id, shown, &reflector.admission.episode_ids());
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
@@ -183,16 +183,13 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
         }
     }
 
-    // The wander pass (#145 outlier A): when the dream actually digested
-    // something, the historian takes ONE look across the same fresh window
-    // and leaves ONE provenance-tagged thought about the pattern in her own
-    // recent history. Gated on `published > 0` so it fires at most once per
-    // dreaming tick and never on already-consolidated material (the next
-    // tick finds nothing fresh and sleeps) — bounded interiority, not a
-    // second automaton.
-    if published > 0 {
+    // The wander pass (#145 outlier A): when the dream learned something, the historian takes ONE look across the facts it
+    // just distilled and leaves ONE provenance-tagged thought about the pattern in her own recent history. It reads the
+    // facts, not the episodes they came from: handed the episodes, every dream read her history twice (the M5, 2026-12-27:
+    // 955 observations until 17:59Z, then 966 from 18:01Z, 45 min more, no restart between them; card 1920596a).
+    if !facts.is_empty() {
         match distiller
-            .distill_with(LENS_HISTORIAN, Some(persona_id), &fresh)
+            .distill_with(LENS_HISTORIAN, Some(persona_id), &facts)
             .await
         {
             Ok(thought) => {
@@ -200,10 +197,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
                     .admission
                     .admit_reflection(thought_engram(&thought, LENS_HISTORIAN))
                 {
-                    Ok(AdmissionDecision::Admit { .. }) => {
-                        published += 1;
-                        historian_admitted = true;
-                    }
+                    Ok(AdmissionDecision::Admit { .. }) => historian_admitted = true,
                     Ok(_) => {}
                     Err(err) => {
                         tracing::warn!(
@@ -240,7 +234,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, fresh: 
 
     tracing::info!(
         persona = %persona_id,
-        published,
+        published = facts.len() + usize::from(historian_admitted),
         clusters = clusters.len(),
         clusters_processed = unfinished.is_none(),
         historian_admitted,
@@ -357,28 +351,14 @@ pub(super) fn reviewable(
 /// Episodics not yet folded into a fact for this persona.
 #[cfg(test)]
 pub(super) fn fresh_episodics(
-    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    digested: &Digested,
     persona_id: Uuid,
     episodics: &[Engram],
 ) -> Vec<Engram> {
-    let consolidated = consolidated.lock();
-    let seen = consolidated.get(&persona_id);
+    let seen = digested.of(persona_id);
     episodics
         .iter()
-        .filter(|e| seen.map_or(true, |set| !set.contains(&e.id)))
+        .filter(|e| !seen.contains(&e.id))
         .cloned()
         .collect()
-}
-
-/// Record a cluster's episodics as consolidated (clustering-input dedup).
-fn mark_consolidated(
-    consolidated: &Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
-    persona_id: Uuid,
-    cluster: &[Engram],
-) {
-    let mut consolidated = consolidated.lock();
-    let set = Arc::make_mut(consolidated.entry(persona_id).or_default());
-    for e in cluster {
-        set.insert(e.id);
-    }
 }

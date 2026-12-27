@@ -140,8 +140,8 @@ impl DreamConsolidationRegion {
             return rest();
         }
         let (fresh, limited) = {
-            let seen = self.consolidated.lock().get(&persona_id).cloned();
-            reflector.admission.recall_episodes(seen.as_deref(), reflector.observation_bytes())
+            let seen = self.digested.of(persona_id);
+            reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes())
         };
         if limited {
             continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
@@ -208,7 +208,7 @@ impl DreamConsolidationRegion {
             return rest();
         }
 
-        let consolidated = Arc::clone(&self.consolidated);
+        let digested = Arc::clone(&self.digested);
         let reviewed = Arc::clone(&self.reviewed);
         let boundaries = Arc::clone(&self.review_boundaries);
         #[cfg(test)]
@@ -235,7 +235,7 @@ impl DreamConsolidationRegion {
                 ids: &boundary_ids,
                 store: store.as_ref(),
             });
-            dream_pass(Dream { reflector, distiller, persona_id, consolidated, reviewed }, clusters, fresh, settlement).await
+            dream_pass(Dream { reflector, distiller, persona_id, digested, reviewed }, clusters, settlement).await
         });
         // Launched, so rest: its results land through admit_reflection, never in this tick's count.
         rest()

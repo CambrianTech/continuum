@@ -253,6 +253,7 @@ fn the_lesson_schema_and_its_instruction_are_one_shape() {
 }
 
 pub(crate) mod region;
+mod digested;
 mod lesson_room;
 mod lifetime;
 mod overflow;

@@ -41,6 +41,7 @@ use crate::cognition::engram::{AdmissionDecision, AdmissionDropReason, Engram, E
 use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext, RegionId, TickOutcome};
 
 mod consolidate;
+mod digested;
 mod distiller;
 mod lesson;
 mod lesson_room;
@@ -56,6 +57,7 @@ pub use region::*;
 pub use review_boundary_ledger::*;
 pub use running::EngineReady;
 use passes::*;
+pub use digested::Digested;
 use running::{Asked, PassEnd, PassKind, Passes, Permit, Unfinished, Until};
 use lesson::DistilledLesson;
 pub use lesson::UnreadableLesson;
@@ -338,7 +340,7 @@ pub mod test_support {
 
     /// A region over `source` whose minds are all hosted, with no engine owner to hear from.
     pub fn region_of(source: StubReflectionSource) -> DreamConsolidationRegion {
-        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None)
+        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None, Digested::in_dir(None))
     }
 
     /// One hosting every mind shares; a test ends it, or begins another as a rehost does.

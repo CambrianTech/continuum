@@ -119,6 +119,7 @@ pub(super) fn register_persona_registry_modules(
                 as Arc<dyn crate::cognition::dream_consolidation::PersonaReflectionSource>,
             Arc::new(hosts),
             crate::inference::in_process_engine::node_engine().map(|engine| engine.became_ready()),
+            crate::cognition::dream_consolidation::Digested::on_node(),
         ),
     );
     // Install the flywheel handle: `cognition/dream-now` drives THIS region

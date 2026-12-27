@@ -31,6 +31,7 @@ continuum-base = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # the exam help arm is a worker on the one feed
 continuum-context = { workspace = true }
+continuum-saved-state = { workspace = true } # the episodes her dreams have digested
 tool-working-set = { workspace = true }  # the learned tool head: pure policy, no core dependency
 schemars = { workspace = true }
 continuum-airc-protocol = { workspace = true }
@@ -74,6 +75,7 @@ tempfile = { workspace = true }
 continuum-client = { workspace = true, features = ["test-fixtures"] }
 continuum-positron = { workspace = true, features = ["test-fixtures"] }
 continuum-genome = { workspace = true, features = ["test-fixtures"] }
+continuum-saved-state = { workspace = true, features = ["test-fixtures"] } # every kind runs the one round trip
 continuum-experience = { workspace = true, features = ["test-fixtures"] }
 
 [features]
