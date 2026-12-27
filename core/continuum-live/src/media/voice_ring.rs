@@ -14,6 +14,7 @@ use continuum_frame_block::voice::VoiceNote;
 use continuum_sage::component::{Component, Ctx, Wiring};
 
 use super::frame_block::{VoiceHeld, VoiceReader};
+use super::openings::ChannelKind;
 use super::rings::{Ask, Kind, Mark, Notes, RingEdge, RingRefused, Rings};
 
 /// The kind of ring a voice is.
@@ -23,6 +24,11 @@ impl Kind for Voice {
     type Note = VoiceNote;
     type Reader = VoiceReader;
     type Held = VoiceHeld;
+    const CHANNEL: ChannelKind = ChannelKind::Voice;
+
+    fn captured(note: &VoiceNote) -> CaptureTime {
+        note.span.captured_at
+    }
 
     fn slot(note: &VoiceNote) -> u16 {
         note.slot

@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use continuum_flow::dataflow::TopicName;
+use continuum_frame::CaptureTime;
 use uuid::Uuid;
 
 use super::frame_block::Opening;
@@ -43,13 +44,20 @@ pub struct Offered {
     pub of: Publication,
     pub kind: ChannelKind,
     pub opening: Opening,
+    /// When its newest entry was captured, on its producer's clock; `None` before it has any.
+    pub newest: Option<CaptureTime>,
 }
 
 /// One of them, open to her.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
-    pub channel: Offered,
+    pub of: Publication,
+    pub kind: ChannelKind,
+    pub opening: Opening,
     pub stay: Stay,
+    /// What was captured up to here was before it was hers: something noticed of it, still queued when she opened the
+    /// channel, is not for her (Codex, 2026-12-27). On the producer's clock; `None` when it had nothing yet.
+    pub after: Option<CaptureTime>,
 }
 
 /// Everything open to her.
@@ -59,7 +67,7 @@ pub struct Openings(pub Vec<Opened>);
 impl Openings {
     /// Whether what `opening` of `of` shows or says is hers to have. Its reader checks the audience too, at each delivery.
     pub fn holds(&self, of: &Publication, opening: Opening) -> bool {
-        self.0.iter().any(|open| open.channel.of == *of && open.channel.opening == opening)
+        self.0.iter().any(|open| open.of == *of && open.opening == opening)
     }
 }
 
@@ -88,6 +96,8 @@ pub struct NotAMember(pub Uuid);
 struct Staying {
     stay: Stay,
     wants: HashSet<Wanted>,
+    /// What is open to her now, each since it first was.
+    open: Vec<Opened>,
 }
 
 /// Her activities, each with what she asks of it.
@@ -99,7 +109,7 @@ impl Wants {
     pub fn members(&mut self, activities: &[Uuid]) {
         self.0.retain(|activity, _| activities.contains(activity));
         for activity in activities {
-            self.0.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), wants: HashSet::new() });
+            self.0.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), wants: HashSet::new(), open: Vec::new() });
         }
     }
 
@@ -119,12 +129,21 @@ impl Wants {
     }
 
     /// What is open to her of what is `offered`.
-    pub fn of(&self, offered: impl IntoIterator<Item = Offered>) -> Openings {
-        let mine = |channel: Offered| {
-            let staying = self.0.get(&channel.of.activity)?;
-            staying.wants.iter().any(|wanted| wanted.takes(&channel)).then_some(Opened { channel, stay: staying.stay })
-        };
-        Openings(offered.into_iter().filter_map(mine).collect())
+    pub fn of(&mut self, offered: impl IntoIterator<Item = Offered>) -> Openings {
+        let mut open = Vec::new();
+        for channel in offered {
+            let Some(staying) = self.0.get(&channel.of.activity) else { continue };
+            if !staying.wants.iter().any(|wanted| wanted.takes(&channel)) {
+                continue;
+            }
+            let Offered { of, kind, opening, newest } = channel;
+            let since = staying.open.iter().find(|held| held.of == of && held.opening == opening).map(|held| held.after);
+            open.push(Opened { of, kind, opening, stay: staying.stay, after: since.unwrap_or(newest) }); // unwrap_or: hers from now on
+        }
+        for staying in self.0.values_mut() {
+            staying.open = open.iter().filter(|held| held.stay == staying.stay).cloned().collect();
+        }
+        Openings(open)
     }
 }
 
@@ -137,11 +156,11 @@ mod tests {
 
     fn offered(activity: Uuid, channel: &str, kind: ChannelKind) -> Offered {
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
-        Offered { of: Publication { activity, channel: channel.into() }, kind, opening: camera(SourceId(1), size, 1).unwrap().opening() }
+        Offered { of: Publication { activity, channel: channel.into() }, kind, opening: camera(SourceId(1), size, 1).unwrap().opening(), newest: None }
     }
 
     fn names(open: &Openings) -> Vec<&str> {
-        open.0.iter().map(|open| &*open.channel.of.channel).collect()
+        open.0.iter().map(|open| &*open.of.channel).collect()
     }
 
     // what this catches (Codex, 2026-12-27): a voice that begins after she asked for every voice, never opened; a camera
@@ -179,6 +198,26 @@ mod tests {
         assert_eq!(wants.of([door.clone()]), Openings::default(), "she asks again, or has none");
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
         assert_ne!(wants.of([door]).0[0].stay, first.0[0].stay);
+    }
+
+    // what this catches (Codex): what a camera saw before she opened it told to her as new, and the moment it became hers
+    // moving on with every entry, so that nothing of it ever is.
+    #[test]
+    fn a_channel_is_hers_from_the_moment_she_opened_it() {
+        let meeting = Uuid::new_v4();
+        let mut wants = Wants::default();
+        wants.members(&[meeting]);
+        let door = offered(meeting, "door", ChannelKind::Camera);
+        let at = |newest| [Offered { newest: Some(CaptureTime(newest)), ..door.clone() }];
+        let every = Wanted::Every(ChannelKind::Camera);
+        wants.of(at(5));
+        wants.open(meeting, every.clone()).unwrap();
+        assert_eq!(wants.of(at(7)).0[0].after, Some(CaptureTime(7)));
+        assert_eq!(wants.of(at(9)).0[0].after, Some(CaptureTime(7)), "still from when she opened it");
+        wants.close(meeting, &every).unwrap();
+        wants.of(at(11));
+        wants.open(meeting, every).unwrap();
+        assert_eq!(wants.of(at(13)).0[0].after, Some(CaptureTime(13)), "opened again is from then");
     }
 
     // what this catches: closing one voice that ends them all, and closing them all that leaves one she had named.

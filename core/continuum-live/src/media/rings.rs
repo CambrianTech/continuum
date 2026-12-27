@@ -12,12 +12,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use continuum_flow::dataflow::{Reader, TopicName};
-use continuum_frame::{Generation, SourceId};
+use continuum_frame::{CaptureTime, Generation, SourceId};
 use continuum_sage::component::Source;
 use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::frame_block::{Close, Opening};
+use super::openings::{ChannelKind, Offered};
 
 /// What one channel publishes: a camera, a screen, a voice, in the activity it is part of.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -31,6 +32,9 @@ pub trait Kind: 'static {
     type Note: Copy + Send;
     type Reader: Clone + Send;
     type Held;
+    const CHANNEL: ChannelKind;
+    /// When the entry the note names was captured, on its producer's clock.
+    fn captured(note: &Self::Note) -> CaptureTime;
     fn slot(note: &Self::Note) -> u16;
     /// Which binding of which source the note is of.
     fn of(note: &Self::Note) -> (SourceId, Generation);
@@ -240,9 +244,12 @@ impl<K: Kind> Rings<K> {
         self.offered.lock().said.reader()
     }
 
-    /// Every channel offered now, with the opening its ring is of.
-    pub fn openings(&self) -> Vec<(Publication, Opening)> {
-        self.rings.lock().iter().map(|(of, recent)| (of.clone(), recent.ring.opened_by)).collect()
+    /// Every channel offered now, as its ring stands.
+    pub fn channels(&self) -> Vec<Offered> {
+        let channel = |(of, recent): (&Publication, &Recent<K>)| {
+            Offered { of: of.clone(), kind: K::CHANNEL, opening: recent.ring.opened_by, newest: recent.notes.lock().back().map(K::captured) }
+        };
+        self.rings.lock().iter().map(channel).collect()
     }
 
     /// The publication's edge: see [`RingEdge`].

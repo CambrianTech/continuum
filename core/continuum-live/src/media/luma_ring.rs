@@ -10,10 +10,11 @@
 use std::collections::VecDeque;
 use std::sync::OnceLock;
 
-use continuum_frame::{CaptureSeq, Generation, SourceId};
+use continuum_frame::{CaptureSeq, CaptureTime, Generation, SourceId};
 use continuum_frame_block::luma::LumaNote;
 
 use super::frame_block::{LumaHeld, LumaReader, Opening};
+use super::openings::ChannelKind;
 use super::rings::{Ask, Kind, OpenedRing, Publication, RingEdge, RingRefused, Rings};
 
 /// The kind of ring a camera's recent luma is.
@@ -23,6 +24,11 @@ impl Kind for Luma {
     type Note = LumaNote;
     type Reader = LumaReader;
     type Held = LumaHeld;
+    const CHANNEL: ChannelKind = ChannelKind::Camera;
+
+    fn captured(note: &LumaNote) -> CaptureTime {
+        note.entry.captured_at
+    }
 
     fn slot(note: &LumaNote) -> u16 {
         note.slot
@@ -46,14 +52,14 @@ pub type LumaRings = Rings<Luma>;
 /// A time interval on the producer clock and the minimum distance between
 /// chosen captures. Newest wins when several captures fall within one gap.
 pub struct LumaWindow {
-    pub interval: std::ops::RangeInclusive<continuum_frame::CaptureTime>,
+    pub interval: std::ops::RangeInclusive<CaptureTime>,
     pub spacing: std::time::Duration,
     pub most: usize,
 }
 
 impl LumaWindow {
     fn pick(&self, notes: &VecDeque<LumaNote>) -> Vec<LumaNote> {
-        let mut later: Option<continuum_frame::CaptureTime> = None;
+        let mut later: Option<CaptureTime> = None;
         notes.iter().rev().filter(|note| {
             let at = note.entry.captured_at;
             if !self.interval.contains(&at) {
@@ -79,7 +85,7 @@ pub struct LumaWatch<'a> {
     opening: Opening,
     edge: RingEdge,
     seen: u64,
-    last: Option<continuum_frame::CaptureTime>,
+    last: Option<CaptureTime>,
 }
 
 impl LumaWatch<'_> {
@@ -257,7 +263,7 @@ mod tests {
     /// A ring's mapping held as the core holds one, with no board to claim on.
     const PAGES: continuum_blocks::fixtures::Pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
     use super::super::frame_block::Close;
-    use continuum_frame::{CaptureTime, LumaEntry, LumaGeometry};
+    use continuum_frame::{LumaEntry, LumaGeometry};
     use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
     use std::num::NonZeroU16;
 
