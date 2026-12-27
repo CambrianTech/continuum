@@ -71,14 +71,26 @@ pub(super) struct Walk {
     /// What asking whether its units fit has cost, and how often one did not at the size first chosen.
     asking: Duration,
     refitted: u32,
-    /// No unit of it fits now: what the room said when that was found. It goes on when the room says something newer, or a
-    /// turn has stepped since, for a step is what gives the device's memory back.
+    /// No unit of it fits now: the room when that was found. It goes on when there is more room than that, or a turn has
+    /// stepped since, for a step is what gives the device's memory back.
     waits: Option<Room>,
 }
 
-/// The revision of the room's state a refusal was found under; none when the room has said nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Room(pub(super) Option<u64>);
+/// The room as two owners say it: the pager's revision, and the device memory the node's authority has free. None is what
+/// has not been said, never nothing free.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct Room {
+    pub(super) pager: Option<u64>,
+    pub(super) free: Option<u64>,
+}
+
+impl Room {
+    /// Whether this is more room than `seen`: the pager moved minds since, or more of the device is free. Each asking is
+    /// then under more free memory than the last, so an asking that itself moves the board cannot wake itself for ever.
+    pub(super) fn is_more_than(self, seen: Room) -> bool {
+        self.pager != seen.pager || self.free > seen.free
+    }
+}
 
 /// A reply as it opened on the tier: the mind it learns as, its tile, and the context before it.
 pub(super) struct Opened {
@@ -110,7 +122,7 @@ impl Walk {
 
     /// Whether none of its units fits while the room is still as `room` says.
     pub(super) fn waits_on(&self, room: Room) -> bool {
-        self.waits == Some(room)
+        self.waits.is_some_and(|seen| !room.is_more_than(seen))
     }
 }
 
@@ -163,6 +175,7 @@ impl Driver<'_, '_> {
             match self.walk_unit(&mut walk) {
                 Ok(Next::NoRoom(room)) => {
                     walk.waits = Some(room);
+                    self.arrival.wake_past(room.free);
                     continuum_base::probe!(class = "learning.walk.no_room", seat = %walk.walker.seat.0, trained = walk.trained, units = walk.units,
                         "no unit of the open walk fits the device now: it stays open, what it learned kept, until the room changes or a turn has stepped");
                     break Visit::Open;
@@ -379,6 +392,18 @@ impl Beside {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a walk that never asks again on a device whose pager says nothing (the 5090), one that asks for
+    // memory taken away, or for a board that merely moved, and memory not measured read as none free.
+    #[test]
+    fn a_walk_asks_again_only_for_more_room_than_it_was_refused_in() {
+        let room = |pager, free| Room { pager, free };
+        let seen = room(Some(4), Some(100));
+        assert!(!seen.is_more_than(seen) && !room(Some(4), Some(60)).is_more_than(seen));
+        assert!(room(Some(4), Some(101)).is_more_than(seen) && room(Some(5), Some(60)).is_more_than(seen));
+        assert!(!room(Some(4), None).is_more_than(seen), "no longer measured is not more");
+        assert!(room(None, Some(0)).is_more_than(Room::default()), "measured for the first time is worth one asking");
+    }
 
     // what this catches (the M5, 2026-12-25 22:04-22:07Z, b6e0fd0696): a turn asleep for room read as an idle Core. The
     // walk then ran units until a request arrived, 210 s in one visit, while a 4,902-token one-off admitted 17 minutes

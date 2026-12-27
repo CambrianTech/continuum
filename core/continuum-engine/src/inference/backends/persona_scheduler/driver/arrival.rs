@@ -16,25 +16,67 @@
 use continuum_flow::dataflow::{OwnerId, Reader, Snapshot};
 use continuum_flow::Qos;
 use continuum_persona_llama::kv_pager::{Coming, KvAct, KvRoom, Price, KV_ROOM};
-use continuum_sage::component::{node, start, Component, Ctx, Key, Running, Urgency, Wiring};
+use continuum_sage::component::{node, start, Bus, Component, Ctx, Key, Running, Sayer, Urgency, Wiring};
 
 use super::lane::NextStep;
 use super::*;
+use crate::resources::{Free, ResourceKind, FREE};
 
 /// What the room's change does to the engine's queue: one submission, so a thread asleep on it looks again.
 pub(super) type RoomWake = Box<dyn Fn() -> bool + Send>;
 
-/// The part that hears the room and wakes the engine's queue: a watch, so many changes before it runs are one wake.
+/// The part that hears the room and wakes the engine's queue: a watch, so many changes before it runs are one wake. The
+/// board of the node's memory moves for everyone, so it wakes the engine only past what a walk was refused in, once.
 pub(super) struct Waker {
     wake: RoomWake,
+    free: Option<u64>,
+    past: Option<Option<u64>>,
 }
 
-pub(super) struct RoomSaid;
+impl Waker {
+    fn new(wake: RoomWake) -> Self {
+        Self { wake, free: None, past: None }
+    }
+
+    fn takes(&mut self, said: RoomSaid) {
+        match said {
+            RoomSaid::Pager => {
+                (self.wake)(); // a queue already closed has nobody to wake
+                return;
+            }
+            RoomSaid::Free(free) => self.free = free,
+            RoomSaid::Past(seen) => self.past = Some(seen), // what was freed while it was being told is seen just below
+        }
+        if self.past.is_some_and(|seen| self.free > seen) {
+            self.past = None;
+            (self.wake)();
+        }
+    }
+}
+
+pub(super) enum RoomSaid {
+    /// The pager moved minds.
+    Pager,
+    /// The device memory free now; none on a node that does not govern it.
+    Free(Option<u64>),
+    /// A walk waits for more free than this.
+    Past(Option<u64>),
+}
 
 impl From<Snapshot<KvRoom>> for RoomSaid {
     fn from(_: Snapshot<KvRoom>) -> Self {
-        Self
+        Self::Pager
     }
+}
+
+impl From<Snapshot<Free>> for RoomSaid {
+    fn from(said: Snapshot<Free>) -> Self {
+        Self::Free(device_free(&said.value))
+    }
+}
+
+fn device_free(free: &Free) -> Option<u64> {
+    free.kind(ResourceKind::Vram).map(|device| device.available)
 }
 
 impl Component for Waker {
@@ -44,10 +86,11 @@ impl Component for Waker {
 
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
         wiring.watch::<KvRoom>(KV_ROOM, Key::ONE);
+        wiring.watch::<Free>(FREE, Key::ONE);
     }
 
-    async fn handle(&mut self, _: RoomSaid, _: &mut Ctx<Self>) {
-        (self.wake)(); // a queue already closed has nobody to wake
+    async fn handle(&mut self, said: RoomSaid, _: &mut Ctx<Self>) {
+        self.takes(said);
     }
 }
 
@@ -63,11 +106,13 @@ enum Held {
 /// The driver's side of arrivals.
 pub(super) struct Arrivals {
     room: Reader<KvRoom>,
+    free: Reader<Free>,
     /// The arrival said and not yet bound or withdrawn, and when its turn is offered.
     said: Option<(Coming, Held)>,
     attempts: u64,
     /// Every turn is waiting for room: the loop sleeps on its queue until the room changes (driver.rs).
     pub(super) asleep: bool,
+    past: Sayer<Waker>,
     _waker: Running<Waker>,
 }
 
@@ -128,13 +173,23 @@ pub(super) enum Admit {
 impl Arrivals {
     pub(super) fn watching(wake: RoomWake, stages_on: &tokio::runtime::Handle) -> Self {
         let _on = stages_on.enter();
-        let waker = start(Waker { wake }, node(), OwnerId(uuid::Uuid::nil()), 0);
-        Self { room: node().reader::<KvRoom>(KV_ROOM, Key::ONE), said: None, attempts: 0, asleep: false, _waker: waker }
+        Self::on(node(), wake)
+    }
+
+    fn on(bus: &Bus, wake: RoomWake) -> Self {
+        let waker = start(Waker::new(wake), bus, OwnerId(uuid::Uuid::nil()), 0);
+        let (room, free) = (bus.reader::<KvRoom>(KV_ROOM, Key::ONE), bus.reader::<Free>(FREE, Key::ONE));
+        Self { room, free, said: None, attempts: 0, asleep: false, past: waker.teller().sayer(), _waker: waker }
     }
 
     /// The room as it stands: what an open walk no unit of which fits waits to see change.
     pub(super) fn room(&self) -> super::walk::Room {
-        super::walk::Room(self.revision())
+        super::walk::Room { pager: self.revision(), free: self.free.latest().and_then(|said| device_free(&said.value)) }
+    }
+
+    /// Wake the engine once when more of the device is free than `seen`.
+    pub(super) fn wake_past(&mut self, seen: Option<u64>) {
+        self.past.say(RoomSaid::Past(seen));
     }
 
     fn revision(&self) -> Option<u64> {
@@ -301,8 +356,26 @@ mod tests {
     use continuum_persona_llama::kv_pager::Reached;
 
     fn arrivals(bus: &continuum_sage::component::Bus, said: Option<(Coming, Held)>) -> Arrivals {
-        let waker = start(Waker { wake: Box::new(|| true) }, bus, OwnerId(uuid::Uuid::nil()), 0);
-        Arrivals { room: bus.reader::<KvRoom>(KV_ROOM, Key::ONE), said, attempts: 1, asleep: false, _waker: waker }
+        Arrivals { said, attempts: 1, ..Arrivals::on(bus, Box::new(|| true)) }
+    }
+
+    // what this catches (Codex on 96c71a6633): an idle engine asleep on a lesson that would fit now, since the pager says
+    // nothing when another holder of the device lets go; woken for every move of the board with nobody waiting, for less
+    // memory, or again and again by one gain; and a gain that came before the engine finished telling it was waiting, missed.
+    #[test]
+    fn the_engine_is_woken_once_for_more_free_than_a_walk_was_refused_in() {
+        let (woke, mut wakes) = tokio::sync::mpsc::unbounded_channel();
+        let mut waker = Waker::new(Box::new(move || woke.send(()).is_ok()));
+        let mut said = |said| {
+            waker.takes(said);
+            std::iter::from_fn(|| wakes.try_recv().ok()).count()
+        };
+        assert_eq!([said(RoomSaid::Free(Some(80))), said(RoomSaid::Free(Some(100)))], [0, 0], "nobody waits");
+        assert_eq!(said(RoomSaid::Past(Some(100))), 0);
+        assert_eq!([said(RoomSaid::Free(Some(60))), said(RoomSaid::Free(Some(100)))], [0, 0], "less, then no more than it was refused in");
+        assert_eq!([said(RoomSaid::Free(Some(140))), said(RoomSaid::Free(Some(200)))], [1, 0], "once");
+        assert_eq!(said(RoomSaid::Past(Some(140))), 1, "it was already more when the engine said it waits");
+        assert_eq!(said(RoomSaid::Pager), 1);
     }
 
     // what this catches (Codex on 08e0e8fbf6): a stale hint that names nobody still bound read as "nobody is bound"
