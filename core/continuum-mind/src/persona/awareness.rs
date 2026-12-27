@@ -199,6 +199,7 @@ fn reason_word(r: &crate::cognition::conversation::salience::SalienceReason) -> 
     use crate::cognition::conversation::salience::SalienceReason::*;
     use std::borrow::Cow::Borrowed;
     Borrowed(match r {
+        CameraAvailable => "camera available (activity/open kind=camera)",
         CameraChanged => "a camera you opened changed",
         MentionedMe { .. } => "mentioned you",
         HumanSpoke { .. } => "a human spoke",

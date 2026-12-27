@@ -71,6 +71,8 @@ pub enum SalienceReason {
     Silent { expected: Expectation, expected_by_ms: u64, now_ms: u64 },
     /// A view she explicitly opened has a new picture available.
     CameraChanged,
+    /// An unselected camera joined this activity. No pixels were read.
+    CameraAvailable,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

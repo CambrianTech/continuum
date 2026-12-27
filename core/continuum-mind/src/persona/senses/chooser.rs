@@ -51,7 +51,12 @@ impl From<Snapshot<Mark>> for Choosing {
     }
 }
 
+use continuum_live::media::openings::CameraOffers;
+pub(super) const AVAILABLE: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("mind/camera/available");
+
 pub(super) struct Chooser {
+    offers: Arc<CameraOffers>,
+    available: Publisher<CameraOffers>,
     persona: Uuid,
     channels: Channels,
     wants: Wants,
@@ -63,7 +68,7 @@ impl Chooser {
     pub(super) fn new(persona: Uuid, bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
         let mut wants = Wants::default();
         wants.members(activities);
-        Ok(Self { persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
+        Ok(Self { offers: Arc::default(), available: bus.publisher(AVAILABLE, Key::ONE)?, persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
     }
 
     fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {
@@ -97,6 +102,11 @@ impl Component for Chooser {
             self.channels.asked.says(self.persona, &self.wants); // a voice is made only while it is asked for
         }
         let open = self.channels.opened(self.persona, &mut self.wants);
+        let offers = self.wants.take_offers();
+        if offers != *self.offers {
+            self.offers = Arc::new(offers);
+            self.available.publish_shared(Arc::clone(&self.offers), ctx.provenance());
+        }
         if open != *self.open {
             self.open = Arc::new(open);
             self.said.publish_shared(Arc::clone(&self.open), ctx.provenance());
@@ -117,5 +127,5 @@ impl Drop for Chooser {
 
 impl MindPart for Chooser {
     const FAMILY: Family = Family::Sense;
-    const SAYS: &'static [Says] = &[Says::her(OPENED)];
+    const SAYS: &'static [Says] = &[Says::her(OPENED), Says::her(AVAILABLE)];
 }

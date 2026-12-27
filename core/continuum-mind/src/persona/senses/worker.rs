@@ -18,6 +18,7 @@ use crate::cognition::conversation::salience::SpeechLine;
 use super::Calling;
 use continuum_live::media::{noticing::CameraSignal, openings::{Openings, OPENED}};
 use continuum_flow::dataflow::Snapshot;
+use continuum_live::media::openings::CameraOffers;
 use crate::cognition::conversation::Wake;
 use crate::persona::mind_state::{ActivityCursor, MindStateError};
 use crate::persona::perception_region::PerceptionRegion;
@@ -28,6 +29,7 @@ pub enum Sensed {
     Surface(Result<Option<(Arc<CameraSignal>, continuum_live::media::Observation)>, continuum_sage::component::Panicked>),
     Considered { room: Uuid, id: Uuid },
     OpeningsChanged,
+    Available(Arc<CameraOffers>),
     /// A room event of her rooms from the one feed (classified once there), after her thread took it in.
     Heard(Event<Threaded>),
     /// Her memberships: the activities she is in.
@@ -59,6 +61,12 @@ pub enum Sensed {
 impl From<Event<CameraSignal>> for Sensed {
     fn from(event: Event<CameraSignal>) -> Self {
         Self::Camera(event)
+    }
+}
+
+impl From<Snapshot<CameraOffers>> for Sensed {
+    fn from(snapshot: Snapshot<CameraOffers>) -> Self {
+        Self::Available(snapshot.value)
     }
 }
 
@@ -109,6 +117,7 @@ impl Component for Senses {
     fn wire(&self, wiring: &mut Wiring<'_, Self>) {
         wiring.hear::<Threaded>(THREADED, self.slack.holds());
         wiring.hear::<CameraSignal>(super::CAMERA_CHANGED, self.cameras.slack.holds());
+        wiring.watch::<CameraOffers>(super::chooser::AVAILABLE, Key::ONE);
         wiring.watch::<Openings>(OPENED, Key::ONE);
     }
 
@@ -129,6 +138,7 @@ impl Component for Senses {
             Sensed::Considered { room, id } => {
                 self.region.camera_pending(room, self.cameras.considered(room, id, ctx), now);
             }
+            Sensed::Available(offers) => self.region.camera_offers(offers, now),
             Sensed::OpeningsChanged => {
                 let closed = self.cameras.recheck(ctx);
                 if closed.is_empty() { return; }

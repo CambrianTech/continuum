@@ -216,7 +216,24 @@ struct Staying {
 
 /// Her activities, each with what she asks of it.
 #[derive(Default)]
-pub struct Wants(HashMap<Uuid, Staying>);
+pub struct Wants(HashMap<Uuid, Staying>, CameraOffers);
+
+/// Available camera lifetimes and whether each is already selected. No frames,
+/// grants or changing sample clocks enter the attention strip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CameraOffers(HashMap<Uuid, HashMap<Opening, bool>>);
+
+impl CameraOffers {
+    pub fn newly_available(&self, previous: &Self, room: Uuid) -> bool {
+        self.0.get(&room).is_some_and(|now| now.iter().any(|(id, selected)| {
+            !selected && !previous.0.get(&room).is_some_and(|old| old.contains_key(id))
+        }))
+    }
+
+    pub fn available(&self, room: Uuid) -> bool {
+        self.0.get(&room).is_some_and(|now| now.values().any(|selected| !selected))
+    }
+}
 
 impl Wants {
     /// The activities she is in, all of them. What she asked of one she left ends with that stay.
@@ -244,13 +261,23 @@ impl Wants {
         self.0.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
     }
 
+    /// Read immediately after resolving the roster and channels in one pass.
+    pub fn take_offers(&mut self) -> CameraOffers {
+        std::mem::take(&mut self.1)
+    }
+
     /// What is open to her of what is `offered`.
     pub fn of<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
+        self.1.0.clear();
         let mut open = Vec::new();
         for channel in offered {
             let Some(attendance) = attends(channel.of.activity) else { continue };
             let Some(staying) = self.0.get(&attendance.room) else { continue };
-            if !staying.asks.takes(channel.kind, &channel.of.channel) {
+            let selected = staying.asks.takes(channel.kind, &channel.of.channel);
+            if channel.kind == ChannelKind::Camera {
+                self.1.0.entry(attendance.room).or_default().insert(channel.opening, selected);
+            }
+            if !selected {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
@@ -273,6 +300,32 @@ mod tests {
     use crate::media::frame_block::camera;
     use continuum_frame::SourceId;
     use std::num::NonZeroU32;
+
+    #[test]
+    fn camera_availability_is_scoped_and_never_opens_a_channel() {
+        let room = Uuid::from_u128(7);
+        let mut wants = Wants::default();
+        let cam = offered(room, "desk", ChannelKind::Camera);
+        let empty = CameraOffers::default();
+        wants.of(Attendance::room_only, [&cam]);
+        assert_eq!(wants.take_offers(), empty);
+        wants.members(&[room]);
+        wants.of(|_| None, [&cam]);
+        assert_eq!(wants.take_offers(), empty);
+        assert!(wants.of(Attendance::room_only, [&cam]).0.is_empty());
+        let first = wants.take_offers();
+        assert!(first.newly_available(&empty, room));
+        assert!(!first.newly_available(&first, room));
+        wants.open(room, Wanted::Every(ChannelKind::Camera)).unwrap();
+        assert_eq!(wants.of(Attendance::room_only, [&cam]).0.len(), 1);
+        let selected = wants.take_offers();
+        assert!(!selected.available(room));
+        assert!(!first.newly_available(&selected, room));
+        let replacement = offered(room, "desk", ChannelKind::Camera);
+        wants.close(room, &Wanted::Every(ChannelKind::Camera)).unwrap();
+        wants.of(Attendance::room_only, [&replacement]);
+        assert!(wants.take_offers().newly_available(&first, room));
+    }
 
     fn offered(activity: Uuid, channel: &str, kind: ChannelKind) -> Offered {
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
