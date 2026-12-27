@@ -13,7 +13,8 @@ use uuid::Uuid;
 use crate::keeper::{Ended, Keeper, NotKept};
 use crate::{Book, BookError};
 
-/// A mind's seal on this node, when she has one: seated and replaced by her own runtime, so it is asked for and never held.
+/// A mind's seal on this node, when she has one: her own runtime seats it, replaces it and takes it away, so it is asked for at
+/// every write, and what was written under another is not gone on with (Codex, on e07617a5f4).
 pub type Seals = Arc<dyn Fn(Uuid) -> Option<Arc<dyn Seal>> + Send + Sync>;
 
 /// What the journal is told of one mind.
@@ -27,12 +28,18 @@ pub enum Told {
 pub enum Arrived {
     Told { mind: Uuid, told: Told },
     /// What was being written of `mind`'s is, and her keeper is back; `None` when the writing panicked.
-    Wrote { mind: Uuid, keeper: Option<Keeper> },
+    Wrote { mind: Uuid, under: Option<Under> },
+}
+
+/// Her keeper, and the seal it writes under.
+pub struct Under {
+    keeper: Keeper,
+    seal: Arc<dyn Seal>,
 }
 
 /// One mind's writing.
 enum Hers {
-    Idle(Keeper),
+    Idle(Under),
     /// Her keeper is away writing; these wait, in order.
     Writing(VecDeque<Told>),
 }
@@ -50,45 +57,48 @@ impl Journal {
     }
 
     fn told(&mut self, mind: Uuid, told: Told, ctx: &Ctx<Self>) {
-        let keeper = match self.minds.remove(&mind) {
+        let under = match self.minds.remove(&mind) {
             Some(Hers::Writing(mut waiting)) => {
                 waiting.push_back(told);
                 self.minds.insert(mind, Hers::Writing(waiting));
                 return;
             }
-            Some(Hers::Idle(keeper)) => keeper,
-            None => match (self.seals)(mind) {
-                Some(seal) => Keeper::new(Book::of(&self.class, mind, seal)),
-                // never written plain: her next turn asks again, and her book begins at a whole prompt
-                None => return say(mind, &Outcome::Unsealed),
-            },
+            Some(Hers::Idle(under)) => Some(under),
+            None => None,
         };
-        self.minds.insert(mind, Hers::Writing(VecDeque::new()));
-        write(mind, keeper, told, ctx);
+        self.go_on(mind, under, VecDeque::from([told]), ctx);
     }
 
-    fn wrote(&mut self, mind: Uuid, keeper: Option<Keeper>, ctx: &Ctx<Self>) {
+    fn wrote(&mut self, mind: Uuid, under: Option<Under>, ctx: &Ctx<Self>) {
         let waiting = match self.minds.remove(&mind) {
             Some(Hers::Writing(waiting)) => waiting,
             Some(Hers::Idle(_)) | None => VecDeque::new(),
         };
-        let Some(keeper) = keeper else {
-            // her chains went with it: what waited follows them, and begins again at her next whole prompt
-            say(mind, &Outcome::Panicked);
-            for told in waiting {
-                self.told(mind, told, ctx);
-            }
+        if under.is_none() {
+            say(mind, &Outcome::Panicked); // her chains went with it: what waited begins again at her next whole prompt
+        }
+        self.go_on(mind, under, waiting, ctx);
+    }
+
+    /// Write the next of what waits of `mind`, under the seal she has now.
+    fn go_on(&mut self, mind: Uuid, mut under: Option<Under>, mut waiting: VecDeque<Told>, ctx: &Ctx<Self>) {
+        while let Some(told) = waiting.pop_front() {
+            let Some(seal) = (self.seals)(mind) else {
+                // never written plain, nor under a seal she no longer has: her chains end with the keeper that held them
+                under = None;
+                say(mind, &Outcome::Unsealed);
+                continue;
+            };
+            let hers = match under.take() {
+                Some(hers) if Arc::ptr_eq(&hers.seal, &seal) => hers,
+                Some(_) | None => Under { keeper: Keeper::new(Book::of(&self.class, mind, Arc::clone(&seal))), seal },
+            };
+            self.minds.insert(mind, Hers::Writing(waiting));
+            write(mind, hers, told, ctx);
             return;
-        };
-        let mut waiting = waiting;
-        match waiting.pop_front() {
-            Some(told) => {
-                self.minds.insert(mind, Hers::Writing(waiting));
-                write(mind, keeper, told, ctx);
-            }
-            None => {
-                self.minds.insert(mind, Hers::Idle(keeper));
-            }
+        }
+        if let Some(under) = under {
+            self.minds.insert(mind, Hers::Idle(under));
         }
     }
 }
@@ -119,13 +129,13 @@ fn say(mind: Uuid, outcome: &Outcome) {
 }
 
 /// Write one thing told of `mind` off every worker, and bring her keeper back.
-fn write(mind: Uuid, mut keeper: Keeper, told: Told, ctx: &Ctx<Journal>) {
+fn write(mind: Uuid, mut under: Under, told: Told, ctx: &Ctx<Journal>) {
     // the keeper goes in and only comes back whole: one a panic was in the middle of is dropped with it
     let work = move || std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-        keep(mind, &mut keeper, &told);
-        keeper
+        keep(mind, &mut under.keeper, &told);
+        under
     }));
-    ctx.off(work, move |ended| Arrived::Wrote { mind, keeper: ended.ok() });
+    ctx.off(work, move |ended| Arrived::Wrote { mind, under: ended.ok() });
 }
 
 fn keep(mind: Uuid, keeper: &mut Keeper, told: &Told) {
@@ -158,7 +168,7 @@ impl Component for Journal {
     async fn handle(&mut self, input: Arrived, ctx: &mut Ctx<Self>) {
         match input {
             Arrived::Told { mind, told } => self.told(mind, told, ctx),
-            Arrived::Wrote { mind, keeper } => self.wrote(mind, keeper, ctx),
+            Arrived::Wrote { mind, under } => self.wrote(mind, under, ctx),
         }
     }
 }

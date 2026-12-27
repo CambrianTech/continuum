@@ -61,10 +61,10 @@ impl Keeper {
         Self { book, open: HashMap::new() }
     }
 
-    /// After a restart: `stream` holds `ids`, the last of them of `generation`. Whether its chain goes on.
+    /// After a restart: `stream` holds `ids`, and the last turn it answered is `generation`. Whether its chain goes on.
     pub fn restored(&mut self, stream: Uuid, generation: Uuid, ids: &[i32]) -> Result<bool, BookError> {
         self.open.remove(&stream);
-        let Some(chain) = self.book.resume(stream, ids)? else { return Ok(false) };
+        let Some(chain) = self.book.resume(stream, generation, ids)? else { return Ok(false) };
         self.open.insert(stream, Open { chain, ends_with: generation });
         Ok(true)
     }
@@ -99,7 +99,7 @@ fn laid<'a>(turn: &'a Ended, sent: &'a [i32]) -> Result<Turn<'a>, NotKept> {
         return Err(miscounted);
     }
     let first = turn.prompt_tokens.checked_sub(said).ok_or(miscounted)?;
-    Ok(Turn { first, sent, wrote: &turn.wrote, held: turn.held, origin: turn.origin })
+    Ok(Turn { generation: turn.generation, first, sent, wrote: &turn.wrote, held: turn.held, origin: turn.origin })
 }
 
 #[cfg(test)]
@@ -141,6 +141,26 @@ mod tests {
         assert!(later.alone && matches!(book.read(&later.passage), Err(BookError::HersAlone)));
         let anew = keeper.ended(&whole(5, &[1, 2, 3], Origin::Open))?;
         assert!(!anew.alone && book.read(&anew.passage)?[..] == [1, 2, 3, 70, 71]);
+        Ok(())
+    }
+
+    // what this catches (Codex, a676ca72c2): a private turn the core stopped before writing, or inside writing, whose stream
+    // holds the very ids the open turn before it left. Going on from those ids alone names that open turn as the private one,
+    // and every later turn reads back as open.
+    #[test]
+    fn a_chain_goes_on_only_from_the_turn_her_stream_ended_with() -> Done {
+        let held = [1, 2, 3, 70, 71];
+        let (_root, book) = book()?;
+        let (first, restarted, cut) = (book.clone(), book.clone(), book.clone());
+        let mut keeper = Keeper::new(first);
+        let open = keeper.ended(&whole(1, &[1, 2, 3], Origin::Open))?;
+        let mut keeper = Keeper::new(restarted);
+        assert!(!keeper.restored(STREAM, Uuid::from_u128(2), &held)?, "the ids are the same, the turn is not");
+        assert!(matches!(keeper.ended(&after(3, 2, 5, &[4])), Err(NotKept::Unfollowed)));
+        crate::book::tests::cut_short(&book, &open.passage)?;
+        let mut keeper = Keeper::new(cut);
+        assert!(!keeper.restored(STREAM, Uuid::from_u128(2), &held)?, "nor with its frame begun and never finished");
+        assert!(keeper.restored(STREAM, Uuid::from_u128(1), &held)?, "the turn that is there");
         Ok(())
     }
 

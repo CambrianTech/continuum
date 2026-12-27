@@ -36,8 +36,13 @@ impl Seal for Said {
     }
 }
 
+/// The slow and the quick mind's seals, as their runtimes have them now.
+type Now = Arc<parking_lot::Mutex<HashMap<Uuid, Arc<dyn Seal>>>>;
+
 struct Node {
     _root: tempfile::TempDir,
+    now: Now,
+    to: UnboundedSender<(Uuid, i32)>,
     journal: Running<Journal>,
     sealed: UnboundedReceiver<(Uuid, i32)>,
     through: std::sync::mpsc::Sender<()>,
@@ -48,14 +53,12 @@ fn node() -> std::io::Result<Node> {
     let class = TrackedDir::new("lived", root.path().join("lived")).writer();
     let ((to, sealed), (through, gate)) = (unbounded_channel(), std::sync::mpsc::channel());
     let slow: Arc<dyn Seal> = Arc::new(Said { mind: SLOW, to: to.clone(), gate: Some(parking_lot::Mutex::new(gate)) });
-    let quick: Arc<dyn Seal> = Arc::new(Said { mind: QUICK, to, gate: None });
-    let seals: Seals = Arc::new(move |mind| match mind {
-        SLOW => Some(Arc::clone(&slow)),
-        QUICK => Some(Arc::clone(&quick)),
-        _ => None,
-    });
+    let quick: Arc<dyn Seal> = Arc::new(Said { mind: QUICK, to: to.clone(), gate: None });
+    let now: Now = Arc::new(parking_lot::Mutex::new(HashMap::from([(SLOW, slow), (QUICK, quick)])));
+    let asked = Arc::clone(&now);
+    let seals: Seals = Arc::new(move |mind| asked.lock().get(&mind).map(Arc::clone));
     let journal = start(Journal::new(class, seals), &Bus::new(), OwnerId(Uuid::nil()), 0);
-    Ok(Node { _root: root, journal, sealed, through })
+    Ok(Node { _root: root, now, to, journal, sealed, through })
 }
 
 fn turn(mind: Uuid, generation: u128, sent: Sent, prompt_tokens: u64) -> Arrived {
@@ -98,5 +101,39 @@ async fn after_a_panic_her_book_goes_on_from_her_next_whole_prompt() -> Done {
     for first in [1, 4, 6] {
         assert_eq!(node.sealed.recv().await, Some((QUICK, first)), "and nothing of the turn after the one it lost");
     }
+    Ok(())
+}
+
+// what this catches (Codex, e07617a5f4): a turn written under a seal her runtime replaced or took away, by a keeper that had
+// asked once, whether she was idle or her turns were waiting; and another mind's book disturbed by it.
+#[tokio::test]
+async fn a_turn_is_written_under_the_seal_she_has_now_or_not_at_all() -> Done {
+    const ANEW: Uuid = Uuid::from_u128(4);
+    const AGAIN: Uuid = Uuid::from_u128(5);
+    let mut node = node()?;
+    let anew: Arc<dyn Seal> = Arc::new(Said { mind: ANEW, to: node.to.clone(), gate: None });
+    // waiting: her first is being written as her seal is replaced
+    for told in [whole(SLOW, 1, 1), after(SLOW, 2, 2, 2), whole(SLOW, 3, 3)] {
+        assert!(node.journal.tell(told).await);
+    }
+    assert!(node.journal.tell(whole(QUICK, 1, 5)).await);
+    assert_eq!(node.sealed.recv().await, Some((QUICK, 5)), "everything before it has been taken in");
+    node.now.lock().insert(SLOW, anew);
+    for _ in 0..3 {
+        node.through.send(())?; // all three let through: one written under the old seal is seen, not waited for
+    }
+    assert_eq!(node.sealed.recv().await, Some((SLOW, 1)));
+    assert_eq!(node.sealed.recv().await, Some((ANEW, 3)), "the turn after the old seal's follows nothing");
+    // taken away, then another: nothing is written under the one taken, whenever her turn is come to
+    node.now.lock().remove(&SLOW);
+    for told in [after(SLOW, 4, 2, 4), after(QUICK, 2, 2, 7)] {
+        assert!(node.journal.tell(told).await);
+    }
+    assert_eq!(node.sealed.recv().await, Some((QUICK, 7)), "nothing of hers, and the other's chain goes on");
+    node.now.lock().insert(SLOW, Arc::new(Said { mind: AGAIN, to: node.to.clone(), gate: None }));
+    for told in [after(SLOW, 5, 4, 8), whole(SLOW, 6, 9)] {
+        assert!(node.journal.tell(told).await);
+    }
+    assert_eq!(node.sealed.recv().await, Some((AGAIN, 9)), "her chains went with the seal");
     Ok(())
 }

@@ -7,10 +7,10 @@
 //!
 //! ```text
 //! <class>/<mind>/<stream>/<file>.ids    frame, frame, ...
-//! frame = [u64 first][u64 sent][u64 wrote][u64 held][u64 hers alone][u64 sealed length][sealed: sent then wrote, i32]
+//! frame = [generation][u64 first][u64 sent][u64 wrote][u64 held][u64 hers alone][u64 sealed length][sealed: sent then wrote, i32]
 //! ```
 //!
-//! The header is counts, and whether anything only she may keep was in view by then (PRIVACY-OF-THOUGHT 5): that is of the
+//! The header is which generation of hers it is, counts, and whether anything only she may keep was in view by then (PRIVACY-OF-THOUGHT 5): that is of the
 //! chain and never of one turn, since a later prompt carries what an earlier one held. Such a turn is written and is not
 //! read back for a lesson ([`BookError::HersAlone`]). A [`Keeper`] is who writes: a turn goes to its stream's chain, or ends it.
 //!
