@@ -15,7 +15,7 @@ use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_persona_engine::turn::common_prefix;
 use continuum_persona_llama::LearnReply;
-use continuum_sage::decide::cases::lane_core::{Learned, Prefilled, UnitsRan, WholeUnits};
+use continuum_sage::decide::cases::lane_core::{Learned, Prefilled, UnitsRan};
 use llama::{FreshGeometry, Label, Optimizer, ReplyAdmission, Shadow, Walk as Planned};
 
 use super::walk::{Opened, Walk, Walker};
@@ -118,8 +118,6 @@ pub(super) struct Optimized {
     /// Rows its units decoded, the trained ones among them; the rest were decoded again to reach a tile.
     pub(super) decoded: u64,
     pub(super) trained: u64,
-    /// Those that learned a whole unit's rows.
-    pub(super) whole: WholeUnits,
 }
 
 impl Learning {
@@ -285,7 +283,7 @@ impl Driver<'_, '_> {
         let took = started.elapsed();
         self.record.send(super::super::record::Fact::Busy { started, ended: started + took, work: crate::inference::engine_time::Work::Learn, tokens: 0, frame: self.lane.frame() });
         let optimized = self.learning.optimized.take();
-        let units = |visit: Optimized| UnitsRan { took: visit.compute, whole: visit.whole };
+        let units = |visit: Optimized| UnitsRan { took: visit.compute };
         let job = Learned { took, prefill: self.learning.prefilled.take(), optimizer: optimized.map(units) };
         self.lane.learned(job);
         // each job's engine-thread time, by kind and by what it went to: how much of a slow turn was learning
@@ -610,7 +608,7 @@ impl Driver<'_, '_> {
         // Taken out while she learns (binding her needs the whole driver); put back whatever happens.
         match self.learn_placed(Seated { seat, mind, rows, tile, shadow: &shadow, rendered: &rendered }, admission, go_on, turns_wait) {
             // her reply is open: the seat is the walk's until it ends
-            Placed::Open { learns_as, unit, context } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, Opened { learns_as, unit, context }), go_on, turns_wait),
+            Placed::Open { learns_as, tile, context } => self.walk_on(Walk::new(Walker { seat, mind, optimizer, rows, shadow }, step, Opened { learns_as, tile, context }), go_on, turns_wait),
             Placed::Ended(outcome) => {
                 // a lesson told again (Unchanged) finds what its stream prefilled; any other end is done with it
                 if !matches!(outcome, StepOutcome::Unchanged) {
@@ -676,12 +674,12 @@ impl Driver<'_, '_> {
         };
         // the tokens held where it learns, read where they lie (130k tokens is 520 KB): never cloned to be read. They
         // end at the lesson's context, so the reply is the reply rows alone
-        // a unit cannot be cut short, so its rows are the lane's to decide, never more than the tile her workspace holds:
-        // once, here, for the whole walk
+        // its tiles are the lane's to size, never wider than her workspace holds: once, here, for the whole walk. What each
+        // unit trains of one is decided as the walk goes (`Driver::walk_on`)
         let context = seated.rendered.reply_from as u64; // usize to u64: lossless on every target we build
-        let unit = self.lane.learning_unit(context, seated.tile);
+        let tile = self.lane.learning_tile(context, seated.tile);
         let reply = match self.engine.active_mut() {
-            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, unit),
+            Some(bound) => reply_for(mind, bound.parts().tokens.tokens(), seated.rendered, tile),
             None => return refused("nothing was bound after reaching the lesson's context".into()),
         };
         let Some(reply) = reply else {
@@ -699,7 +697,7 @@ impl Driver<'_, '_> {
             return refused(refusal.to_string()); // cold: a refused learning step
         }
         match self.engine.learn_begin(seated.shadow, &reply, admission) {
-            Ok(()) => Placed::Open { learns_as: mind, unit, context },
+            Ok(()) => Placed::Open { learns_as: mind, tile, context },
             // refused before any native state changed: the shadow comes off again
             Err((refusal, _admission)) => match self.engine.detach_shadow(mind) {
                 Ok(()) => refused(refusal.to_string()), // cold: a refused learning step
@@ -711,8 +709,8 @@ impl Driver<'_, '_> {
 
 /// Where a lesson was brought to.
 enum Placed {
-    /// Her reply is begun and open on the tier: the walk works it, in units of `unit` rows lying past `context`.
-    Open { learns_as: MindId, unit: std::num::NonZeroU32, context: u64 },
+    /// Her reply is begun and open on the tier: the walk works it, in tiles of `tile` rows lying past `context`.
+    Open { learns_as: MindId, tile: std::num::NonZeroU32, context: u64 },
     /// The lesson ended before its reply began.
     Ended(StepOutcome),
 }

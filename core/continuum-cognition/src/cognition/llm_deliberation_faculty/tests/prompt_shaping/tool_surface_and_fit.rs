@@ -408,7 +408,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.offer_of(faculty.hands(ws), &charge);
-    let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
+    let held_menu = faculty.head.lock().tools.as_ref().map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
@@ -553,7 +553,8 @@ fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
     faculty.genome.page_in(Arc::new(vec![gene("held")]));
     let first = served_tools_view(&faculty, &ws_of(120), 200_000);
     assert!(first.capacity_error.is_none(), "precondition: the first act starts her view");
-    let proposal = Composed { proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
+    let blocks = continuum_base::mind_room::Stream::of(uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+    let proposal = Composed { blocks, runnable: vec!["held".into(), "routed".into()], proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
     assert_eq!(faculty.genome.propose(proposal), Proposed::Deferred);
     served_tools_view(&faculty, &ws_of(121), 200_000);
     assert_eq!(*faculty.genome.applied(), vec![gene("held")], "an act that appends sends the held set");
@@ -721,13 +722,19 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     let (changed, removed) = (held.names[0].clone(), held.names[1].clone());
     let mut after = asha_with_hands().with_working_memory(resumed);
     let wire = after.surface.offered(&changed).expect("test: her surface offers it").name.clone();
-    after.surface = after.surface.rebuilt_for_test(&changed, &removed);
+    after.surface = after.surface.rebuilt_for_test(&changed, Some(&removed), crate::cognition::tool_surface::AddedByBuild::Optional);
     let next = served_tools_view(&after, &ws, 200_000);
     assert_eq!(next.system, first.system, "her system message as it was sent");
     assert_eq!(next.tools.specs, first.tools.specs, "her tools as they were sent, the removed one too");
     let text = said(&next);
     assert!(text.contains("[Changed tools]") && text.contains(&format!("\"name\":\"{wire}\"")) && text.contains("added_by_this_build"), "{text}");
     assert!(text.contains("no longer available"), "{text}");
+    // said where her view ends, never among what the engine already holds (Codex, the 5090, 2026-12-27: a stream
+    // of 147,877 tokens left its held prompt at this block)
+    let at = next.messages.iter().position(|m| m.content_text().contains("[Changed tools]")).expect("the block is a message of her view");
+    let held = next.messages.iter().zip(&first.messages).take_while(|(now, then)| now.content_text() == then.content_text()).count();
+    assert_eq!(held, first.messages.len(), "every message she was sent is sent again, in place");
+    assert!(at >= held, "the block is message {at}, after the {held} the engine holds");
     // her head's next epoch renders this build's text
     let (choice, _) = tools_within(&after, &ws, 200_000);
     let (adopted, _, head) = after.prepare_tools(choice, false, true);
@@ -736,6 +743,62 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     assert!(names.contains(&changed) && !names.contains(&removed), "{names:?}");
     assert_eq!(after.head_changes(), None, "nothing is left to say");
 }
+
+// what this catches (Aris on the M5, 2026-12-27): a head kept byte for byte through a build that made one of its verbs
+// REQUIRE a parameter the held text never declared, so every `work/note` she wrote for hours was refused; and the
+// first fix, which turned every mind's head at the deploy (700k tokens re-read, two acts by four residents in 54
+// minutes). Her head stays, the change is said in her view, and it turns when a call of HERS is refused for that field.
+#[test]
+fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
+    use crate::cognition::tool_head::Unmet;
+    use crate::cognition::working_memory::WorkingMemory;
+    let memory = Arc::new(WorkingMemory::new(8));
+    let ws = Workspace::new("what changed on the board?");
+    let before = asha_with_hands().with_working_memory(Arc::clone(&memory));
+    let mut first = served_tools_view(&before, &ws, 200_000);
+    if let Some(head) = first.pending_tools.take() {
+        before.commit_tools(head);
+    }
+    let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
+    let resumed = Arc::new(WorkingMemory::new(8));
+    resumed.restore(serde_json::from_str(&encoded).expect("decode"));
+    let held = resumed.held_tools().expect("her first act held a head");
+    let (changed, other) = (&held.names[0], &held.names[1]);
+    let mut after = asha_with_hands().with_working_memory(Arc::clone(&resumed));
+    after.surface = after.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
+    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
+    // the build alone turns nothing: her head as it was sent, and the verb as it must now be called said in her view
+    let kept = served_tools_view(&after, &ws, 200_000);
+    assert_eq!(kept.tools.specs, first.tools.specs, "a mind who has not called it keeps her head");
+    assert!(said(&kept).contains("[Changed tools]") && said(&kept).contains("added_by_this_build"), "the change is said in her view first");
+    // refusals that are hers to correct turn nothing: another verb, and a field her head does declare
+    let declared = first.tools.specs.as_ref().expect("test: her hands are a surface")[0].input_schema.properties.as_object().and_then(|fields| fields.keys().next()).expect("test: the verb takes a field");
+    resumed.tool_head().refused_for(&Unmet { verb: other.into(), field: "added_by_this_build".into() });
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: declared.into() });
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, first.tools.specs, "her own slip leaves her head as it was sent");
+    // her call of the changed verb, refused for the field her head never declared
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
+    let next = served_tools_view(&after, &ws, 200_000);
+    let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
+    let now = after.surface.offered(changed).expect("test: her surface offers it");
+    // every level of a verb keeps its required list (`tool_surface::levels`), whatever detail her head holds it at
+    assert!(sent.iter().any(|spec| spec.name == now.name && spec.input_schema.required == now.input_schema.required),
+        "her head declares the verb as it must now be called");
+    assert_ne!(next.tools.specs, first.tools.specs, "the head she held is not sent again");
+    // across the turnover her prompt is the same view under another head: every byte after the head as it was sent
+    // (the engine re-reads it all, so a view laid out again would be a second cost on top of the first)
+    assert_eq!(said(&next), said(&kept), "the view she held goes again byte for byte under the turned head");
+    // the turned head is hers once served (`served_tools_view` committed it): the same refusal, still on record or told
+    // again, turns nothing a second time
+    assert!(next.pending_tools.is_none(), "the served act committed the head it turned");
+    assert_eq!(after.head_changes(), None, "her head now says the verb as it is: nothing is left to say");
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "the refusal on record does not turn the head that answers it");
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");
+}
+
+/// A head an act sends is hers from then (card 257bec05).
+mod head_sent;
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
 // deep-copying her tool head. A request built from her view carries the view's schemas by pointer,
@@ -776,8 +839,8 @@ fn an_unanswered_prompt_goes_on_only_in_an_engine_that_holds_her() {
     let mut ws = Workspace::new("what changed on the board?");
     ws.activity_room_id = Uuid::new_v4();
     let before = resident();
-    let view = before.prompt_view_within(&ws, 200_000);
-    before.view_offered(view.activity, &view);
+    let mut view = before.prompt_view_within(&ws, 200_000);
+    before.view_offered(view.activity, &mut view);
     let after = resident();
     let mut resumed = after.prompt_view_within(&ws, 200_000);
     let goes_on = || after.goes_on(resumed.activity, ws.activity_room_id);

@@ -115,6 +115,11 @@ pub trait Learns: Execute {
     /// Refused, the reply still open, when none is hers or she is not bound.
     fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Self::Learned>, TierRefusal>;
 
+    /// The most rows the open reply's next training unit trains, and each after it until told again: what one took is known
+    /// only when it ends, so its owner sizes the next by it. The step is the same whatever the sizes. False when no reply is
+    /// open or nothing of it is left to train.
+    fn learn_widest(&mut self, rows: std::num::NonZeroU32) -> bool;
+
     /// End the open reply now, wherever its mind is: bound, no further gradient is admitted and her served tail is
     /// restored, what committed staying committed; saved out, it ends there with nothing applied and nothing
     /// restored. Either way the context learns its next reply. `None` when no reply is open.

@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use continuum_persona_engine::persona::PersonaId;
 use continuum_sage::decide::cases::lane::{self, Seen};
-use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned};
+use continuum_sage::decide::cases::lane_core::{Closed, LaneCore, Learned, Trained};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{Decider, Measured, Unknown};
 use continuum_saved_state::{positional, Contract, Encoded, OwnedFile, Rebuildable, Retention, SavedState, Store, Undecodable, Unencodable};
@@ -71,12 +71,12 @@ const ONE_STREAM: u32 = 1;
 
 impl SavedState for LearnedLane {
     const KIND: &'static str = "lane-learned";
-    /// 5: what each size of a lesson's unit measured (`lesson_unit::Climb`), a part of its own; 4 kept a line for them in the
-    /// history.
+    /// 6: what each size of a lesson's unit measured, a unit at a time, what is decoded again to reach one apart
+    /// (`lesson_unit::Climb`); 5 judged a size by a whole lesson, 4 kept a line for them in the history.
     /// 3 was the lane's learned state (its algorithm's and this Core's measured fits: `LaneCore::save`) under a
     /// contract that names the stream count; 2 held the chunk race and its calibration too, 1 the algorithm's bytes
     /// only: all refused, and the lane learns again.
-    const FORMAT: u32 = 5;
+    const FORMAT: u32 = 6;
     const RETENTION: Retention = Retention::PerKey { bound: "one per model this node has served" };
     /// The served model's class: a v5 uuid of its name, so each model keeps what was learned on it.
     type Key = uuid::Uuid;
@@ -195,7 +195,17 @@ impl Lanes {
         self.core.learning_rows()
     }
 
-    /// The reply rows each unit of the lesson that begins now learns from ([`LaneCore::learning_unit`]).
+    /// The rows of one tile of the reply that begins now ([`LaneCore::learning_tile`]).
+    pub(super) fn learning_tile(&self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
+        self.core.learning_tile(context, most)
+    }
+
+    /// The walk's unit trained: what the next one's size is learned from ([`LaneCore::trained`]).
+    pub(super) fn trained(&mut self, unit: Trained) {
+        self.core.trained(unit);
+    }
+
+    /// The most reply rows the walk's next unit trains ([`LaneCore::learning_unit`]).
     pub(super) fn learning_unit(&mut self, context: u64, most: std::num::NonZeroU32) -> std::num::NonZeroU32 {
         self.core.learning_unit(context, most)
     }

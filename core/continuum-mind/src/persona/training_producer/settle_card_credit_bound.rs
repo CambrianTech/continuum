@@ -254,7 +254,7 @@ pub(super) async fn with_lived<'a>(
     if row.lived.as_deref().is_some_and(|calls| !calls.is_empty()) {
         return std::borrow::Cow::Borrowed(row);
     }
-    match super::speech_discipline_trait::read_lived(persona_id, persona_name, &row.receipts, Vec::new()).await {
+    match super::submit::read_lived(persona_id, persona_name, &row.receipts, Vec::new()).await {
         (calls, true) => std::borrow::Cow::Owned(StagedCredit {
             lived: Some(calls),
             ..row.clone()

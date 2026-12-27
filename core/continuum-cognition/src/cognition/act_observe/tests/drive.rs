@@ -652,6 +652,7 @@ async fn a_saved_act_yields_only_by_her_choice_and_keeps_its_receipt() {
                     additional_images: None,
                     dispatch_handle: None,
                     next_commands: Vec::new(),
+                    unmet: None,
                 });
             }
             Ok(outcome)

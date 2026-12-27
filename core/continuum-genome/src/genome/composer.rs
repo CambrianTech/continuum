@@ -246,7 +246,8 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
 }
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
-/// focused line). `None` when her genome cannot be read (no serving base, an unreadable trial
+/// focused line; empty when nothing was said, and then each gene stays as these blocks hold it, but for one that may run
+/// no more). `None` when her genome cannot be read (no serving base, an unreadable trial
 /// file): the caller then keeps the genome she has, and the reason is on the probe stream. Beside
 /// it, what the blocks of `blocks` hold ([`Composed::held`]: the stream of hers this turn continues, each activity
 /// its own), so a changed set can wait for her view's start there. Read under her own id, a mind with a stream for
@@ -259,7 +260,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Some(Composed { proposed: Phenotype::default(), held: holds });
+        return Some(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -292,30 +293,38 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     // memory on the node's board (`llamacpp/gene_load.rs`).
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    Some(Composed { proposed: selection.phenotype, held: holds })
+    let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
+    Some(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
 }
 
-/// What the blocks of `blocks` hold, as requests (see [`Composed::held`]): what a turn with no line to choose by
-/// carries, so it runs under the genes its own stream was computed under. `None` when her genome cannot be read,
-/// she holds no blocks there, or a held gene left her pool.
-pub async fn held(blocks: Stream) -> Option<Phenotype> {
-    let all = her_pool(blocks.owner())?;
-    held_phenotype(blocks, runnable(&all))
+/// Why her genes could not be read.
+#[derive(Debug, thiserror::Error)]
+enum Unread {
+    #[error("no model is served yet")]
+    NoBase,
+    #[error("there is no continuum home")]
+    NoHome,
+    #[error("{0}")]
+    Trials(String),
 }
 
-/// Every gene of `persona`'s on the serving base with its standing, or `None` when her genome cannot be read (no
-/// serving base, an unreadable trial file: named on the probe stream).
+/// Every gene of `persona`'s on the serving base with its standing.
+fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
+    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?.load().map_err(Unread::Trials)?;
+    Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
+}
+
+/// [`read_pool`], or `None` with the reason on the probe stream.
 fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
-    let base = crate::inference::llama_server::current_serving().active_model?;
-    let store = crate::genome::gene_trial::GeneTrials::default_store()?;
-    match store.load() {
-        Ok(trials) => Some(crate::genome::gene_trial::her_genes(&trials, persona, &base)),
-        Err(error) => {
+    match read_pool(persona) {
+        Ok(pool) => Some(pool),
+        Err(why) => {
             continuum_base::probe!(
                 class = "genome.trial.unreadable",
                 persona = %persona,
-                error = error.as_str(),
-                "the gene trial file did not read: this turn keeps the genome she has"
+                error = %why,
+                "her genes could not be read: this turn keeps the genome she has, which after a restart is none"
             );
             None
         }
@@ -325,6 +334,10 @@ fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
 /// One turn's composition: the phenotype the composer chose, and what the blocks her turn continues hold.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Composed {
+    /// The stream it was composed for.
+    pub blocks: Stream,
+    /// The paths of every gene she may run now: what was chosen before and is not among them was retired since.
+    pub runnable: Vec<String>,
     pub proposed: Phenotype,
     /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
     /// longer in her pool, so its request cannot be rebuilt and the proposal applies.

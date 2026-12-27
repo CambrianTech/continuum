@@ -422,6 +422,7 @@ pub(crate) async fn drive_in_held_card(
     Option<crate::persona::training_producer::CapturedCredit>,
     CardSync,
 ) {
+    cycle.ask_genes(asked_by(&burst.rendered));
     let held = root_at_held_card(cycle, persona_id, &*conversation).await;
     // Her credit follows the card she holds through the turn (card 12ddd78f): a turn that
     // begins holding nothing and claims a card stages from the claim on.
@@ -446,6 +447,16 @@ pub(crate) async fn drive_in_held_card(
     let credit = capture.into_credit();
     let sync = CardSync { hands: held.hands, acts: outcome.acts };
     (outcome, credit, sync)
+}
+
+/// Her genes for a turn on `rendered`: chosen by the line her mind is on, every gene whose region that line is inside,
+/// weighted by depth (GENE-REUSE-FORK-MINT §3d; `genome::composer`). They stay on her cycle until the next turn asks, so
+/// nothing between turns clears her KV, and a changed set waits for her view's next start (card c4905d7f). With nothing
+/// said, a wake briefing alone, there is no line to choose by: they stay as the blocks of the activity this turn
+/// continues hold them, each activity of hers its own stream (`mind_room::Stream::of`).
+fn asked_by(rendered: &str) -> crate::cognition::genome_slot::Asked {
+    use crate::cognition::genome_slot::Asked;
+    crate::cognition::recall_faculty::focused_query(rendered).map_or(Asked::Kept, |line| Asked::By(line.to_owned())) // map_or: see above, no line keeps them
 }
 
 impl HeldCardTurn {
@@ -497,6 +508,20 @@ mod tests {
         for want in ["/w/worktrees/af4e2cea", "af4e2cea/a-real-product", "docs/x.md", "home workspace is unchanged"] {
             assert!(line.contains(want), "{want}: {line}");
         }
+    }
+
+    // what this catches (the 5090, 2026-12-27 04:35Z): a turn she started herself that never asked for her genes. It ran
+    // with what the last message turn had chosen, and after a restart with none, over blocks that held hers: 102,325
+    // tokens that matched were read again. Every live turn is driven here (the test below), so here is where it is asked.
+    #[test]
+    fn every_live_turn_asks_for_her_genes() {
+        use crate::cognition::genome_slot::Asked;
+        assert_eq!(asked_by("[room general]\n[t=1] Asha: is the build green?"), Asked::By("Asha: is the build green?".into()));
+        assert_eq!(asked_by("[room general]\n[wake] You are Aiko."), Asked::Kept, "nothing said: what her blocks hold");
+        let production = include_str!("card_hands.rs").split("#[cfg(test)]").next().expect("test: a first piece");
+        let (_, drive) = production.split_once("pub(crate) async fn drive_in_held_card(").expect("test: the one drive");
+        let asks = drive.find("cycle.ask_genes(").expect("test: the drive asks");
+        assert!(asks < drive.find("drive_to_settle_with_credit(").expect("test: it drives"), "asked before her first tick, which takes it");
     }
 
     // what this catches (cards c8546b52, 566e390e): a live turn driven with no hands bound,
