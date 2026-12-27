@@ -288,11 +288,16 @@ fork(parent: stream, at: a checkpoint of the parent's, basis) -> child stream | 
   replayed.
 - **Conditions** (Codex, 2026-12-27): the same authorized principal and activity as the parent's turn (an external
   driver's streams are never a parent for a resident's, nor the reverse); the child's input equal to the parent's
-  token for token up to `at`; the same model and applied genes at `at`; K/V and recurrent state taken at the same
-  boundary; the parent's pages and checkpoint leased, immutable, until the child completes or is cancelled.
+  token for token up to `at`; the same model and applied genes at `at`, meaning the genes' actual revisions and
+  scales (an optimizer update to the same handle is another revision); K/V and recurrent state taken at the same
+  boundary; the parent's pages and checkpoint leased, immutable, until the child completes or is cancelled, and
+  released only after native access to them has completed. Equal token ids are not an equal prefix across an image:
+  a span that was projected binds its capture generation and sequence, crop and fit, projector version and positions,
+  or the fork is refused at that span.
 - **A refusal is typed and costs the parent nothing**: no checkpoint at or below, another basis, another principal,
-  the parent no longer held, a regroup pending below `at`. The caller then reads its whole input as today and says
-  which refusal it met. For a past turn, "the parent's state then is not available" is its own answer, never a
+  the parent no longer held, a regroup pending below `at`. A caller that holds its whole input in its own right then
+  reads it as today and says which refusal it met; a refused principal, or a caller holding only a continuation's
+  tail, reads nothing. For a past turn, "the parent's state then is not available" is its own answer, never a
   measured zero of shared rows.
 - **The parent is untouched, proven**: after sibling children with different tails, after a refused fork and after a
   child cancelled part way, the parent's next logits and its checkpoint are byte for byte what they were (the
@@ -302,16 +307,18 @@ The callers, in the order they are built:
 1. *A lesson*: `lesson_stream` forks the stream its turn was served on (step 0) in place of prefilling. Gate: prefilled
    context rows per lesson and time to the first trained row on the M5's 35B, before and after.
 2. *A replay arm* (`cognition/replay-request`): a third identity beside `isolated` and `resident`, forked from her
-   stream, with typed message edits bound to the captured request's hash. It exists because a resident's captured call
-   is a continuation: its messages are only that turn's tail, the rest is her K/V (Atlas, the M5, 2026-12-27 07:13Z:
-   32 tail messages of a 519-message view, 90,142 input tokens), so no arm that changes her earlier view can be
-   rebuilt from a capture. Her own stream, memory, history and learning are never written.
+   stream, with typed edits bound to the captured turn. A resident's captured call is a continuation: its messages are
+   only that turn's tail (Atlas, the M5, 2026-12-27 07:13Z: 32 tail messages of a 519-message view, 90,142 input
+   tokens). Its whole prompt is read back in ids (`continuum-capture` `LivedTurns::prompt`, Cormac), so an arm runs
+   today without the fork, read whole on a one-off stream (about four minutes an arm at that size with the Core to
+   itself); the fork makes an arm cost only what follows its first edit. Her own stream, memory, history and
+   learning are never written.
 3. *A one-off of hers*, when the one-off lane is built.
 
 What the verb does not give (measured 2026-12-27): a lesson older than her present head shares only the bytes before
 the first changed tool with her stream (the M5: 2,252 of 502,068 and of 198,313 tokens; the 5090: 70 of 27,867 and of
 33,948), because its turn was served behind another head. Only her state from then would serve it. Open, the cache
-owner's to price (Codex): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
+owner's to price (Codex owns the pricing): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
 reference, against the read it saves; and the order lessons are taken in (Cormac's `next_lesson`), which decides how
 many meet a parent that still holds their past.
 
