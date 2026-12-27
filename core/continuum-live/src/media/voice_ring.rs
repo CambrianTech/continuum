@@ -221,29 +221,28 @@ mod tests {
 
     struct Speaker {
         voice: VoiceWriter,
-        activity: Uuid,
-        name: String,
+        of: Publication,
         opening: Opening,
     }
 
     impl Speaker {
-        fn new(dir: &std::path::Path, rings: &VoiceRings, activity: Uuid, name: &str, slots: u16) -> Self {
+        fn new(dir: &std::path::Path, rings: &VoiceRings, of: Publication, slots: u16) -> Self {
             let geometry = VoiceGeometry {
                 rate: NonZeroU32::new(1000).unwrap(),
                 channels: NonZeroU16::MIN,
                 span: NonZeroU16::new(10).unwrap(),
                 slots: NonZeroU16::new(slots).unwrap(),
             };
-            let voice = VoiceWriter::create(VoiceRing { path: dir.join(name), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
+            let voice = VoiceWriter::create(VoiceRing { path: dir.join(&*of.channel), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
             let reader = open_voice(&Pages(TierKind::Ram), voice.ring()).unwrap();
             let opening = reader.opening();
-            let speaker = Self { voice, activity, name: name.to_owned(), opening };
+            let speaker = Self { voice, of, opening };
             rings.open(speaker.of(), OpenedRing { reader, per_second: 100, opened_by: opening });
             speaker
         }
 
         fn of(&self) -> Publication {
-            Publication { activity: self.activity, channel: self.name.as_str().into() }
+            self.of.clone()
         }
 
         /// Ten sample frames of `value`, captured at `ms`.
@@ -268,7 +267,7 @@ mod tests {
         let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
         let (activity, quick, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [quick, slow].map(|who| audience::enters(activity, who));
-        let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
+        let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 3);
         let listen = |speaker: &Speaker, reader, since| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(since)).unwrap();
         let (mut quick, mut slow, mut late) = (listen(&asha, quick, 0), listen(&asha, slow, 0), listen(&asha, quick, 20_000));
         assert!(quick.next().unwrap().is_none(), "nothing said yet");
@@ -292,7 +291,7 @@ mod tests {
         let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
         let (activity, quick, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [quick, slow].map(|who| audience::enters(activity, who));
-        let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 2);
+        let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 2);
         let listen = |speaker: &Speaker, reader| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(0)).unwrap();
         let (mut quick, mut slow) = (listen(&asha, quick), listen(&asha, slow));
         let sentence = |text: &str, from, to| Sentence { text: text.into(), from, to };
@@ -323,7 +322,7 @@ mod tests {
         let (dir, rings, bus) = (tempfile::tempdir().unwrap(), VoiceRings::default(), continuum_sage::component::Bus::new());
         let (activity, stays, leaves, never) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [stays, leaves].map(|who| audience::enters(activity, who));
-        let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 3);
+        let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 3);
         let of = asha.of();
         let ask = |reader| Ask { reader, of: Publication { activity, channel: Arc::clone(&of.channel) } };
         assert!(matches!(rings.listen(ask(never), CaptureTime(0)), Err(RingRefused::NotInAudience)));
