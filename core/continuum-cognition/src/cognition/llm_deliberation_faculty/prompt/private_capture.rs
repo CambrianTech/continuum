@@ -1,12 +1,14 @@
 //! What a capture of her prompt may keep (CONTINUUM-ENGINE 5.1, PRIVACY-OF-THOUGHT §4 sink 2). One
 //! mind holds her private thinking and her acting in one view, so a public turn's prompt carries
 //! blocks she made in her mind room. They are hers alone: the model reads them, a capture does not.
-//! Her view says which of its blocks are private (`View::render_visible`); each message rendered
-//! from one is replaced, in the copy a capture keeps, by a marker saying how much was withheld. The
+//! Her view says which of its blocks are private (`View::private_blocks`); each message rendered
+//! from one is replaced, in the copy a capture keeps, by a marker saying how much was withheld and which source it was
+//! from, never a word of it: one public line taken for a thought withheld every prompt of Aris's (the M5, 2026-12-27),
+//! and nothing said what it was. The
 //! messages are named by what they are, so a refit that dropped or moved messages changes nothing.
 
 use crate::ai::types::{ChatMessage, MessageContent, TextGenerationRequest};
-use continuum_context::perceived::Visibility;
+use continuum_context::epoch::SourceId;
 
 use super::super::LlmDeliberationFaculty;
 
@@ -14,11 +16,10 @@ impl LlmDeliberationFaculty {
     /// `request` as a capture may keep it: every message her view rendered from a private block
     /// replaced by a marker. Unchanged when her view holds nothing private.
     pub(in super::super) fn projected_for_capture<'r>(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &'r TextGenerationRequest) -> std::borrow::Cow<'r, TextGenerationRequest> {
-        let private: Vec<ChatMessage> = self.views.with(activity, |view| match view {
+        let private: Vec<(ChatMessage, String)> = self.views.with(activity, |view| match view {
             Some(view) => view
-                .render_visible()
-                .filter(|(_, visibility)| *visibility == Visibility::Private)
-                .map(|(message, _)| message.to_chat())
+                .private_blocks()
+                .map(|(message, source)| (message.to_chat(), kind_of(source)))
                 .collect(),
             None => Vec::new(),
         });
@@ -29,14 +30,23 @@ impl LlmDeliberationFaculty {
     }
 }
 
-/// `request` with each message equal to one of `private` replaced by a marker of its length.
-fn project(request: &TextGenerationRequest, private: &[ChatMessage]) -> TextGenerationRequest {
+/// The kind of block `source` names: its source, and the word its key begins with when it has one (`work/review`). The rest
+/// of a key is an id, and is not said.
+fn kind_of(source: &SourceId) -> String {
+    match source.key().split_once(':') {
+        Some((kind, _)) if kind.bytes().all(|byte| byte.is_ascii_alphabetic()) => format!("{}/{kind}", source.source()),
+        _ => source.source().to_owned(), // cold: a private block of a captured request, a few bytes
+    }
+}
+
+/// `request` with each message equal to one of `private` replaced by a marker of its length and kind.
+fn project(request: &TextGenerationRequest, private: &[(ChatMessage, String)]) -> TextGenerationRequest {
     let mut projected = request.clone();
     for message in &mut projected.messages {
-        if private.iter().any(|hers| same(hers, message)) {
+        if let Some((_, kind)) = private.iter().find(|(hers, _)| same(hers, message)) {
             message.content = MessageContent::Text(match chars_of(&message.content) {
-                Some(chars) => format!("[private: {chars} chars from her mind room, withheld]"),
-                None => "[private: a part list of unknown length from her mind room, withheld]".to_owned(), // cold: a part list that does not serialize, a malformed message
+                Some(chars) => format!("[private: {chars} chars of {kind}, withheld]"),
+                None => format!("[private: a part list of unknown length of {kind}, withheld]"), // cold: a part list that does not serialize, a malformed message
             });
         }
     }
@@ -78,11 +88,13 @@ mod tests {
             messages: vec![text("user", "- read the card"), text("user", "- worried the review missed the base"), text("user", "merge #6342")],
             ..TextGenerationRequest::mint(Vec::new())
         };
-        let projected = project(&request, &[text("user", "- worried the review missed the base")]);
+        let projected = project(&request, &[(text("user", "- worried the review missed the base"), kind_of(&SourceId::new("thoughts", "0a1b")))]);
         let shown: Vec<String> = projected.messages.iter().map(|m| match &m.content { MessageContent::Text(t) => t.clone(), MessageContent::Parts(_) => String::new() }).collect();
         assert_eq!(shown[0], "- read the card");
-        assert_eq!(shown[1], "[private: 36 chars from her mind room, withheld]");
+        assert_eq!(shown[1], "[private: 36 chars of thoughts, withheld]");
         assert_eq!(shown[2], "merge #6342");
         assert_eq!(project(&request, &[]).messages.len(), 3, "nothing private, nothing changes");
+        assert_eq!(kind_of(&SourceId::new("work", "review:6f1c")), "work/review", "the kind its key begins with, and no id");
+        assert_eq!(kind_of(&SourceId::new("work", "6f1c")), "work");
     }
 }
