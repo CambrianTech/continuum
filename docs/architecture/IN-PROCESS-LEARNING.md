@@ -402,8 +402,9 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
    digest. The seal proves the bytes instead (3). They are durable before the row is admitted, so a row always reads. A turn
    that does not begin where the chain ended (ids missing, or her stream rewound) ends it by name, and the next begins at a
    whole prompt. **A restart does not break the chain** (Fable): the ids the stream holds as its first turn begins are
-   compared with the file's, and it goes on where it was. A stream with no file is seeded from the ids the engine holds, and
-   since nobody recorded their origin they count as hers alone (4) until her next whole prompt. A file is let go when no row
+   compared with the file's, and it goes on where it was. Whose the content is goes with the chain, sealed with it: once
+   anything only she may keep was in view (4), no later turn of that chain is taught, after a restart either. A stream with
+   no file that matches waits for her next whole prompt. A file is let go when no row
    names it, nothing in the process is using it, and the stream has a newer chain. This is a tracked class with its own
    horizon, exactly those conditions, so relief can never take what a row still names. The engine hands a turn to her journal
    and to nobody else: raw ids are on no bus (Codex).

@@ -26,6 +26,15 @@ pub struct Passage {
     pub end: u64,
 }
 
+/// Whose the content of a turn's prompt is. What nobody recorded is hers alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// Nothing in it is hers alone.
+    Open,
+    /// It carries what only she may keep.
+    HersAlone,
+}
+
 /// One turn as it ended.
 #[derive(Debug, Clone, Copy)]
 pub struct Turn<'a> {
@@ -35,6 +44,7 @@ pub struct Turn<'a> {
     pub wrote: &'a [i32],
     /// What her stream held as this turn ended.
     pub held: u64,
+    pub origin: Origin,
 }
 
 /// Why a turn was not kept, or could not be read back.
@@ -50,6 +60,8 @@ pub enum BookError {
     Unchained { held: u64, first: u64 },
     #[error("a turn's own counts disagree: {0}")]
     Miscounted(&'static str),
+    #[error("that turn, or one before it in its chain, had what only she may keep in view: it is not taught without her")]
+    HersAlone,
     #[error("the file her turn is named in is gone: let go, or never of this node")]
     Gone,
     #[error("the file her turn is named in does not hold it: {0}")]
@@ -71,6 +83,8 @@ pub struct Book {
 #[derive(Debug, Clone)]
 pub struct Kept {
     pub passage: Passage,
+    /// What only she may keep was in view by this turn: it may not be taught.
+    pub alone: bool,
     _hold: Arc<()>,
 }
 
@@ -83,6 +97,7 @@ pub struct Chain {
     out: File,
     turns: u64,
     held: u64,
+    alone: bool,
     hold: Arc<()>,
 }
 
@@ -108,7 +123,7 @@ impl Book {
         let file = Uuid::now_v7(); // in the order they were begun: the last of a stream is its newest
         let hold = self.hold(file);
         let out = self.files.owned_by(stream).append(&name(file))?;
-        Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: 0, held: 0, hold }.append(turn)
+        Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: 0, held: 0, alone: false, hold }.append(turn)
     }
 
     /// Go on with the newest chain of `stream` after a restart, when it holds exactly the ids the stream itself does: read
@@ -124,10 +139,11 @@ impl Book {
         }
         let out = self.files.owned_by(stream).append(&name(file))?;
         out.set_len(laid.whole)?; // a frame begun and never finished goes: nothing names it
-        Ok(Some(Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: laid.turns, held: laid.held, hold }))
+        Ok(Some(Chain { seal: Arc::clone(&self.seal), stream, file, out, turns: laid.turns, held: laid.held, alone: laid.alone, hold }))
     }
 
-    /// Every id of the turn `passage` names, from the start of her prompt to the last she wrote.
+    /// Every id of the turn `passage` names, from the start of her prompt to the last she wrote. Refused when anything only
+    /// she may keep was in view by then.
     pub fn read(&self, passage: &Passage) -> Result<Arc<[i32]>, BookError> {
         let laid = self.lay(passage.stream, passage.file, Some(passage.turn))?;
         if laid.turns != passage.turn.saturating_add(1) {
@@ -135,6 +151,9 @@ impl Book {
         }
         if laid.reply_from != passage.reply_from || laid.ids.len() as u64 != passage.end {
             return Err(BookError::NotThere("that turn has other bounds"));
+        }
+        if laid.alone {
+            return Err(BookError::HersAlone);
         }
         Ok(laid.ids.into())
     }
@@ -186,7 +205,7 @@ impl Book {
             Err(error) => return Err(error.into()),
         };
         let size = from.metadata()?.len();
-        let mut laid = Laid { ids: Vec::new(), turns: 0, reply_from: 0, held: 0, whole: 0 };
+        let mut laid = Laid { ids: Vec::new(), turns: 0, reply_from: 0, held: 0, alone: false, whole: 0 };
         while last.is_none_or(|last| laid.turns <= last) {
             let Next::Frame { counts, sealed } = next(&mut from, size - laid.whole)? else { break };
             let (reply_from, end) = counts.spans().ok_or(BookError::Miscounted("a frame's counts are no positions"))?;
@@ -205,6 +224,7 @@ impl Book {
             bytemuck::cast_slice_mut(&mut laid.ids[first..]).copy_from_slice(&plain);
             laid.whole += (HEADER + sealed.len()) as u64;
             (laid.turns, laid.reply_from, laid.held) = (laid.turns + 1, reply_from, counts.held);
+            laid.alone |= counts.alone;
         }
         Ok(laid)
     }
@@ -217,6 +237,8 @@ struct Laid {
     /// The last turn's.
     reply_from: u64,
     held: u64,
+    /// Whether any turn laid had what only she may keep in view.
+    alone: bool,
     /// The bytes of its whole frames.
     whole: u64,
 }
@@ -227,7 +249,8 @@ impl Chain {
         if turn.first != self.held {
             return Err(BookError::Unchained { held: self.held, first: turn.first });
         }
-        let counts = Counts { first: turn.first, sent: turn.sent.len() as u64, wrote: turn.wrote.len() as u64, held: turn.held };
+        let alone = self.alone || turn.origin == Origin::HersAlone;
+        let counts = Counts { first: turn.first, sent: turn.sent.len() as u64, wrote: turn.wrote.len() as u64, held: turn.held, alone };
         let (reply_from, end) = counts.spans().ok_or(BookError::Miscounted("her stream did not hold her prompt, or held more than she wrote"))?;
         let mut plain = Vec::with_capacity((turn.sent.len() + turn.wrote.len()) * 4);
         plain.extend_from_slice(bytemuck::cast_slice(turn.sent));
@@ -239,9 +262,9 @@ impl Chain {
         self.out.write_all(&frame)?;
         self.out.sync_data()?;
         let passage = Passage { stream: self.stream, file: self.file, turn: self.turns, reply_from, end };
-        (self.turns, self.held) = (self.turns + 1, turn.held);
+        (self.turns, self.held, self.alone) = (self.turns + 1, turn.held, alone);
         let hold = Arc::clone(&self.hold);
-        Ok((self, Kept { passage, _hold: hold }))
+        Ok((self, Kept { passage, alone, _hold: hold }))
     }
 
     /// What her stream held as the last turn ended: where the next begins.
@@ -251,4 +274,4 @@ impl Chain {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

@@ -7,14 +7,20 @@
 //!
 //! ```text
 //! <class>/<mind>/<stream>/<file>.ids    frame, frame, ...
-//! frame = [u64 first][u64 sent][u64 wrote][u64 held][u64 sealed length][sealed: sent then wrote, i32]
+//! frame = [u64 first][u64 sent][u64 wrote][u64 held][u64 hers alone][u64 sealed length][sealed: sent then wrote, i32]
 //! ```
 //!
-//! The header is counts alone. The seal binds every one of them, with the stream, the file and the frame's place, so a
+//! The header is counts, and whether anything only she may keep was in view by then (PRIVACY-OF-THOUGHT 5): that is of the
+//! chain and never of one turn, since a later prompt carries what an earlier one held. Such a turn is written and is not
+//! read back for a lesson ([`BookError::HersAlone`]). A [`Keeper`] is who writes: a turn goes to its stream's chain, or ends it.
+//!
+//! The seal binds every one of them, with the stream, the file and the frame's place, so a
 //! frame that was altered, moved or taken from another file does not open: nothing about her ids has to be written
 //! beside a lesson to prove them, and a digest there would let a short private text be guessed.
 
 mod book;
 mod frame;
+mod keeper;
 
-pub use book::{Book, BookError, Chain, Kept, Passage, Turn};
+pub use book::{Book, BookError, Chain, Kept, Origin, Passage, Turn};
+pub use keeper::{Ended, Keeper, NotKept, Sent};

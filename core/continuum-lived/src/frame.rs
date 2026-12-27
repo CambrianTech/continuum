@@ -5,7 +5,7 @@ use std::io::Read;
 use uuid::Uuid;
 
 /// The words of a frame's header.
-const WORDS: usize = 5;
+const WORDS: usize = 6;
 pub(crate) const HEADER: usize = WORDS * 8;
 
 /// A turn's counts, in tokens of its stream.
@@ -17,6 +17,8 @@ pub(crate) struct Counts {
     pub wrote: u64,
     /// What her stream held as the turn ended: a sampled end is written and never decoded, so it can be short of the end.
     pub held: u64,
+    /// Whether what only she may keep was in view in this turn or in any before it in the chain.
+    pub alone: bool,
 }
 
 impl Counts {
@@ -30,7 +32,7 @@ impl Counts {
     pub(crate) fn header(&self, sealed: usize) -> [u8; HEADER] {
         let mut out = [0u8; HEADER];
         // usize to u64: lossless on every target we build
-        for (at, word) in [self.first, self.sent, self.wrote, self.held, sealed as u64].into_iter().enumerate() {
+        for (at, word) in [self.first, self.sent, self.wrote, self.held, u64::from(self.alone), sealed as u64].into_iter().enumerate() {
             out[at * 8..at * 8 + 8].copy_from_slice(&word.to_le_bytes());
         }
         out
@@ -43,7 +45,7 @@ impl Counts {
             word.copy_from_slice(&raw[at * 8..at * 8 + 8]);
             u64::from_le_bytes(word)
         };
-        (Self { first: word(0), sent: word(1), wrote: word(2), held: word(3) }, word(4))
+        (Self { first: word(0), sent: word(1), wrote: word(2), held: word(3), alone: word(4) != 0 }, word(5))
     }
 
     /// What the seal of the frame at `place` of `file` binds.

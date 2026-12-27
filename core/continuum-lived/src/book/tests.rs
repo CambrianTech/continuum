@@ -22,7 +22,7 @@ const STREAM: Uuid = Uuid::from_u128(7);
 
 type Done = Result<(), Box<dyn std::error::Error>>;
 
-fn book() -> std::io::Result<(tempfile::TempDir, Book)> {
+pub(crate) fn book() -> std::io::Result<(tempfile::TempDir, Book)> {
     let root = tempfile::tempdir()?;
     let class = TrackedDir::new("lived", root.path().join("lived")).writer();
     Ok((root, Book::of(&class, Uuid::from_u128(1), Arc::new(Turned))))
@@ -30,9 +30,9 @@ fn book() -> std::io::Result<(tempfile::TempDir, Book)> {
 
 /// Three turns: a whole prompt, one after it whose tail repeats the end she sampled and never decoded, one after that.
 fn three(book: &Book) -> Result<(Chain, [Kept; 3]), BookError> {
-    let (chain, a) = book.begin(STREAM, Turn { first: 0, sent: &[1, 2, 3], wrote: &[10, 11, 99], held: 5 })?;
-    let (chain, b) = chain.append(Turn { first: 5, sent: &[99, 20], wrote: &[21, 99], held: 8 })?;
-    let (chain, c) = chain.append(Turn { first: 8, sent: &[99, 30], wrote: &[31], held: 11 })?;
+    let (chain, a) = book.begin(STREAM, Turn { first: 0, sent: &[1, 2, 3], wrote: &[10, 11, 99], held: 5, origin: Origin::Open })?;
+    let (chain, b) = chain.append(Turn { first: 5, sent: &[99, 20], wrote: &[21, 99], held: 8, origin: Origin::Open })?;
+    let (chain, c) = chain.append(Turn { first: 8, sent: &[99, 30], wrote: &[31], held: 11, origin: Origin::Open })?;
     Ok((chain, [a, b, c]))
 }
 
@@ -63,12 +63,12 @@ fn each_turn_reads_back_as_all_she_was_sent_and_wrote() -> Done {
 fn a_turn_that_does_not_follow_ends_the_chain_by_name() -> Done {
     let (_root, book) = book()?;
     for first in [4, 6, 0] {
-        let (chain, _) = book.begin(STREAM, Turn { first: 0, sent: &[1, 2, 3], wrote: &[10, 11], held: 5 })?;
-        let refused = chain.append(Turn { first, sent: &[7], wrote: &[8], held: first + 2 }).err();
+        let (chain, _) = book.begin(STREAM, Turn { first: 0, sent: &[1, 2, 3], wrote: &[10, 11], held: 5, origin: Origin::Open })?;
+        let refused = chain.append(Turn { first, sent: &[7], wrote: &[8], held: first + 2, origin: Origin::Open }).err();
         assert!(matches!(refused, Some(BookError::Unchained { held: 5, first: at }) if at == first), "{refused:?}");
     }
-    assert!(matches!(book.begin(STREAM, Turn { first: 5, sent: &[7], wrote: &[8], held: 7 }).err(), Some(BookError::Unchained { held: 0, first: 5 })), "a tail begins nothing");
-    assert!(matches!(book.begin(STREAM, Turn { first: 0, sent: &[7], wrote: &[8], held: 3 }).err(), Some(BookError::Miscounted(_))), "her stream held more than there is");
+    assert!(matches!(book.begin(STREAM, Turn { first: 5, sent: &[7], wrote: &[8], held: 7, origin: Origin::Open }).err(), Some(BookError::Unchained { held: 0, first: 5 })), "a tail begins nothing");
+    assert!(matches!(book.begin(STREAM, Turn { first: 0, sent: &[7], wrote: &[8], held: 3, origin: Origin::Open }).err(), Some(BookError::Miscounted(_))), "her stream held more than there is");
     Ok(())
 }
 
@@ -77,7 +77,7 @@ fn a_turn_that_does_not_follow_ends_the_chain_by_name() -> Done {
 fn nothing_she_was_sent_or_wrote_is_in_the_open() -> Done {
     let (_root, book) = book()?;
     let secret: Vec<i32> = (0x5EC2_E700..0x5EC2_E708).collect();
-    let (_chain, kept) = book.begin(STREAM, Turn { first: 0, sent: &secret, wrote: &secret, held: 16 })?;
+    let (_chain, kept) = book.begin(STREAM, Turn { first: 0, sent: &secret, wrote: &secret, held: 16, origin: Origin::Open })?;
     let bytes = bytes_of(&book, &kept.passage)?;
     for id in &secret {
         assert!(!bytes.windows(4).any(|run| run == id.to_le_bytes()), "{id:#x} is plain");
@@ -91,7 +91,7 @@ fn an_altered_or_moved_frame_does_not_open() -> Done {
     let (_root, book) = book()?;
     let (_chain, [a, b, _c]) = three(&book)?;
     let whole = bytes_of(&book, &a.passage)?;
-    let (_other, there) = book.begin(STREAM, Turn { first: 0, sent: &[1], wrote: &[2], held: 2 })?;
+    let (_other, there) = book.begin(STREAM, Turn { first: 0, sent: &[1], wrote: &[2], held: 2, origin: Origin::Open })?;
     placed(&book, &there.passage, &whole)?;
     assert!(matches!(book.read(&Passage { file: there.passage.file, ..a.passage }).err(), Some(BookError::Seal(_))), "another file's frame");
     // the count of what she was sent, one more, with one less written: the same length
@@ -119,7 +119,7 @@ fn after_a_restart_a_chain_goes_on_only_where_her_stream_holds_the_same_ids() ->
     assert!(book.resume(STREAM, &other)?.is_none(), "other ids");
     assert!(book.resume(Uuid::from_u128(8), &holds)?.is_none(), "a stream with no file");
     let chain = book.resume(STREAM, &holds)?.ok_or("not resumed")?;
-    let (_chain, d) = chain.append(Turn { first: 11, sent: &[40], wrote: &[41], held: 13 })?;
+    let (_chain, d) = chain.append(Turn { first: 11, sent: &[40], wrote: &[41], held: 13, origin: Origin::Open })?;
     assert_eq!(d.passage.file, c.passage.file);
     assert_eq!(book.read(&d.passage)?[11..], [40, 41]);
     Ok(())
@@ -130,7 +130,7 @@ fn after_a_restart_a_chain_goes_on_only_where_her_stream_holds_the_same_ids() ->
 #[test]
 fn a_file_goes_only_when_no_lesson_no_writer_and_no_next_turn_needs_it() -> Done {
     let (_root, book) = book()?;
-    let begin = |id: i32| book.begin(STREAM, Turn { first: 0, sent: &[id], wrote: &[id], held: 2 });
+    let begin = |id: i32| book.begin(STREAM, Turn { first: 0, sent: &[id], wrote: &[id], held: 2, origin: Origin::Open });
     let (named, (writing, staging), (idle, unnamed), (newest, last)) = (begin(1)?.1.passage, begin(2)?, begin(3)?, begin(4)?);
     drop((idle, writing, newest));
     let unnamed = { let passage = unnamed.passage; drop(unnamed); passage };
