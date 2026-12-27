@@ -2,7 +2,7 @@
 //! given back through the same writer, reader and header a call uses.
 
 use continuum_host::mapped_region::{MappedRegion, Mapping};
-use crate::{header, Announced, BlockError, Lease, NewBlock, Opening, Plane, Reader, Refused, Release, Shot, Skipped, Writer};
+use crate::{header, BlockError, Lease, NewBlock, Opening, Plane, Reader, Refused, Release, Shot, Skipped, Writer};
 use continuum_frame::{
     ArrivalTime, CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, Yuv,
 };
@@ -59,8 +59,8 @@ impl<M: Mapping> Camera<M> {
         })?;
         let released = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&released);
-        let announced = Announced { path: writer.path().to_path_buf(), len: writer.mapped_len(), source, generation: Generation(1) };
-        let reader = Reader::over(hold(announced.map()?), source, Generation(1), move |release| {
+        let announced = writer.announced();
+        let reader = Reader::over(hold(announced.map()?), &announced, move |release| {
             sink.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(release); // unwrap_or_else: a poisoned list is still the releases emitted
         });
         Ok(Self { writer, reader, released, size, _dir: dir })

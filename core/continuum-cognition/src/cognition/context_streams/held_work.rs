@@ -36,6 +36,7 @@ impl HeldWorkStream {
     fn visibility(&self, card: airc_work::WorkCardId) -> continuum_context::perceived::Visibility {
         match self.work.scope(card) {
             WorkScope::Room(room) => super::visibility_in(self.persona, Some(room)),
+            WorkScope::SharedRooms => continuum_context::perceived::Visibility::Shared,
             WorkScope::Unknown => continuum_context::perceived::Visibility::Private,
         }
     }
@@ -602,6 +603,7 @@ mod tests {
         assert_eq!(visibilities(&shared), [Visibility::Shared; 4], "a shared room's card is shared in every line");
         let private = rendered(Some(WorkScope::Room(continuum_base::mind_room::mind_room_id(persona))));
         assert_eq!(visibilities(&private), [Visibility::Private; 4], "her own room's card is private in every line, whole and pointer alike");
+        assert_eq!(visibilities(&rendered(Some(WorkScope::SharedRooms))), [Visibility::Shared; 4], "on two shared rooms' boards it is nobody's secret");
         assert_eq!(visibilities(&rendered(None)), [Visibility::Private; 4], "a card no board placed is private");
         assert_eq!(visibilities(&rendered(Some(WorkScope::Unknown))), [Visibility::Private; 4], "and so is one whose room is ambiguous");
     }

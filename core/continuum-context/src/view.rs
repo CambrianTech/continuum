@@ -722,6 +722,11 @@ impl<T: Block> View<T> {
         self.epoch.render_visible()
     }
 
+    /// The blocks hers alone, each with the source it is from.
+    pub fn private_blocks(&self) -> impl Iterator<Item = (&T, &SourceId)> {
+        self.epoch.private_blocks()
+    }
+
     /// What she is shown, in prompt order: each block after the head with its occurrence, the
     /// level the view rendered it at, its version and its size. Taken where the prompt is
     /// SUBMITTED (the caller binds owner, memory incarnation and request there), never at

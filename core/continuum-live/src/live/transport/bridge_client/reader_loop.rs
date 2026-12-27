@@ -288,7 +288,7 @@ impl Tracks {
             let owed = Arc::clone(&self.owed);
             crate::media::frame_block::open(
                 (self.regions)()?.as_ref(),
-                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
+                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, slot_len: announced.slot_len, slots: announced.slots, source, generation },
                 move |release| {
                     let mut payload = Vec::new();
                     continuum_frame_block::header::encode_release_into(&mut payload, release);
@@ -669,7 +669,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("camera.frames");
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
-        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, generation: 3 };
+        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, slot_len: 4096, slots: 1, generation: 3 };
         let call = uuid::Uuid::from_u128(9).to_string();
         let answer = |mapped| {
             vec![continuum_frame_block::Mapped {
