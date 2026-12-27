@@ -134,8 +134,8 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
 
         match reflector.admission.admit_reflection(semantic_engram(&fact)) {
             Ok(AdmissionDecision::Admit { engram, .. }) => {
+                digested.mark(persona_id, shown, engram.id, &reflector.admission).await;
                 facts.push(engram);
-                digested.mark(persona_id, shown, &reflector.admission.episode_ids());
                 // Apply the model's supersession verdict (#221 slice 2):
                 // the replaced beliefs drop to the salience floor NOW —
                 // the new fact out-ranks them in recall immediately, and
@@ -148,11 +148,11 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
             Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::NotMemorable { .. } | AdmissionDropReason::PolicyDeniedAdmission { .. } }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
             }
-            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { .. } }) => {
+            Ok(AdmissionDecision::Drop { reason: AdmissionDropReason::Duplicate { existing_engram_id } }) => {
                 // Content-hash dedup already has this fact (e.g. a
                 // post-restart re-distillation). Mark the sources
                 // consolidated so we stop re-spending inference on them.
-                digested.mark(persona_id, shown, &reflector.admission.episode_ids());
+                digested.mark(persona_id, shown, existing_engram_id, &reflector.admission).await;
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {
                 unfinished.get_or_insert(Unfinished::Unadmitted);
@@ -350,12 +350,13 @@ pub(super) fn reviewable(
 
 /// Episodics not yet folded into a fact for this persona.
 #[cfg(test)]
-pub(super) fn fresh_episodics(
+pub(super) async fn fresh_episodics(
     digested: &Digested,
     persona_id: Uuid,
+    held: &AdmissionState,
     episodics: &[Engram],
 ) -> Vec<Engram> {
-    let seen = digested.of(persona_id);
+    let seen = digested.of(persona_id, held).await;
     episodics
         .iter()
         .filter(|e| !seen.contains(&e.id))

@@ -449,9 +449,9 @@ impl AdmissionState {
 
     //--- read-only inspection (for tests + future recall surface) -----------
 
-    /// The episodes she holds.
-    pub fn episode_ids(&self) -> std::collections::HashSet<Uuid> {
-        self.engrams.lock().iter().filter(|e| e.kind == crate::cognition::engram::EngramKind::Episodic).map(|e| e.id).collect()
+    /// Every engram she holds, by id.
+    pub fn engram_ids(&self) -> std::collections::HashSet<Uuid> {
+        self.engrams.lock().iter().map(|e| e.id).collect()
     }
 
     /// Number of admitted engrams currently in this persona's store.

@@ -140,7 +140,7 @@ impl DreamConsolidationRegion {
             return rest();
         }
         let (fresh, limited) = {
-            let seen = self.digested.of(persona_id);
+            let seen = self.digested.of(persona_id, &reflector.admission).await;
             reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes())
         };
         if limited {

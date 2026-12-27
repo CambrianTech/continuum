@@ -10,10 +10,10 @@ fn pair() -> Vec<Engram> {
 }
 
 /// One finished pass over `cluster`, recording into `digested`; every request it made.
-async fn dreamt(persona: Uuid, cluster: &[Engram], digested: &Arc<Digested>, adapter: HeuristicInferenceAdapter) -> Vec<TextGenerationRequest> {
+async fn dreamt(persona: Uuid, admission: &Arc<AdmissionState>, cluster: &[Engram], digested: &Arc<Digested>, adapter: HeuristicInferenceAdapter) -> Vec<TextGenerationRequest> {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let reflector = PersonaReflector {
-        admission: seeded_admission(cluster),
+        admission: Arc::clone(admission),
         adapter: Arc::new(adapter.with_request_recorder(Arc::clone(&asked))),
         model: None,
         window: std::num::NonZeroU32::MIN.saturating_add(8_191),
@@ -35,14 +35,68 @@ async fn what_a_dream_digested_is_still_digested_after_a_restart() -> std::io::R
     let dir = tempfile::tempdir()?;
     let open = || Arc::new(Digested::in_dir(Some(dir.path().to_path_buf())));
     let (persona, cluster) = (measured(Uuid::new_v4()), pair());
-    dreamt(persona, &cluster, &open(), HeuristicInferenceAdapter::new()).await;
+    let mind = seeded_admission(&cluster);
+    dreamt(persona, &mind, &cluster, &open(), HeuristicInferenceAdapter::new()).await;
     let restarted = open();
-    assert!(fresh_episodics(&restarted, persona, &cluster).is_empty(), "digested before the restart");
-    assert_eq!(fresh_episodics(&restarted, Uuid::new_v4(), &cluster).len(), 2, "another mind's record is her own");
-    let later = pair();
-    dreamt(persona, &later, &restarted, HeuristicInferenceAdapter::new()).await; // she holds only the later pair now
-    assert!(fresh_episodics(&open(), persona, &later).is_empty());
-    assert_eq!(open().of(persona).len(), 2, "an episode she no longer holds is forgotten");
+    assert!(fresh_episodics(&restarted, persona, &mind, &cluster).await.is_empty(), "digested before the restart");
+    assert_eq!(fresh_episodics(&restarted, Uuid::new_v4(), &mind, &cluster).await.len(), 2, "another mind's record is her own");
+    let (later, mind) = (pair(), seeded_admission(&[])); // she let the first pair go
+    for episode in &later {
+        mind.push_for_test(episode.clone());
+    }
+    dreamt(persona, &mind, &later, &restarted, HeuristicInferenceAdapter::new()).await;
+    assert_eq!(open().of(persona, &mind).await, later.iter().map(|e| e.id).collect::<HashSet<_>>(), "an episode she no longer holds is forgotten");
+    Ok(())
+}
+
+// what this catches (Fable on #6664): a lesson lost for good, its episodes recorded as digested while the fact they went
+// into was never saved. They are fresh after the restart that does not find it; once found, the fact may fade.
+#[tokio::test]
+async fn episodes_whose_fact_did_not_survive_are_fresh_again() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let open = || Digested::in_dir(Some(dir.path().to_path_buf()));
+    let (persona, cluster) = (Uuid::new_v4(), pair());
+    let fact = episodic(Uuid::new_v4(), "the fact", &["k"]);
+    let (with, without) = (seeded_admission(&[cluster.clone(), vec![fact.clone()]].concat()), seeded_admission(&cluster));
+    open().mark(persona, &cluster, fact.id, &with).await;
+    assert!(open().of(persona, &without).await.is_empty(), "the fact was not saved: dreamed again");
+    let found = open();
+    assert_eq!(found.of(persona, &with).await.len(), 2, "the fact is there");
+    found.mark(persona, &[], fact.id, &with).await;
+    assert_eq!(open().of(persona, &without).await.len(), 2, "found once, it may fade");
+    Ok(())
+}
+
+// what this catches (Codex on #6664): one mind's slow disk holding every mind's dream, and a save that waited there
+// writing over a later one. An episode let go of while the dream read it is not recorded either.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_minds_slow_disk_holds_no_other_and_loses_nothing() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let digested = Arc::new(Digested::in_dir(Some(dir.path().to_path_buf())));
+    let (slow, other, cluster) = (Uuid::new_v4(), Uuid::new_v4(), pair());
+    let (held, fact) = (seeded_admission(&cluster), Uuid::new_v4());
+    assert!(digested.of(slow, &held).await.is_empty());
+    let disk = digested.slow_disk(slow);
+    let marks: Vec<_> = cluster.iter().cloned().map(|episode| {
+        let (digested, held) = (Arc::clone(&digested), Arc::clone(&held));
+        tokio::spawn(async move { digested.mark(slow, &[episode], fact, &held).await })
+    }).collect();
+    digested.mark(other, &cluster, fact, &held).await;
+    assert_eq!(digested.of(other, &held).await.len(), 2, "the other mind read and saved meanwhile");
+    while digested.of(slow, &held).await.len() < 2 {
+        tokio::task::yield_now().await; // her own reads answer from what she knows, before the disk does
+    }
+    assert!(marks.iter().all(|mark| !mark.is_finished()), "her saves are still waiting");
+    drop(disk);
+    for mark in marks {
+        mark.await?;
+    }
+    let restarted = Digested::in_dir(Some(dir.path().to_path_buf()));
+    let after = seeded_admission(&[cluster.clone(), vec![episodic(fact, "the fact", &["k"])]].concat());
+    assert_eq!(restarted.of(slow, &after).await.len(), 2, "both of her marks are on the disk");
+    assert_eq!(restarted.of(other, &after).await.len(), 2);
+    digested.mark(slow, &pair(), fact, &held).await;
+    assert_eq!(digested.of(slow, &held).await.len(), 2, "episodes she does not hold are not recorded");
     Ok(())
 }
 
@@ -53,7 +107,7 @@ async fn the_historian_reads_the_facts_and_never_the_episodes_again() {
     let cluster = pair();
     // a scripted lesson: unscripted, the fixture answers with the prompt it read, episodes and all
     let adapter = HeuristicInferenceAdapter::new().with_responses(vec![super::overflow::a_lesson().await]);
-    let requests = dreamt(measured(Uuid::new_v4()), &cluster, &Arc::new(Digested::in_dir(None)), adapter).await;
+    let requests = dreamt(measured(Uuid::new_v4()), &seeded_admission(&cluster), &cluster, &Arc::new(Digested::in_dir(None)), adapter).await;
     let reading = |purpose: &str| -> Vec<bool> {
         requests.iter().filter(|r| r.purpose.as_deref() == Some(purpose)).map(|r| format!("{:?}", r.messages).contains("raw episode")).collect()
     };
@@ -66,7 +120,7 @@ async fn the_historian_reads_the_facts_and_never_the_episodes_again() {
 fn the_record_round_trips_and_any_other_file_is_a_typed_outcome() -> std::io::Result<()> {
     let dir = tempfile::tempdir()?;
     continuum_saved_state::round_trip::every_outcome::<DigestedEpisodes>(
-        dir.path(), Uuid::from_u128(0x51), (), None, continuum_saved_state::Positional(HashSet::from([Uuid::from_u128(1), Uuid::from_u128(2)])),
+        dir.path(), Uuid::from_u128(0x51), (), None, continuum_saved_state::Positional(HashMap::from([(Uuid::from_u128(1), None), (Uuid::from_u128(2), Some(Uuid::from_u128(3)))])),
     );
     Ok(())
 }
