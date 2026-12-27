@@ -100,7 +100,7 @@ pub(crate) enum Unsaid {
     Unplayed(String),
     #[error("her voice could not be opened: {0}")]
     Voiceless(#[from] crate::live::audio::own_voice::Voiceless),
-    #[error("nobody took it: the call was gone and her own voice had stopped")]
+    #[error("nobody was left to hear it")]
     Untaken,
 }
 
@@ -230,9 +230,9 @@ impl ReplySpeaker {
     }
 
     /// A sentence of `by` is sound: her own channel says it to every mind who wants it, beside the call that has it already.
-    async fn voiced(&mut self, by: &Speaking, voicing: Result<Voicing, Unsaid>, ctx: &mut Ctx<Self>) {
+    fn voiced(&mut self, by: &Speaking, voicing: Result<Voicing, Unsaid>, ctx: &mut Ctx<Self>) {
         let sent = match voicing {
-            Ok(voicing) => self.say(by, voicing).await,
+            Ok(voicing) => self.say(by, voicing),
             Err(why) => Err(why),
         };
         let Some(reply) = self.replies.get_mut(by) else { return };
@@ -240,7 +240,7 @@ impl ReplySpeaker {
         self.after(by, ctx);
     }
 
-    async fn say(&mut self, by: &Speaking, Voicing { sent, words, samples, rate, called }: Voicing) -> Result<Sent, Unsaid> {
+    fn say(&mut self, by: &Speaking, Voicing { sent, words, samples, rate, called }: Voicing) -> Result<Sent, Unsaid> {
         let Some(reply) = self.replies.get(by) else { return Err(Unsaid::Untaken) };
         if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
             return if called { Ok(sent) } else { Err(Unsaid::Untaken) };
@@ -249,7 +249,10 @@ impl ReplySpeaker {
         let said = self.own_voice(by, of, rate).map_err(Unsaid::from);
         let line = Line { utterance: sent.utterance, text: words.into(), samples, tells: !called };
         let taken = match said {
-            Ok(voice) => voice.say(line).await.then_some(()).ok_or(Unsaid::Untaken),
+            Ok(voice) => {
+                voice.say(line);
+                Ok(())
+            }
             Err(why) => Err(why),
         };
         match taken {
@@ -264,13 +267,13 @@ impl ReplySpeaker {
     }
 
     /// Her voice there, at the rate she speaks at now.
-    fn own_voice(&mut self, by: &Speaking, of: Publication, rate: u32) -> Result<&OwnVoice, crate::live::audio::own_voice::Voiceless> {
+    fn own_voice(&mut self, by: &Speaking, of: Publication, rate: u32) -> Result<&mut OwnVoice, crate::live::audio::own_voice::Voiceless> {
         if self.voices.get(by).is_none_or(|voice| voice.rate() != rate) {
             let hers = by.clone();
             let opens = Opens { by: by.clone(), of, rings: self.channels.voices, regions: crate::media::frame_block::node };
             self.voices.insert(hers, OwnVoice::open(opens, rate)?);
         }
-        self.voices.get(by).ok_or(crate::live::audio::own_voice::Voiceless::Rate(rate))
+        self.voices.get_mut(by).ok_or(crate::live::audio::own_voice::Voiceless::Rate(rate))
     }
 
     /// Something came of `by`'s newest sentence: her reply is over, or its next is due.
@@ -330,7 +333,7 @@ impl Component for ReplySpeaker {
                 }
             }
             Input::Heard(heard) => self.heard(&heard, ctx),
-            Input::Voiced(by, voicing) => self.voiced(&by, voicing, ctx).await,
+            Input::Voiced(by, voicing) => self.voiced(&by, voicing, ctx),
         }
     }
 }

@@ -12,7 +12,7 @@ use continuum_flow::dataflow::OwnerId;
 use continuum_frame::{CaptureTime, Generation, SourceId, VoiceGeometry};
 use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
 use continuum_frame_block::RingError;
-use continuum_sage::component::{node, start, Running};
+use continuum_sage::component::{node, start, Running, Sayer};
 use uuid::Uuid;
 
 use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
@@ -45,7 +45,8 @@ pub struct OwnVoice {
     rate: u32,
     path: PathBuf,
     rings: &'static VoiceRings,
-    mouth: Running<Mouthing<Told>>,
+    lines: Sayer<Mouthing<Told>>,
+    _mouth: Running<Mouthing<Told>>,
 }
 
 /// Where a voice is opened, and whose.
@@ -82,7 +83,7 @@ impl OwnVoice {
             }) as Told
         };
         let mouth = start(Mouthing { mouth, said: told }, node(), OwnerId(Uuid::nil()), 0);
-        Ok(Self { of, opening, rate, path, rings, mouth })
+        Ok(Self { of, opening, rate, path, rings, lines: mouth.teller().sayer(), _mouth: mouth })
     }
 
     /// What her samples must be at to be said here.
@@ -91,8 +92,8 @@ impl OwnVoice {
     }
 
     /// Say `line` after what she is saying.
-    pub async fn say(&self, line: Line) -> bool {
-        self.mouth.tell(Input::Say(line)).await
+    pub fn say(&mut self, line: Line) {
+        self.lines.say(Input::Say(line));
     }
 }
 
@@ -146,9 +147,10 @@ mod tests {
             let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
             (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
         };
-        let ((ashas, of_asha), (benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
+        let ((mut ashas, of_asha), (mut benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
         let ((_benchys_ear, mut to_benchy), (_ashas_ear, mut to_asha)) = (ear(rings, benchy, &of_asha), ear(rings, asha, &of_benchy));
-        assert!(ashas.say(line(1, "It is up, and it took the whole night.", 7, 800)).await && benchys.say(line(2, "I see it.", 9, 60)).await);
+        ashas.say(line(1, "It is up, and it took the whole night.", 7, 800));
+        benchys.say(line(2, "I see it.", 9, 60));
         let first = tokio::select! {
             short = to_asha.recv() => short,
             long = to_benchy.recv() => panic!("benchy was heard only once asha had finished: {long:?}"),
