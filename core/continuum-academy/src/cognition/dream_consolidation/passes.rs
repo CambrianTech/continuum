@@ -136,6 +136,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
             Ok(AdmissionDecision::Admit { engram, .. }) => {
                 if let Err(error) = digested.mark(persona_id, shown, engram.id, &reflector.admission).await {
                     digested::unanswered(persona_id, &error);
+                    unfinished.get_or_insert(Unfinished::Unrecorded);
                 }
                 facts.push(engram);
                 // Apply the model's supersession verdict (#221 slice 2):
@@ -156,6 +157,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
                 // consolidated so we stop re-spending inference on them.
                 if let Err(error) = digested.mark(persona_id, shown, existing_engram_id, &reflector.admission).await {
                     digested::unanswered(persona_id, &error);
+                    unfinished.get_or_insert(Unfinished::Unrecorded);
                 }
             }
             Ok(AdmissionDecision::Quarantine { .. }) => {

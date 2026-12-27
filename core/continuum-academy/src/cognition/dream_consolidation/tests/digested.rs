@@ -3,6 +3,7 @@
 // What a dream has read, it does not read again: not after a restart, and not for its own afterthought.
 
 use super::*;
+use crate::cognition::digested_episodes::DigestedRecord;
 use crate::cognition::home::PersonaHome;
 use crate::cognition::recall_metadata::RecallMetadataRegistry;
 use crate::orm::OrmStoreError;
@@ -78,6 +79,28 @@ async fn episodes_whose_fact_did_not_survive_are_fresh_again() -> Result<(), Box
     found.mark(persona, &[], fact, &mind).await?;
     let faded = started(home.path(), 0).await?;
     assert_eq!(Digested::default().of(persona, &faded).await?.len(), 2, "found once, it may fade");
+    Ok(())
+}
+
+// what this catches (Codex on #6664): episodes hidden for the whole process, or recorded by a later mark, after the write
+// of her row was refused.
+#[tokio::test]
+async fn a_refused_write_leaves_its_episodes_fresh() -> Result<(), Box<dyn std::error::Error>> {
+    let home = tempfile::tempdir()?;
+    let (persona, refused, later, fact) = (Uuid::new_v4(), pair(), pair(), Uuid::new_v4());
+    let mind = started(home.path(), 0).await?;
+    refused.iter().chain(&later).cloned().for_each(|episode| mind.push_for_test(episode));
+    let store = mind.digested().ok_or("test: a mind with a home has a store")?;
+    // one row per mind is the table's own rule: hers under another id refuses every insert
+    let blocking = Uuid::new_v4();
+    let base = crate::orm::BaseEntity { id: blocking.to_string(), ..crate::orm::BaseEntity::for_new_record() };
+    store.save(blocking, &DigestedRecord { base, persona_id: persona, episodes: HashMap::new() }).await?;
+    let digested = Digested::default();
+    assert!(digested.mark(persona, &refused, fact, &mind).await.is_err(), "the write is refused");
+    assert_eq!(fresh_episodics(&digested, persona, &mind, &refused).await.len(), 2, "so they are still fresh");
+    store.delete(blocking).await?;
+    digested.mark(persona, &later, fact, &mind).await?;
+    assert_eq!(digested.of(persona, &mind).await?, later.iter().map(|e| e.id).collect::<HashSet<_>>(), "a later mark records its own only");
     Ok(())
 }
 

@@ -18,42 +18,49 @@ use crate::orm::OrmStoreError;
 /// facts. The lock is held for a lookup only, never across a read or write of a row, so no mind waits for another's disk.
 #[derive(Default)]
 pub struct Digested {
-    minds: Mutex<HashMap<Uuid, Episodes>>,
+    minds: Mutex<HashMap<Uuid, Arc<Episodes>>>,
 }
 
 impl Digested {
     /// The episodes `persona` has digested, of the engrams she holds.
     pub(super) async fn of(&self, persona: Uuid, mind: &AdmissionState) -> Result<HashSet<Uuid>, OrmStoreError> {
-        let known = || self.minds.lock().get(&persona).map(|known| known.keys().copied().collect());
-        if let Some(known) = known() {
+        Ok(self.known(persona, mind).await?.keys().copied().collect())
+    }
+
+    async fn known(&self, persona: Uuid, mind: &AdmissionState) -> Result<Arc<Episodes>, OrmStoreError> {
+        let known = self.minds.lock().get(&persona).map(Arc::clone);
+        if let Some(known) = known {
             return Ok(known);
         }
-        if let Some(row) = row(persona, mind) {
-            let mut kept = row.load().await?;
-            let held = mind.engram_ids();
-            kept.retain(|_, fact| fact.is_none_or(|fact| held.contains(&fact)));
-            kept.values_mut().for_each(|fact| *fact = None); // found: the fact may fade from here
-            self.minds.lock().entry(persona).or_insert(kept);
-        }
-        Ok(known().unwrap_or_default()) // unwrap_or_default: a mind with no disk has digested nothing before this process
+        let mut kept = match row(persona, mind) {
+            Some(row) => row.load().await?,
+            None => Episodes::new(), // no disk: nothing was digested before this process
+        };
+        let held = mind.engram_ids();
+        kept.retain(|_, fact| fact.is_none_or(|fact| held.contains(&fact)));
+        kept.values_mut().for_each(|fact| *fact = None); // found: the fact may fade from here
+        Ok(self.publish(persona, kept))
     }
 
     /// `persona` has digested `shown` into `fact`. An episode she no longer holds is forgotten, one let go of while the
-    /// dream read it included. Her row is written before this returns; one pass runs for a mind at a time, so in order.
+    /// dream read it included. Known only once her row is written: refused, the episodes stay fresh. One pass runs for a
+    /// mind at a time, so nothing else writes between the read and the write here.
     pub(super) async fn mark(&self, persona: Uuid, shown: &[Engram], fact: Uuid, mind: &AdmissionState) -> Result<(), OrmStoreError> {
-        self.of(persona, mind).await?;
+        let known = self.known(persona, mind).await?;
         let held = mind.engram_ids();
-        let newest = {
-            let mut minds = self.minds.lock();
-            let known = minds.entry(persona).or_default();
-            known.extend(shown.iter().map(|episode| (episode.id, Some(fact))));
-            known.retain(|episode, _| held.contains(episode));
-            known.clone()
-        };
-        match row(persona, mind) {
-            Some(row) => row.keep(newest).await,
-            None => Ok(()),
+        let shown = shown.iter().map(|episode| (episode.id, Some(fact)));
+        let next: Episodes = known.iter().map(|(episode, fact)| (*episode, *fact)).chain(shown).filter(|(episode, _)| held.contains(episode)).collect();
+        if let Some(row) = row(persona, mind) {
+            row.keep(&next).await?;
         }
+        self.publish(persona, next);
+        Ok(())
+    }
+
+    fn publish(&self, persona: Uuid, episodes: Episodes) -> Arc<Episodes> {
+        let episodes = Arc::new(episodes);
+        self.minds.lock().insert(persona, Arc::clone(&episodes));
+        episodes
     }
 }
 

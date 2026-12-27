@@ -45,10 +45,10 @@ impl DigestedStore {
     }
 
     /// Keep `episodes` as her row.
-    pub async fn keep(&self, episodes: Digested) -> Result<(), OrmStoreError> {
+    pub async fn keep(&self, episodes: &Digested) -> Result<(), OrmStoreError> {
         let mut base = BaseEntity::for_new_record();
         base.id = self.persona_id.to_string();
-        let record = DigestedRecord { base, persona_id: self.persona_id, episodes };
+        let record = DigestedRecord { base, persona_id: self.persona_id, episodes: Digested::clone(episodes) };
         // `save` only inserts
         match self.store.find_by_id(self.persona_id).await? {
             Some(_) => self.store.update(self.persona_id, &record).await,
