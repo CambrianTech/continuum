@@ -791,51 +791,8 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");
 }
 
-// what this catches (card 257bec05; Aiko, the M5, 2026-12-27): a head turned by an act that was handed to the engine and
-// never answered was held only once the answer landed, so a restart in the middle of its read asked for the head before
-// it and the engine read her 900k-token prompt from its first bytes again, twice (291k and 166k tokens thrown away). The
-// head is hers from when it is sent: after a restart her next act asks for the same head and the same view, and holds
-// it as kept. An engine that refused the prompt before holding any of it never read that head: the one before it is back.
-#[test]
-fn a_head_turned_by_an_unanswered_act_is_the_one_asked_for_after_a_restart() {
-    use crate::cognition::tool_head::Unmet;
-    use crate::cognition::working_memory::WorkingMemory;
-    let restart = |prior: &WorkingMemory| {
-        let next = Arc::new(WorkingMemory::new(8));
-        let bytes = serde_json::to_vec(&prior.snapshot()).expect("encode checkpoint");
-        next.restore(serde_json::from_slice(&bytes).expect("decode checkpoint"));
-        next
-    };
-    let memory = Arc::new(WorkingMemory::new(8));
-    let ws = Workspace::new("what changed on the board?");
-    let first = served_tools_view(&asha_with_hands().with_working_memory(Arc::clone(&memory)), &ws, 200_000);
-    let held = memory.held_tools().expect("her first act held a head");
-    let changed = &held.names[0];
-    let rebuilt = |memory: &Arc<WorkingMemory>| {
-        let mut faculty = asha_with_hands().with_working_memory(Arc::clone(memory));
-        faculty.surface = faculty.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
-        faculty
-    };
-    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
-    // the build changed, her call met it, and the act that turned her head was sent and not answered
-    let resumed = restart(&memory);
-    let after = rebuilt(&resumed);
-    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
-    let mut turned = after.prompt_view_within(&ws, 200_000);
-    assert!(turned.capacity_error.is_none() && turned.budget_fault.is_none());
-    assert_ne!(turned.tools.specs, first.tools.specs, "her refused call turned her head");
-    after.view_offered(turned.activity, &mut turned);
-    // a restart before any answer: her record of the refusal is gone with the process, her head is not
-    let restarted = restart(&resumed);
-    let again = rebuilt(&restarted).prompt_view_within(&ws, 200_000);
-    assert_eq!(again.tools.specs, turned.tools.specs, "the head the engine was reading is asked for again");
-    assert_eq!(said(&again), said(&turned), "and behind it the view as it was sent");
-    assert_eq!(restarted.held_tools(), resumed.held_tools(), "held as it was sent: no head is turned a second time");
-    // refused before the engine held any of it: the head it was sent behind was never read
-    after.view_withdrawn(turned.activity);
-    assert_eq!(resumed.held_tools().as_ref(), Some(&held), "the head she held before the offer is hers again");
-    assert_eq!(resumed.sent_head().map(|sent| sent.specs), first.tools.specs, "with the text it was sent in");
-}
+/// A head an act sends is hers from then (card 257bec05).
+mod head_sent;
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
 // deep-copying her tool head. A request built from her view carries the view's schemas by pointer,

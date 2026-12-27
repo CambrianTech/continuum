@@ -112,6 +112,12 @@ pub(in super::super) struct Hands {
 }
 
 impl Hands {
+    /// Whether these are the hands her head already holds: nothing was selected again.
+    #[cfg(test)]
+    pub(in super::super) fn kept(&self) -> bool {
+        self.kept
+    }
+
     /// The verbs riding her tail, as her view's block ([`TAIL_MOVES`]); `None` when none ride it.
     pub(in super::super) fn said(&self) -> Option<String> {
         let riding = &self.surface.tail[self.surface.tail.len() - self.riding..];
