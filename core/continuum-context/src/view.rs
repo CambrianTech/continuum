@@ -487,14 +487,11 @@ impl<T: Block> View<T> {
         for (index, (source, items)) in arranged.sources.iter().zip(arranged.items).enumerate() {
             let name = source.name();
             let grant = granted.get(name).copied().unwrap_or(0).saturating_sub(arranged.logged[index]); // unwrap_or: every arranged source was granted (the allocator answered for each)
-            let allot::Allotment { mut levels, mut fold } = match pinned {
+            // The grants allot, each item her priced decision lowered priced where it left it (a re-lay pins every level).
+            let allot::Allotment { levels, mut fold } = match pinned {
                 Some(level_of) => allot::pinned(&**source, &items, |item| level_of(&key(name, &item.key))),
-                None => allot(&**source, &items, grant, cost),
+                None => allot(&**source, &items, allot::Terms { grant, cost, ceiling_of: |item: &Item<T>| ceiling.and_then(|lowered| lowered.ceiling(&key(name, &item.key))) }),
             };
-            // The grants allot; what her priced decision lowered stays under its ceiling (a re-lay pins every level).
-            if let (None, Some(ceiling)) = (pinned, ceiling) {
-                ceiling.hold(name, &items, &mut levels);
-            }
             let fold_run: Vec<String> = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).map(|(item, _)| item.key.clone()).collect();
             // A fold block stands for its run: private when any item it covers is.
             let fold_visibility = items.iter().zip(&levels).filter(|(_, level)| **level == Level::Folded).fold(crate::perceived::Visibility::Shared, |seen, (item, _)| seen.with(item.visibility));

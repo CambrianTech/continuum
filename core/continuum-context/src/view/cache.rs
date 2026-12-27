@@ -253,6 +253,23 @@ mod tests {
         let start = view.turn_over(&crate::cost::Chars, Vec::new(), &[&intro, &results], all)?;
         assert_eq!((start.restored_items, start.restored_chars), (0, 0), "room for it whole, and it stays as she holds it");
         assert_eq!(view.render().fold(String::new(), |mut all, text| { all.push_str(text); all.push('\n'); all }), before, "nothing she was sent moved");
+        // Cormac's case on #6673: the lowered item sits between whole ones, and the grant is anything from just over
+        // what she holds to just under everything whole. Charged whole, b spent the grant and a collapsed in place.
+        let lone = key("results", "b");
+        for grant in [4_000, 20_000, 50_500, 51_500, 60_000] {
+            let mut results = Fake::new("results", 0);
+            for (key, size) in [("a", 1_000), ("b", 50_000), ("c", 1_000), ("d", 1_000)] {
+                results.push(key, &key.repeat(size));
+            }
+            let (mut view, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], all)?;
+            view.sent();
+            view.relay(&crate::cost::Chars, &[&results], &HashMap::from([(lone.to_owned(), Level::Pointer)]))?; // cold: a test's one id
+            view.sent();
+            let held = (view.chars(), view.render().map(String::len).max());
+            let start = view.turn_over(&crate::cost::Chars, Vec::new(), &[&results], |_| vec![grant])?;
+            assert_eq!((start.restored_items, view.chars(), view.render().map(String::len).max()), (0, held.0, held.1), "at {grant}: she holds what she held, in place");
+            assert!(view.render().next().is_some_and(|text| text.len() == 1_000 && text.starts_with('a')), "at {grant}: the item older than the lowered one stays whole");
+        }
         // The other direction is untouched: an item only a squeezed start collapsed comes back when room returns.
         let (mut squeezed, _) = View::start(&crate::cost::Chars, Vec::new(), &[&results], |_| vec![0])?;
         assert!(squeezed.turn_over(&crate::cost::Chars, Vec::new(), &[&results], all)?.restored_items > 0, "no decision lowered these: a start with room gives them back");
