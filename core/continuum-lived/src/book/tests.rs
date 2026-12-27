@@ -158,3 +158,26 @@ fn a_file_goes_only_when_no_lesson_no_writer_and_no_next_turn_needs_it() -> Done
     assert!(matches!(book.read(&staged).err(), Some(BookError::Gone)));
     Ok(())
 }
+
+// what this catches (Codex, 6e20f783): one mind's slow disk holding every mind on the node while a file of hers is removed; and
+// a file whose removal failed never read, or never asked for, again.
+#[test]
+fn while_a_file_is_removed_every_other_mind_goes_on_and_a_failed_removal_leaves_it_whole() -> Done {
+    let (_root, book) = book()?;
+    let (_elsewhere, other) = self::book()?;
+    let begin = |of: &Book, id: i32| of.begin(STREAM, Turn { generation: G, first: 0, sent: &[id], wrote: &[id], held: 2, origin: Origin::Open });
+    let old = begin(&book, 1)?.1.passage;
+    let _newest = begin(&book, 2)?;
+    let removing = |_: &Path| {
+        // the other tests of this process take it too, for a lookup: only one held over this removal outlasts the wait
+        assert!(IN_USE.try_lock_for(std::time::Duration::from_secs(2)).is_some(), "nobody waits on her disk");
+        assert!(matches!(book.read(&old), Err(BookError::Gone)), "and nobody reads what is going");
+        let kept = begin(&other, 7).map_err(std::io::Error::other)?.1;
+        assert!(other.read(&kept.passage).is_ok());
+        Err(std::io::Error::other("test: a removal that fails"))
+    };
+    assert!(matches!(book.let_go_by(&HashSet::new(), removing), Err(BookError::Io(_))));
+    assert!(book.read(&old).is_ok(), "it is still hers");
+    assert_eq!(book.let_go(&HashSet::new())?, 1, "and asked for again");
+    Ok(())
+}
