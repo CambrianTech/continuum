@@ -1,53 +1,5 @@
 use super::*;
 
-/// The silence token, exactly as [`crate::cognition::deliberation_parse`] reads it.
-pub const SILENCE_COMPLETION: &str = "PASS";
-
-/// The pure plan for a gated echo: the burst she was handed → the silence token.
-pub fn plan_speech_discipline(burst: &str) -> SubmitPlan {
-    SubmitPlan {
-        trait_kind: SPEECH_DISCIPLINE_TRAIT.to_string(),
-        prompt: burst.to_string(),
-        completion: SILENCE_COMPLETION.to_string(),
-        quality: 1.0,
-        stamp: None,
-    }
-}
-
-/// Stage one gated echo as a speech-discipline example. Best-effort and non-blocking
-/// (mirrors [`produce_received`]); quietly a no-op before the executor is installed.
-/// `marker` names which gate rule tripped (probe provenance only).
-pub fn produce_speech_discipline(
-    persona_id: Uuid,
-    persona_name: String,
-    base_model: String,
-    burst: String,
-    marker: &'static str,
-) {
-    let Some(executor) = EXECUTOR.cloned() else {
-        return;
-    };
-    continuum_base::probe!(
-        class = "training.example.speech_discipline",
-        persona = %persona_name,
-        marker = marker,
-        burst_chars = burst.chars().count() as u64,
-        "a gated echo staged as {{burst → PASS}} — the gate becomes a lesson"
-    );
-    tokio::spawn(async move {
-        let plan = plan_speech_discipline(&burst);
-        submit_plan(
-            persona_id,
-            persona_name,
-            base_model,
-            executor,
-            plan,
-            SPEECH_DISCIPLINE_SOURCE,
-        )
-        .await;
-    });
-}
-
 /// Build the wire params for `genome/training-trigger/submit` from a plan — the ONE
 /// payload contract, pure + `pub` so a synchronous caller (`memory/consolidate`
 /// dispatching received lessons on demand) produces byte-identical params to the

@@ -25,10 +25,11 @@ use crate::modules::training_trigger::durable::{Counted, DurableStore};
 /// The source a turn credited to a settled card is stamped with (`training_producer`'s card credit).
 const CARD_CREDIT: &str = "card-credit";
 
-/// Whether `example` is said to be a turn of hers and carries none of the calls she lived.
-fn flattened(example: &TrainingExample) -> bool {
+/// Whether `example` may not be taught: said to be a turn of hers with none of the calls she lived, or silence written down
+/// as an answer (the speech-discipline rows, whose every completion is the text PASS).
+fn unteachable(example: &TrainingExample) -> bool {
     let source = example.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(|source| source.as_str());
-    example.lived.is_none() && source == Some(CARD_CREDIT)
+    source == Some(crate::cognition::training_sources::SPEECH_DISCIPLINE_SOURCE) || (example.lived.is_none() && source == Some(CARD_CREDIT))
 }
 
 /// A bucket's rows she lived, and the signature of the competence they teach.
@@ -56,15 +57,15 @@ impl TrainingTriggerState {
         let (mut rows, mut unlived): (Vec<Counted>, Vec<Uuid>) = (Vec::with_capacity(counted.len()), Vec::new());
         for row in counted.iter().cloned() {
             let arrival = store.arrival_of(row.id).await?;
-            if !arrival.examples.is_empty() && arrival.examples.iter().all(flattened) {
+            if !arrival.examples.is_empty() && arrival.examples.iter().all(unteachable) {
                 unlived.push(row.id);
                 continue;
             }
-            mint.add(arrival.examples.iter().filter(|example| !flattened(example)));
+            mint.add(arrival.examples.iter().filter(|example| !unteachable(example)));
             rows.push(row);
         }
         if !unlived.is_empty() {
-            let why = "a whole turn flattened into one answer, with none of the calls she lived: it would teach her to say it to nothing".to_owned();
+            let why = "a whole turn flattened into one answer, or silence written as one: neither is something she said to anything".to_owned();
             Arc::clone(self).retire_in_bucket(key, None, unlived, why, None).await.map_err(OnEngineError::Journal)?; // its caller holds the bucket's gate
         }
         if rows.is_empty() {
@@ -82,13 +83,13 @@ impl TrainingTriggerState {
         while let Some(position) = next(rows) {
             let row = store.arrival_of(position.submission).await?;
             let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?;
-            if !flattened(example) {
+            if !unteachable(example) {
                 return Ok(Some((position, learn_messages(example))));
             }
             let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(example));
             drop(row); // the whole submission, read again below: never held twice
             continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned,
-                "a turn flattened into one answer is passed over, never taught; the lessons beside it stay");
+                "a turn flattened into one answer, or silence written as one, is passed over, never taught; the lessons beside it stay");
             let counted = rows.iter_mut().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?;
             // what it was owed goes first: a lesson never taught reserves no window, and once the journal is past it nothing
             // finds it to clear (Codex on #6623). Stopped between the two, it is found and cleared again.
