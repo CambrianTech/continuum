@@ -352,8 +352,14 @@ impl LlmDeliberationFaculty {
                 view: view_claims,
                 view_held,
                 // What holding context costs her act on this binding, measured from her own acts:
-                // the allocation holds the window where her value per second peaks.
-                price: self.act_time_on(&binding).price(),
+                // the allocation holds the window where her value per second peaks. Not while a prompt she sent waits
+                // for its answer behind a head her epoch still holds, in an engine that still holds her: this act goes on
+                // with it.
+                price: if framing_held && tools_held && self.goes_on(all_messages.streams.activity, ws.activity_room_id) {
+                    continuum_context::price::ContextPrice::Sent
+                } else {
+                    self.act_time_on(&binding).price()
+                },
                 // The most her need can be: the window the price chooses never passes it.
                 trained,
             },

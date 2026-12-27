@@ -39,6 +39,13 @@ pub(crate) enum JournalRead {
     NotInstalled,
 }
 
+/// For the journal's callers whose own failure is still text: said once here, not at each of them.
+impl From<JournalRead> for String {
+    fn from(why: JournalRead) -> Self {
+        why.to_string()
+    }
+}
+
 /// The counting columns of a submission row, read without its payload (a projected query).
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -185,23 +192,28 @@ impl DurableStore {
         Ok(examples)
     }
 
+    /// Submission `id`, whole.
+    pub(in crate::modules::training_trigger) async fn submission(&self, id: Uuid) -> Result<super::Submission, JournalRead> {
+        self.submissions.find_by_id(id).await?.ok_or(JournalRead::Missing(id))
+    }
+
     /// Submission `id` as the learner reads it, one row decoded: its next lesson and her policy are
     /// read from it, never from her whole history.
     pub(in crate::modules::training_trigger) async fn arrival_of(&self, id: Uuid) -> Result<Arrival, JournalRead> {
-        let row = self.submissions.find_by_id(id).await?.ok_or(JournalRead::Missing(id))?;
+        let row = self.submission(id).await?;
         Ok(arrival_at(row))
     }
 
     /// The examples submission `id` carries, pending or not: what a generation consumed from it.
     pub(in crate::modules::training_trigger) async fn submission_examples(&self, id: Uuid) -> Result<Vec<TrainingExample>, String> {
-        let row = self.submissions.find_by_id(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("submission {id} is not in the journal"))?;
+        let row = self.submission(id).await?;
         Ok(row.batch.examples)
     }
 
     /// Record that submission `id` has its first `learned` examples learned; when that is all of
     /// them it leaves pending. Never moves backwards, and never past the examples it holds.
     pub(in crate::modules::training_trigger) async fn record_learned(&self, id: Uuid, learned: u32) -> Result<(), String> {
-        let mut row = self.submissions.find_by_id(id).await.map_err(|e| e.to_string())?.ok_or_else(|| format!("submission {id} is not in the journal"))?;
+        let mut row = self.submission(id).await?;
         let total = u32::try_from(row.batch.examples.len()).map_err(|_| format!("submission {id} holds more examples than a count can name"))?;
         if learned > total {
             return Err(format!("submission {id} holds {total} examples, not {learned}"));

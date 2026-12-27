@@ -140,6 +140,99 @@ mod whole_loop {
         assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "checkpoint", "learn", "checkpoint", "release"]);
     }
 
+    // what this catches (Joel, 2026-12-26; Kimi on the 5090: 87,608 of 87,734 rows of a lesson labelled hers): a turn of
+    // hers flattened into one answer, taught as her own words to nothing she was shown. It is withdrawn with a receipt
+    // before anything is measured for it, and the lesson beside it, which claims no turn of hers, is taught.
+    #[tokio::test]
+    async fn a_turn_flattened_into_one_answer_is_withdrawn_and_never_taught() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let submit = |example: crate::genome::fine_tuning::types::TrainingExample| {
+            let params = serde_json::json!({ "personaId": persona, "personaName": "lived-fixture", "baseModel": "qwen", "traitKind": "geography", "examples": [example], "source": "operator_curated" });
+            executor.execute_json("genome/training-trigger/submit", params)
+        };
+        let mut flat = ex("a line in a room", "act one, act two, act three, all of the turn");
+        flat.metadata = Some(serde_json::json!({ "source": "card-credit" }));
+        for example in [flat, ex("What is the capital of Ohio?", "Columbus.")] {
+            assert_eq!(submit(example).await.expect("test: submit routes")["success"], true);
+        }
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone(); // the engine the test plays
+        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
+        match kept.0.lock().first() {
+            Some(Learning::Measure(measure)) => assert_eq!(measure.sized_for.messages[0]["content"], "What is the capital of Ohio?", "sized for the lesson that is one"),
+            _ => panic!("test: measured"),
+        }
+        assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "the flattened turn waits no more");
+    }
+
+    // what this catches (Codex on #6623): lessons lost with a flattened turn that was submitted beside them. The turn is
+    // passed over where it stands, first or between them, and each of its siblings is found, in order.
+    #[tokio::test]
+    async fn a_flattened_turn_among_lessons_takes_none_of_them_with_it() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let flat = |said: &str| crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), ..ex("a line in a room", said) };
+        let params = serde_json::json!({ "personaId": persona, "personaName": "mixed-fixture", "baseModel": "qwen", "traitKind": "geography", "source": "operator_curated",
+            "examples": [flat("the whole of one turn"), ex("What is the capital of Kansas?", "Topeka."), flat("the whole of another"), ex("What is the capital of Ohio?", "Columbus.")] });
+        assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let store = state.durable.require().expect("test: the journal");
+        let mut rows = state.counts_of(&key).await.expect("test: read");
+        let mut asked = Vec::new();
+        let none = HashMap::new();
+        while let Some((at, lesson)) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+            asked.push((at.learned, lesson.messages[0]["content"].as_str().map(str::to_owned)));
+            store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
+            rows = state.counts_of(&key).await.expect("test: read");
+        }
+        let said = |at: u32, question: &str| (at, Some(question.to_owned()));
+        assert_eq!(asked, [said(1, "What is the capital of Kansas?"), said(3, "What is the capital of Ohio?")]);
+        assert!(rows.is_empty(), "nothing of the submission waits");
+    }
+
+    // what this catches (Codex on #6623): a flattened turn owed a window for ever, because the journal was past it when what it
+    // was owed could not be cleared, and nothing finds it again. The owed list torn: refused, and the journal has not moved.
+    // Readable again: passed over, and it is owed nothing.
+    #[tokio::test]
+    async fn a_flattened_turn_is_passed_only_once_nothing_is_owed_to_it() {
+        use crate::genome::fine_tuning::training_demand::TrainingDemand;
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let persona = Uuid::new_v4();
+        let flat = crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), ..ex("a line in a room", "a whole turn") };
+        let params = serde_json::json!({ "personaId": persona, "personaName": "owed-fixture", "baseModel": "qwen", "traitKind": "geography", "source": "operator_curated",
+            "examples": [flat, ex("What is the capital of Ohio?", "Columbus.")] });
+        assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let store = trigger.state.durable.require().expect("test: the journal");
+        let counted = trigger.state.counts_of(&key).await.expect("test: read");
+        let owed = TrainingDemand::key_of(&store.arrival_of(counted[0].id).await.expect("test: the row").examples[0]);
+        let demand = TrainingDemand::for_persona(persona);
+        demand.record(&[(owed, 4_096)], &[], None).expect("test: owed");
+        let (file, none) = (demand.file().expect("test: its file"), HashMap::new());
+        let kept = std::fs::read(&file).expect("test: written");
+        let next = |rows: &[Counted]| next_lesson(rows, &none, &none);
+
+        std::fs::write(&file, b"{ torn").expect("test: torn");
+        let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
+        assert!(matches!(TrainingTriggerState::next_lived(&store, &mut rows, next).await, Err(OnEngineError::Demand(_))));
+        std::fs::write(&file, kept).expect("test: readable again");
+        let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
+        assert_eq!(rows[0].learned, 0, "the journal did not move past what is still owed");
+        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|(at, _)| at.learned);
+        assert_eq!((found, demand.waiting()), (Some(1), 0));
+    }
+
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
     /// engine, and the checkpoint it was told.
     async fn stopped_after_one_lesson(executor: &Arc<crate::runtime::CommandExecutor>, state: &Arc<TrainingTriggerState>) -> (Arc<Kept>, Arc<dyn LearnPort>, SeatId, BucketKey) {

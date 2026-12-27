@@ -297,7 +297,7 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
                 Priced::Held { held, .. } | Priced::Trial { held, .. } => (0, f64::from(held) / f64::from(act.window.max(1))), // a trial holds a window too
                 Priced::WindowBinds => (1, 1.0),
                 Priced::OutsideMeasured { .. } => (2, 1.0),
-                Priced::Unmeasured => (3, 1.0),
+                Priced::Unmeasured | Priced::Sent => (3, 1.0), // a replayed act is priced as a new one: none is Sent
             };
             c.decided[slot] += 1;
             c.held.push(held);
