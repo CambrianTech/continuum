@@ -10,9 +10,10 @@
 //! the fork refuses by name (`LLAMA_PERSONA_STATUS_LENT`) any cut that reaches them. So every path that cuts or
 //! empties a stream, or hands it over at a stop, lets its lessons go first (`let_go`): an open walk on one ends
 //! where its stream is, and each borrowing lesson stream is emptied, so its lesson told again reads its context
-//! itself. Her turn never waits on a lesson and never fails for one. A donor that parks keeps lending (the fork
+//! itself. Her turn never waits on a lesson. A donor that parks keeps lending (the fork
 //! keeps her lent pages resident), and a head not taken is said by its reason, never as zero rows shared.
 
+use continuum_persona_engine::engine::DecodeError;
 use continuum_persona_engine::persona::PersonaId;
 use continuum_persona_engine::turn::common_prefix;
 
@@ -28,7 +29,7 @@ pub(super) struct Head {
 }
 
 /// Why a lesson took no head and reads its context itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug)]
 pub(super) enum NoHead {
     /// The stream its turn was lived on is not bound on this Core now.
     NotSeated,
@@ -38,15 +39,21 @@ pub(super) enum NoHead {
     NoPoint,
     /// Her point there was restored from a stop and its rows did not prove.
     Unproven,
+    /// The lesson's stream was not the active one.
+    Unbound,
     /// The engine refused the head, changing nothing.
-    Refused,
+    Refused(DecodeError),
+    /// The head stood somewhere other than her point, or its record could not be written: the stream was emptied.
+    Misplaced,
+    /// And the stream would not empty: it reads her pages still.
+    Held(DecodeError),
 }
 
 impl Driver<'_, '_> {
     /// The active lesson stream, holding nothing, takes `donor`'s deepest kept point at or below what `context`
     /// shares with her: how many of `context`'s tokens it then holds. Refused by its reason, the stream left empty.
     pub(super) fn take_her_head(&mut self, donor: PersonaId, context: &[i32], basis: &Basis) -> Result<usize, NoHead> {
-        let lesson = self.engine.active().ok_or(NoHead::Refused)?;
+        let lesson = self.engine.active().ok_or(NoHead::Unbound)?;
         let her = self.engine.bound_mut(donor).filter(|_| donor != lesson).ok_or(NoHead::NotSeated)?;
         if her.parts().genome != *basis {
             return Err(NoHead::OtherGenes);
@@ -68,19 +75,17 @@ impl Driver<'_, '_> {
         }
         let stands = match taken {
             Ok(last) => last as usize + 1 == end, // u32 to usize: lossless on every target we build
-            Err(refusal) => {
-                continuum_base::probe!(class = "learning.lesson.head_refused", donor = %donor.0, lesson = %lesson.0, at = end as u64, why = %refusal,
-                    "the engine refused a lesson its mind's head: the lesson reads its context itself");
-                return Err(NoHead::Refused);
-            }
+            Err(refusal) => return Err(NoHead::Refused(refusal)),
         };
         let recorded = stands && self.record(|stream| stream.tokens.append(&context[..end])).is_ok();
         self.heads.push(Head { donor, lesson });
         if !recorded {
             // it stands somewhere other than the point it was given, or its record could not be written: emptied, never
             // decoded past a place nobody proved
-            self.empty_lesson_stream(lesson);
-            return Err(NoHead::Refused);
+            return Err(match self.empty_lesson_stream(lesson) {
+                Ok(()) => NoHead::Misplaced,
+                Err(held) => NoHead::Held(held),
+            });
         }
         Ok(end)
     }
@@ -92,36 +97,38 @@ impl Driver<'_, '_> {
         }
         let reads = |heads: &[Head], lesson: PersonaId| heads.iter().any(|head| head.donor == donor && head.lesson == lesson);
         // a walk open on one of them ends where its stream is: the optimizer is its own until it does
-        let walked = self.learning.walking_as().is_some_and(|lesson| reads(&self.heads, lesson));
-        if walked {
+        if self.learning.walking_as().is_some_and(|lesson| reads(&self.heads, lesson)) {
             self.drain_walk();
         }
-        let mut lessons = 0u64;
-        while let Some(head) = self.heads.iter().copied().find(|head| head.donor == donor) {
-            self.empty_lesson_stream(head.lesson);
-            lessons += 1;
+        // each asked once, a handful of ids: one that will not empty stays on the list and says so where it was refused
+        // (`empty_lesson_stream`), and the fork refuses her cut by name
+        let mut at = 0;
+        while let Some(head) = self.heads.iter().copied().skip(at).find(|head| head.donor == donor) {
+            if self.empty_lesson_stream(head.lesson).is_err() {
+                at = self.heads.iter().position(|kept| *kept == head).map_or(self.heads.len(), |here| here + 1); // map_or: a head no longer listed ends the pass
+            }
         }
-        continuum_base::probe!(class = "learning.lesson.head_let_go", donor = %donor.0, lessons = lessons, walk_ended = walked,
-            "her rows change below a head lessons read: they let go, and read their context themselves when told again");
     }
 
     /// `lesson`'s stream holds nothing from now, wherever it is, and reads nobody's pages: bound, its sequence is
     /// emptied (the fork releases its borrow with its whole clear); parked, its blocks are dropped where they wait.
-    pub(super) fn empty_lesson_stream(&mut self, lesson: PersonaId) {
-        self.heads.retain(|head| head.lesson != lesson);
-        if self.engine.bound_mut(lesson).is_none() {
-            self.parked.remove(&lesson);
-            return;
-        }
-        match self.engine.clear_bound(lesson) {
-            Ok(()) => {
-                if let Some(stream) = self.engine.bound_mut(lesson) {
-                    stream.parts_mut().tokens.cut(0);
-                }
+    pub(super) fn empty_lesson_stream(&mut self, lesson: PersonaId) -> Result<(), DecodeError> {
+        let emptied = match self.engine.bound_mut(lesson).is_some() {
+            true => self.engine.clear_bound(lesson),
+            false => {
+                self.parked.remove(&lesson); // dropped where it waits: its storage lets go of her pages as it goes
+                Ok(())
             }
-            Err(refusal) => continuum_base::probe!(class = "learning.lesson.head_held", lesson = %lesson.0, why = %refusal,
-                "a lesson's stream could not be emptied: it still reads its mind's pages, and her next cut below them is refused by name"),
+        };
+        if emptied.is_ok() {
+            self.heads.retain(|head| head.lesson != lesson);
+            if let Some(stream) = self.engine.bound_mut(lesson) {
+                stream.parts_mut().tokens.cut(0);
+            }
         }
+        continuum_base::probe!(class = "learning.lesson.head_let_go", lesson = %lesson.0, refused = ?emptied.as_ref().err(),
+            "a lesson's stream let go of its mind's pages and holds nothing, or would not empty: it reads them still, and her next cut below them is refused by name");
+        emptied
     }
 
     /// Whether `lesson`'s stream reads another stream's pages.

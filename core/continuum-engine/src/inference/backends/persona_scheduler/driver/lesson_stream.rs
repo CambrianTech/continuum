@@ -69,8 +69,10 @@ impl Driver<'_, '_> {
     /// The seat's lesson stream is done with: it leaves the pool at the next switch, and nothing of it is parked.
     pub(super) fn end_lesson_stream(&mut self, seat: SeatId) {
         let stream = lesson_stream(seat);
-        if self.reads_a_head(stream) {
-            self.empty_lesson_stream(stream); // it reads its mind's pages until it is emptied, not until it leaves the pool
+        // it reads its mind's pages until it is emptied, not until it leaves the pool; one that would not empty stays
+        // on the list (and says so there), so her next cut asks it again
+        if self.reads_a_head(stream) && self.empty_lesson_stream(stream).is_err() {
+            return;
         }
         self.live_one_offs.remove(&stream);
         self.parked.remove(&stream);
@@ -85,30 +87,27 @@ impl Driver<'_, '_> {
         let (lesson, held) = (stream.id(), stream.parts().tokens.tokens());
         let shared = kept_of(held, &stream.parts().genome, rendered, basis, last_context);
         if shared < held.len() {
-            if self.reads_a_head(lesson) {
-                self.empty_lesson_stream(lesson);
-            } else {
-                self.engine.clear_active().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
-                self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
-            }
+            // one reading its mind's pages lets them go as it empties (`lesson_head.rs`)
+            let emptied = match self.reads_a_head(lesson) {
+                true => self.empty_lesson_stream(lesson),
+                false => self.engine.clear_active(),
+            };
+            emptied.map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
         }
         self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?; // cold: once a lesson's visit
         Ok(shared)
     }
 
     /// Before its context is read: a lived lesson's stream holding nothing of it takes the head of the stream its turn
-    /// was lived on, where she keeps one (`driver/lesson_head.rs`). What it took, or why not, is said once here.
+    /// was lived on, where she keeps one (`driver/lesson_head.rs`). What it took, or why not, is its caller's to say.
     /// Coursework was held by no stream of hers, so it has no head to take.
-    pub(super) fn head_for_lesson(&mut self, rendered: &Rendered, basis: &super::basis::Basis) {
-        let Some(donor) = rendered.lived_on.as_ref().map(|served| PersonaId(served.stream)) else { return };
-        let Some(last_context) = rendered.reply_from.checked_sub(1) else { return };
-        let Some(context) = rendered.tokens.get(..last_context) else { return };
-        if !matches!(self.lesson_stream_kept(rendered, basis, last_context), Ok(0)) {
-            return; // it holds some of its context already (a yielded prefill), or could not be read: nothing to take
-        }
-        let taken = self.take_her_head(donor, context, basis);
-        continuum_base::probe!(class = "learning.lesson.head", donor = %donor.0, context = last_context as u64, taken = ?taken,
-            "a lesson's stream began at its mind's kept point, or says why it reads its context itself");
+    pub(super) fn head_for_lesson(&mut self, rendered: &Rendered, basis: &super::basis::Basis) -> Option<Result<usize, super::lesson_head::NoHead>> {
+        let donor = PersonaId(rendered.lived_on.as_ref()?.stream);
+        let last_context = rendered.reply_from.checked_sub(1)?;
+        let context = rendered.tokens.get(..last_context)?;
+        // it holds some of its context already (a yielded prefill), or could not be read: nothing to take
+        matches!(self.lesson_stream_kept(rendered, basis, last_context), Ok(0)).then(|| self.take_her_head(donor, context, basis))
     }
 
     /// The active lesson stream brought to the lesson's context under `genes` (hers, of `basis`), forward
@@ -134,8 +133,7 @@ impl Driver<'_, '_> {
         while pos < last_context {
             // every slice moves the lesson at least one batch, then gives the Core back to a waiting turn
             if pos > shared && (!go_on() || turns_wait) {
-                continuum_base::probe!(class = "learning.lesson.yielded", at = pos, of = last_context, from = shared,
-                    "a turn waits: the lesson's context prefill yields between batches, what it prefilled kept on its stream");
+                // said by `learning.job`: its prefill rows done and left
                 self.learning.prefilled(Prefilled { rows: (pos - shared) as u64, remaining: (last_context - pos) as u64, took: started.elapsed() });
                 return Err(Unbrought::Yielded);
             }

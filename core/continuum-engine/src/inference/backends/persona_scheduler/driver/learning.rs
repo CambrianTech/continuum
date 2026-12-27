@@ -652,28 +652,23 @@ impl Driver<'_, '_> {
             Err(why) => return refused(why.into()),
         };
         let reply = seated.rendered.tokens.len().saturating_sub(seated.rendered.reply_from);
-        // where a re-rendered lesson leaves her sent view, by shape alone (no id or text leaves the capture): the
-        // control tokens before the first difference count the template markers it lies after, and each side says
-        // whether its differing token is one
-        let held_tokens = her.parts().tokens.tokens();
-        let markers_before = held_tokens.iter().take(shared.shared).filter(|token| self.model.is_control_token(**token)).count();
-        let held_at = held_tokens.get(shared.shared).map(|token| self.model.is_control_token(*token));
-        let lesson_at = seated.rendered.tokens.get(shared.shared).map(|token| self.model.is_control_token(*token));
-        continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
-            shared = shared.shared as u64, context = shared.context as u64, held = shared.held as u64, reply = reply as u64,
-            markers_before = markers_before as u64, held_control = ?held_at, lesson_control = ?lesson_at,
-            "a lesson learns on its own stream: her sequence is not cut, and her turns are served between its units");
         let basis = her.parts().genome.clone();
+        let mut head = None;
         let brought = match her.parts_mut().genome.held_or_loaded(self.model, &self.genes) {
             Ok(genes) => match self.bind_lesson_stream(seated.seat) {
                 Ok(stream) => {
-                    self.head_for_lesson(seated.rendered, &basis);
+                    head = self.head_for_lesson(seated.rendered, &basis);
                     self.prefill_lesson_stream(seated.rendered, &basis, &genes, go_on, turns_wait, self.lane.learning_rows()).map(|()| stream)
                 }
                 Err(unbound) => Err(Unbrought::Refused(format!("the lesson's stream could not be bound: {unbound}"))),
             },
             Err(why) => Err(Unbrought::Refused(why)),
         };
+        // the sizes the fork is built from, and what it gave: the rows its stream began with at her kept point, or why
+        // it read its context itself (None: coursework, or a stream that already held some of it)
+        continuum_base::probe!(class = "learning.lesson.own_stream", seat = %seated.seat.0, persona = %seated.mind.0,
+            shared = shared.shared as u64, context = shared.context as u64, held = shared.held as u64, reply = reply as u64, head = ?head,
+            "a lesson learns on its own stream: her sequence is not cut, and her turns are served between its units");
         let mind = match brought {
             Ok(bound) => mind_of(bound),
             // a turn waits: what was prefilled stays on the lesson's stream, so the lesson told again starts there
