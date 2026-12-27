@@ -621,7 +621,7 @@ pub fn produce_with_id(
         // decided here: `plan` applies the evidence floor and it needs a verdict, which
         // does not exist until the card settles. Deciding now would bake in a judgment
         // made without the evidence.
-        // The SAME identity-bearing connection `submit_plan` builds — not a bare
+        // An identity-bearing connection — not a bare
         // `Connection::new(executor)`, which does not even satisfy `Transport`.
         // The identity is load-bearing here and not merely for gating: the
         // `@persona:{name}` handle these writes target resolves AS this persona,
