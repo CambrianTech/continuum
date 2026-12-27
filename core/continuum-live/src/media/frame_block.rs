@@ -57,7 +57,7 @@ pub enum Unheld {
 /// [`continuum_frame_block::Reader::over`].
 pub fn open(regions: &dyn Regions, announced: Announced, released: impl Fn(Release) + Send + Sync + 'static) -> Result<Reader, Unheld> {
     let region = regions.opened(announced.map()?)?;
-    Ok(Reader::over(region, announced.source, announced.generation, released))
+    Ok(Reader::over(region, &announced, released))
 }
 
 /// Map the luma ring a track announced and claim its memory in `regions`.
