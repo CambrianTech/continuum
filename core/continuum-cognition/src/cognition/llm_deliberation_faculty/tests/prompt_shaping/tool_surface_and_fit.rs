@@ -408,7 +408,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.offer_of(faculty.hands(ws), &charge);
-    let held_menu = faculty.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
+    let held_menu = faculty.head.lock().tools.as_ref().map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
@@ -729,6 +729,12 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     let text = said(&next);
     assert!(text.contains("[Changed tools]") && text.contains(&format!("\"name\":\"{wire}\"")) && text.contains("added_by_this_build"), "{text}");
     assert!(text.contains("no longer available"), "{text}");
+    // said where her view ends, never among what the engine already holds (Codex, the 5090, 2026-12-27: a stream
+    // of 147,877 tokens left its held prompt at this block)
+    let at = next.messages.iter().position(|m| m.content_text().contains("[Changed tools]")).expect("the block is a message of her view");
+    let held = next.messages.iter().zip(&first.messages).take_while(|(now, then)| now.content_text() == then.content_text()).count();
+    assert_eq!(held, first.messages.len(), "every message she was sent is sent again, in place");
+    assert!(at >= held, "the block is message {at}, after the {held} the engine holds");
     // her head's next epoch renders this build's text
     let (choice, _) = tools_within(&after, &ws, 200_000);
     let (adopted, _, head) = after.prepare_tools(choice, false, true);
@@ -791,6 +797,9 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");
 }
 
+/// A head an act sends is hers from then (card 257bec05).
+mod head_sent;
+
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
 // deep-copying her tool head. A request built from her view carries the view's schemas by pointer,
 // its clone shares them, and its wire JSON is byte-identical to the same schemas as an owned list.
@@ -830,8 +839,8 @@ fn an_unanswered_prompt_goes_on_only_in_an_engine_that_holds_her() {
     let mut ws = Workspace::new("what changed on the board?");
     ws.activity_room_id = Uuid::new_v4();
     let before = resident();
-    let view = before.prompt_view_within(&ws, 200_000);
-    before.view_offered(view.activity, &view);
+    let mut view = before.prompt_view_within(&ws, 200_000);
+    before.view_offered(view.activity, &mut view);
     let after = resident();
     let mut resumed = after.prompt_view_within(&ws, 200_000);
     let goes_on = || after.goes_on(resumed.activity, ws.activity_room_id);

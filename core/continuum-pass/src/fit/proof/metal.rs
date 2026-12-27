@@ -2,7 +2,7 @@
 
 use continuum_blocks::{Region, Regions};
 
-use super::{bits, fitted, Case, Fit, Fitted, Fitting, Lends, Unproven};
+use super::{bits, fitted, Case, Fit, Fitted, Fitting, Lends, Queued, Unproven};
 use crate::Device;
 use crate::Metal;
 
@@ -25,4 +25,22 @@ impl Lends for Metal {
 
 pub fn lent(regions: &dyn Regions, case: &Case) -> Option<(&'static str, Result<Vec<u32>, Unproven>)> {
     Some(("metal", Metal::system().map_err(Unproven::from).and_then(|metal| super::lent(&metal, regions, case))))
+}
+
+impl Queued for Metal {
+    fn permit(&self, _regions: &dyn Regions, len: usize) -> Result<<Metal as crate::Queues>::Permit, Unproven> {
+        let at = len / 3 / 4 * 4; // as `lent_at`: inside its owner's buffer, a whole float along
+        // SAFETY: the buffer is this device's and only this permit names it
+        Ok(unsafe { <Metal as crate::Queues>::Permit::new(&self.owned(at + len), at as u64, len) }?) // usize to u64: lossless on every target Metal runs on
+    }
+
+    fn floats(permit: &<Metal as crate::Queues>::Permit, len: usize) -> Vec<u32> {
+        // SAFETY: a shared-storage buffer's contents are `length` bytes of host memory, the permit's range is
+        // inside them (`Permit::new`), and the submission that wrote it has landed
+        bits(unsafe { std::slice::from_raw_parts(permit.buffer().contents().cast::<u8>().add(permit.offset() as usize), len) }) // within the buffer's length
+    }
+}
+
+pub fn queued(regions: &dyn Regions, case: &Case, rounds: usize) -> Option<(&'static str, Result<super::Rounds, Unproven>)> {
+    Some(("metal", Metal::system().map_err(Unproven::from).and_then(|metal| super::queued(&metal, regions, case, rounds))))
 }

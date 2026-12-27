@@ -1,0 +1,154 @@
+#![cfg(test)]
+//! A head an act sends is hers from then, not from when its answer lands (card 257bec05; Aiko, the M5, 2026-12-27: a
+//! head turned at 02:27Z was unanswered at two restarts, each asked for the head before it, and the engine read her
+//! 900k-token prompt from its first bytes again, 291k and then 166k tokens thrown away).
+
+use super::*;
+use crate::cognition::tool_head::Unmet;
+use crate::cognition::working_memory::held_tools::{HeldTools, KeptHead};
+use crate::cognition::working_memory::WorkingMemory;
+
+/// Her working memory after a restart: what its checkpoint kept, decoded into a new one.
+fn restarted(prior: &WorkingMemory) -> Arc<WorkingMemory> {
+    let next = Arc::new(WorkingMemory::new(8));
+    let bytes = serde_json::to_vec(&prior.snapshot()).expect("encode checkpoint");
+    next.restore(serde_json::from_slice(&bytes).expect("decode checkpoint"));
+    next
+}
+
+/// Whether two views send the engine the same request, as the wire carries it: her system text, her tool schemas and
+/// every message, in order.
+fn same_request(one: &DeliberationPromptView, other: &DeliberationPromptView) -> bool {
+    let encoded = |message| serde_json::to_string(message).expect("a message encodes");
+    one.system == other.system
+        && wire(&one.tools) == wire(&other.tools)
+        && one.messages.len() == other.messages.len()
+        && one.messages.iter().map(encoded).eq(other.messages.iter().map(encoded))
+}
+
+/// What a checkpoint written now would keep of her head and of her views.
+#[derive(Debug, PartialEq)]
+struct Checkpointed {
+    head: KeptHead,
+    views: String,
+}
+
+impl Checkpointed {
+    fn of(memory: &WorkingMemory) -> Self {
+        let snapshot = memory.snapshot();
+        let views = serde_json::to_string(&snapshot.context_views).expect("her views encode");
+        Self { head: KeptHead { tools: snapshot.held_tools, sent: snapshot.sent_head }, views }
+    }
+}
+
+/// Her first act held a head; then the build changed, her call met the change, and the act that turned her head was
+/// handed to the engine and not answered.
+struct Unanswered {
+    ws: Workspace,
+    /// Her memory as the unanswered act left it.
+    memory: Arc<WorkingMemory>,
+    /// The faculty that sent it.
+    faculty: LlmDeliberationFaculty,
+    /// The head her first act held, and the schemas it was sent with.
+    held: HeldTools,
+    first_specs: Option<Arc<[NativeToolSpec]>>,
+    /// Her checkpoint as it stood with that act rendered and not yet handed over.
+    unsent: Checkpointed,
+    /// The act that turned her head, as sent.
+    turned: DeliberationPromptView,
+}
+
+impl Unanswered {
+    fn new() -> Self {
+        let ws = Workspace::new("what changed on the board?");
+        let before = Arc::new(WorkingMemory::new(8));
+        let first = served_tools_view(&asha_with_hands().with_working_memory(Arc::clone(&before)), &ws, 200_000);
+        let Some(held) = before.held_tools() else { panic!("her first act held a head") };
+        let memory = restarted(&before);
+        let faculty = Self::rebuilt(&memory, &held);
+        memory.tool_head().refused_for(&Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
+        let mut turned = faculty.prompt_view_within(&ws, 200_000);
+        assert!(turned.capacity_error.is_none() && turned.budget_fault.is_none());
+        assert_ne!(turned.tools.specs, first.tools.specs, "her refused call turned her head");
+        let unsent = Checkpointed::of(&memory);
+        faculty.view_offered(turned.activity, &mut turned);
+        Self { ws, memory, faculty, held, first_specs: first.tools.specs, unsent, turned }
+    }
+
+    /// Asha on `memory`, in a build that requires of the first verb `held` names a field its text never declared.
+    fn rebuilt(memory: &Arc<WorkingMemory>, held: &HeldTools) -> LlmDeliberationFaculty {
+        let mut faculty = asha_with_hands().with_working_memory(Arc::clone(memory));
+        faculty.surface = faculty.surface.rebuilt_for_test(&held.names[0], None, crate::cognition::tool_surface::AddedByBuild::Required);
+        faculty
+    }
+
+    /// The same build after a restart: her record of the refusal is gone with the process, her checkpoint is not.
+    fn after_restart(&self) -> (Arc<WorkingMemory>, LlmDeliberationFaculty) {
+        let memory = restarted(&self.memory);
+        let faculty = Self::rebuilt(&memory, &self.held);
+        (memory, faculty)
+    }
+}
+
+// what this catches (card 257bec05; Aiko, the M5, 2026-12-27): a head turned by an act that was handed to the engine and
+// never answered was held only once the answer landed, so a restart in the middle of its read asked for the head before
+// it and the engine read her 900k-token prompt from its first bytes again, twice (291k and 166k tokens thrown away). The
+// head is hers from when it is sent: after a restart her next act asks for the same head and the same view, and holds
+// it as kept. An engine that refused the prompt before holding any of it never read that head: the one before it is back.
+#[test]
+fn a_head_turned_by_an_unanswered_act_is_the_one_asked_for_after_a_restart() {
+    let sent = Unanswered::new();
+    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
+    let (memory, faculty) = sent.after_restart();
+    let again = faculty.prompt_view_within(&sent.ws, 200_000);
+    assert_eq!(again.tools.specs, sent.turned.tools.specs, "the head the engine was reading is asked for again");
+    assert_eq!(said(&again), said(&sent.turned), "and behind it the view as it was sent");
+    assert_eq!(memory.held_tools(), sent.memory.held_tools(), "held as it was sent: no head is turned a second time");
+    // refused before the engine held any of it: the head it was sent behind was never read
+    sent.faculty.view_withdrawn(sent.turned.activity);
+    assert_eq!(sent.memory.held_tools().as_ref(), Some(&sent.held), "the head she held before the offer is hers again");
+    assert_eq!(sent.memory.sent_head().map(|head| head.specs), sent.first_specs, "with the text it was sent in");
+}
+
+// what this catches (Codex on #6630): the test above compares her messages' text joined with newlines, which two requests
+// that differ on the wire can share, and equal schemas alone cannot tell a kept head from one turned over a second time to
+// the same text (which still costs the engine her whole read). Here the request itself, byte for byte as the wire carries
+// it (system text, tool schemas, every message) with the same prompt identity, and her hands say the head is KEPT.
+// Not proven here: the token prefix the engine holds at its checkpoint; cognition has no tokens. That receipt is live,
+// `persona.engine.diverged` on the first restart that meets a turned head.
+#[test]
+fn the_act_after_a_restart_sends_the_request_the_engine_was_reading_and_keeps_its_head() {
+    let sent = Unanswered::new();
+    let (_memory, faculty) = sent.after_restart();
+    assert!(faculty.hands(&sent.ws).kept(), "her head is the one she holds: nothing is selected again");
+    let again = faculty.prompt_view_within(&sent.ws, 200_000);
+    assert!(same_request(&again, &sent.turned), "the bytes the engine was reading are the bytes it is sent");
+    assert_eq!(again.input_identity, sent.turned.input_identity, "one prompt, by its identity");
+    // and the act after that one, with nothing answered still: the same again, no head turned by asking twice
+    let twice = faculty.prompt_view_within(&sent.ws, 200_000);
+    assert!(same_request(&twice, &sent.turned));
+}
+
+// what this catches (Codex on #6636 at 861ef686d6): her head's tools and its text sat under two locks and her tail under a
+// third, each published on its own, so a checkpoint written between them kept the tools of one head with the text of
+// another, or a head beside the tail sent behind a different one. They are one change: a checkpoint after an offer
+// keeps the offered head AND its tail, one after the engine refused it before holding any keeps neither, and a prompt
+// offered and refused twice leaves her exactly where the first refusal did.
+#[test]
+fn a_checkpoint_keeps_an_offered_head_with_its_tail_and_a_refused_one_with_neither() {
+    let sent = Unanswered::new();
+    let offered = Checkpointed::of(&sent.memory);
+    assert_eq!(offered.head.sent.as_ref().map(|head| &head.specs), sent.turned.tools.specs.as_ref(), "the head it was sent behind");
+    assert_ne!(offered.head, sent.unsent.head);
+    assert_ne!(offered.views, sent.unsent.views, "and the tail sent behind it");
+    sent.faculty.view_withdrawn(sent.turned.activity);
+    assert_eq!(Checkpointed::of(&sent.memory), sent.unsent, "refused before the engine held any: as if never handed over");
+    // the same act again, refused again
+    let mut again = sent.faculty.prompt_view_within(&sent.ws, 200_000);
+    let unsent = Checkpointed::of(&sent.memory);
+    assert_eq!(unsent.head, sent.unsent.head, "rendering holds no head");
+    sent.faculty.view_offered(again.activity, &mut again);
+    assert_eq!(Checkpointed::of(&sent.memory).head, offered.head, "the head her refused call turned is offered again");
+    sent.faculty.view_withdrawn(again.activity);
+    assert_eq!(Checkpointed::of(&sent.memory), unsent, "and withdrawn to the one she began with");
+}

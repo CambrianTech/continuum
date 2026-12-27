@@ -27,14 +27,16 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 use continuum_frame::Pixels;
 
 use crate::resample::{Filter, Lattice, Taps};
-use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Refused, Scope, Sealed, Slot};
+use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, Sealed, Slot};
 
 pub(crate) mod frame; // where a frame's planes lie, and the samples a part covers
 pub mod planes; // luma and chroma made colour at the projector's size
+mod queued; // the fit as an owned submission that nobody waits on
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
+pub use queued::{Landed, Submission, Unqueued};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
@@ -301,9 +303,9 @@ impl Fitting {
 
     /// Refused when `frame` holds fewer bytes than this fitting reads, or its output (`fitted` bytes long)
     /// fewer than it writes: what every kernel's parameters rest on.
-    fn holds(&self, frame: &Region, fitted: usize) -> Result<(), FitRefused> {
-        if frame.len() < self.reads {
-            return Err(FitRefused::FrameShort { holds: frame.len(), reads: self.reads });
+    fn holds(&self, frame: usize, fitted: usize) -> Result<(), FitRefused> {
+        if frame < self.reads {
+            return Err(FitRefused::FrameShort { holds: frame, reads: self.reads });
         }
         if fitted < self.writes {
             return Err(FitRefused::FittedShort { holds: fitted, writes: self.writes });
@@ -389,37 +391,48 @@ impl<D: Device> Fit<D> {
     /// assert!(matches!(refused, Err(FitRefused::FrameShort { reads: 1_048_576, .. })));
     /// # Ok(()) }
     /// ```
-    pub fn run(&self, device: &D, frame: &Region, fitting: &mut Fitting, fitted: &mut Region) -> Result<Ran, FitRefused> {
-        fitting.holds(frame, fitted.len())?;
+    pub fn run<'f>(&self, device: &D, frame: impl Into<Read<'f>>, fitting: &mut Fitting, fitted: &mut Region) -> Result<Ran, FitRefused> {
+        let frame = frame.into();
+        fitting.holds(frame.len(), fitted.len())?;
         let Fitting { steps, tables, working, .. } = fitting;
-        self.submit(device, &mut Scope { shared: &[frame, tables], held: &mut [working, fitted], lent: &mut [] }, steps, Slot::Held(1))
+        self.submit(device, &mut Scope { shared: &[frame, Read::Region(tables)], held: &mut [working, fitted], lent: &mut [] }, steps, Slot::Held(1))
     }
 
     /// As [`Fit::run`], into a range lent by its owner (an engine's graph input on the device): the fitted
     /// frame is written there where it lies, and nothing copies it afterwards.
-    pub fn run_into(&self, device: &D, frame: &Region, fitting: &mut Fitting, fitted: D::Lent<'_>) -> Result<Ran, FitRefused> {
-        fitting.holds(frame, D::lent_len(&fitted))?;
+    pub fn run_into<'f>(&self, device: &D, frame: impl Into<Read<'f>>, fitting: &mut Fitting, fitted: D::Lent<'_>) -> Result<Ran, FitRefused> {
+        let frame = frame.into();
+        fitting.holds(frame.len(), D::lent_len(&fitted))?;
         let Fitting { steps, tables, working, .. } = fitting;
-        self.submit(device, &mut Scope { shared: &[frame, tables], held: &mut [working], lent: &mut [fitted] }, steps, Slot::Lent(0))
+        self.submit(device, &mut Scope { shared: &[frame, Read::Region(tables)], held: &mut [working], lent: &mut [fitted] }, steps, Slot::Lent(0))
     }
 
     /// One submission over `scope` (the frame and the tables shared, the working rows held first), the fitted
     /// frame written to `fitted`.
     fn submit(&self, device: &D, scope: &mut Scope<'_, '_, D>, steps: &Steps, fitted: Slot) -> Result<Ran, FitRefused> {
+        Ok(self.with_steps(steps, fitted, |steps| device.run(scope, steps?))?)
+    }
+
+    /// This plan's steps for one submission, in order, handed to `go` (or the refusal that made none of them).
+    fn with_steps<R>(&self, steps: &Steps, fitted: Slot, go: impl FnOnce(Result<&[crate::Step<'_, D>], Refused>) -> R) -> R {
         let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0));
         let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
-        let ran = match steps {
-            Steps::Packed(colour) => device.run(scope, &[self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]),
-            Steps::Planar(planar) => {
+        let made = match steps {
+            Steps::Packed(colour) => (|| Ok(vec![self.plane(&reads, colour)?, self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?]))(),
+            Steps::Planar(planar) => (|| {
                 let Planar { luma, u, v, down } = &**planar;
-                let down = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
-                match v {
-                    None => device.run(scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, down]),
-                    Some(v) => device.run(scope, &[self.plane(&reads, luma)?, self.plane(&reads, u)?, self.plane(&reads, v)?, down]),
+                let mut steps = vec![self.plane(&reads, luma)?, self.plane(&reads, u)?];
+                if let Some(v) = v {
+                    steps.push(self.plane(&reads, v)?);
                 }
-            }
+                steps.push(self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?);
+                Ok(steps)
+            })(),
         };
-        Ok(ran?)
+        match made {
+            Ok(steps) => go(Ok(&steps)),
+            Err(refused) => go(Err(refused)),
+        }
     }
 }
 
@@ -762,5 +775,82 @@ mod tests {
                 assert_eq!((differing, made.len()), (0, reference.len()), "{} on {device}: {differing} floats differ", case.name);
             }
         }
+    }
+    // what this catches: a queued submission that reads outside the slot its holder keeps (the ring's other slots
+    // hold other bytes, and the slot starts off any page), writes other bits than the borrowed form, tells its
+    // landing before the device's work has ended, or hands back less than it was given (the second round queues
+    // what the first landed).
+    #[test]
+    fn every_device_lands_a_queued_fit_of_a_held_slot_on_the_references_bits() {
+        for case in &CASES {
+            let reference = proven(case).bits;
+            for (device, made) in proof::queued_on_every_device(&PAGES, case, 2) {
+                let Ok(made) = made else { panic!("test: {}: {device} did not land a queued fit", case.name) };
+                assert_eq!(made.len(), 2, "{} on {device}: both rounds landed", case.name);
+                for round in &made {
+                    let differing = reference.iter().zip(round).filter(|(a, b)| a != b).count();
+                    assert_eq!((differing, round.len()), (0, reference.len()), "{} on {device}: {differing} floats differ", case.name);
+                }
+            }
+        }
+    }
+
+    // what this catches (Codex on #6632): a submission handed to its owner while the queue still borrows it. A
+    // device that completes at once (the CPU, a GPU faster than its caller) would land, and the owner reuse or free
+    // the destination, under a lent range still alive. The lent range's borrow ends first, then the landing is told.
+    #[test]
+    fn a_device_that_completes_at_once_lands_only_after_the_lent_range_is_let_go() {
+        use proof::watched::{Order, Seen, Watched, WatchedPermit};
+        struct Sink(Order);
+        impl Landed<Watched, proof::Ringed> for Sink {
+            fn landed(self, submission: Submission<Watched, proof::Ringed>, ran: Result<Ran, Refused>) {
+                assert!(ran.is_ok(), "the watched device fitted it");
+                self.0.saw(Seen::Landed);
+                drop(submission); // its owner may free it at once: nothing may still borrow it
+            }
+        }
+        let case = &CASES[0];
+        let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
+        let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
+        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let (Ok(fit), Ok(region)) = (Watched.fit(), PAGES.region(fitting.fitted_bytes())) else { panic!("test: the watched device fits") };
+        let order = Order::default();
+        let into = WatchedPermit { region, order: order.clone() };
+        assert!(fit.queue(&Watched, Submission { source, fitting, into }, Sink(order.clone())).is_ok(), "queued");
+        assert_eq!(order.seen(), [Seen::LentReleased, Seen::Landed], "the borrow of the lent range ends before its owner has it back");
+    }
+
+    // what this catches: a submission refused before any device work that keeps anything it was given, or tells
+    // its landing: the holder would lose its frame, the cache its plan, the engine its input, to a fit that never ran.
+    #[test]
+    fn a_submission_refused_before_any_work_comes_back_whole_and_untold() {
+        let case = &CASES[0];
+        let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
+        let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
+        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let (Ok(fit), Ok(short)) = (Cpu.fit(), PAGES.region(64)) else { panic!("test: the reference device fits") };
+        let given = (source.ring_len(), fitting.fitted_bytes(), short.len());
+        let (tell, told) = std::sync::mpsc::channel();
+        let Err(unqueued) = fit.queue(&Cpu, Submission { source, fitting, into: short }, proof::Told(tell)) else {
+            panic!("test: a destination shorter than the fitted frame is refused");
+        };
+        assert!(matches!(unqueued.refused, FitRefused::FittedShort { .. }), "refused for what was short: {:?}", unqueued.refused);
+        assert_eq!((unqueued.submission.source.ring_len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
+        drop(unqueued.landed);
+        assert!(told.recv().is_err(), "a refused submission tells no landing");
+    }
+
+    // what this catches: a view over a range that is not inside its mapping, which would bind a kernel to bytes
+    // nobody holds.
+    #[test]
+    fn a_view_names_only_a_range_inside_its_mapping() {
+        let Ok(region) = PAGES.region(4096) else { panic!("test: a page") };
+        let (base, len) = (region.as_ptr(), region.len());
+        // SAFETY: the region outlives every view made here and nothing writes it
+        let made = |held: std::ops::Range<usize>| unsafe { crate::View::new(base, len, held) };
+        assert_eq!(made(64..len).map(|view| view.len()).ok(), Some(len - 64)); // ok: the refusal is asserted below
+        assert!(matches!(made(64..len + 1), Err(Refused::NotAddressable(crate::NotAddressable::PastItsMapping))), "past the mapping's end");
+        let (start, end) = (128, 64);
+        assert!(matches!(made(start..end), Err(Refused::NotAddressable(crate::NotAddressable::PastItsMapping))), "a range that ends before it starts");
     }
 }

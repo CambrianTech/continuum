@@ -25,6 +25,8 @@
 pub mod cpu;
 pub mod fit;
 pub mod luma;
+pub mod queued;
+mod read;
 pub mod resample;
 
 #[cfg(feature = "metal")]
@@ -36,6 +38,8 @@ use std::time::Duration;
 use continuum_blocks::Region;
 
 pub use cpu::Cpu;
+pub use queued::{Hold, Lands, Queues};
+pub use read::{Read, View};
 #[cfg(feature = "metal")]
 pub use metal::Metal;
 
@@ -146,6 +150,8 @@ pub enum NotAddressable {
     PageUnknown,
     /// A lent range reaches past the buffer it was lent from.
     PastItsBuffer,
+    /// A view names a range that is not inside the mapping it was made over.
+    PastItsMapping,
     /// A lent range starts or ends inside one of the words a kernel addresses it by.
     SplitsAWord,
 }
@@ -214,8 +220,8 @@ pub enum NotAddressable {
 /// let source = Region::host(TierKind::Ram, 4096, 4096)?;
 /// let (mut left, mut right) = (Region::host(TierKind::Ram, 4096, 4096)?, Region::host(TierKind::Ram, 4096, 4096)?);
 /// let ran = std::thread::scope(|threads| {
-///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut left], lent: &mut [] }, &[]));
-///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[&source], held: &mut [&mut right], lent: &mut [] }, &[]));
+///     let first = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [&mut left], lent: &mut [] }, &[]));
+///     let second = threads.spawn(|| Cpu.run(&mut Scope { shared: &[(&source).into()], held: &mut [&mut right], lent: &mut [] }, &[]));
 ///     (first.join(), second.join())
 /// });
 /// assert!(matches!(ran, (Ok(Ok(_)), Ok(Ok(_)))));
@@ -228,7 +234,7 @@ pub enum NotAddressable {
 /// # use continuum_pass::{Cpu, Device, Scope};
 /// # fn main() -> Result<(), Box<dyn std::error::Error>> {
 /// let mut out = Region::host(TierKind::Ram, 4096, 4096)?;
-/// let mut scope = Scope { shared: &[&out], held: &mut [&mut out], lent: &mut [] };
+/// let mut scope = Scope { shared: &[(&out).into()], held: &mut [&mut out], lent: &mut [] };
 /// Cpu.run(&mut scope, &[])?;
 /// # Ok(()) }
 /// ```
@@ -237,7 +243,7 @@ pub enum NotAddressable {
 /// where it lies and never viewed as a region. It is lent for this submission alone, by the same exclusive
 /// borrow, and a step only writes it ([`Refused::ReadsLent`]): nothing here reads back what its owner will.
 pub struct Scope<'a, 'lent, D: Device> {
-    pub shared: &'a [&'a Region],
+    pub shared: &'a [Read<'a>],
     pub held: &'a mut [&'a mut Region],
     pub lent: &'a mut [D::Lent<'lent>],
 }
@@ -251,10 +257,14 @@ pub enum Slot {
 }
 
 impl<D: Device> Scope<'_, '_, D> {
-    /// The region `slot` names. A lent range is no region: it is its owner's to read.
+    /// The region `slot` names. A lent range is no region: it is its owner's to read. Nor is a view: it is one
+    /// holder's range of a mapping, and only a kernel reads it.
     pub fn region(&self, slot: Slot) -> Result<&Region, Refused> {
         let found = match slot {
-            Slot::Shared(at) => self.shared.get(at).copied(),
+            Slot::Shared(at) => match self.shared.get(at) {
+                Some(Read::Region(region)) => Some(*region),
+                Some(Read::View(_)) | None => None,
+            },
             Slot::Held(at) => self.held.get(at).map(|held| &**held),
             Slot::Lent(_) => None,
         };
