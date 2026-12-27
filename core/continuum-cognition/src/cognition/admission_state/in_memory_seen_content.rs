@@ -118,6 +118,8 @@ pub struct AdmissionState {
     /// Her learned tool head's row store, in this same per-persona database; `None` for a
     /// state with no disk (tests, replay, a measurement fork).
     pub(super) tool_heads: Option<Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>>,
+    /// The episodes her dreams digested, in this same database; `None` as `tool_heads`.
+    pub(super) digested: Option<Arc<crate::orm::OrmStore<crate::cognition::digested_episodes::DigestedRecord>>>,
     /// The persona this store BELONGS to (its own user id). Set once at spawn via
     /// [`set_owner_id`](Self::set_owner_id); `None` for bare/test states. Used to
     /// recognize the persona's OWN authored chat engrams (`Chat` origin whose

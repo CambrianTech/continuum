@@ -145,14 +145,8 @@ pub struct DreamConsolidationRegion {
     pub(super) source: Arc<dyn PersonaReflectionSource>,
     /// Who is hosted here: a pass lasts no longer than her stay.
     pub(super) hosts: Arc<dyn HostedStays>,
-    /// Per-persona memory of episodics already folded into a fact:
-    /// clustering-input dedup so the dream does not re-spend inference on
-    /// material it has already consolidated. This is an OPTIMIZATION, not the
-    /// correctness guard — `admit_reflection`'s content-hash dedup is the
-    /// durable backstop (survives restart; this in-memory set rebuilds by
-    /// re-distilling once post-restart, where the content hash then drops the
-    /// duplicate fact). `Arc` because the spawned dream pass owns a clone.
-    pub(super) consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    /// The episodes already folded into a fact, so no dream reads them twice. Shared with the spawned pass.
+    pub(super) digested: Arc<Digested>,
     /// The passes running now, one per persona at most: the governor's re-tick while a dream
     /// runs is a cheap no-op.
     pub(super) passes: Passes,
@@ -232,7 +226,7 @@ impl DreamConsolidationRegion {
         Self {
             source,
             hosts,
-            consolidated: Arc::new(Mutex::new(HashMap::new())),
+            digested: Arc::default(),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),
             #[cfg(test)]
