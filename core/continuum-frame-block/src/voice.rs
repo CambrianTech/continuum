@@ -84,6 +84,11 @@ impl VoiceWriter {
         &self.ring.path
     }
 
+    /// The number the next sample frame gets.
+    pub fn next(&self) -> u64 {
+        self.next
+    }
+
     /// Open the next span, of `frames` sample frames whose first was captured at `captured_at`, to write it where it will
     /// be read. They are counted now: whatever becomes of the span, the one after it starts past it.
     pub fn open(&mut self, frames: NonZeroU16, captured_at: CaptureTime) -> Result<VoiceOpen<'_>, Unsaid> {

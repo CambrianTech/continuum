@@ -24,6 +24,7 @@ impl Kind for Luma {
     type Note = LumaNote;
     type Reader = LumaReader;
     type Held = LumaHeld;
+    type Beside = ();
     const CHANNEL: ChannelKind = ChannelKind::Camera;
 
     fn captured(note: &LumaNote) -> CaptureTime {

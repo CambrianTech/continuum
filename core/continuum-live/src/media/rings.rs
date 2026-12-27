@@ -32,6 +32,8 @@ pub trait Kind: 'static {
     type Note: Copy + Send;
     type Reader: Clone + Send;
     type Held;
+    /// What the producer says beside its entries, kept with them: a voice's words.
+    type Beside: Default + Send;
     const CHANNEL: ChannelKind;
     /// When the entry the note names was captured, on its producer's clock.
     fn captured(note: &Self::Note) -> CaptureTime;
@@ -73,6 +75,7 @@ pub(super) type Notes<K> = Arc<Mutex<VecDeque<<K as Kind>::Note>>>;
 pub(super) struct Recent<K: Kind> {
     pub(super) ring: OpenedRing<K>,
     pub(super) notes: Notes<K>,
+    pub(super) beside: Arc<Mutex<K::Beside>>,
     marks: Marks,
 }
 
@@ -190,7 +193,7 @@ impl<K: Kind> Rings<K> {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing<K>) {
         let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
-        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), marks: Marks::new("live-ring") });
+        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), beside: Arc::default(), marks: Marks::new("live-ring") });
         self.offered.lock().another();
     }
 

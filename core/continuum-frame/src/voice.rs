@@ -42,6 +42,16 @@ impl Span {
     }
 }
 
+/// A stretch of a voice that is one sentence, and its words, said by whoever knows them: a mind of her own voice, a
+/// recogniser of a person's. On the same count as the samples, `[from, to)`, so it is known exactly when it has been said
+/// and what of it a listener missed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sentence {
+    pub text: std::sync::Arc<str>,
+    pub from: u64,
+    pub to: u64,
+}
+
 /// Where everything in a voice ring's block is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoiceLayout {
@@ -71,6 +81,13 @@ impl VoiceLayout {
 pub struct Unheard {
     pub expected: u64,
     pub next: u64,
+}
+
+impl Unheard {
+    /// How many sample frames of `sentence` are in it.
+    pub fn within(&self, sentence: &Sentence) -> u64 {
+        self.next.min(sentence.to).saturating_sub(self.expected.max(sentence.from))
+    }
 }
 
 /// What a span is to a listener that has heard up to some point.

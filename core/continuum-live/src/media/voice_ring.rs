@@ -5,17 +5,20 @@
 //! It listens at its own pace: behind, it loses spans of its own, and the speaker and the other listeners notice nothing.
 //! Whether to open a voice, and what to do when two are heard at once, is the listener's.
 
+use std::collections::VecDeque;
 use std::sync::{Arc, OnceLock};
 
 use continuum_flow::dataflow::Snapshot;
 use continuum_flow::Qos;
-use continuum_frame::{CaptureTime, Follows, Generation, Heard, SourceId, Unheard};
+use continuum_frame::{CaptureTime, Follows, Generation, Heard, Sentence, SourceId, Unheard};
 use continuum_frame_block::voice::VoiceNote;
 use continuum_sage::component::{Component, Ctx, Wiring};
 
-use super::frame_block::{VoiceHeld, VoiceReader};
+use parking_lot::Mutex;
+
+use super::frame_block::{Opening, VoiceHeld, VoiceReader};
 use super::openings::ChannelKind;
-use super::rings::{Ask, Kind, Mark, Notes, RingEdge, RingRefused, Rings};
+use super::rings::{Ask, Kind, Mark, Notes, Publication, RingEdge, RingRefused, Rings};
 
 /// The kind of ring a voice is.
 pub struct Voice;
@@ -24,6 +27,8 @@ impl Kind for Voice {
     type Note = VoiceNote;
     type Reader = VoiceReader;
     type Held = VoiceHeld;
+    /// Its sentences, oldest first, for as long as a sample of theirs may still be heard.
+    type Beside = VecDeque<Sentence>;
     const CHANNEL: ChannelKind = ChannelKind::Voice;
 
     fn captured(note: &VoiceNote) -> CaptureTime {
@@ -54,6 +59,16 @@ pub struct Listened {
     /// What it did not hear just before this. Nothing may join the two sides of it.
     pub unheard: Option<Unheard>,
     pub span: VoiceHeld,
+    /// The sentences whose last sample this span has: said now, whole, and never before.
+    pub words: Vec<Worded>,
+}
+
+/// A sentence as one listener came by it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Worded {
+    pub sentence: Sentence,
+    /// How many of its sample frames this listener did not hear: said before it turned to the voice, or lost.
+    pub missed: u64,
 }
 
 /// One listener's hearing of one opening of a voice. Between spans it holds no slot.
@@ -61,12 +76,16 @@ pub struct Listen {
     ask: Ask,
     reader: VoiceReader,
     notes: Notes<Voice>,
+    words: Arc<Mutex<VecDeque<Sentence>>>,
     edge: RingEdge,
     since: CaptureTime,
     /// Nothing before the first span it is given.
     heard: Option<Heard>,
     /// Spans that start before this were given, or were written over before they could be held.
     gone: u64,
+    /// What it did not hear of sentences not over yet, and how far it has been given words.
+    lost: Vec<Unheard>,
+    worded: u64,
 }
 
 impl Listen {
@@ -81,14 +100,31 @@ impl Listen {
             let Some(note) = next else { return Ok(None) };
             self.gone = note.span.end();
             let Some(span) = self.reader.hold(note) else { continue };
+            if self.heard.is_none() {
+                self.lost.push(Unheard { expected: 0, next: note.span.first }); // what was said before it listened
+            }
             let heard = self.heard.get_or_insert(Heard::from(note.span.first));
             let unheard = match heard.follow(note.span) {
                 Follows::On => None,
                 Follows::After(unheard) => Some(unheard),
                 Follows::Behind => continue,
             };
-            return Ok(Some(Listened { unheard, span }));
+            self.lost.extend(unheard);
+            return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()) }));
         }
+    }
+
+    /// The sentences that ended at or before sample frame `end` and after the last one given, with what of each was not
+    /// heard. One of which nothing was heard is not given: what was lost says so.
+    fn words_through(&mut self, end: u64) -> Vec<Worded> {
+        let over: Vec<Sentence> = self.words.lock().iter().filter(|sentence| sentence.to <= end && sentence.to > self.worded).cloned().collect();
+        self.worded = end;
+        let lost = &self.lost;
+        let missed = |sentence: &Sentence| lost.iter().map(|lost| lost.within(sentence)).sum::<u64>();
+        let words = over.into_iter().map(|sentence| Worded { missed: missed(&sentence), sentence }).filter(|said| said.missed < said.sentence.to - said.sentence.from).collect();
+        let open = self.words.lock().iter().find(|sentence| sentence.to > end).map_or(end, |sentence| sentence.from); // map_or: none has begun, so no loss up to here is of one to come
+        self.lost.retain(|lost| lost.next > open);
+        words
     }
 }
 
@@ -145,9 +181,23 @@ impl Rings<Voice> {
         ask.permitted()?;
         let rings = self.rings.lock();
         let recent = rings.get(&ask.of).ok_or(RingRefused::NoRing)?;
-        let (reader, notes, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), recent.edge());
+        let (reader, notes, words, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), Arc::clone(&recent.beside), recent.edge());
         drop(rings);
-        Ok(Listen { ask, reader, notes, edge, since, heard: None, gone: 0 })
+        Ok(Listen { ask, reader, notes, words, edge, since, heard: None, gone: 0, lost: Vec::new(), worded: 0 })
+    }
+
+    /// The speaker of `opening` begins `sentence`: told before its first span, so it is there when its last is heard. False
+    /// when the publication's ring is not of that opening.
+    pub fn begins(&self, of: &Publication, opening: Opening, sentence: Sentence) -> bool {
+        let rings = self.rings.lock();
+        let Some(recent) = rings.get(of).filter(|recent| recent.ring.opened_by == opening) else { return false };
+        let oldest = recent.notes.lock().front().map(|note| note.span.first);
+        let mut words = recent.beside.lock();
+        if let Some(oldest) = oldest {
+            words.retain(|said| said.to > oldest); // no span of it is left for a listener behind
+        }
+        words.push_back(sentence);
+        true
     }
 }
 
@@ -233,6 +283,37 @@ mod tests {
         assert_eq!([said(slow.next()), said(slow.next())], [(4, None), (5, None)], "her last words are still heard");
         assert!(slow.next().unwrap().is_none() && quick.next().unwrap().is_none());
         assert_eq!(said(late.next()), (3, None), "from the time it asked for, and that is no loss");
+    }
+
+    // what this catches: words given before they are said (a mind answering a sentence nobody has heard the end of), given
+    // twice, or given as whole to a listener who missed part; and a sentence nobody could still hear kept for ever.
+    #[test]
+    fn a_sentence_is_given_when_its_last_sample_is_heard_with_what_was_missed_of_it() {
+        let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
+        let (activity, quick, slow) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        [quick, slow].map(|who| audience::enters(activity, who));
+        let mut asha = Speaker::new(dir.path(), &rings, activity, "asha", 2);
+        let listen = |speaker: &Speaker, reader| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(0)).unwrap();
+        let (mut quick, mut slow) = (listen(&asha, quick), listen(&asha, slow));
+        let sentence = |text: &str, from, to| Sentence { text: text.into(), from, to };
+        let words = |heard: Result<Option<Listened>, RingRefused>| heard.unwrap().unwrap().words.into_iter().map(|said| (said.sentence.text.to_string(), said.missed)).collect::<Vec<_>>();
+        let (first, second) = (sentence("It is up.", 0, 30), sentence("Shall I merge?", 30, 50));
+        assert!(rings.begins(&asha.of(), asha.opening, first));
+        asha.say(&rings, 1, 0);
+        assert!(words(quick.next()).is_empty() && words(slow.next()).is_empty(), "begun, and not said yet");
+        asha.say(&rings, 2, 10);
+        assert!(words(quick.next()).is_empty());
+        asha.say(&rings, 3, 20);
+        assert_eq!(words(quick.next()), [("It is up.".to_owned(), 0)]);
+        assert!(rings.begins(&asha.of(), asha.opening, second));
+        asha.say(&rings, 4, 30);
+        assert!(words(quick.next()).is_empty());
+        assert_eq!(words(slow.next()), [("It is up.".to_owned(), 10)], "its second ten were written over");
+        asha.say(&rings, 5, 40);
+        assert_eq!(words(quick.next()), [("Shall I merge?".to_owned(), 0)]);
+        let of = asha.of();
+        assert!(rings.begins(&of, asha.opening, sentence("Then I will.", 50, 60)));
+        assert_eq!(rings.rings.lock().get(&of).unwrap().beside.lock().len(), 2, "the first can be heard by nobody now");
     }
 
     // what this catches: a listener that must be asked, that is not told when a voice closes, or that is given anything said

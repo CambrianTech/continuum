@@ -30,4 +30,4 @@ pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, Plan
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
 pub use surface::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
-pub use voice::{ClockMap, Follows, Heard, Span, Stretch, Together, Unheard, VoiceGeometry, VoiceLayout};
+pub use voice::{ClockMap, Follows, Heard, Sentence, Span, Stretch, Together, Unheard, VoiceGeometry, VoiceLayout};

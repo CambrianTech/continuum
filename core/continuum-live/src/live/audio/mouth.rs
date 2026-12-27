@@ -9,17 +9,20 @@
 
 use std::collections::VecDeque;
 use std::num::NonZeroU16;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use continuum_bridge_protocol::{Playout, Utterance};
 use continuum_flow::Qos;
-use continuum_frame::CaptureTime;
+use continuum_frame::{CaptureTime, Sentence};
 use continuum_frame_block::voice::{Unsaid, VoiceNote, VoiceWriter};
 use continuum_sage::component::{Component, Ctx, Key, Wiring};
 
 /// What came of her voice, in order.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Said {
+    /// A sentence begins: its words, and which samples it will be. Before the first of them.
+    Begins(Sentence),
     /// These samples are in the ring.
     Span(VoiceNote),
     /// These are not.
@@ -31,6 +34,8 @@ pub enum Said {
 /// Something to say, at the ring's rate and channels.
 pub struct Line {
     pub utterance: Utterance,
+    /// Its words.
+    pub text: Arc<str>,
     pub samples: Vec<i16>,
 }
 
@@ -73,13 +78,21 @@ impl Mouth {
         self.waiting.push_back(line);
     }
 
+    /// Begin the next line at `at`; `None` when none waits.
+    fn begin(&mut self, at: Instant, said: &mut impl FnMut(Said)) -> Option<()> {
+        let line = self.waiting.pop_front()?;
+        let (from, channels) = (self.voice.next(), usize::from(self.voice.ring().geometry.channels.get()));
+        said(Said::Begins(Sentence { text: Arc::clone(&line.text), from, to: from + (line.samples.len() / channels) as u64 }));
+        said(Said::Playout(Playout::Began { utterance: line.utterance }));
+        self.saying = Some(Saying { line, began: at, frames: 0 });
+        Some(())
+    }
+
     /// Write everything due at `now`, telling `said` of each. When more will be due; `None` when she is quiet.
     pub fn speak(&mut self, now: Instant, said: &mut impl FnMut(Said)) -> Option<Instant> {
         loop {
             let Some(saying) = self.saying.as_mut() else {
-                let line = self.waiting.pop_front()?;
-                said(Said::Playout(Playout::Began { utterance: line.utterance }));
-                self.saying = Some(Saying { line, began: now, frames: 0 });
+                self.begin(now, said)?;
                 continue;
             };
             let shape = self.voice.ring().geometry;
@@ -93,11 +106,8 @@ impl Mouth {
                     return Some(due);
                 }
                 let after = saying.line.utterance;
-                self.saying = self.waiting.pop_front().map(|line| {
-                    said(Said::Playout(Playout::Began { utterance: line.utterance }));
-                    Saying { line, began: due, frames: 0 }
-                });
-                if self.saying.is_none() {
+                self.saying = None;
+                if self.begin(due, said).is_none() {
                     said(Said::Playout(Playout::Quiet { after }));
                     return None;
                 }
@@ -169,7 +179,7 @@ mod tests {
     }
 
     fn line(utterance: u64, frames: i16) -> Line {
-        Line { utterance: Utterance(utterance), samples: (0..frames).collect() }
+        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), samples: (0..frames).collect() }
     }
 
     // what this catches: a voice that drifts because each wake sets the next, one that comes out all at once because it was
@@ -210,6 +220,8 @@ mod tests {
         }
         assert_eq!(when, [0, 10, 20, 25, 100]);
         assert_eq!(samples, (0..25).chain(0..10).chain(0..10).collect::<Vec<i16>>());
+        let words: Vec<_> = all.iter().filter_map(|one| if let Said::Begins(sentence) = one { Some((&*sentence.text, sentence.from, sentence.to)) } else { None }).collect();
+        assert_eq!(words, [("line 1", 0, 25), ("line 2", 25, 35), ("line 3", 35, 45)], "each knows its own samples before the first is said");
         let playout: Vec<_> = all.into_iter().filter_map(|one| if let Said::Playout(playout) = one { Some(playout) } else { None }).collect();
         let [one, two, three] = [1, 2, 3].map(Utterance);
         assert_eq!(playout, [Playout::Began { utterance: one }, Playout::Began { utterance: two }, Playout::Quiet { after: two }, Playout::Began { utterance: three }]);
