@@ -129,16 +129,16 @@ impl Wants {
     }
 
     /// What is open to her of what is `offered`.
-    pub fn of(&mut self, offered: impl IntoIterator<Item = Offered>) -> Openings {
+    pub fn of<'a>(&mut self, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
         let mut open = Vec::new();
         for channel in offered {
             let Some(staying) = self.0.get(&channel.of.activity) else { continue };
-            if !staying.wants.iter().any(|wanted| wanted.takes(&channel)) {
+            if !staying.wants.iter().any(|wanted| wanted.takes(channel)) {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
-            let since = staying.open.iter().find(|held| held.of == of && held.opening == opening).map(|held| held.after);
-            open.push(Opened { of, kind, opening, stay: staying.stay, after: since.unwrap_or(newest) }); // unwrap_or: hers from now on
+            let since = staying.open.iter().find(|held| held.of == *of && held.opening == *opening).map(|held| held.after);
+            open.push(Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, after: since.unwrap_or(*newest) }); // unwrap_or: hers from now on
         }
         for staying in self.0.values_mut() {
             staying.open = open.iter().filter(|held| held.stay == staying.stay).cloned().collect();
@@ -175,8 +175,8 @@ mod tests {
         wants.open(meeting, Wanted::One(ChannelKind::Camera, "door".into())).unwrap();
         let (asha, door, yard) = (offered(meeting, "asha", ChannelKind::Voice), offered(meeting, "door", ChannelKind::Camera), offered(meeting, "yard", ChannelKind::Camera));
         let elsewhere = offered(line, "belt", ChannelKind::Voice);
-        assert_eq!(names(&wants.of([door.clone(), yard.clone(), elsewhere.clone()])), ["door"]);
-        assert_eq!(names(&wants.of([door, yard, elsewhere, asha])), ["door", "asha"]);
+        assert_eq!(names(&wants.of([&door, &yard, &elsewhere])), ["door"]);
+        assert_eq!(names(&wants.of([&door, &yard, &elsewhere, &asha])), ["door", "asha"]);
     }
 
     // what this catches: an ask that comes back with her when she left and returned, a grant of the first stay read as the
@@ -188,16 +188,16 @@ mod tests {
         wants.members(&[meeting, other]);
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
         let (door, replaced) = (offered(meeting, "door", ChannelKind::Camera), offered(meeting, "door", ChannelKind::Camera));
-        let first = wants.of([door.clone()]);
+        let first = wants.of([&door]);
         assert!(first.holds(&door.of, door.opening) && !first.holds(&door.of, replaced.opening));
         wants.members(&[meeting, other]);
-        assert_eq!(wants.of([door.clone()]), first, "told again that she is here: the same stay");
+        assert_eq!(wants.of([&door]), first, "told again that she is here: the same stay");
         wants.members(&[other]);
-        assert_eq!(wants.of([door.clone()]), Openings::default());
+        assert_eq!(wants.of([&door]), Openings::default());
         wants.members(&[meeting, other]);
-        assert_eq!(wants.of([door.clone()]), Openings::default(), "she asks again, or has none");
+        assert_eq!(wants.of([&door]), Openings::default(), "she asks again, or has none");
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
-        assert_ne!(wants.of([door]).0[0].stay, first.0[0].stay);
+        assert_ne!(wants.of([&door]).0[0].stay, first.0[0].stay);
     }
 
     // what this catches (Codex): what a camera saw before she opened it told to her as new, and the moment it became hers
@@ -210,14 +210,14 @@ mod tests {
         let door = offered(meeting, "door", ChannelKind::Camera);
         let at = |newest| [Offered { newest: Some(CaptureTime(newest)), ..door.clone() }];
         let every = Wanted::Every(ChannelKind::Camera);
-        wants.of(at(5));
-        wants.open(meeting, every.clone()).unwrap();
-        assert_eq!(wants.of(at(7)).0[0].after, Some(CaptureTime(7)));
-        assert_eq!(wants.of(at(9)).0[0].after, Some(CaptureTime(7)), "still from when she opened it");
+        wants.of(&at(5));
+        wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
+        assert_eq!(wants.of(&at(7)).0[0].after, Some(CaptureTime(7)));
+        assert_eq!(wants.of(&at(9)).0[0].after, Some(CaptureTime(7)), "still from when she opened it");
         wants.close(meeting, &every).unwrap();
-        wants.of(at(11));
+        wants.of(&at(11));
         wants.open(meeting, every).unwrap();
-        assert_eq!(wants.of(at(13)).0[0].after, Some(CaptureTime(13)), "opened again is from then");
+        assert_eq!(wants.of(&at(13)).0[0].after, Some(CaptureTime(13)), "opened again is from then");
     }
 
     // what this catches: closing one voice that ends them all, and closing them all that leaves one she had named.
@@ -231,8 +231,8 @@ mod tests {
         wants.open(meeting, one("asha")).unwrap();
         wants.open(meeting, one("anwen")).unwrap();
         wants.close(meeting, &one("asha")).unwrap();
-        assert_eq!(names(&wants.of(of.iter().cloned())), ["anwen"]);
+        assert_eq!(names(&wants.of(&of)), ["anwen"]);
         wants.close(meeting, &Wanted::Every(ChannelKind::Voice)).unwrap();
-        assert_eq!(wants.of(of), Openings::default());
+        assert_eq!(wants.of(&of), Openings::default());
     }
 }
