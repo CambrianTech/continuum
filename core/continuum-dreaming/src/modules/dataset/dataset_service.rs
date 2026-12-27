@@ -212,6 +212,10 @@ impl DatasetService {
                 if !p.include_forks && p.room_id.is_none() && (call.head.cause == "synthetic" || call.head.room_id.is_nil()) {
                     continue;
                 }
+                // only what followed her last generation: an answer without the conversation it answered
+                if call.head.prompt_held() == crate::inference::lived::PromptHeld::Tail {
+                    continue;
+                }
                 let Some(response) = call.response.as_ref() else { continue };
                 if let Some(example) = capture_to_example(&call.request, response, p.include_system) {
                     if let Some(axis) = p.skill_axis.as_deref() {

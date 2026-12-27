@@ -112,6 +112,7 @@ pub mod test_support {
         use crate::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
         crate::genome::fine_tuning::LivedCall {
             capture: receipt.capture.clone().unwrap_or_default(), // unwrap_or_default: a cursorless receipt reads back as no call
+            prompt_held: crate::inference::lived::PromptHeld::Whole,
             request: TextGenerationRequest::new(
                 receipt.submitted_request_id,
                 vec![ChatMessage::text("user", "card: verify the regression")],
