@@ -3598,6 +3598,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-lived"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "continuum-kernel",
+ "continuum-saved-state",
+ "parking_lot",
+ "serde",
+ "tempfile",
+ "thiserror 2.0.18",
+ "uuid",
+]
+
+[[package]]
 name = "continuum-memory"
 version = "0.1.0"
 dependencies = [

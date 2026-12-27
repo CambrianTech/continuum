@@ -75,6 +75,7 @@ members = [
 
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
     "core/continuum-process",
