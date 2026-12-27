@@ -129,3 +129,147 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     assert!(matches!(a.next(every).await, Err(LumaRefused::NoRing)));
     audience::leaves(call, fast);
 }
+
+// What this catches: 196 subscriptions must not become 196 surfaces, a slow reader
+// holding one slot must not stall production and revoking one viewer must leave the rest running.
+#[tokio::test]
+async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
+    let call = Uuid::new_v4();
+    let viewers = [(); 14].map(|_| Uuid::new_v4());
+    for viewer in viewers {
+        audience::enters(call, viewer);
+    }
+    let rings = LumaRings::default();
+    let dir = tempfile::tempdir().unwrap();
+    let geometry = LumaGeometry {
+        width: NonZeroU16::new(160).unwrap(),
+        height: NonZeroU16::new(90).unwrap(),
+        slots: NonZeroU16::new(3).unwrap(),
+    };
+    let size = NonZeroU32::new(160).zip(NonZeroU32::new(90)).unwrap();
+    let mut channels = Vec::new();
+    let mut mapped = 0;
+    for index in 0..14u32 {
+        let source = SourceId(index + 1);
+        let generation = Generation(1);
+        let path = dir.path().join(index.to_string());
+        let writer = LumaWriter::create(NewLumaRing {
+            path: path.clone(),
+            source,
+            generation,
+            geometry,
+        })
+        .unwrap();
+        mapped += path.metadata().unwrap().len();
+        let reader = open_luma(
+            &Pages(TierKind::Ram),
+            &AnnouncedLuma {
+                path,
+                source,
+                generation,
+                geometry,
+            },
+        )
+        .unwrap();
+        let camera = Camera::new(source, size, 1).unwrap();
+        let opening = camera.opening();
+        let of = || Publication {
+            call,
+            track: index.to_string().into(),
+        };
+        rings.open(
+            of(),
+            OpenedRing {
+                reader,
+                per_second: 5,
+                opened_by: opening,
+            },
+        );
+        let watches =
+            viewers.map(|viewer| rings.watch(LumaAsk { viewer, of: of() }, opening).unwrap());
+        channels.push((camera, of(), writer, watches));
+    }
+    let mut produced = 0;
+    let mut delivered = [0; 14];
+    let mut revoked = 0;
+    let mut changed = 0;
+    let mut oldest = None;
+    let mut cx = Context::from_waker(Waker::noop());
+    for seq in 1..=30u64 {
+        if seq == 16 {
+            audience::leaves(call, viewers[12]);
+        }
+        for (i, (camera, of, writer, watches)) in channels.iter_mut().enumerate() {
+            let entry = LumaEntry {
+                seq: CaptureSeq(seq),
+                captured_at: CaptureTime(seq * 200_000),
+                full_frame: false,
+            };
+            let note = writer
+                .push(entry, |y| {
+                    produced += 1;
+                    y.fill(i as u8);
+                    if i == 4 && seq >= 16 {
+                        y[321..329].fill(200);
+                    }
+                })
+                .unwrap();
+            assert!(rings.note(of, camera.opening(), note));
+            let Poll::Ready(Ok(reference)) =
+                std::pin::pin!(watches[0].next(Duration::ZERO)).poll(&mut cx)
+            else {
+                panic!("published capture unavailable")
+            };
+            assert_eq!(reference.entry().seq, entry.seq);
+            delivered[0] += 1;
+            for (j, watch) in watches.iter_mut().enumerate().skip(1) {
+                let stride = if j == 13 { 29 } else { 1 + j as u64 % 3 };
+                if (seq - 1) % stride != 0 {
+                    continue;
+                }
+                let Poll::Ready(seen) =
+                    std::pin::pin!(watch.next(Duration::from_millis(200 * stride))).poll(&mut cx)
+                else {
+                    panic!("eligible capture lost for reader {j} at {seq}")
+                };
+                if j == 12 && seq >= 16 {
+                    assert!(matches!(seen, Err(LumaRefused::NotInAudience)));
+                    revoked += 1;
+                    continue;
+                }
+                let seen = seen.unwrap();
+                assert_eq!(seen.entry().seq, entry.seq);
+                assert!(std::ptr::eq(reference.luma(), seen.luma()));
+                assert_eq!(seen.luma()[320], i as u8);
+                if i == 4 && seq >= 16 {
+                    assert_eq!(seen.luma()[321], 200);
+                    changed += 1;
+                } else {
+                    assert_eq!(seen.luma()[321], i as u8);
+                }
+                delivered[j] += 1;
+                if (i, j, seq) == (4, 13, 1) {
+                    oldest = Some(seen);
+                }
+            }
+        }
+    }
+    assert_eq!(produced, 420);
+    assert_eq!(revoked, 210);
+    assert_eq!(
+        delivered,
+        [420, 210, 140, 420, 210, 140, 420, 210, 140, 420, 210, 140, 210, 28]
+    );
+    let oldest = oldest.unwrap();
+    assert_eq!(oldest.entry().seq, CaptureSeq(1));
+    assert!(oldest.luma().iter().all(|&y| y == 4));
+    assert_eq!(channels[4].2.skipped_held(), 0);
+    let layout =
+        continuum_frame::LumaLayout::new(geometry, continuum_host::page::size().unwrap()).unwrap();
+    assert_eq!(mapped, 14 * layout.len() as u64);
+    assert_eq!(changed, 94);
+
+    for viewer in viewers {
+        audience::leaves(call, viewer);
+    }
+}
