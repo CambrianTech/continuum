@@ -19,6 +19,7 @@ pub mod fitness_ledger;
 pub mod examiner;
 pub mod gene_catalog;
 pub mod gene_trial;
+pub mod known_trials;
 pub mod may_run;
 pub mod learner;
 pub mod composer;

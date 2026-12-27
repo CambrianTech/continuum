@@ -306,6 +306,9 @@ fn settle_step_to_json(
             crate::cognition::workspace::CapacityCause::NoPlace { bytes } => serde_json::json!({
                 "outcome": "capacityRefused", "noPlaceBytes": bytes, "replayInput": replay_input,
             }),
+            crate::cognition::workspace::CapacityCause::Genes(why) => serde_json::json!({
+                "outcome": "capacityRefused", "genesUnread": why.to_string(), "replayInput": replay_input,
+            }),
             crate::cognition::workspace::CapacityCause::Window(tokens) => serde_json::json!({
                 "outcome": "capacityRefused", "requiredTokens": tokens.required_tokens,
                 "budgetTokens": tokens.budget_tokens, "replayInput": replay_input,
