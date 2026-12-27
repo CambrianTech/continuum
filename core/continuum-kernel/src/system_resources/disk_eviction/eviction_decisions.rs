@@ -76,6 +76,12 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
              only one process (live KV, a seat's optimizer block) is under live/<instance>, reclaimed with \
              an instance whose lease no running core holds",
         ),
+        // Hers, sealed, and the only copy of a lesson not learned yet, so no age- or size-based pool takes one.
+        (
+            "lived",
+            "continuum-lived Book::let_go (card 8d7f91cf): a file goes when no lesson names it and its stream has a \
+             newer whole prompt; never by age, size or pressure",
+        ),
         // Registered by card 75dd8bfe. Each writer now bounds its own files per persona
         // (prompt captures: two 64 MiB segments; workspace traces: 2 x MAX_LOG_BYTES), but
         // the class total scales with persona count, so the broker needs an owner it can

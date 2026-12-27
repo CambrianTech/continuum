@@ -47,14 +47,14 @@ impl<M: Mapping + 'static> Lease<M> {
     }
 
     fn keep_with<T>(self, describe: impl FnOnce(&Self, u64) -> Result<T, Unheld>) -> Result<(Kept<Self>, T), Unheld> {
-        let (base, mapped_len, held) = match self.binding() {
-            Some(binding) => (binding.base, binding.mapped_len, binding.held),
+        let held = match self.binding() {
+            Some(binding) => binding.held,
             None => return Err(Unheld::Unbound),
         };
         let description = describe(&self, u64::try_from(held.start).map_err(|_| Unheld::Unbound)?)?;
         // SAFETY: a lease holds its block (the mapping lives while the lease does, wherever the lease is moved:
         // `Mapping`'s own contract), and the producer writes a slot only after its release, which the last drop of
         // the lease sends (`Held::drop`): for the keeper's life nobody writes the range it holds.
-        Ok((unsafe { Kept::new(self, base, mapped_len, held) }?, description))
+        Ok((unsafe { Kept::addressed(self, held) }?, description))
     }
 }
