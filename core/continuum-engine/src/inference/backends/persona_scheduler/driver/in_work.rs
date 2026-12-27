@@ -17,6 +17,7 @@ use super::Driver;
 use crate::inference::learning::InWorkPolicy;
 use super::super::preserve::Preserved;
 
+pub(super) mod branch;
 pub(super) mod kept;
 mod pace;
 
@@ -26,6 +27,11 @@ mod pace;
 #[derive(Default)]
 pub(crate) struct InWork {
     now: Growth,
+    /// The stream her labelled rows are decoded on, beside whichever stream of hers is on the Core (`branch.rs`):
+    /// named at her first learning step.
+    branch: Option<PersonaId>,
+    /// Her point before the chunk that learns, one buffer taken into again at every learning step.
+    point: Option<llama::PersonaCheckpoint>,
 }
 
 /// Her shadow this run.

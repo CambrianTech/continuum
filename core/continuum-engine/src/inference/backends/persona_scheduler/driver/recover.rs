@@ -61,6 +61,7 @@ impl Driver<'_, '_> {
             Phase::Prefilling { pos } => pos,
             Phase::Decoding { pos, .. } => usize::from(pos),
         };
+        self.let_go(turn.id); // lessons reading her pages (`lesson_head.rs`): her rows are about to be cut
         let history = &mut self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens;
         let held = history.tokens().len().min(began);
         let answered = match turn.phase {

@@ -115,6 +115,9 @@ impl Driver<'_, '_> {
     /// it while it moves her). A sealed point's rows are read where they lie — its extent pins her slab for the call
     /// (card ef91d28c): her ladder holds extents, not anonymous memory, across a rewind.
     pub(super) fn rewind_to_checkpoint(&mut self, end: usize) -> Result<(), TurnError> {
+        if let Some(her) = self.engine.active() {
+            self.let_go(her); // lessons reading her pages (`lesson_head.rs`): her rows past `end` are about to be cut
+        }
         let mut snapshot = self.engine.active_mut().ok_or(TurnError::NoneActive)?.parts_mut().tokens.take_at(end).ok_or(TurnError::NoneActive)?;
         // §548's check at the only moment laziness can pay for it: a restored point proves its rows here, before her
         // first rewind reads them. A mismatch loses that rung — this snapshot is dropped, never put back, so her
@@ -286,10 +289,20 @@ impl Driver<'_, '_> {
         let Chunk { pos, end, last, labelled, from, learns } = chunk;
         let len = end - pos;
         let stepping = Instant::now();
-        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns })?;
+        // a chunk that learns is served like any other, unlabelled: its labels are decoded beside her stream once it
+        // has landed, from her point here (`in_work/branch.rs`), so no cell her shadow touched stays in her context
+        let beside = learns.zip(labelled).map(|(learns, labelled)| (learns, labelled, self.point_before(turn.owner(), pos)));
+        self.engine.submit(Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: last, genes: Arc::clone(&turn.genes), learns: None })?;
         self.tell_pager(continuum_persona_llama::kv_pager::KvAct::Grew); // her pages grew by the chunk: the room is read again
         if !last {
             self.engine.settle()?;
+            let labelled = match beside {
+                Some((learns, labelled, begins)) => {
+                    let again = Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: false, genes: Arc::clone(&turn.genes), learns: Some(learns) };
+                    self.learn_beside(begins, labelled, again)?
+                }
+                None => None, // no row of this chunk learns
+            };
             return self.chunk_landed(turn, pos, end, labelled, stepping.elapsed());
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;

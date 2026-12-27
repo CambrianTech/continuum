@@ -84,6 +84,23 @@ pub trait Execute: Tier {
     /// sequences do not share one pool.
     fn share(&mut self, donor: MindId, her: MindId, head: &Self::Checkpoint) -> Result<u32, TierRefusal>;
 
+    /// `work` decoded on `branch`, a sequence bound here that holds nothing before this call and nothing after it: it
+    /// takes `donor`'s state as it stood at `head` ([`Self::share`]; `None` where the donor held nothing there), decodes
+    /// `work` after it, and is emptied whatever the decode said. The donor's own sequence is not written, so work that
+    /// changes what a row computes (a labelled row adds her shadow) leaves no cell of it in her context
+    /// (IN-PROCESS-LEARNING.md, "Her work learns beside her stream"). Refused by the first step that refused; a branch
+    /// that would not empty is a refusal too, since it reads the donor's pages still and the caller must end it.
+    fn submit_branched(&mut self, donor: MindId, branch: MindId, head: Option<&Self::Checkpoint>, work: Self::Work) -> Result<(), TierRefusal> {
+        let decoded = match head {
+            Some(head) => self.share(donor, branch, head).map(|_stands_at| ()),
+            None => Ok(()),
+        }
+        .and_then(|()| self.submit(branch, work).map(|_done| ()))
+        .and_then(|()| self.settle());
+        let emptied = self.clear(branch);
+        decoded.and(emptied)
+    }
+
     /// Empty her sequence: she holds nothing, attention or recurrent, and her next step starts at 0.
     /// Confirmed against the engine's own memory, never assumed.
     fn clear(&mut self, mind: MindId) -> Result<(), TierRefusal>;

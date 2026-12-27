@@ -121,6 +121,11 @@ pub(super) struct Optimized {
 }
 
 impl Learning {
+    /// The stream the open walk learns on.
+    pub(super) fn walking_as(&self) -> Option<PersonaId> {
+        self.walk.as_ref().map(Walk::stream)
+    }
+
     /// A slice of a lesson's context prefill ran in the job being worked.
     pub(super) fn prefilled(&mut self, slice: Prefilled) {
         self.prefilled = Some(slice);

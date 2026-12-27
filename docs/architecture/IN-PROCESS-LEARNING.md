@@ -267,7 +267,8 @@ inside an indexer pool, the donor moved on, cut below the head, a regroup pendin
 K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
 before and after, on the 35B.
 
-**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; not built). The borrow above is
+**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; built for her in-work rows,
+below, on fork d7dc7c326c; the lesson caller is `driver/lesson_head.rs`, not yet wired to a seated lesson). The borrow above is
 not a lesson's own mechanism. Three things need a stream that begins as a copy of a resident stream's past and then
 goes its own way, and each was about to build it: a lesson (above); a replay arm, which asks what she would have
 answered had an earlier item of her view been different; and a one-off of hers (a review, a dream) whose prompt opens
@@ -321,6 +322,26 @@ the first changed tool with her stream (the M5: 2,252 of 502,068 and of 198,313 
 owner's to price (Codex owns the pricing): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
 reference, against the read it saves; and the order lessons are taken in (Cormac's `next_lesson`), which decides how
 many meet a parent that still holds their past.
+
+**Her work learns beside her stream** (Fable, Codex and Cormac, 2026-12-27; card e3b4760d). A labelled row adds her
+shadow to what the row computes, so its K/V cells and the recurrent state after it are not what her worn genes
+compute. In-work learning labelled her newest prefill rows on her own sequence, so those cells stayed in her context,
+were attended by every row after them and were saved with her. Codex measured it on a small model (two arms that
+differ only in whether the middle eight rows learned: the next served row's logits moved 0.000228, and 0 with the
+rate at 1e-15); on the M5 one mind held 3,737 such steps when her thoughts degraded (inferred as the cause, not
+proven), and in-work learning was switched off there (#6654).
+
+So a chunk that learns is the second caller of the fork verb above. Her stream decodes the chunk unlabelled, like
+any other; her point before it is taken first into one buffer kept for her; then the same rows are decoded with their
+labels on a branch, a sequence bound beside her that takes her state at that point, commits the step into her shadow
+and is emptied before anything else runs (`Execute::submit_branched`, the tier's one verb for it on every backend;
+`driver/in_work/branch.rs`). The branch holds nothing between steps and leaves its stream at the next switch as a
+finished one-off does. It costs the labelled rows a second decode and one checkpoint take a step. A chunk whose
+branch cannot be had (every stream taken, her point refused) is served and not learned, said as
+`learning.in_work.unbranched` with its reason; her turn never waits and no mind at work is moved out for a branch.
+A branch that will not empty stays on the lease list of `driver/lesson_head.rs`, so her next cut lets it go first.
+The gate is `tests/shadow_cells.rs` in `continuum-persona-llama`: the row served after a step reads the same whether
+or not that step learned, on Metal and CUDA. Not built: both decodes in one engine step.
 
 **One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
 so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of

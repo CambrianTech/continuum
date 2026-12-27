@@ -91,6 +91,11 @@ impl Walk {
     pub(super) fn seat(&self) -> SeatId {
         self.walker.seat
     }
+
+    /// The lesson stream it learns on.
+    pub(super) fn stream(&self) -> PersonaId {
+        self.learns_as.persona
+    }
 }
 
 /// Why an open walk could not take its next unit.
