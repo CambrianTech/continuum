@@ -13,6 +13,7 @@ use crate::cognition::prompt_capture::{
 };
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
+#[path = "request_replay/lived.rs"]
 mod lived;
 pub use lived::{LivedReplay, LivedSpan};
 
