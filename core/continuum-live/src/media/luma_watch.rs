@@ -175,8 +175,8 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
         let camera = Camera::new(source, size, 1).unwrap();
         let opening = camera.opening();
         let of = || Publication {
-            call,
-            track: index.to_string().into(),
+            activity: call,
+            channel: index.to_string().into(),
         };
         rings.open(
             of(),
@@ -187,7 +187,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
             },
         );
         let watches =
-            viewers.map(|viewer| rings.watch(LumaAsk { viewer, of: of() }, opening).unwrap());
+            viewers.map(|viewer| rings.watch(Ask { reader: viewer, of: of() }, opening).unwrap());
         channels.push((camera, of(), writer, watches));
     }
     let mut produced = 0;
@@ -234,7 +234,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
                     panic!("eligible capture lost for reader {j} at {seq}")
                 };
                 if j == 12 && seq >= 16 {
-                    assert!(matches!(seen, Err(LumaRefused::NotInAudience)));
+                    assert!(matches!(seen, Err(RingRefused::NotInAudience)));
                     revoked += 1;
                     continue;
                 }
