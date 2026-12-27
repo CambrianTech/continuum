@@ -62,8 +62,8 @@ pub(super) struct Walk {
     /// The rows of its tiles, and the context they lie past.
     tile: std::num::NonZeroU32,
     context: u64,
-    /// The next unit to train is sized already.
-    sized: bool,
+    /// The most rows the next unit that trains may, decided when the one before it said what it took.
+    width: Option<std::num::NonZeroU32>,
     /// The time of the units that decoded again to reach its rows.
     again: Duration,
     /// The most rows one of its units trained.
@@ -85,7 +85,7 @@ impl Walk {
 
     pub(super) fn new(walker: Walker, step: StepId, opened: Opened) -> Self {
         let Opened { learns_as, tile, context } = opened;
-        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, tile, context, sized: false, again: Duration::ZERO, widest: 0 }
+        Self { walker, step, learns_as, began: Instant::now(), compute: Duration::ZERO, moving: Duration::ZERO, visits: 0, beside: 0, units: 0, decoded: 0, trained: 0, tile, context, width: None, again: Duration::ZERO, widest: 0 }
     }
 
     pub(super) fn seat(&self) -> SeatId {
@@ -100,6 +100,8 @@ enum Stuck {
     Unbound(#[from] super::TurnError),
     #[error("the unit was refused: {0}")]
     Refused(#[from] continuum_persona_engine::engine::DecodeError),
+    #[error("a unit trained {trained} rows and was told {width:?} at most")]
+    Unbounded { trained: u32, width: Option<std::num::NonZeroU32> },
 }
 
 /// How a visit left the walk.
@@ -129,7 +131,6 @@ impl Driver<'_, '_> {
                     if trained > 0 {
                         self.lane.trained(Trained { rows: trained, took, again: std::mem::take(&mut walk.again) });
                         walk.widest = walk.widest.max(trained);
-                        walk.sized = false;
                     } else if walk.trained > 0 {
                         walk.again += took; // back from a checkpoint to the next unit's rows
                     }
@@ -188,14 +189,24 @@ impl Driver<'_, '_> {
         }
     }
 
-    /// The next unit. How wide the next one that trains is, is decided once, when the one before it has said what it took.
+    /// The next unit, her stream bound and its width told again before it: the engine holds what it was told with the open
+    /// reply, and nothing here rests on what a bind leaves of that. The engine takes no width once nothing is left to
+    /// train; one that trains past what it took is a hold nobody sized, and ends the walk.
     fn walk_unit(&mut self, walk: &mut Walk) -> Result<(Unit<Finished>, Duration), Stuck> {
         self.bind_lesson_stream(walk.seat())?;
-        if !walk.sized {
-            self.engine.learn_widest(self.lane.learning_unit(walk.context, walk.tile));
-            walk.sized = true;
+        let width = match walk.width {
+            Some(width) => width,
+            None => *walk.width.insert(self.lane.learning_unit(walk.context, walk.tile)),
+        };
+        let told = self.engine.learn_widest(width).then_some(width);
+        let (unit, took) = self.engine.learn_unit()?;
+        if let Unit::More { trained: trained @ 1.., .. } = unit {
+            if told.is_none_or(|width| trained > width.get()) {
+                return Err(Stuck::Unbounded { trained, width: told });
+            }
+            walk.width = None;
         }
-        Ok(self.engine.learn_unit()?)
+        Ok((unit, took))
     }
 
     fn end_walk(&mut self, walk: Walk, outcome: StepOutcome, quarantined: Option<Arc<str>>) {
