@@ -213,7 +213,7 @@ struct Note {
     after: After,
     /// Documented, so schemars wraps the `$ref`.
     pace: Pace,
-    card_id: String,
+    card_id: CardRef,
 }
 
 // what this catches: the M5, 2026-12-26: `work/note` refused 25 times for a missing `after` with a
