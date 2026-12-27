@@ -46,6 +46,7 @@ use super::{AccessLevel, CommandDescriptor, CommandSpec, WireShape};
 /// shape into a `CommandHandler`. This trait is the routing seam, not an authoring
 /// surface.
 #[async_trait]
+#[diagnostic::on_unimplemented(note = "a command is routable once it is registered: `crate::register_command!({Self});` where it is declared")]
 pub trait DynCommand: Send + Sync {
     /// The routing key (e.g. `"data/list"`) — the command's `CommandSpec::NAME`.
     fn name(&self) -> &'static str;
@@ -69,6 +70,16 @@ pub trait DynCommand: Send + Sync {
     ) -> Result<CommandResult, super::CommandFailure>;
 }
 
+/// A command the registry has a descriptor for: `register_command!` implements it, and nothing else should. A command
+/// that routes and was never registered is on no list, no tool surface and no ACL, and boot refuses it; this makes it a
+/// compile error, since every test passed on two of them while no core could start (canary, 2026-12-27).
+#[diagnostic::on_unimplemented(
+    message = "the command `{Self}` was never registered, so nobody could find it",
+    label = "not a routable command",
+    note = "add `crate::register_command!({Self});` where it is declared"
+)]
+pub trait Declared {}
+
 /// Every [`CommandHandler`] IS a routable command object. This is what lets a
 /// command be dropped straight into the kernel's command map with no wrapper and
 /// no per-module match arm — the routing side comes free from the authoring side.
@@ -77,6 +88,7 @@ pub trait DynCommand: Send + Sync {
 impl<H> DynCommand for H
 where
     H: CommandHandler + 'static,
+    H::Spec: Declared,
     <H::Spec as CommandSpec>::Params: DeserializeOwned + Send,
     <H::Spec as CommandSpec>::Result: Serialize + Send,
 {
@@ -485,6 +497,8 @@ mod tests {
         }
     }
 
+    impl Declared for EchoAction {} // a fixture, kept out of the registry every other test reads
+
     // ── Outlier B: a STATEFUL, dep-holding action ─────────────────────────
     // Maximally different from A: owns shared state (an Arc'd counter) captured
     // at construction, exactly how a real command captures `Arc<Store>`. Proves
@@ -492,6 +506,7 @@ mod tests {
     struct CountingAction {
         calls: Arc<AtomicU32>,
     }
+    impl Declared for CountingAction {}
     #[async_trait]
     impl ActionCommand for CountingAction {
         const NAME: &'static str = "test/counting-action";
