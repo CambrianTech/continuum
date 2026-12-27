@@ -35,19 +35,29 @@ pub trait Lands: Send + 'static {
 }
 
 /// A device that takes a submission and reports its completion, so no caller waits for it.
+///
+/// Two calls, so that what a submission owns changes hands only after nothing borrows it: [`Queues::begin`] is given
+/// the scope and gives back work that borrows nothing; the scope ends; [`Queues::finish`] is given the landing. A
+/// device that completed its work before `finish` was called (the CPU, a GPU faster than its caller) tells the
+/// landing then, and one still working tells it later: either way after every borrow of the submission has ended.
 pub trait Queues: Device + 'static {
     /// The owned form of a lent range: its owner's memory (an engine's graph input, a cache's row), given to one
     /// submission and handed back at its landing.
     type Permit: Send + 'static;
+    /// One submission's work once it borrows nothing: encoded and waiting, running, or done.
+    type Begun: Send + 'static;
 
-    /// The range `permit` lends, borrowed only to encode a submission.
+    /// The range `permit` lends, borrowed only while a submission is begun.
     fn lend(permit: &mut Self::Permit) -> Self::Lent<'_>;
 
-    /// Encode `steps` over `scope` as one submission and commit it. `landed` is told once, when the device
-    /// reports the work's final status. Refused before any device work: `landed` comes back, untold.
+    /// Encode `steps` over `scope` as one submission, and start it or leave it ready. Refused before any device
+    /// work. What this returns borrows nothing of `scope`.
     ///
     /// # Safety
     /// Everything `scope` borrows stays where it is, read by nobody who is not shared with and written by nobody
-    /// else, until `landed` is told.
-    unsafe fn commit<L: Lands>(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>], landed: L) -> Result<(), (Refused, L)>;
+    /// else, until the landing [`Queues::finish`] is given for this work has been told.
+    unsafe fn begin(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Self::Begun, Refused>;
+
+    /// Commit `begun` if it waits, and tell `landed` once, when the device reports the work's final status.
+    fn finish<L: Lands>(&self, begun: Self::Begun, landed: L);
 }

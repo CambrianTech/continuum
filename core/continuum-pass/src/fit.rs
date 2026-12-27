@@ -795,6 +795,31 @@ mod tests {
         }
     }
 
+    // what this catches (Codex on #6632): a submission handed to its owner while the queue still borrows it. A
+    // device that completes at once (the CPU, a GPU faster than its caller) would land, and the owner reuse or free
+    // the destination, under a lent range still alive. The lent range's borrow ends first, then the landing is told.
+    #[test]
+    fn a_device_that_completes_at_once_lands_only_after_the_lent_range_is_let_go() {
+        use proof::watched::{Order, Seen, Watched, WatchedPermit};
+        struct Sink(Order);
+        impl Landed<Watched, proof::Ringed> for Sink {
+            fn landed(self, submission: Submission<Watched, proof::Ringed>, ran: Result<Ran, Refused>) {
+                assert!(ran.is_ok(), "the watched device fitted it");
+                self.0.saw(Seen::Landed);
+                drop(submission); // its owner may free it at once: nothing may still borrow it
+            }
+        }
+        let case = &CASES[0];
+        let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
+        let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
+        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let (Ok(fit), Ok(region)) = (Watched.fit(), PAGES.region(fitting.fitted_bytes())) else { panic!("test: the watched device fits") };
+        let order = Order::default();
+        let into = WatchedPermit { region, order: order.clone() };
+        assert!(fit.queue(&Watched, Submission { source, fitting, into }, Sink(order.clone())).is_ok(), "queued");
+        assert_eq!(order.seen(), [Seen::LentReleased, Seen::Landed], "the borrow of the lent range ends before its owner has it back");
+    }
+
     // what this catches: a submission refused before any device work that keeps anything it was given, or tells
     // its landing: the holder would lose its frame, the cache its plan, the engine its input, to a fit that never ran.
     #[test]

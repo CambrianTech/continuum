@@ -15,6 +15,7 @@ use crate::{Cpu, Hold, Queues, Ran, Refused, View};
 #[cfg_attr(feature = "metal", path = "proof/metal.rs")]
 #[cfg_attr(not(feature = "metal"), path = "proof/none.rs")]
 mod gpu;
+pub mod watched; // a device that completes at once and says when its lent range was let go
 
 /// One frame, one way of fitting it, and what the engine makes of it.
 pub struct Case {

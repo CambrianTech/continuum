@@ -245,32 +245,40 @@ impl Permit {
     }
 }
 
+/// A submission encoded into a command buffer that holds what it binds, not yet committed.
+pub struct Encoded {
+    commands: metal::CommandBuffer,
+    began: Instant,
+}
+
 impl Queues for Metal {
     type Permit = Permit;
+    type Begun = Encoded;
 
     fn lend(permit: &mut Permit) -> Lent<'_> {
         Lent { buffer: &permit.buffer, offset: permit.offset, len: permit.len }
     }
 
-    unsafe fn commit<L: Lands>(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>], landed: L) -> Result<(), (Refused, L)> {
+    unsafe fn begin(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Encoded, Refused> {
+        // the encoder is autoreleased; the command buffer is kept past the pool by its own handle
         objc::rc::autoreleasepool(|| {
             let began = Instant::now();
-            let commands = match self.encode(scope, steps) {
-                Ok(commands) => commands,
-                Err(refused) => return Err((refused, landed)),
-            };
-            // Metal calls the handler once, on a thread of its own, when the buffer's work has ended either way
-            let landed = std::cell::Cell::new(Some(landed));
-            let handler = block::ConcreteBlock::new(move |done: &CommandBufferRef| {
-                if let Some(landed) = landed.take() {
-                    landed.land(ran(done, began));
-                }
-            })
-            .copy();
-            commands.add_completed_handler(&handler);
-            commands.commit();
-            Ok(())
+            Ok(Encoded { commands: self.encode(scope, steps)?.to_owned(), began })
         })
+    }
+
+    fn finish<L: Lands>(&self, begun: Encoded, landed: L) {
+        let Encoded { commands, began } = begun;
+        // Metal calls the handler once, on a thread of its own, when the buffer's work has ended either way
+        let landed = std::cell::Cell::new(Some(landed));
+        let handler = block::ConcreteBlock::new(move |done: &CommandBufferRef| {
+            if let Some(landed) = landed.take() {
+                landed.land(ran(done, began));
+            }
+        })
+        .copy();
+        commands.add_completed_handler(&handler);
+        commands.commit();
     }
 }
 
