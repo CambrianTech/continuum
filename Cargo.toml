@@ -42,7 +42,6 @@ members = [
     "core/continuum-frame",
     "core/continuum-host",
     "core/continuum-fetch",
-    "core/continuum-frame-block",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
@@ -70,6 +69,7 @@ members = [
     "core/llama",
     "core/continuum-context",
     "core/continuum-pass",
+    "core/continuum-frame-block",
     "core/livekit-bridge",
     "core/continuum-persona-llama",
 

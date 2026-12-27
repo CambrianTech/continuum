@@ -3309,6 +3309,7 @@ version = "0.1.0"
 dependencies = [
  "continuum-frame",
  "continuum-host",
+ "continuum-pass",
  "tempfile",
  "thiserror 2.0.18",
 ]
