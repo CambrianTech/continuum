@@ -67,7 +67,7 @@ use continuum_context::allocation::{id, ActPlan, Head};
 use super::framing::FramingOffer;
 use super::*;
 use crate::cognition::tool_surface::{tool_surface_tokens_of, SelectedSurface, ToolSet, ToolsLeveled, VerbChange};
-use crate::cognition::working_memory::held_tools::SentHead;
+use crate::cognition::working_memory::held_tools::{KeptHead, SentHead};
 use crate::cognition::work_preconditions::WorkVerb;
 
 /// What her head holds for its epoch: one type with what her checkpoint keeps
@@ -112,6 +112,12 @@ pub(in super::super) struct Hands {
 }
 
 impl Hands {
+    /// Whether these are the hands her head already holds: nothing was selected again.
+    #[cfg(test)]
+    pub(in super::super) fn kept(&self) -> bool {
+        self.kept
+    }
+
     /// The verbs riding her tail, as her view's block ([`TAIL_MOVES`]); `None` when none ride it.
     pub(in super::super) fn said(&self) -> Option<String> {
         let riding = &self.surface.tail[self.surface.tail.len() - self.riding..];
@@ -179,8 +185,6 @@ pub(in super::super) struct ToolsChoice {
     pub(in super::super) next: Option<NextHead>,
 }
 
-/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
-/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
 /// Why her head turned over before its epoch ended: the two changes that leave her unable to act.
 #[derive(Clone, Copy, Debug)]
 enum HeadTurned {
@@ -190,6 +194,8 @@ enum HeadTurned {
     Uncallable,
 }
 
+/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
+/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
 fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
     let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
     moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
@@ -201,8 +207,7 @@ impl LlmDeliberationFaculty {
     /// never depends on a grant.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
         self.resume_head();
-        let held = self.tools_epoch.lock().clone();
-        let sent_head = self.sent_head_handles();
+        let KeptHead { tools: held, sent: sent_head } = self.held_head();
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -317,13 +322,14 @@ impl LlmDeliberationFaculty {
     /// first read of it, so a surface rebuilt later is chosen afresh and never re-adopts it. A verb this build no
     /// longer offers has one level, the text it was sent with.
     fn resume_head(&self) {
-        let mut held = self.tools_epoch.lock();
-        if self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) || held.is_some() {
+        let mut held = self.head.lock();
+        if self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) || held.tools.is_some() {
             return;
         }
         let Some(memory) = self.working_memory.as_deref() else { return };
-        *self.sent_head.lock() = memory.sent_head();
-        *held = memory.held_tools().map(|mut tools| {
+        let KeptHead { tools, sent } = memory.kept_head();
+        held.sent = sent;
+        held.tools = tools.map(|mut tools| {
             for (name, level) in tools.names.iter().zip(tools.levels.iter_mut()) {
                 if self.surface.offered(name).is_none() {
                     *level = 0;
@@ -341,8 +347,8 @@ impl LlmDeliberationFaculty {
     /// What this build changed of the tools in the head she holds, said as her view's block; `None` when nothing did.
     pub(in super::super) fn head_changes(&self) -> Option<String> {
         self.resume_head();
-        let sent = self.sent_head_handles()?;
-        let changes = self.surface.changes_since(self.tools_epoch.lock().as_ref()?, &sent);
+        let KeptHead { tools, sent } = self.held_head();
+        let changes = self.surface.changes_since(tools.as_ref()?, sent.as_ref()?);
         if changes.is_empty() {
             return None;
         }
@@ -359,8 +365,9 @@ impl LlmDeliberationFaculty {
     /// The text her held head was sent with, when this act sends that same head.
     fn held_text(&self, surface: &SelectedSurface, levels: &[usize], menu: &BTreeSet<String>) -> Option<SentHead> {
         let names = self.surface.names_of(surface);
-        let same = self.tools_epoch.lock().as_ref().is_some_and(|held| held.names == names && held.levels == levels && held.menu == *menu);
-        if same { self.sent_head_handles() } else { None }
+        let head = self.head.lock();
+        let same = head.tools.as_ref().is_some_and(|held| held.names == names && held.levels == levels && held.menu == *menu);
+        if same { head.sent.as_ref().map(Self::shared) } else { None }
     }
 
     /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
@@ -457,7 +464,7 @@ impl LlmDeliberationFaculty {
                 (next.surface, next.levels, next.menu, next.listed, moves, system)
             }
             Some(_) if kept => {
-                let held = self.tools_epoch.lock().clone();
+                let held = self.head.lock().tools.clone();
                 let head = held.map(|held| HeldHead { tools: ToolsEpoch { waiting: moves, levels, menu, ..held }, sent: Self::sent_as(&system, &sent) });
                 return (sent, system, head);
             }
@@ -469,9 +476,15 @@ impl LlmDeliberationFaculty {
         (sent, system, Some(head))
     }
 
-    /// The text her held head was sent with: two shared handles, not a copy of the text.
-    fn sent_head_handles(&self) -> Option<SentHead> {
-        self.sent_head.lock().as_ref().map(|sent| SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) })
+    /// Her held head from one read: its tool set, and the text it was sent with as two shared handles.
+    fn held_head(&self) -> KeptHead {
+        let head = self.head.lock();
+        KeptHead { tools: head.tools.clone(), sent: head.sent.as_ref().map(Self::shared) }
+    }
+
+    /// The same sent text again: two shared handles, not a copy of the text.
+    fn shared(sent: &SentHead) -> SentHead {
+        SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) }
     }
 
     /// The text an act sends for its head.
@@ -486,15 +499,51 @@ impl LlmDeliberationFaculty {
     /// Publish only after the final fit and budget check accept the prompt. A refused fit
     /// has no new tool head to resume, even when its allocation proposed cheaper levels.
     pub(in super::super) fn commit_tools(&self, head: HeldHead) {
-        let HeldHead { tools, sent } = head;
-        let mut epoch = self.tools_epoch.lock();
-        if let Some(memory) = self.working_memory.as_deref() {
-            memory.keep_tools(Some(tools.clone()));
-            memory.keep_sent_head(&sent);
-        }
-        *self.sent_head.lock() = Some(sent);
-        *epoch = Some(tools);
+        self.publish(head);
     }
+
+    /// Her prompt is handed to the engine behind `head`: it is hers from now, in her epoch and in her checkpoint, not
+    /// from when the answer lands. An engine part way through reading it, a restart in the middle of that read, or an
+    /// act that failed after prefill is followed by an act that asks for the same head, so what was read is kept
+    /// (Aiko, the M5, 2026-12-27: a head turned at 02:27Z was still unanswered at two restarts, each of which asked
+    /// for the head before it and threw away 291k and then 166k tokens read of a 900k-token prompt). The head it
+    /// replaced is kept until the engine answers or refuses ([`Self::withdraw_tools`]).
+    pub(in super::super) fn offer_tools(&self, head: HeldHead) {
+        let replaced = self.publish(head);
+        *self.replaced_head.lock() = Some(replaced);
+    }
+
+    /// The engine refused her prompt before holding any of it: the head it was sent behind was never read, so the
+    /// one she held before it is hers again, as the engine still holds her under it.
+    pub(in super::super) fn withdraw_tools(&self) {
+        let Some(Replaced { held, kept }) = self.replaced_head.lock().take() else {
+            return; // nothing was offered since her last answer
+        };
+        if let (Some(memory), Some(kept)) = (self.working_memory.as_deref(), kept) {
+            memory.replace_head(kept);
+        }
+        *self.head.lock() = held;
+    }
+
+    /// The engine answered the prompt her head was offered with: the head before it is gone.
+    pub(in super::super) fn tools_answered(&self) {
+        *self.replaced_head.lock() = None;
+    }
+
+    /// `head` becomes the one her epoch holds and her checkpoint keeps. Returns what each held before.
+    fn publish(&self, head: HeldHead) -> Replaced {
+        let HeldHead { tools, sent } = head;
+        let mut held = self.head.lock();
+        let kept = self.working_memory.as_deref().map(|memory| memory.replace_head(KeptHead { tools: Some(tools.clone()), sent: Some(Self::shared(&sent)) }));
+        Replaced { held: std::mem::replace(&mut *held, KeptHead { tools: Some(tools), sent: Some(sent) }), kept }
+    }
+}
+
+/// The head an offered prompt replaced: what her epoch held, and what her checkpoint kept (absent with no working
+/// memory to keep one).
+pub(in super::super) struct Replaced {
+    held: KeptHead,
+    kept: Option<KeptHead>,
 }
 
 /// One tool as her view names it: its function signature, the JSON line the list at the top shows for a tool (the

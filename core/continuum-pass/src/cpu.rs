@@ -61,7 +61,7 @@ impl Device for Cpu {
             for (bind, (access, slot)) in binds() {
                 let missing = Refused::NoSuchSlot { slot: *slot };
                 match (access, slot) {
-                    (Access::Read, Slot::Shared(at)) => reads.push(scope.shared.get(*at).ok_or(missing)?.as_slice()),
+                    (Access::Read, Slot::Shared(at)) => reads.push(scope.shared.get(*at).ok_or(missing)?.bytes()),
                     (Access::Read, Slot::Held(at)) => match held.get(*at).ok_or(missing)? {
                         Held::Read(bytes) => reads.push(*bytes),
                         Held::Written(_) => return Err(aliased(bind)),
@@ -78,5 +78,24 @@ impl Device for Cpu {
             (step.compiled)(Bound { reads: &reads, writes: &mut writes, params: step.params, grid: step.grid })?;
         }
         Ok(Ran { took: began.elapsed() })
+    }
+}
+
+impl crate::Queues for Cpu {
+    /// A region of its owner's, lent whole.
+    type Permit = continuum_blocks::Region;
+    /// The CPU's work is the calling worker's: begun is done.
+    type Begun = Result<Ran, Refused>;
+
+    fn lend(permit: &mut Self::Permit) -> Self::Lent<'_> {
+        permit.as_mut_slice()
+    }
+
+    unsafe fn begin(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Self::Begun, Refused> {
+        Ok(self.run(scope, steps)) // a kernel's refusal may follow another's writes: it is the work's status, told at landing
+    }
+
+    fn finish<L: crate::Lands>(&self, begun: Self::Begun, landed: L) {
+        landed.land(begun);
     }
 }

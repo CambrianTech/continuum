@@ -142,7 +142,8 @@ mod whole_loop {
 
     // what this catches (Joel, 2026-12-26; Kimi on the 5090: 87,608 of 87,734 rows of a lesson labelled hers): a turn of
     // hers flattened into one answer, taught as her own words to nothing she was shown. It is withdrawn with a receipt
-    // before anything is measured for it, and the lesson beside it, which claims no turn of hers, is taught.
+    // before anything is measured for it, and the lesson beside it, which claims no turn of hers, is taught. And (Joel,
+    // 2026-12-27) silence written down as an answer: rows staged before nothing taught it, whose every completion is PASS.
     #[tokio::test]
     async fn a_turn_flattened_into_one_answer_is_withdrawn_and_never_taught() {
         let home = tempfile::tempdir().expect("test: home"); // test fixture
@@ -157,7 +158,9 @@ mod whole_loop {
         };
         let mut flat = ex("a line in a room", "act one, act two, act three, all of the turn");
         flat.metadata = Some(serde_json::json!({ "source": "card-credit" }));
-        for example in [flat, ex("What is the capital of Ohio?", "Columbus.")] {
+        let mut silence = ex("a quiet room", "PASS");
+        silence.metadata = Some(serde_json::json!({ "source": "speech-discipline" }));
+        for example in [flat, silence, ex("What is the capital of Ohio?", "Columbus.")] {
             assert_eq!(submit(example).await.expect("test: submit routes")["success"], true);
         }
         let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
@@ -168,7 +171,7 @@ mod whole_loop {
             Some(Learning::Measure(measure)) => assert_eq!(measure.sized_for.messages[0]["content"], "What is the capital of Ohio?", "sized for the lesson that is one"),
             _ => panic!("test: measured"),
         }
-        assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "the flattened turn waits no more");
+        assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "neither the flattened turn nor the silence waits");
     }
 
     // what this catches (Codex on #6623): lessons lost with a flattened turn that was submitted beside them. The turn is
@@ -189,7 +192,8 @@ mod whole_loop {
         let mut rows = state.counts_of(&key).await.expect("test: read");
         let mut asked = Vec::new();
         let none = HashMap::new();
-        while let Some((at, lesson)) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+        while let Some(lived::Found { at, lesson, accepted_at, .. }) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+            assert!(!accepted_at.is_empty(), "it says when it was accepted");
             asked.push((at.learned, lesson.messages[0]["content"].as_str().map(str::to_owned)));
             store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
             rows = state.counts_of(&key).await.expect("test: read");
@@ -229,7 +233,7 @@ mod whole_loop {
         std::fs::write(&file, kept).expect("test: readable again");
         let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
         assert_eq!(rows[0].learned, 0, "the journal did not move past what is still owed");
-        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|(at, _)| at.learned);
+        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|found| found.at.learned);
         assert_eq!((found, demand.waiting()), (Some(1), 0));
     }
 

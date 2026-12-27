@@ -120,7 +120,7 @@ impl LlmDeliberationFaculty {
     /// The verbs her menu lists: her head's epoch's while she holds one (a verb registered since joins her menu at
     /// her head's next epoch), else every verb she is authorized for.
     pub(in super::super) fn menu_listed(&self) -> Vec<String> {
-        match self.tools_epoch.lock().as_ref() {
+        match self.head.lock().tools.as_ref() {
             Some(held) => held.listed.clone(),
             None => self.registry_listed(),
         }

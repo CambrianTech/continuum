@@ -343,6 +343,36 @@ async fn a_turn_whose_genes_were_not_read_is_parked_unsent_until_they_can_be() {
     assert_eq!(cloud.call_count(), 1, "served elsewhere she has no genes to know: her turn is sent");
 }
 
+// what this catches (Cormac on #6630, card 257bec05; Aiko, the M5, 2026-12-27): an engine that stops in the middle of reading
+// her prompt (its stream cut, the node going down) ends her act with a failure. Her head was hers only once an answer
+// landed, so the act after it, or after the restart, asked for the head before and the read was thrown away. A failure
+// that may follow a prefill leaves her the head her prompt was sent behind, in her checkpoint, with no answer at all.
+#[tokio::test]
+async fn an_engine_that_stops_mid_read_leaves_her_the_head_it_was_reading() {
+    use crate::ai::inference_error::InferenceError;
+    use crate::cognition::working_memory::WorkingMemory;
+    let home = tempfile::tempdir().expect("isolated fixture emission storage");
+    let _native = crate::paths::NativeHomeOverride::install(home.path());
+    let persona = Uuid::new_v4();
+    let memory = Arc::new(WorkingMemory::new(8));
+    let adapter = counted_adapter(0);
+    adapter
+        .rejections
+        .lock()
+        .unwrap() // JUSTIFIED: test fixture lock, never poisoned
+        .push_back(InferenceError::StreamCut { provider: "scripted".into() });
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
+        .with_context_window(65_536)
+        .with_tools(vec![read_tool()])
+        .with_working_set(measured(persona, 338, 96))
+        .with_working_memory(Arc::clone(&memory));
+    assert!(memory.sent_head().is_none(), "fixture: she holds no head before this act");
+    faculty.contribute(&writing_workspace(crate::identity::ActivityRoom::mint(), 20, true)).await;
+    assert!(adapter.call_count() >= 1, "fixture: her prompt reached the engine");
+    let Some(head) = memory.sent_head() else { panic!("the head her prompt was sent behind is not in her checkpoint") };
+    assert!(!head.specs.is_empty(), "with the schemas it was sent with");
+}
+
 // what this catches: the 5090 (2026-12-14), 1,238 `settle.inference_failed Region(NoRoom{bytes:52651,tier:Flash})`:
 // the board's NoRoom reached her as a deliberation fault string and every wake resent into the same refusal.
 // Typed as `NoPlace`, it is a capacity refusal waiting on room: no fault, never resent in the same act, and its
