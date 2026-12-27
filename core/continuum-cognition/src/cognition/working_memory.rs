@@ -379,6 +379,10 @@ pub struct VolatileSnapshot {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub action_statements: Vec<(usize, WmEntry)>,
     pub last_action: Option<(u64, String)>,
+    /// Her first action not yet settled ([`WorkingMemory`]'s `active_from_seq`): without it her last result is pinned
+    /// as unanswered at every start and she answers it again. A checkpoint from before this field settles nothing.
+    #[serde(default)]
+    pub active_from_seq: u64,
     pub action_fps: Vec<String>,
     pub next_action_seq: u64,
     /// Wall-clock when this snapshot was written — lets restore render its age,
