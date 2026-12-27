@@ -21,7 +21,8 @@ use super::rings::Publication;
 /// What she has open now, on her own bus: a state, replaced whole.
 pub const OPENED: TopicName = TopicName("mind/opened");
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize, ts_rs::TS, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum ChannelKind {
     Voice,
     Camera,

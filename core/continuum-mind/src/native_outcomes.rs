@@ -7,7 +7,7 @@
 //! failure as data reads its own result.
 
 use crate::activity::{
-    ActivityArchive, ActivityInvite, ActivityInviteResult, ActivityProtect, ActivityRecipes, ActivitySpawn,
+    ActivityArchive, ActivityClose, ActivityInvite, ActivityInviteResult, ActivityOpen, ActivityProtect, ActivityRecipes, ActivitySpawn,
 };
 use crate::commands::focus::{continue_::FocusContinue, mute::FocusMute, nudge::FocusNudge};
 use crate::room::{RoomJoin, RoomLeave, RoomList, RoomMembers};
@@ -24,6 +24,8 @@ impl ProjectsOutcome for ActivityInvite {
 }
 
 crate::register_outcome!(ActivityInvite);
+crate::register_outcome!(ActivityOpen, refusals_only);
+crate::register_outcome!(ActivityClose, refusals_only);
 crate::register_outcome!(ActivitySpawn, refusals_only);
 crate::register_outcome!(ActivityRecipes, refusals_only);
 crate::register_outcome!(ActivityArchive, refusals_only);

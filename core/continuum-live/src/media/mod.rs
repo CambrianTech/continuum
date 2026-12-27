@@ -25,6 +25,7 @@
 //! `MediaFrame` that caches derivatives on `SharedCompute` (compute-once, shared).
 
 pub mod artifact;
+pub mod channels;
 pub mod frame;
 pub mod frame_block; // the camera's block, mapped and claimed
 pub mod image_ops;
