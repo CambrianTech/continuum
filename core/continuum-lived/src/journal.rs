@@ -15,7 +15,7 @@ use crate::keeper::{Ended, Keeper, NotKept};
 use crate::{Book, BookError};
 
 mod backlog;
-use backlog::Backlog;
+use backlog::{Backlog, Gauge};
 
 /// A mind's seal on this node, when she has one: her own runtime seats it, replaces it and takes it away, so it is asked for at
 /// every write, and what was written under another is not gone on with (Codex, on e07617a5f4).
@@ -53,18 +53,20 @@ pub struct Journal {
     class: ClassWriter,
     seals: Seals,
     minds: HashMap<Uuid, Hers>,
+    /// Who is told a mind's backlog as it changes: the probe.
+    behind: Box<dyn Fn(Uuid, Gauge) + Send + Sync>,
 }
 
 impl Journal {
     pub fn new(class: ClassWriter, seals: Seals) -> Self {
-        Self { class, seals, minds: HashMap::new() }
+        Self { class, seals, minds: HashMap::new(), behind: Box::new(say_backlog) }
     }
 
     fn told(&mut self, mind: Uuid, told: Told, ctx: &Ctx<Self>) {
         let (under, mut backlog) = match self.minds.remove(&mind) {
             Some(Hers::Writing(mut backlog)) => {
                 backlog.push(told, Instant::now());
-                say_backlog(mind, &backlog);
+                self.is_behind(mind, &backlog);
                 self.minds.insert(mind, Hers::Writing(backlog));
                 return;
             }
@@ -87,6 +89,12 @@ impl Journal {
         self.go_on(mind, under, backlog, ctx);
     }
 
+    fn is_behind(&self, mind: Uuid, backlog: &Backlog) {
+        if let Some(now) = backlog.gauge(Instant::now()) {
+            (self.behind)(mind, now);
+        }
+    }
+
     /// Write the next of what waits of `mind`, under the seal she has now.
     fn go_on(&mut self, mind: Uuid, mut under: Option<Under>, mut backlog: Backlog, ctx: &Ctx<Self>) {
         while let Some(told) = backlog.next(Instant::now()) {
@@ -101,12 +109,12 @@ impl Journal {
                 Some(hers) if Arc::ptr_eq(&hers.seal, &seal) => hers,
                 Some(_) | None => Under { keeper: Keeper::new(Book::of(&self.class, mind, Arc::clone(&seal))), seal },
             };
-            say_backlog(mind, &backlog);
+            self.is_behind(mind, &backlog);
             self.minds.insert(mind, Hers::Writing(backlog));
             write(mind, hers, told, ctx);
             return;
         }
-        say_backlog(mind, &backlog); // drained
+        self.is_behind(mind, &backlog); // drained
         if let Some(under) = under {
             self.minds.insert(mind, Hers::Idle(under));
         }
@@ -138,8 +146,7 @@ fn say(mind: Uuid, outcome: &Outcome) {
     continuum_base::probe!(class = "lived.journal", persona = %mind, outcome = %outcome, "what became of a turn of hers in her book");
 }
 
-fn say_backlog(mind: Uuid, backlog: &Backlog) {
-    let Some(now) = backlog.gauge(Instant::now()) else { return };
+fn say_backlog(mind: Uuid, now: Gauge) {
     continuum_base::probe!(class = "lived.journal.backlog", persona = %mind, waiting = now.waiting, waiting_id_bytes = now.waiting_id_bytes, oldest = ?now.oldest, writing_id_bytes = now.writing_id_bytes, writing_for = ?now.writing_for, "turns of hers waiting on the one being written");
 }
 

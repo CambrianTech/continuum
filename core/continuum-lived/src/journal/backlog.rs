@@ -1,7 +1,8 @@
 //! What waits to be written of one mind, in order, and what is seen of it while a disk is slow.
 //!
 //! A gauge and no claim: what memory is really held is measured from the allocator and the OS (SHARED-RESOURCES.md), and an id
-//! array waiting here may be the engine's own, so these bytes are never summed across minds as memory used.
+//! array waiting here may be the engine's own, so these bytes are never summed across minds as memory used, nor
+//! those waiting added to those being written: one array may be in both.
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -28,7 +29,7 @@ struct Writing {
     id_bytes: u64,
 }
 
-/// A backlog as it is now.
+/// A backlog as it is now. The two counts of bytes may share an array: never one sum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Gauge {
     pub waiting: usize,
@@ -54,7 +55,7 @@ impl Backlog {
     /// The next to write: it is being written from `now`, until [`Self::wrote`].
     pub(super) fn next(&mut self, now: Instant) -> Option<Told> {
         let (_, told) = self.waiting.pop_front()?;
-        let mut of_it: Vec<&Arc<[i32]>> = Vec::with_capacity(2);
+        let (mut before, mut id_bytes) = (None, 0);
         for ids in arrays(&told) {
             if let Some(named) = self.named.get_mut(&allocation(ids)) {
                 *named -= 1;
@@ -63,11 +64,12 @@ impl Backlog {
                     self.id_bytes -= bytes(ids);
                 }
             }
-            if !of_it.iter().any(|other| Arc::ptr_eq(other, ids)) {
-                of_it.push(ids);
+            // it names two at most: the second is counted unless it is the first again
+            if before.replace(allocation(ids)) != Some(allocation(ids)) {
+                id_bytes += bytes(ids);
             }
         }
-        self.writing = Some(Writing { since: now, id_bytes: of_it.into_iter().map(bytes).sum() });
+        self.writing = Some(Writing { since: now, id_bytes });
         Some(told)
     }
 

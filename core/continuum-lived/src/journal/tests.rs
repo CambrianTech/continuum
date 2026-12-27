@@ -45,6 +45,7 @@ struct Node {
     to: UnboundedSender<(Uuid, i32)>,
     journal: Running<Journal>,
     sealed: UnboundedReceiver<(Uuid, i32)>,
+    behind: UnboundedReceiver<(Uuid, Gauge)>,
     through: std::sync::mpsc::Sender<()>,
 }
 
@@ -57,8 +58,13 @@ fn node() -> std::io::Result<Node> {
     let now: Now = Arc::new(parking_lot::Mutex::new(HashMap::from([(SLOW, slow), (QUICK, quick)])));
     let asked = Arc::clone(&now);
     let seals: Seals = Arc::new(move |mind| asked.lock().get(&mind).map(Arc::clone));
-    let journal = start(Journal::new(class, seals), &Bus::new(), OwnerId(Uuid::nil()), 0);
-    Ok(Node { _root: root, now, to, journal, sealed, through })
+    let (seen, behind) = unbounded_channel();
+    let mut journal = Journal::new(class, seals);
+    journal.behind = Box::new(move |mind, now| {
+        seen.send((mind, now)).ok(); // a test that has ended hears no more
+    });
+    let journal = start(journal, &Bus::new(), OwnerId(Uuid::nil()), 0);
+    Ok(Node { _root: root, now, to, journal, sealed, behind, through })
 }
 
 fn turn(mind: Uuid, generation: u128, sent: Sent, prompt_tokens: u64) -> Arrived {
@@ -74,6 +80,36 @@ fn after(mind: Uuid, generation: u128, held: u64, first: i32) -> Arrived {
     turn(mind, generation, Sent::After { generation: Uuid::from_u128(generation - 1), tail: [first].into() }, held + 1)
 }
 
+/// The slow mind's backlog as it was said, until it was said to be drained: how many waited, and whether one was being written.
+async fn backlog(node: &mut Node) -> Result<Vec<(usize, bool)>, Box<dyn std::error::Error>> {
+    let mut said = Vec::new();
+    loop {
+        let (mind, now) = tokio::time::timeout(std::time::Duration::from_secs(10), node.behind.recv()).await?.ok_or("the journal is gone")?;
+        assert_eq!(mind, SLOW, "nobody else was behind");
+        assert_eq!((now.waiting > 0, now.waiting > 0), (now.waiting_id_bytes > 0, now.oldest.is_some()));
+        assert_eq!(now.writing_id_bytes > 0, now.writing_for.is_some());
+        said.push((now.waiting, now.writing_for.is_some()));
+        if said.last() == Some(&(0, false)) {
+            return Ok(said);
+        }
+    }
+}
+
+// what this catches (Codex, d52887c9b6): a backlog said to stand for good after the writes it waited on were refused.
+#[tokio::test]
+async fn a_backlog_whose_writes_are_refused_is_said_to_drain() -> Done {
+    let mut node = node()?;
+    for told in [whole(SLOW, 1, 1), whole(SLOW, 2, 2), whole(SLOW, 3, 3)] {
+        assert!(node.journal.tell(told).await);
+    }
+    node.through.send(())?;
+    drop(std::mem::replace(&mut node.through, std::sync::mpsc::channel().0)); // her first is let through, and no other seals again
+    assert_eq!(backlog(&mut node).await?, [(1, true), (2, true), (1, true), (0, true), (0, false)]);
+    assert_eq!(node.sealed.try_recv(), Ok((SLOW, 1)));
+    assert!(node.sealed.try_recv().is_err(), "the other two were refused");
+    Ok(())
+}
+
 // what this catches: a mind whose disk is slow holding up another's turns, or who tells the journal; and her own turns
 // written out of order, which ends her chain.
 #[tokio::test]
@@ -87,6 +123,7 @@ async fn a_slow_mind_holds_up_nobody_and_her_turns_keep_their_order() -> Done {
         node.through.send(())?;
         assert_eq!(node.sealed.recv().await, Some((SLOW, first)));
     }
+    assert_eq!(backlog(&mut node).await?, [(1, true), (2, true), (1, true), (0, true), (0, false)], "seen as it grew, and drained");
     Ok(())
 }
 
