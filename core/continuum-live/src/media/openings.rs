@@ -81,10 +81,11 @@ pub enum Wanted {
 }
 
 impl Wanted {
-    fn takes(&self, offered: &Offered) -> bool {
+    /// Whether it asks for the `kind` of channel called `name`.
+    pub fn names(&self, kind: ChannelKind, name: &str) -> bool {
         match self {
-            Self::Every(kind) => *kind == offered.kind,
-            Self::One(kind, channel) => *kind == offered.kind && *channel == offered.of.channel,
+            Self::Every(wanted) => *wanted == kind,
+            Self::One(wanted, channel) => *wanted == kind && **channel == *name,
         }
     }
 }
@@ -129,12 +130,17 @@ impl Wants {
         Ok(())
     }
 
+    /// Everything she asks, by activity.
+    pub fn asks(&self) -> Vec<(Uuid, Wanted)> {
+        self.0.iter().flat_map(|(activity, staying)| staying.wants.iter().map(|wanted| (*activity, wanted.clone()))).collect()
+    }
+
     /// What is open to her of what is `offered`.
     pub fn of<'a>(&mut self, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
         let mut open = Vec::new();
         for channel in offered {
             let Some(staying) = self.0.get(&channel.of.activity) else { continue };
-            if !staying.wants.iter().any(|wanted| wanted.takes(channel)) {
+            if !staying.wants.iter().any(|wanted| wanted.names(channel.kind, &channel.of.channel)) {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;

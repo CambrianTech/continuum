@@ -87,6 +87,11 @@ impl Handle {
         self.awareness.latest()?.value.lines.iter().filter_map(|line| line.last_activity_ms).max()
     }
 
+    /// Whether she is in `activity`: her strip has a line for each she is in.
+    pub fn is_in(&self, activity: Uuid) -> bool {
+        self.awareness.latest().is_some_and(|strip| strip.value.lines.iter().any(|line| line.activity == activity))
+    }
+
     /// What calls her now.
     pub fn calling(&self) -> Reader<Calling> {
         self.calling.clone()
@@ -235,7 +240,7 @@ pub fn start(
     // feed before she threads it.
     let activities = region.activities();
     let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
-    let chooser = chooser::Chooser::new(&bus, continuum_live::media::channels::node(), &activities)?;
+    let chooser = chooser::Chooser::new(persona, &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),

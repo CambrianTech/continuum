@@ -80,10 +80,11 @@ pub(super) fn connect(voice: &Arc<VoiceState>) -> Result<(), ConnectError> {
         voice: Arc::downgrade(voice),
         frames: Mutex::default(),
     });
-    // A frame's planes are handed to a viewer only while the viewer is in its call: the check acquire makes.
+    // A frame, a voice or recent luma is handed to a reader only while the reader is in its activity: a resident by her
+    // memberships, whether or not anyone called; anyone else by the call they joined.
     let calls = Arc::downgrade(voice);
     crate::media::install_audience(move |call, viewer| {
-        calls.upgrade().is_some_and(|state| {
+        crate::persona::senses::of(viewer).is_some_and(|hers| hers.is_in(call)) || calls.upgrade().is_some_and(|state| {
             state
                 .voice_service
                 .with_video_audience(call, std::time::Instant::now(), |audience| audience.viewers.contains(&viewer))

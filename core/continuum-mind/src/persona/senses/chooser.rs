@@ -46,17 +46,18 @@ impl From<Snapshot<Mark>> for Choosing {
 }
 
 pub(super) struct Chooser {
-    channels: &'static Channels,
+    persona: Uuid,
+    channels: Channels,
     wants: Wants,
     open: Arc<Openings>,
     said: Publisher<Openings>,
 }
 
 impl Chooser {
-    pub(super) fn new(bus: &Bus, channels: &'static Channels, activities: &[Uuid]) -> Result<Self, Taken> {
+    pub(super) fn new(persona: Uuid, bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
         let mut wants = Wants::default();
         wants.members(activities);
-        Ok(Self { channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
+        Ok(Self { persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
     }
 
     fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {
@@ -79,10 +80,14 @@ impl Component for Chooser {
 
     async fn handle(&mut self, input: Choosing, ctx: &mut Ctx<Self>) {
         let mut asked = None;
+        let asks = !matches!(input, Choosing::Offered);
         match input {
             Choosing::Joined(activities) => self.wants.members(&activities),
             Choosing::Chose(choice, answer) => asked = Some((self.choose(choice), answer)),
             Choosing::Offered => {}
+        }
+        if asks {
+            self.channels.asked.says(self.persona, self.wants.asks()); // a voice is made only while it is asked for
         }
         let open = self.wants.of(&self.channels.offered());
         if open != *self.open {
@@ -93,6 +98,13 @@ impl Component for Chooser {
             // published first: who acts on the answer finds it on her bus. She may have stopped waiting for it.
             drop(answer.send(chose.map(|()| Arc::clone(&self.open))));
         }
+    }
+}
+
+impl Drop for Chooser {
+    /// She stopped: nothing is made for her.
+    fn drop(&mut self) {
+        self.channels.asked.says(self.persona, Vec::new());
     }
 }
 
