@@ -401,11 +401,41 @@ facts). This section removes the one-off path itself.
 | to stay warm | its own streams and K/V, swapped and paged by the block layer like any mind's |
 | a context | the one codec (`continuum-context`); its role and what it has digested are the head |
 | recall | the same RAG |
-| work | a queue: a topic of distilled facts, keyed by the mind they came from |
+| work | requests arrive as cards on its room's board; what it reads stays in each mind's own store (below) |
 | to improve | its own turns are captured, so it has a history, genes and lessons through the one learning system |
 
 Its objective is its activity. A second activity of the same mind keeps the genome (below); it splits into two minds
 only if its queue shows the two contend.
+
+**It is the first of a kind: a role.** Joel, 12-27: "we can literally write roles for any of our LLM tasks and they
+get the full features of our minds, work from a queue to do anything their own mind or others needs"; "It's work like
+any other. It could have a room and we could use even more complex teams"; and the limit: "it doesn't necessarily
+force us into minds entirely of room parts, just that these typical LLM roles can all be them."
+
+- A role is an objective, a room and a seat. Our typical LLM tasks (the historian, the teacher, belief review) can
+  each be one. On the M5 on 12-27, 16 one-off turns read 1,092,175 fresh tokens while the residents' 287 turns read
+  1,118,074.
+- A mind's own parts are not forced into rooms. Three tiers, by timescale:
+
+  | Tier | What it is | Example |
+  |---|---|---|
+  | immediate | a SAGE component on state | salience, the composer's per-turn mixture, event delivery |
+  | fast and learned | a predictor in embedding space that emits a typed, expiring hint (experiments: `docs/planning/SPEED-BRAINSTORM.md`, "Predict ahead" and "Act through existing owners") | what to prewarm, expected demand |
+  | deliberate | a role with a seat | the historian |
+
+  Predictors advise and never direct placement (Codex). No quorum on event delivery (Codex).
+- **Asking and reading are two paths** (Cormac). A request to a role is a card on its room's board: who asks, state,
+  claim, result, ordered by priority and age. What the historian reads is never a card per fact: facts stay in each
+  mind's own store, read under her permission. It writes back a lesson she can weigh.
+- **Two kinds of progress, never one** (Codex). Her digested record (#6664) says what her own dream turned into a
+  fact; it says nothing about what a role has read. Each reader keeps its own durable progress, scoped to the source
+  mind, the role and the grant it read under, advanced only when its outcome is acknowledged, and replayed
+  idempotently. Tests: a crash between her digest and the role's first read loses nothing; two readers advance
+  independently.
+- A room can seat several roles and residents together; that is a team, with no new mechanism.
+- The second role is chosen from the measured one-off callers and must differ from the historian as much as possible,
+  so the contract is designed against both. Not a vision describer: a mind sees projected pixels directly, and
+  description stays optional on explicit request (Codex).
 
 **Rules, agreed by Fable, Codex and Cormac on 12-27 before any code.**
 
