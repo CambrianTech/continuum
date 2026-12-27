@@ -29,6 +29,7 @@ use crate::resources::{Free, LeaseGuard, ResourceKind};
 use crate::inference::learning::FreshShadow;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 mod elastic;
+mod lesson_host;
 mod lost;
 mod reserve;
 mod tenure;
@@ -106,6 +107,8 @@ struct EngineSeat {
     weights: Vec<MemoryRow>,
     /// Its elastic workspace lease's holder (`elastic`): grown and shrunk by the governor at lesson boundaries.
     lease: Arc<elastic::LessonLease>,
+    /// The host rows of its workspace: leased as each lesson is told, never with the seat (`lesson_host`).
+    host: Vec<MemoryRow>,
 }
 
 /// A generation the engine saved: where, how many optimizer steps it holds, and the positions it
@@ -471,6 +474,7 @@ impl TrainingTriggerState {
             seated_rows: Vec::new(),
             weights: Vec::new(),
             lease: Arc::default(),
+            host: Vec::new(),
         };
         self.on_engine.seats.lock().insert(SeatId(id), seat);
         Ok(())
@@ -505,11 +509,7 @@ impl TrainingTriggerState {
         self.on_engine.acted.notify_waiters();
         drop(gate); // the candidate sweep and a seat again take this bucket's gate themselves
         match acted {
-            Err(why) => {
-                continuum_base::probe!(class = "training.on_engine.act_failed", persona = %key.persona_id, reason = %why,
-                    "the trainer could not take its next act on a seat; the seat is let go and the journal keeps what is not committed");
-                self.let_go(port, seat);
-            }
+            Err(why) => self.act_failed(port, seat, &key, &why),
             // a generation committed now is offered as a candidate now, not a pass later
             Ok(()) if saved => {
                 if let Err(why) = self.sweep_bucket(&key, &key.base_model).await {
@@ -531,6 +531,11 @@ impl TrainingTriggerState {
                 self.seat_again(port, &key).await;
             }
         }
+        for (seat, key) in self.on_engine.lessons_freed() {
+            if key.base_model == served_model {
+                self.lesson_again(port, seat, &key).await;
+            }
+        }
         for key in self.on_engine.woken_by(&free_now(&self.authority)) {
             if key.base_model == served_model {
                 self.read_apart(port, &key);
@@ -547,8 +552,21 @@ impl TrainingTriggerState {
         }
     }
 
+    /// The trainer could not take its next act on `seat`: it is let go.
+    fn act_failed(&self, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, why: &OnEngineError) {
+        continuum_base::probe!(class = "training.on_engine.act_failed", persona = %key.persona_id, reason = %why,
+            "the trainer could not take its next act on a seat; the seat is let go and the journal keeps what is not committed");
+        self.let_go(port, seat);
+    }
+
     async fn act(self: &Arc<Self>, port: &Arc<dyn LearnPort>, seat: SeatId, key: &BucketKey, heard: Heard) -> Result<(), OnEngineError> {
         let consumer = format!("learning:{}:{}", key.persona_id, key.trait_kind);
+        if lesson_host::settles(&heard) {
+            self.with_seat(seat, |held| {
+                lesson_host::settle(held);
+                Ok(())
+            });
+        }
         match heard {
             // a grant this bucket was seated on is no use to anyone until she turns, which may be never here: it goes
             // back, and her Measured leases as any first seating does (card 347f2b07)
@@ -567,6 +585,8 @@ impl TrainingTriggerState {
                 Ok(())
             }
             Heard::LeaseSeat { optimizer, workspace, .. } => {
+                // her workspace's host rows are each lesson's, leased as it is told (`lesson_host`)
+                let (workspace, host) = lesson_host::apart(&workspace);
                 // The whole seat: what seating it again takes, its weights included.
                 let whole = self.whole_seat(seat, &optimizer, &workspace);
                 // short of memory with a tile that can shrink: measured again within what is free now, never a wait
@@ -581,6 +601,7 @@ impl TrainingTriggerState {
                 let view = optimizer.view().map_err(OnEngineError::Coverage)?;
                 self.with_seat(seat, |held| {
                     held.seated_rows = whole;
+                    held.host = host;
                     held.run.seat(port.as_ref(), Box::new(view), optimizer, workspace)
                 });
                 self.on_engine.release_reserve(key); // every stage is leased: what is left of the reserve goes back
@@ -697,6 +718,14 @@ impl TrainingTriggerState {
             }
             None => None,
         };
+        // her lesson's host memory is leased as it is told; short of it, the grant tells the lesson (`lesson_host`)
+        let host = match lesson {
+            Some(_) => match self.lesson_host(port, seat, key)? {
+                lesson_host::Host::Held(host) => host,
+                lesson_host::Host::Waits => return Ok(()),
+            },
+            None => None,
+        };
         let mut seats = self.on_engine.seats.lock();
         let Some(held) = seats.get_mut(&seat) else { return Ok(()) };
         if !held.run.ready() {
@@ -706,10 +735,16 @@ impl TrainingTriggerState {
         if !held.finishing {
             if let Some((position, lesson)) = lesson {
                 let within = elastic::at_boundary(&self.authority.resources, held, rows.len());
-                let workspace = held.run.workspace().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
-                let admission = workspace.view().map_err(OnEngineError::Coverage)?;
-                held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission))?;
-                return Ok(());
+                let admission = {
+                    let workspace = held.run.workspace_mut().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;
+                    lesson_host::hold(workspace, host);
+                    workspace.view().map_err(OnEngineError::Coverage)
+                };
+                let told = admission.and_then(|admission| held.run.learn(port.as_ref(), position, lesson, within, Box::new(admission)).map_err(OnEngineError::from));
+                if told.is_err() {
+                    lesson_host::settle(held); // never told: nothing walks under it
+                }
+                return told.map(|_step| ());
             }
         }
         Ok(held.run.release(port.as_ref())?)

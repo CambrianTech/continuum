@@ -42,6 +42,8 @@ impl OptimizerLease for Counted {
 struct Open;
 
 impl ReplyAdmission for Open {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { Some(std::num::NonZeroUsize::MAX) }
+
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
         true
     }
