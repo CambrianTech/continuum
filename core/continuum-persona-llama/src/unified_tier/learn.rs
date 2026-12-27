@@ -139,10 +139,19 @@ impl Learns for UnifiedTier<'_, '_> {
         // Parked between two units she may be bound back to any stream; the fork's reply followed her there at her
         // bind (llama-context-learn-park.cpp), and the run names it for whatever its end leaves uncertain.
         open.run.bound_to(stream.seq());
+        // observed at Kernels, a unit's graph runs a kernel at a time, as a turn's timed step does: which ops a
+        // training tile's device time goes to (the M5, 2026-12-26: 512 rows decode in 1.6 s and train in 10 to 15 s)
+        let profiled = self.observe.latest().is_some_and(|switch| *switch.value == continuum_sage::component::Observe::Kernels);
+        if profiled {
+            self.ctx.profile_next_graph();
+        }
         let mut learner = Learner::new(self.ctx);
         match open.run.step(&mut learner) {
             Ok(Progress::More) => {
                 let (decoded, trained) = learner.last_unit();
+                if profiled {
+                    super::Profiled { mind, work: "learn", nth_after_bind: 0, tokens: u64::from(decoded), from: u64::from(trained) }.say(self.ctx);
+                }
                 self.learning = Some(open);
                 Ok(Unit::More { decoded, trained })
             }

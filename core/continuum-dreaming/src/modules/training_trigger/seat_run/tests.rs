@@ -65,6 +65,8 @@ impl OptimizerLease for Guard {
 }
 
 impl ReplyAdmission for Guard {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { Some(std::num::NonZeroUsize::MAX) }
+
     fn workspace(&self, _buffer: BufferType, _required: u64, _held: u64) -> bool {
         true
     }
