@@ -722,9 +722,9 @@ impl<T: Block> View<T> {
         self.epoch.render_visible()
     }
 
-    /// The blocks hers alone, each with the source it is from.
-    pub fn private_blocks(&self) -> impl Iterator<Item = (&T, &SourceId)> {
-        self.epoch.private_blocks()
+    /// Where the blocks hers alone sit in [`Self::render`]'s order, each with the source it is from.
+    pub fn private_at(&self) -> impl Iterator<Item = (usize, &SourceId)> {
+        self.epoch.private_at()
     }
 
     /// What she is shown, in prompt order: each block after the head with its occurrence, the

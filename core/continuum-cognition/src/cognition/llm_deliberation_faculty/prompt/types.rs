@@ -324,6 +324,9 @@ pub struct PromptMessages {
     /// Source-owned compact alternatives, indexed into history; never inferred from prose.
     pub(in super::super) result_pointers: Vec<(usize, ChatMessage)>,
     pub(in super::super) grounding_at: usize,
+    /// What among her view's leading messages is hers alone, read as her view was rendered into `history`
+    /// (`lay_view`); unread until then.
+    pub(in super::super) hers: super::private_capture::Hers,
     pub(in super::super) stimulus: Option<ChatMessage>,
     /// Atomic required native call/result group (one prose message for legacy receipts).
     pub latest_result: Vec<ChatMessage>,
@@ -420,6 +423,15 @@ pub(crate) fn native_ids_correlate(calls: &[&str], results: &[&str]) -> bool {
 }
 
 impl PromptMessages {
+    /// Lead `history` with her view as `rendered`, in place of the `replaced` messages an earlier render of it laid
+    /// there. The one way her view's messages enter a prompt: what is hers alone among them arrives with them.
+    pub(in super::super) fn lay_view(&mut self, replaced: usize, rendered: super::epoch::Rendered) {
+        let (messages, hers) = rendered.into_parts();
+        self.grounding_at = messages.len();
+        self.history.splice(0..replaced, messages);
+        self.hers = hers;
+    }
+
     /// Her act's tail as `judged` (by her view, or every item whole before her view is placed), in
     /// its slots: the framing follows her view in the history (the fit's optional tail); the ask, her
     /// statement, her call and her newest result (with its attachments) are the required input. The
@@ -563,6 +575,9 @@ pub struct PromptRefit {
     /// How many leading messages are her view: a refit never drops them (it shrinks only her
     /// fresh tail); her view shrinks only by its own allocation, at a re-render.
     pub(in super::super) view_len: usize,
+    /// What among those `view_len` messages is hers alone, as read when her view was rendered: it travels with them
+    /// through every fit, to the send.
+    pub(in super::super) hers: super::private_capture::Hers,
     /// How many leading messages are her view's settled front (at most `view_len`): what her next start renders again.
     pub(in super::super) settled_len: usize,
     pub(in super::super) history_len: usize,

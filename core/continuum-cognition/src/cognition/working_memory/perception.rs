@@ -273,8 +273,9 @@ impl WorkingMemory {
     /// pointer, and the view prices and loads the whole through the source (`continuum_context::StoredWhole`).
     /// Her act in flight (her newest, riding whole after her view) rendered as every other act is:
     /// what her view judges on its arrival (CONTINUUM-ENGINE section 5 invariant 4). `None` with none in flight.
-    pub(crate) fn in_flight_rendering(&self) -> Option<ActRendering> {
-        let seq = self.in_flight_action_seq()?;
+    /// Act `seq` as her actions render it: the act a caller already read, by its number, so two reads of "her act
+    /// in flight" can never name different acts (Codex on #6658).
+    pub(crate) fn rendering_of(&self, seq: u64) -> Option<ActRendering> {
         self.actions.lock().get(seq).map(act_rendering)
     }
 

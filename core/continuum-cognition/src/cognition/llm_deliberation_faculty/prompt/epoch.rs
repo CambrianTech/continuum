@@ -35,6 +35,23 @@ pub(in super::super) struct ViewFitted {
     pub(in super::super) head_funded: bool,
 }
 
+/// Her view as rendered into a prompt, with what in it is hers alone read in the same pass (`Hers::of`). Its messages
+/// enter a prompt only by [`PromptMessages::lay_view`], which takes both.
+pub(in super::super) struct Rendered {
+    messages: Vec<ChatMessage>,
+    hers: super::private_capture::Hers,
+}
+
+impl Rendered {
+    pub(in super::super) fn messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
+    pub(in super::super) fn into_parts(self) -> (Vec<ChatMessage>, super::private_capture::Hers) {
+        (self.messages, self.hers)
+    }
+}
+
 /// Where her view sits in this act's history: its leading `len` messages, and whether this
 /// act started it.
 #[derive(Clone, Copy, Debug)]
@@ -55,10 +72,9 @@ impl LlmDeliberationFaculty {
     /// Lead `prompt.history` with her view, advanced by this act. What follows it (standing
     /// grounding, facts, the clock) is this act's fresh tail.
     pub(in super::super) fn place_view(&self, prompt: &mut PromptMessages, reads: Option<u32>) -> ViewPlacement {
-        let (messages, started) = self.advance_view(&prompt.streams, reads);
-        let len = messages.len();
-        prompt.history.splice(0..0, messages);
-        prompt.grounding_at = len;
+        let (rendered, started) = self.advance_view(&prompt.streams, reads);
+        let len = rendered.messages().len();
+        prompt.lay_view(0, rendered);
         ViewPlacement { len, started }
     }
 
@@ -292,7 +308,7 @@ impl LlmDeliberationFaculty {
             // nothing to redo.
             if !view.started {
                 if let Some(admitted) = self.admit_view(cost, &prompt.streams, allowed) {
-                    let admitted_tokens = calibration.charge(calibration.estimate_all(&admitted));
+                    let admitted_tokens = calibration.charge(calibration.estimate_all(admitted.messages()));
                     if admitted_tokens <= allowed {
                         continuum_base::probe!(
                             class = "delib.view.admitted",
@@ -304,8 +320,7 @@ impl LlmDeliberationFaculty {
                             "an arrival too large for what the act granted her view came in reduced; \
                              the epoch keeps appending instead of turning over"
                         );
-                        prompt.grounding_at = admitted.len();
-                        prompt.history.splice(0..view.len, admitted);
+                        prompt.lay_view(view.len, admitted);
                         return kept();
                     }
                 }
@@ -319,8 +334,7 @@ impl LlmDeliberationFaculty {
             let hold = continuum_context::depth::Hold::by_context(&act.price, next_act_tokens);
             let pricing = continuum_context::view::Pricing { allowed, hold };
             if let Some(relaid) = self.cache_view(cost, &prompt.streams, pricing, &shed).map_err(&typed)? {
-                prompt.grounding_at = relaid.len();
-                prompt.history.splice(0..view.len, relaid);
+                prompt.lay_view(view.len, relaid);
                 return Ok(ViewFitted { head_funded: funds_head && view.started });
             }
             // A view that fits never starts over to give a collapsed item back: what she asks for again arrives whole
@@ -340,8 +354,7 @@ impl LlmDeliberationFaculty {
         // (`budget_fault` / `capacity_error`, view.rs), never sent without it.
         // (`escalation_needed` is only probed; it refuses nothing.)
         let started = self.turn_over_view_with(cost, &prompt.streams, &shed, &sized).map_err(&typed)?;
-        prompt.grounding_at = started.len();
-        prompt.history.splice(0..view.len, started);
+        prompt.lay_view(view.len, started);
         // Her view re-prefills from here, so a gene set the composer proposed rides this start
         // (`genome_slot`, card c4905d7f): one prefill for both, never one per set change.
         if let Some(genes) = self.genome.adopt_at_start() {
@@ -375,7 +388,7 @@ impl LlmDeliberationFaculty {
     /// Append this act's changes to her view and return its messages, and whether this act
     /// started the view (the first act after a start or a restart renders it whole, for the
     /// caller to size).
-    fn advance_view(&self, streams: &Streams, reads: Option<u32>) -> (Vec<ChatMessage>, bool) {
+    fn advance_view(&self, streams: &Streams, reads: Option<u32>) -> (Rendered, bool) {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -450,7 +463,7 @@ impl LlmDeliberationFaculty {
     /// Redo this act's append to her view within `budget_tokens`, every block priced by her view's
     /// allocation estimate (`cost`), the unit of the budget (the caller re-checks the result in tokens). `None`
     /// when there is no unsent act to redo.
-    fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Vec<ChatMessage>> {
+    fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Rendered> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -503,7 +516,7 @@ impl LlmDeliberationFaculty {
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
     pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: &str) -> Vec<continuum_context::view::Judged<ContextMessage>> {
-        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
+        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, crate::cognition::context_streams::visibility_in(self.persona_id, Some(activity.0)), block);
         let none = crate::cognition::context_streams::tail::Tail::default();
         self.views.with(activity, |view| match view {
             Some(view) => view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full),
@@ -594,7 +607,7 @@ impl LlmDeliberationFaculty {
         streams: &Streams,
         shed: &[&str],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
-    ) -> Result<Vec<ChatMessage>, continuum_context::view::GrantMismatch> {
+    ) -> Result<Rendered, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let (withheld, sources): (Vec<_>, Vec<_>) =
@@ -670,7 +683,7 @@ impl LlmDeliberationFaculty {
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
         match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {
-            Ok((view, _)) => Self::render(Some(&view)),
+            Ok((view, _)) => Self::render(Some(&view)).messages,
             Err(mismatch) => {
                 continuum_base::probe!(
                     class = "delib.view.refused",
@@ -718,8 +731,12 @@ impl LlmDeliberationFaculty {
         sources
     }
 
-    fn render(view: Option<&View<ContextMessage>>) -> Vec<ChatMessage> {
-        view.map_or_else(Vec::new, |view| view.render().map(ContextMessage::to_chat).collect()) // map_or_else: no view yet renders nothing
+    /// Her view's messages, and in the same pass under the same hold on it, what among them is hers alone.
+    fn render(view: Option<&View<ContextMessage>>) -> Rendered {
+        Rendered {
+            messages: view.map_or_else(Vec::new, |view| view.render().map(ContextMessage::to_chat).collect()), // map_or_else: no view yet renders nothing
+            hers: super::private_capture::Hers::of(view),
+        }
     }
 
     fn clamp_u32(chars: usize) -> u32 {

@@ -946,6 +946,10 @@ fn a_private_item_renders_private_at_a_start_and_appended_and_every_other_block_
     assert_eq!(of("merged", "a2"), Some(Visibility::Shared), "appended mid-epoch, shared");
     assert_eq!(of("worried the review missed the base", "p1"), Some(Visibility::Private), "private at a start, at whatever level");
     assert_eq!(of("check the head before merging", "p2"), Some(Visibility::Private), "private appended mid-epoch");
+    // the positions a capture withholds are the private blocks' places in the rendered order, her head counted
+    let private = seen.iter().enumerate().filter(|(_, (_, visibility))| *visibility == Visibility::Private).map(|(at, _)| at);
+    assert!(view.private_at().map(|(at, _)| at).eq(private) && view.private_at().count() == 2);
+    assert!(view.private_at().all(|(_, source)| source.source() == "actions"));
     Ok(())
 }
 

@@ -50,12 +50,13 @@ impl Actions<'_> {
         }
     }
 
-    /// Her newest act (the one in flight, which her act's tail carries) as this source's item,
+    /// Her act `seq` (the one in flight, which her act's tail carries) as this source's item,
     /// following the act before it in its room: its element, cause, identity and outcome hash are
     /// what her tail's result item carries, so her view judges it on its arrival
-    /// (`tail::Tail`, CONTINUUM-ENGINE section 5 invariant 4). `None` with no act in flight.
-    pub(crate) fn newest(&self) -> Option<Item<ContextMessage>> {
-        let act = self.memory.in_flight_rendering()?;
+    /// (`tail::Tail`, CONTINUUM-ENGINE section 5 invariant 4), and who may read it is what her tail's call and
+    /// result carry. `None` when her memory no longer holds that act.
+    pub(crate) fn newest(&self, seq: u64) -> Option<Item<ContextMessage>> {
+        let act = self.memory.rendering_of(seq)?;
         let (earlier, _) = self.memory.action_renderings();
         let cause = earlier
             .iter()

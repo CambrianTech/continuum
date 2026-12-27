@@ -589,6 +589,7 @@ impl LlmDeliberationFaculty {
         // tail whose floor the allocation had not granted: a head clip inside a prompt that
         // fit the window (capacity_and_wire fixtures: 1 and 3 view messages, 2026-10-23).
         let view_messages: Vec<ChatMessage> = all_messages.history.drain(..view_len).collect();
+        let hers = std::mem::take(&mut all_messages.hers);
         all_messages.grounding_at = all_messages.grounding_at.saturating_sub(view_len);
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
@@ -643,6 +644,7 @@ impl LlmDeliberationFaculty {
                 fitted.refit.grounding_at += view_len;
                 fitted.refit.history_len += view_len;
                 fitted.refit.view_len = view_len;
+                fitted.refit.hers = hers;
                 fitted.refit.settled_len = settled_len;
                 for (index, _) in &mut fitted.refit.result_pointers {
                     *index += view_len;
@@ -798,6 +800,10 @@ impl LlmDeliberationFaculty {
                 refit.grounding_len += 1;
             }
             judged_tail.splice(0..0, judged);
+        }
+        // Her tail as this prompt sends it follows her view; when an item of it is hers alone, the reading says so.
+        if judged_tail.iter().any(|item| item.visibility() == continuum_context::perceived::Visibility::Private) {
+            refit.hers.tail_is_hers(refit.view_len);
         }
 
         // #266 KV-cache fix, THE SPLIT ACTUALLY APPLIED. The split composer
