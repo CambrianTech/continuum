@@ -426,8 +426,12 @@ force us into minds entirely of room parts, just that these typical LLM roles ca
   Predictors advise and never direct placement (Codex). No quorum on event delivery (Codex).
 - **Asking and reading are two paths** (Cormac). A request to a role is a card on its room's board: who asks, state,
   claim, result, ordered by priority and age. What the historian reads is never a card per fact: facts stay in each
-  mind's own store, read under her permission, with her digested record (#6664) as the durable watermark. It writes
-  back a lesson she can weigh.
+  mind's own store, read under her permission. It writes back a lesson she can weigh.
+- **Two kinds of progress, never one** (Codex). Her digested record (#6664) says what her own dream turned into a
+  fact; it says nothing about what a role has read. Each reader keeps its own durable progress, scoped to the source
+  mind, the role and the grant it read under, advanced only when its outcome is acknowledged, and replayed
+  idempotently. Tests: a crash between her digest and the role's first read loses nothing; two readers advance
+  independently.
 - A room can seat several roles and residents together; that is a team, with no new mechanism.
 - The second role is chosen from the measured one-off callers and must differ from the historian as much as possible,
   so the contract is designed against both. Not a vision describer: a mind sees projected pixels directly, and
