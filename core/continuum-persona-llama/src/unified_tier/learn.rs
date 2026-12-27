@@ -160,6 +160,10 @@ impl Learns for UnifiedTier<'_, '_> {
         }
     }
 
+    fn learn_widest(&mut self, rows: NonZeroU32) -> bool {
+        self.learning.is_some() && Learner::new(self.ctx).widest(rows)
+    }
+
     fn learn_cancel(&mut self) -> Option<Finished> {
         let open = self.learning.take()?;
         Some(open.run.finish(&mut Learner::new(self.ctx)))

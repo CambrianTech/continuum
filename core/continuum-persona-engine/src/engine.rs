@@ -498,6 +498,12 @@ where
         Ok((unit?, took))
     }
 
+    /// The most rows the open reply's next training unit trains, and each after it until told again. False when nothing of
+    /// it is left to train.
+    pub fn learn_widest(&mut self, rows: std::num::NonZeroU32) -> bool {
+        self.tier.learn_widest(rows)
+    }
+
     /// End the open reply now, wherever its mind is (`Learns::learn_cancel`).
     pub fn learn_cancel(&mut self) -> Option<T::Learned> {
         self.tier.learn_cancel()
