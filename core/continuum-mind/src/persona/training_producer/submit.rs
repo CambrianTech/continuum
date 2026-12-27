@@ -276,15 +276,17 @@ pub(super) fn read_lived_calls(
             .call(&cursor)
             .map_err(|e| e.to_string())
             .and_then(|call| {
+                let held = call.head.prompt_held();
                 call.response
-                    .map(|response| (call.request, response))
+                    .map(|response| (call.request, response, held))
                     .ok_or_else(|| "no terminal response".to_string())
             });
         match decoded {
-            Ok((request, response)) => calls.push(crate::genome::fine_tuning::LivedCall {
+            Ok((request, response, prompt_held)) => calls.push(crate::genome::fine_tuning::LivedCall {
                 capture: cursor,
                 request,
                 response,
+                prompt_held,
             }),
             Err(e) => {
                 missing.get_or_insert_with(|| format!("capture {cursor}: {e}"));

@@ -181,6 +181,30 @@
             assert!(!examples.is_empty() && examples.iter().all(|e| e.lived.is_some()), "every example is a call she lived");
         }
 
+        /// what this catches (card bca40b98, 2026-12-27): an act that followed her last one was captured as what came after
+        /// it, and settled as a lesson: her answer, without the conversation it answered. The turn waits, whole.
+        #[test]
+        fn a_turn_with_a_call_that_is_only_its_tail_waits() {
+            use crate::inference::lived::PromptHeld;
+            let me = Uuid::new_v4();
+            let mut r = row(Some(Uuid::new_v4()), Some(me), Some(CreditRole::Owner));
+            r.receipts = vec![served_receipt("first", "served-model"), served_receipt("followed", "served-model")];
+            r.prompt = "The parser drops the last token when the input ends without a newline.".into();
+            r.completion = "Fixed: the tokenizer now flushes its pending token at end of input, and a regression test feeds it.".into();
+            let calls = |second: PromptHeld| {
+                let mut calls: Vec<_> = r.receipts.iter().map(crate::persona::training_producer::test_support::lived_call).collect();
+                calls[1].prompt_held = second;
+                calls
+            };
+            let (tail, unsaid, whole) = (calls(PromptHeld::Tail), calls(PromptHeld::Unsaid), calls(PromptHeld::Whole));
+            for held in [tail, unsaid] {
+                r.lived = Some(held);
+                assert!(staged_submission_params(me, "Kimi", &r, true).is_err(), "the first call is not taught alone either: the row would be spent");
+            }
+            r.lived = Some(whole);
+            assert!(staged_submission_params(me, "Kimi", &r, true).is_ok());
+        }
+
         /// what this catches (goal 8, card 67af4fca): the task captured with the card must
         /// reach the examples a settled row becomes. Dropped on the way, every example reads
         /// as unknown to `cognition::held_out::trained`, and no gene is ever judged on a

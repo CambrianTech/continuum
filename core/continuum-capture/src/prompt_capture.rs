@@ -331,6 +331,37 @@ mod tests {
         assert_eq!(continuum_engine::inference::wire_tap::take(private_id), None, "her mind room arms nothing");
     }
 
+    // what this catches (Codex on #6639): asking whether a call holds her whole prompt by decoding all of it: a request
+    // whose body does not read then says nothing, though its terms stand whole in the frame's head.
+    #[test]
+    fn a_calls_terms_are_read_from_its_head_alone() {
+        let dir = tempfile::tempdir().expect("capture fixture directory");
+        let persona = Uuid::new_v4();
+        let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
+        let said = "a body that will be damaged";
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", said)], ..TextGenerationRequest::mint(Vec::new()) };
+        let mut lease = CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), continuum_engine::ai::RequestId::mint()), &request);
+        let cursor = lease.finish(None, Some("done")).expect("the call's end is recorded");
+        fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }).collect()
+        }
+        let mut damaged = 0;
+        for file in files(dir.path()) {
+            let mut bytes = std::fs::read(&file).expect("test: read");
+            if let Some(at) = bytes.windows(said.len()).position(|window| window == said.as_bytes()) {
+                bytes[at..at + said.len()].fill(0xC1); // no byte of UTF-8, and never used by MessagePack
+                std::fs::write(&file, bytes).expect("test: damaged");
+                damaged += 1;
+            }
+        }
+        assert_eq!(damaged, 1, "fixture: the body is where it was written");
+        let playback = Playback::at(dir.path(), persona);
+        let detail = playback.detail(&cursor).expect("read back");
+        assert!(detail.submitted.is_none() && !detail.issues.is_empty(), "the body does not read");
+        let head = playback.submitted_head(&cursor).expect("its head reads").expect("its submission stands");
+        assert_eq!(head.prompt_held(), continuum_engine::inference::lived::PromptHeld::Whole);
+    }
+
     // what this catches: two sinks of one persona (an eval fork assembled while the first call
     // runs) that append over each other or share a session, so one call's end is joined to the
     // other's request; or a sink made after the last one dropped (a core restart) that loses the

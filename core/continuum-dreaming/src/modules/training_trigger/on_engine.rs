@@ -59,6 +59,11 @@ pub(crate) enum OnEngineError {
     /// Her competence could not be read, so nothing says whether another gene has it.
     #[error("her competence was not read: {0}")]
     Unsigned(#[from] crate::genome::signature::MintRefusal),
+    /// Whether a queued example holds her whole prompt could not be read: it waits, and is not withdrawn for it.
+    #[error("the capture of a lesson of hers: {0}")]
+    Capture(#[from] crate::cognition::prompt_capture::PlaybackError),
+    #[error("the capture class: {0}")]
+    CaptureClass(#[source] std::io::Error),
     /// The leases do not cover what the engine measured.
     #[error("its leases do not cover the measured memory: {0}")]
     Coverage(&'static str),
@@ -289,6 +294,14 @@ fn seat_of(said: &Said) -> SeatId {
     }
 }
 
+/// The conversation `lesson` is told as: none for a turn of hers, which is its ids.
+fn told(lesson: &Lesson) -> Option<&[serde_json::Value]> {
+    match lesson {
+        Lesson::Told(told) => Some(&told.messages),
+        Lesson::Lived(_) => None,
+    }
+}
+
 /// PURE: where the next lesson of `rows` is, past what the journal, the newest generation
 /// (`checkpointed`) and the seat's volatile `progress` hold: counted, no batch read (card d1e5675c).
 fn next_lesson(rows: &[Counted], checkpointed: &HashMap<Uuid, u32>, progress: &HashMap<Uuid, u32>) -> Option<Position> {
@@ -453,10 +466,10 @@ impl TrainingTriggerState {
             }),
         };
         let from_generation = matches!(shadow, ShadowSource::Generation(_));
-        let lesson_messages = sized_for.messages.len();
+        let lesson_messages = told(&sized_for).map(<[_]>::len);
         let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
         let run = SeatRun::measure(port.as_ref(), measure)?;
-        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
+        continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages = ?lesson_messages,
             submission = %at.submission, learned = at.learned, accepted_at = %accepted_at, capture = ?capture,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");
         let seat = EngineSeat {
