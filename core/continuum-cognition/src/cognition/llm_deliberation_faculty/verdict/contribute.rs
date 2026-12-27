@@ -362,7 +362,7 @@ impl LlmDeliberationFaculty {
             let expected = self.expected_occupancy(&binding, view.fresh_tokens);
             request.turn_bound = self.turn_bound(expected);
             let activity = crate::cognition::context_streams::activity::of_step(ws);
-            self.view_offered(activity, &view);
+            self.view_offered(activity, &mut view);
             let result = self
                 .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected }, receipts)
                 .await?;

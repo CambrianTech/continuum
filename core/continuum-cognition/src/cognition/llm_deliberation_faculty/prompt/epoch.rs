@@ -518,9 +518,11 @@ impl LlmDeliberationFaculty {
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
     pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        // an act served without being offered first holds the head it was sent behind now
         if let Some(held) = view.pending_tools.take() {
             self.commit_tools(held);
         }
+        self.tools_answered();
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         let memory = self.working_memory.as_deref();
         self.views.with_mut(activity, |held| {
@@ -545,14 +547,19 @@ impl LlmDeliberationFaculty {
     }
 
     /// Her prompt is handed to the engine now: its tail as sent is offered to her view (`View::offer_tail`) and kept
-    /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it.
-    pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &DeliberationPromptView) {
+    /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it. The head
+    /// it is sent behind is hers from now too (`offer_tools`): the act that follows asks for the same first bytes.
+    pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        if let Some(head) = view.pending_tools.take() {
+            self.offer_tools(head);
+        }
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         self.offer_view(activity, |context| context.offer_tail(sent));
     }
 
     /// The engine refused her prompt before holding any of it: her next render judges her tail afresh.
     pub(in super::super) fn view_withdrawn(&self, activity: continuum_persona_engine::protocol::ActivityId) {
+        self.withdraw_tools();
         self.offer_view(activity, continuum_context::view::View::withdraw_tail);
     }
 

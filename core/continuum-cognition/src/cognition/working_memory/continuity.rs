@@ -261,16 +261,13 @@ impl WorkingMemory {
         }
     }
 
-    /// Keep her head's held tool set as this act left it, for the checkpoint; `None` forgets it.
-    pub(crate) fn keep_tools(&self, held: Option<super::held_tools::HeldTools>) {
+    /// Keep her head as an act sends it, for the checkpoint: the tool set it holds and the text it was sent with.
+    /// Returns the head it replaced, so an act the engine refused before holding any of it puts that one back.
+    pub(crate) fn replace_head(&self, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
         self.touch();
-        *self.held_tools.lock() = held;
-    }
-
-    /// Keep the text her held head was sent with, for the checkpoint.
-    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
-        self.touch();
-        *self.sent_head.lock() = Some(sent.clone());
+        let tools = std::mem::replace(&mut *self.held_tools.lock(), head.tools);
+        let sent = std::mem::replace(&mut *self.sent_head.lock(), head.sent);
+        super::held_tools::KeptHead { tools, sent }
     }
 
     /// The text her held head was sent with, as last kept (or restored).
@@ -279,7 +276,7 @@ impl WorkingMemory {
     }
 
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
-    /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+    /// `replace_head` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
         self.held_tools.lock().clone()

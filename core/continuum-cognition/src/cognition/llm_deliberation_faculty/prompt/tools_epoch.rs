@@ -67,7 +67,7 @@ use continuum_context::allocation::{id, ActPlan, Head};
 use super::framing::FramingOffer;
 use super::*;
 use crate::cognition::tool_surface::{tool_surface_tokens_of, SelectedSurface, ToolSet, ToolsLeveled, VerbChange};
-use crate::cognition::working_memory::held_tools::SentHead;
+use crate::cognition::working_memory::held_tools::{KeptHead, SentHead};
 use crate::cognition::work_preconditions::WorkVerb;
 
 /// What her head holds for its epoch: one type with what her checkpoint keeps
@@ -486,15 +486,57 @@ impl LlmDeliberationFaculty {
     /// Publish only after the final fit and budget check accept the prompt. A refused fit
     /// has no new tool head to resume, even when its allocation proposed cheaper levels.
     pub(in super::super) fn commit_tools(&self, head: HeldHead) {
+        self.publish(head);
+    }
+
+    /// Her prompt is handed to the engine behind `head`: it is hers from now, in her epoch and in her checkpoint, not
+    /// from when the answer lands. An engine part way through reading it, a restart in the middle of that read, or an
+    /// act that failed after prefill is followed by an act that asks for the same head, so what was read is kept
+    /// (Aiko, the M5, 2026-12-27: a head turned at 02:27Z was still unanswered at two restarts, each of which asked
+    /// for the head before it and threw away 291k and then 166k tokens read of a 900k-token prompt). The head it
+    /// replaced is kept until the engine answers or refuses ([`Self::withdraw_tools`]).
+    pub(in super::super) fn offer_tools(&self, head: HeldHead) {
+        let replaced = self.publish(head);
+        *self.replaced_head.lock() = Some(replaced);
+    }
+
+    /// The engine refused her prompt before holding any of it: the head it was sent behind was never read, so the
+    /// one she held before it is hers again, as the engine still holds her under it.
+    pub(in super::super) fn withdraw_tools(&self) {
+        let Some(Replaced { held, kept }) = self.replaced_head.lock().take() else {
+            return; // nothing was offered since her last answer
+        };
+        if let (Some(memory), Some(kept)) = (self.working_memory.as_deref(), kept) {
+            memory.replace_head(kept);
+        }
+        let KeptHead { tools, sent } = held;
+        *self.sent_head.lock() = sent;
+        *self.tools_epoch.lock() = tools;
+    }
+
+    /// The engine answered the prompt her head was offered with: the head before it is gone.
+    pub(in super::super) fn tools_answered(&self) {
+        *self.replaced_head.lock() = None;
+    }
+
+    /// `head` becomes the one her epoch holds and her checkpoint keeps. Returns what each held before.
+    fn publish(&self, head: HeldHead) -> Replaced {
         let HeldHead { tools, sent } = head;
         let mut epoch = self.tools_epoch.lock();
-        if let Some(memory) = self.working_memory.as_deref() {
-            memory.keep_tools(Some(tools.clone()));
-            memory.keep_sent_head(&sent);
-        }
-        *self.sent_head.lock() = Some(sent);
-        *epoch = Some(tools);
+        let kept = self.working_memory.as_deref().map(|memory| {
+            let sent = SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) };
+            memory.replace_head(KeptHead { tools: Some(tools.clone()), sent: Some(sent) })
+        });
+        let sent = self.sent_head.lock().replace(sent);
+        Replaced { held: KeptHead { tools: epoch.replace(tools), sent }, kept }
     }
+}
+
+/// The head an offered prompt replaced: what her epoch held, and what her checkpoint kept (absent with no working
+/// memory to keep one).
+pub(in super::super) struct Replaced {
+    held: KeptHead,
+    kept: Option<KeptHead>,
 }
 
 /// One tool as her view names it: its function signature, the JSON line the list at the top shows for a tool (the

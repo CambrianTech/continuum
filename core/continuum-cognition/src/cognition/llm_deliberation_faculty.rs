@@ -222,6 +222,8 @@ pub struct LlmDeliberationFaculty {
     tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
     /// The text that head was sent with, changed only where her head is (`prompt/tools_epoch.rs`).
     sent_head: parking_lot::Mutex<Option<crate::cognition::working_memory::held_tools::SentHead>>,
+    /// The head her last offered prompt replaced, until the engine answers or refuses it (`prompt/tools_epoch.rs`).
+    replaced_head: parking_lot::Mutex<Option<prompt::Replaced>>,
     /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
     hands_seen: parking_lot::Mutex<Option<prompt::surface_receipt::Seen>>,
     /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
@@ -265,6 +267,7 @@ impl LlmDeliberationFaculty {
             views: prompt::Views::default(),
             tools_epoch: parking_lot::Mutex::new(None),
             sent_head: parking_lot::Mutex::new(None),
+            replaced_head: parking_lot::Mutex::new(None),
             hands_seen: parking_lot::Mutex::new(None),
             tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
