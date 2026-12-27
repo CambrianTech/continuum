@@ -61,7 +61,9 @@ fn node() -> std::io::Result<Node> {
     let (seen, behind) = unbounded_channel();
     let mut journal = Journal::new(class, seals);
     journal.behind = Box::new(move |mind, now| {
-        seen.send((mind, now)).ok(); // a test that has ended hears no more
+        if seen.send((mind, now)).is_err() {
+            assert_eq!(now.waiting, 0, "a test ends when what it told is written");
+        }
     });
     let journal = start(journal, &Bus::new(), OwnerId(Uuid::nil()), 0);
     Ok(Node { _root: root, now, to, journal, sealed, behind, through })
@@ -87,8 +89,8 @@ async fn backlog(node: &mut Node) -> Result<Vec<(usize, bool)>, Box<dyn std::err
         let (mind, now) = tokio::time::timeout(std::time::Duration::from_secs(10), node.behind.recv()).await?.ok_or("the journal is gone")?;
         assert_eq!(mind, SLOW, "nobody else was behind");
         assert_eq!((now.waiting > 0, now.waiting > 0), (now.waiting_id_bytes > 0, now.oldest.is_some()));
-        assert_eq!(now.writing_id_bytes > 0, now.writing_for.is_some());
-        said.push((now.waiting, now.writing_for.is_some()));
+        assert!(now.writing.is_none_or(|writing| writing.id_bytes > 0));
+        said.push((now.waiting, now.writing.is_some()));
         if said.last() == Some(&(0, false)) {
             return Ok(said);
         }

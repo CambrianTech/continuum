@@ -147,11 +147,6 @@ pub(crate) fn emit_teach_progress(
             }),
         );
     }
-    tracing::info!(
-        target: "genome::teach",
-        done, total, task = task_id, solved, with_correction,
-        "teach task graded"
-    );
 }
 
 /// A lifecycle MILESTONE event — `started` (carries `total`, the progress bar's

@@ -35,8 +35,14 @@ pub(super) struct Gauge {
     pub waiting: usize,
     pub waiting_id_bytes: u64,
     pub oldest: Option<Duration>,
-    pub writing_id_bytes: u64,
-    pub writing_for: Option<Duration>,
+    pub writing: Option<Written>,
+}
+
+/// What is being written: its logical id bytes, and for how long it has been.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Written {
+    pub id_bytes: u64,
+    pub since: Duration,
 }
 
 impl Backlog {
@@ -84,8 +90,7 @@ impl Backlog {
             waiting: self.waiting.len(),
             waiting_id_bytes: self.id_bytes,
             oldest: self.waiting.front().map(|(since, _)| now.saturating_duration_since(*since)),
-            writing_id_bytes: self.writing.map_or(0, |writing| writing.id_bytes), // map_or: nothing is being written
-            writing_for: self.writing.map(|writing| now.saturating_duration_since(writing.since)),
+            writing: self.writing.map(|writing| Written { id_bytes: writing.id_bytes, since: now.saturating_duration_since(writing.since) }),
         })
     }
 }
@@ -136,8 +141,7 @@ mod tests {
             waiting,
             waiting_id_bytes,
             oldest: oldest.map(Duration::from_secs),
-            writing_id_bytes: writing.map_or(0, |_| 400),
-            writing_for: writing.map(Duration::from_secs),
+            writing: writing.map(|seconds| Written { id_bytes: 400, since: Duration::from_secs(seconds) }),
         });
         assert_eq!(hers.gauge(later(4)), said(3, 800, Some(3), Some(4)), "two arrays, equal in their ids, are two");
         hers.wrote();

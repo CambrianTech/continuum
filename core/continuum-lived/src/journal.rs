@@ -147,7 +147,7 @@ fn say(mind: Uuid, outcome: &Outcome) {
 }
 
 fn say_backlog(mind: Uuid, now: Gauge) {
-    continuum_base::probe!(class = "lived.journal.backlog", persona = %mind, waiting = now.waiting, waiting_id_bytes = now.waiting_id_bytes, oldest = ?now.oldest, writing_id_bytes = now.writing_id_bytes, writing_for = ?now.writing_for, "turns of hers waiting on the one being written");
+    continuum_base::probe!(class = "lived.journal.backlog", persona = %mind, waiting = now.waiting, waiting_id_bytes = now.waiting_id_bytes, oldest = ?now.oldest, writing = ?now.writing, "turns of hers waiting on the one being written");
 }
 
 /// Write one thing told of `mind` off every worker, and bring her keeper back.
