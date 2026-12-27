@@ -96,6 +96,13 @@ impl Learner<'_, '_> {
         let unit = unsafe { sys::llama_opt_learn_last_unit(self.ctx.as_ptr()) };
         (unit.decoded, unit.trained)
     }
+
+    /// The most rows the open walk's reverse units train from the next one on (the fork's `llama_opt_learn_widest`). False
+    /// when no walk in tiles is open.
+    pub fn widest(&mut self, rows: std::num::NonZeroU32) -> bool {
+        // SAFETY: the learner holds the live context; native code reads the count and sets one field of an open reply
+        unsafe { sys::llama_opt_learn_widest(self.ctx.as_ptr(), rows.get()) }
+    }
 }
 
 impl Walking {

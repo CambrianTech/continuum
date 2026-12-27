@@ -553,7 +553,8 @@ fn a_proposed_gene_set_waits_for_her_view_to_turn_over() {
     faculty.genome.page_in(Arc::new(vec![gene("held")]));
     let first = served_tools_view(&faculty, &ws_of(120), 200_000);
     assert!(first.capacity_error.is_none(), "precondition: the first act starts her view");
-    let proposal = Composed { proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
+    let blocks = continuum_base::mind_room::Stream::of(uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2));
+    let proposal = Composed { blocks, runnable: vec!["held".into(), "routed".into()], proposed: Phenotype { genes: vec![gene("routed")] }, held: Some(Phenotype { genes: vec![gene("held")] }) };
     assert_eq!(faculty.genome.propose(proposal), Proposed::Deferred);
     served_tools_view(&faculty, &ws_of(121), 200_000);
     assert_eq!(*faculty.genome.applied(), vec![gene("held")], "an act that appends sends the held set");
