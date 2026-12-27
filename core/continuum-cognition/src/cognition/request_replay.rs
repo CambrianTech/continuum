@@ -355,14 +355,14 @@ impl ActionCommand for CognitionReplayRequest {
             .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
         let selected = p.selected.clone();
         let class = crate::cognition::introspect_commands::prompt_class()?;
-        let prepared = tokio::task::spawn_blocking(move || {
-            let detail = prompt_capture::Playback::of(&class, persona)
+        let prepared = prompt_capture::Playback::of(&class, persona).reading(move |playback| {
+            let detail = playback
                 .detail(&selected)
                 .map_err(crate::cognition::introspect_commands::playback_refusal)?;
             prepare(detail, &p, persona)
         })
         .await
-        .map_err(|e| CommandError::Internal(e.to_string()))??;
+        .map_err(crate::cognition::introspect_commands::playback_refusal)??;
         let registry = crate::ai::adapter::global_registry();
         let (provider, model) = (prepared.provider.as_str(), prepared.model.as_str());
         let adapter = registry.read().await.get_arc(provider).ok_or_else(|| {

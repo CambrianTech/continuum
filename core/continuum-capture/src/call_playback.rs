@@ -37,6 +37,8 @@ pub enum PlaybackError {
     Log(#[from] LogError),
     #[error(transparent)]
     Frame(#[from] FrameError),
+    #[error("the read ended without an answer: {0}")]
+    Unfinished(#[from] tokio::task::JoinError),
 }
 
 /// A call's cursor: its identity.
@@ -161,6 +163,11 @@ impl Playback {
     /// `persona`'s calls in `class` (the prompt-captures scope, `capture::prompt_class`).
     pub fn of(class: &ClassWriter, persona: Uuid) -> Self {
         Self { writer: class.owned_by(persona) }
+    }
+
+    /// `read` over her captures, off the threads that serve: a capture is files. The one hop every async reader takes.
+    pub async fn reading<T: Send + 'static>(self, read: impl FnOnce(&Self) -> T + Send + 'static) -> Result<T, PlaybackError> {
+        Ok(tokio::task::spawn_blocking(move || read(&self)).await?)
     }
 
     /// `persona`'s calls under a `fixtures` class rooted at `dir`, for a test or tool.

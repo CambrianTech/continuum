@@ -29,6 +29,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 }
 
 mod whole_loop {
+    mod queued_tail;
     use super::*;
     use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, SeatWork, StepOutcome, TileLine, Unavailable};
     use std::num::{NonZeroU32, NonZeroU64};

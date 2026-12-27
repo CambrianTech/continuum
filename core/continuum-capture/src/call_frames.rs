@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use continuum_engine::ai::types::{ChatMessage, TextGenerationRequest, TextGenerationResponse};
-use continuum_engine::inference::lived::{Lived, Sent, Served};
+use continuum_engine::inference::lived::{Lived, PromptHeld, Sent, Served};
 use continuum_engine::inference::wire_tap::Wire;
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use ts_rs::TS;
@@ -115,6 +115,17 @@ pub struct SubmittedHead {
     /// such a call rather than guess them.
     #[serde(default)]
     pub terms: Option<CapturedTerms>,
+}
+
+impl SubmittedHead {
+    /// How much of her prompt this submission's messages hold, by the terms it was dispatched under.
+    pub fn prompt_held(&self) -> PromptHeld {
+        match self.terms.map(|terms| terms.after) {
+            None => PromptHeld::Unsaid,
+            Some(None) => PromptHeld::Whole,
+            Some(Some(_)) => PromptHeld::Tail,
+        }
+    }
 }
 
 /// Which room thread a request was rendered from (Fable's thread-history slice sets it).

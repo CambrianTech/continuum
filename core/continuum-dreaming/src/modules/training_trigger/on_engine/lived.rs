@@ -20,16 +20,61 @@ use crate::genome::fine_tuning::training_demand::TrainingDemand;
 use crate::genome::fine_tuning::types::TrainingExample;
 use crate::genome::signature::GeneSignature;
 use crate::genome::learner::example::learn_messages;
+use crate::cognition::prompt_capture::{Playback, PlaybackError};
+use crate::inference::lived::PromptHeld;
 use crate::modules::training_trigger::durable::{Counted, DurableStore};
 
 /// The source a turn credited to a settled card is stamped with (`training_producer`'s card credit).
 const CARD_CREDIT: &str = "card-credit";
 
-/// Whether `example` may not be taught: said to be a turn of hers with none of the calls she lived, or silence written down
-/// as an answer (the speech-discipline rows, whose every completion is the text PASS).
-fn unteachable(example: &TrainingExample) -> bool {
+/// Why an example is never taught.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, thiserror::Error)]
+pub(super) enum NotTaught {
+    #[error("silence written down as an answer (the speech-discipline rows, whose every completion is the text PASS)")]
+    Silence,
+    #[error("a whole turn flattened into one answer: nothing in it says what any of it answered")]
+    Flattened,
+    #[error("only what followed her last generation was captured: her answer, without the conversation it answered")]
+    Tail,
+    #[error("nothing says it holds her whole prompt, and its capture is gone")]
+    Unproven,
+}
+
+/// Why `example` of `persona`'s is not taught, if it is not. One staged before a call said how much of her prompt it holds
+/// is asked of its capture; a capture that cannot be read now is an error, never a reason to withdraw her work.
+async fn not_taught(persona: Uuid, example: &TrainingExample) -> Result<Option<NotTaught>, OnEngineError> {
     let source = example.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(|source| source.as_str());
-    source == Some(crate::cognition::training_sources::SPEECH_DISCIPLINE_SOURCE) || (example.lived.is_none() && source == Some(CARD_CREDIT))
+    if source == Some(crate::cognition::training_sources::SPEECH_DISCIPLINE_SOURCE) {
+        return Ok(Some(NotTaught::Silence));
+    }
+    let Some(call) = example.lived.as_ref() else {
+        return Ok((source == Some(CARD_CREDIT)).then_some(NotTaught::Flattened));
+    };
+    let held = match call.prompt_held() {
+        PromptHeld::Unsaid => captured(persona, &call.capture).await?,
+        said => said,
+    };
+    Ok(match held {
+        PromptHeld::Whole => None,
+        PromptHeld::Tail => Some(NotTaught::Tail),
+        PromptHeld::Unsaid => Some(NotTaught::Unproven),
+    })
+}
+
+/// How much of her prompt the call at `cursor` holds, as its capture says: unsaid when retention took it, or when it is from
+/// before its terms were kept.
+async fn captured(persona: Uuid, cursor: &str) -> Result<PromptHeld, OnEngineError> {
+    let cursor = cursor.to_owned();
+    let class = crate::cognition::capture::prompt_class().map_err(OnEngineError::CaptureClass)?;
+    match Playback::of(&class, persona).reading(move |playback| playback.detail(&cursor)).await? {
+        Ok(detail) => match detail.submitted {
+            Some(submitted) => Ok(submitted.head.prompt_held()),
+            None if detail.issues.is_empty() => Ok(PromptHeld::Unsaid), // its submission was removed by retention
+            None => Err(OnEngineError::CaptureUnread(detail.issues)),
+        },
+        Err(PlaybackError::NotCaptured(_) | PlaybackError::BadCursor(_)) => Ok(PromptHeld::Unsaid),
+        Err(unread) => Err(unread.into()),
+    }
 }
 
 /// A bucket's rows she lived, and the signature of the competence they teach.
@@ -43,8 +88,8 @@ impl TrainingTriggerState {
     /// one, otherwise minted now (every example of every row embedded) and kept for the next pass. The rows are read one
     /// at a time and each is dropped once its examples are framed, so the mint holds one row and her framed texts, never
     /// her history: on the 5090 a cold start read Kimi's whole bucket (784 rows, 4.67 GB of batches; 131 MB framed) to
-    /// mint and hit the host memory guard at ~42 GiB (Codex, 2026-12-07). A row of flattened
-    /// turns alone is withdrawn in this same read. `None` when no row is left.
+    /// mint and hit the host memory guard at ~42 GiB (Codex, 2026-12-07). A row with
+    /// nothing to teach is withdrawn in this same read, under its reason ([`NotTaught`]). `None` when no row is left.
     pub(super) async fn lived(self: &Arc<Self>, key: &BucketKey, counted: &[Counted]) -> Result<Option<Lived>, OnEngineError> {
         let seen = RowsSeen::of(counted);
         if let Some((minted_from, signature)) = self.on_engine.signatures.lock().get(key) {
@@ -54,19 +99,26 @@ impl TrainingTriggerState {
         }
         let store = self.durable.require().map_err(OnEngineError::Journal)?;
         let mut mint = crate::modules::training_trigger::competence::SignatureMint::begin(key.persona_id, format!("inline:{}", key.trait_kind));
-        let (mut rows, mut unlived): (Vec<Counted>, Vec<Uuid>) = (Vec::with_capacity(counted.len()), Vec::new());
+        let mut rows: Vec<Counted> = Vec::with_capacity(counted.len());
+        let mut withdrawn: std::collections::BTreeMap<NotTaught, Vec<Uuid>> = std::collections::BTreeMap::new();
         for row in counted.iter().cloned() {
             let arrival = store.arrival_of(row.id).await?;
-            if !arrival.examples.is_empty() && arrival.examples.iter().all(unteachable) {
-                unlived.push(row.id);
+            let (mut taught, mut why) = (Vec::with_capacity(arrival.examples.len()), None);
+            for example in &arrival.examples {
+                match not_taught(key.persona_id, example).await? {
+                    None => taught.push(example),
+                    Some(reason) => why = Some(reason),
+                }
+            }
+            if let Some(why) = why.filter(|_| taught.is_empty()) {
+                withdrawn.entry(why).or_default().push(row.id);
                 continue;
             }
-            mint.add(arrival.examples.iter().filter(|example| !unteachable(example)));
+            mint.add(taught.into_iter());
             rows.push(row);
         }
-        if !unlived.is_empty() {
-            let why = "a whole turn flattened into one answer, or silence written as one: neither is something she said to anything".to_owned();
-            Arc::clone(self).retire_in_bucket(key, None, unlived, why, None).await.map_err(OnEngineError::Journal)?; // its caller holds the bucket's gate
+        for (why, unlived) in withdrawn {
+            Arc::clone(self).retire_in_bucket(key, None, unlived, why.to_string(), None).await.map_err(OnEngineError::Journal)?; // its caller holds the bucket's gate
         }
         if rows.is_empty() {
             return Ok(None);
@@ -82,14 +134,15 @@ impl TrainingTriggerState {
     pub(super) async fn next_lived(store: &DurableStore, rows: &mut [Counted], next: impl Fn(&[Counted]) -> Option<Position>) -> Result<Option<(Position, Lesson)>, OnEngineError> {
         while let Some(position) = next(rows) {
             let row = store.arrival_of(position.submission).await?;
+            let persona = rows.iter().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?.key.persona_id;
             let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?;
-            if !unteachable(example) {
+            let Some(why) = not_taught(persona, example).await? else {
                 return Ok(Some((position, learn_messages(example))));
-            }
+            };
             let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(example));
             drop(row); // the whole submission, read again below: never held twice
-            continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned,
-                "a turn flattened into one answer, or silence written as one, is passed over, never taught; the lessons beside it stay");
+            continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned, why = %why,
+                "an example that may not be taught is passed over; the lessons beside it stay");
             let counted = rows.iter_mut().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?;
             // what it was owed goes first: a lesson never taught reserves no window, and once the journal is past it nothing
             // finds it to clear (Codex on #6623). Stopped between the two, it is found and cleared again.

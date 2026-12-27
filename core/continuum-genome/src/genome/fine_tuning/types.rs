@@ -7,6 +7,7 @@
 //! dataset's origin (teacher-synthesized vs operator-curated vs raw)
 //! is load-bearing — it's a typed enum, not a magic string.
 
+use crate::inference::lived::PromptHeld;
 use std::path::PathBuf;
 
 use schemars::JsonSchema;
@@ -149,7 +150,7 @@ impl TrainingDataset {
             let completion = last
                 .get("content")
                 .and_then(|c| c.as_str())
-                .unwrap_or_default()
+                .unwrap_or_default() // no content: an empty completion, which is refused below
                 .to_string();
             let prompt = context
                 .iter()
@@ -242,6 +243,21 @@ pub struct LivedCall {
     pub request: crate::ai::types::TextGenerationRequest,
     /// Her response: text, reasoning and tool calls.
     pub response: crate::ai::types::TextGenerationResponse,
+    /// How much of what she was served `request` holds, as its capture said when it was read.
+    #[serde(default)] // unsaid in a row staged before it was asked
+    pub prompt_held: PromptHeld,
+}
+
+impl LivedCall {
+    /// How much of her prompt `request` holds: what its capture said, else what the request itself gives away. A view of
+    /// more messages than it carries was cut. One that carries as many proves nothing, and stays unsaid.
+    pub fn prompt_held(&self) -> PromptHeld {
+        let cut = || self.request.view_messages.is_some_and(|view| self.request.messages.len() < view as usize); // u32 to usize: lossless on every target we build
+        match self.prompt_held {
+            PromptHeld::Unsaid if cut() => PromptHeld::Tail,
+            said => said,
+        }
+    }
 }
 
 /// Where this dataset came from. The substrate's reputation signal
