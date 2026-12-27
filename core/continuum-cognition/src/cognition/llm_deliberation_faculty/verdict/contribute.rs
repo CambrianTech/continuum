@@ -14,6 +14,11 @@ impl LlmDeliberationFaculty {
         // `.await` below; a swap that happens after this load takes effect on the
         // NEXT turn. See [`ModelBinding`].
         let loaded = self.binding.load_full();
+        let readiness_at = |window: u32| crate::cognition::workspace::CapacityReadiness::new(self.persona_id, self.binding.clone(), loaded.clone(), window);
+        // Before anything is held for this act. Genes run only where this node's engine serves her: elsewhere there are none.
+        if let Some(why) = self.genome.why_unread().filter(|_| loaded.adapter.serves_on_shared_pool()) {
+            return Some(Contribution::genes_unread_refused(why).with_capacity_readiness(Arc::new(readiness_at(loaded.context_window).with_genes())));
+        }
         // Repair a cold remote route before sampling its window or building the
         // prompt. The same act then acquires its selected home lane's admission;
         // no remote-sized request is replayed on a smaller local window.
@@ -80,12 +85,7 @@ impl LlmDeliberationFaculty {
         };
         let decided_window = decided.tokens();
         let mut rendered_lease = act_hold.as_ref().map(crate::capacity::window_grant::ActHold::lease);
-        let capacity_readiness = Arc::new(crate::cognition::workspace::CapacityReadiness::new(
-            self.persona_id,
-            self.binding.clone(),
-            loaded.clone(),
-            decided_window,
-        ));
+        let capacity_readiness = Arc::new(readiness_at(decided_window));
         let binding = {
             // ONE live source, no clamp. The window this turn budgets to is the live
             // served window of the lane THIS persona is actually on — and the ADAPTER

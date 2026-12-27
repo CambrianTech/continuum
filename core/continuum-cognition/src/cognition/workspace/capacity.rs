@@ -43,6 +43,8 @@ pub enum CapacityCause {
     /// The node's board had no room for `bytes` of her prompt's forms (a region's `NoRoom`): she waits for room,
     /// her window is not the cause.
     NoPlace { bytes: u64 },
+    /// Her genes could not be read, so nobody can say what this turn may carry: she waits until they can.
+    Genes(crate::genome::composer::Unread),
 }
 impl std::fmt::Display for CapacityCause {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -50,6 +52,7 @@ impl std::fmt::Display for CapacityCause {
             Self::Window(error) => std::fmt::Display::fmt(error, f),
             Self::OutputRoom(short) => std::fmt::Display::fmt(&PromptCapacityError::from(short), f),
             Self::NoPlace { bytes } => write!(f, "the board has no room for {bytes} bytes of her prompt's forms"),
+            Self::Genes(why) => write!(f, "her genes could not be read: {why}"),
         }
     }
 }
@@ -130,8 +133,19 @@ pub struct CapacityReadiness {
     window: u32,
     dynamic_window: bool,
     fitted_window: Option<u32>,
-    /// What the board refused her turn (`InferenceError::NoPlace`): room for it there is a change her turn waits on.
-    room: Option<Room>,
+    waits: WaitsFor,
+}
+
+/// What sends her refused turn again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaitsFor {
+    /// Her window, her binding or where she is served changing.
+    Window,
+    /// That, or the board having the room it refused her turn (`InferenceError::NoPlace`).
+    Room(Room),
+    /// Her genes being readable (`CapacityCause::Genes`), and nothing else: woken by another change she would be refused
+    /// again, over and over.
+    Genes,
 }
 
 /// Room a refused turn waits for: `bytes` for `consumer` on `tier`, read where the refusal was (Codex on #6420 at
@@ -170,18 +184,31 @@ impl CapacityReadiness {
             window,
             dynamic_window,
             fitted_window: None,
-            room: None,
+            waits: WaitsFor::Window,
         }
     }
 
     /// Also ready when the board has the room it refused (`NoPlace`).
     pub fn with_room(mut self, room: Room) -> Self {
-        self.room = Some(room);
+        self.waits = WaitsFor::Room(room);
         self
     }
 
+    /// Ready when her genes can be read, and at no other change.
+    pub fn with_genes(mut self) -> Self {
+        self.waits = WaitsFor::Genes;
+        self
+    }
+
+    fn room(&self) -> Option<Room> {
+        match self.waits {
+            WaitsFor::Room(room) => Some(room),
+            WaitsFor::Window | WaitsFor::Genes => None,
+        }
+    }
+
     fn room_freed(&self) -> bool {
-        match (self.room, continuum_kernel::resources::ResourceDaemon::global()) {
+        match (self.room(), continuum_kernel::resources::ResourceDaemon::global()) {
             (Some(room), Some(daemon)) => continuum_kernel::resources::topology::room_for(&daemon, room.consumer, room.tier, room.bytes),
             (Some(_), None) | (None, _) => false, // nothing waited on, or no board to free room on
         }
@@ -204,6 +231,9 @@ impl CapacityReadiness {
         self.change_reason().is_some()
     }
     pub fn change_reason(&self) -> Option<&'static str> {
+        if self.waits == WaitsFor::Genes {
+            return crate::genome::composer::readable(self.persona).then_some("genes");
+        }
         if self.room_freed() {
             return Some("room");
         }
@@ -254,7 +284,7 @@ impl CapacityReadiness {
             };
             // The board is subscribed and marked seen before the check below, so a release between the
             // check and the wait still wakes it; with no room waited on, or no board, the arm never fires.
-            let board = self.room.and(continuum_kernel::resources::ResourceDaemon::global()).map(|daemon| {
+            let board = self.room().and(continuum_kernel::resources::ResourceDaemon::global()).map(|daemon| {
                 let mut board = daemon.subscribe();
                 board.borrow_and_update();
                 board

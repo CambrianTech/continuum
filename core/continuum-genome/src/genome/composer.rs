@@ -247,12 +247,12 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
 /// focused line; empty when nothing was said, and then each gene stays as these blocks hold it, but for one that may run
-/// no more). `None` when her genome cannot be read (no serving base, an unreadable trial
-/// file): the caller then keeps the genome she has, and the reason is on the probe stream. Beside
+/// no more). Refused when her genome cannot be read (no serving base, an unreadable trial
+/// file): the turn is then not sent, and the reason is on the probe stream too. Beside
 /// it, what the blocks of `blocks` hold ([`Composed::held`]: the stream of hers this turn continues, each activity
 /// its own), so a changed set can wait for her view's start there. Read under her own id, a mind with a stream for
 /// each activity held nothing, and every changed set would have re-prefilled the context it reached.
-pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
+pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unread> {
     let persona = blocks.owner();
     let all = her_pool(persona)?;
     // one her blocks hold but may not run counts as gone from her pool: it is not carried on, and her proposal applies
@@ -260,7 +260,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Some(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
+        return Ok(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -294,12 +294,12 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
     let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
-    Some(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
+    Ok(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
 }
 
-/// Why her genes could not be read.
-#[derive(Debug, thiserror::Error)]
-enum Unread {
+/// Why her genes could not be read. Never that she has none: that is a composition, of nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unread {
     #[error("no model is served yet")]
     NoBase,
     #[error("there is no continuum home")]
@@ -315,20 +315,21 @@ fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unr
     Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
 }
 
-/// [`read_pool`], or `None` with the reason on the probe stream.
-fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
-    match read_pool(persona) {
-        Ok(pool) => Some(pool),
-        Err(why) => {
-            continuum_base::probe!(
-                class = "genome.trial.unreadable",
-                persona = %persona,
-                error = %why,
-                "her genes could not be read: this turn keeps the genome she has, which after a restart is none"
-            );
-            None
-        }
-    }
+/// Whether `persona`'s genes can be read now: what a turn refused for them waits on.
+pub fn readable(persona: Uuid) -> bool {
+    read_pool(persona).is_ok()
+}
+
+/// [`read_pool`], with a refusal's reason on the probe stream.
+fn her_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    read_pool(persona).inspect_err(|why| {
+        continuum_base::probe!(
+            class = "genome.trial.unreadable",
+            persona = %persona,
+            error = %why,
+            "her genes could not be read: this turn is not sent, neither bare nor in another activity's genes"
+        );
+    })
 }
 
 /// One turn's composition: the phenotype the composer chose, and what the blocks her turn continues hold.

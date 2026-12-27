@@ -98,9 +98,12 @@ fn what_waits_is_adopted_only_by_its_own_activity_and_only_while_it_may_run() {
         assert_eq!(*slot.applied(), there, "{whose}");
     }
 
-    slot.unread();
-    assert_eq!(slot.adopt_at_start(), None, "her genes could not be read: nothing is adopted unchecked");
+    // what this catches (Codex, card 10503fbf): a turn whose genes could not be read sent in the last activity's, or bare after
+    // a restart; one who was read and has none taken for it; and the refusal outliving the next reading
+    slot.unread(Unread::NoBase);
+    assert_eq!((slot.adopt_at_start(), slot.why_unread()), (None, Some(Unread::NoBase)), "nothing is adopted unchecked");
     slot.keep(composed_in(a, &all, &here, Some(&here)));
+    assert_eq!(slot.why_unread(), None);
     assert_eq!(slot.adopt_at_start().as_deref(), Some(&routed.to_vec()), "it waited through the turns elsewhere");
 
     slot.propose(composed_in(a, &all, &routed, Some(&here)));
@@ -108,6 +111,8 @@ fn what_waits_is_adopted_only_by_its_own_activity_and_only_while_it_may_run() {
     assert_eq!(slot.adopt_at_start(), None, "a gene of it was retired while it waited");
     slot.keep(composed_in(a, &["speech"], &[], None));
     assert!(slot.applied().is_empty(), "the gene its blocks hold was retired: it is not carried on");
+    assert_eq!(slot.why_unread(), None, "she has none, and that was read");
+    assert_eq!(GenomeSlot::default().why_unread(), None, "nothing was asked of a slot nobody composes for");
 }
 
 // what this catches: an ask answered by two ticks (a second composition for a turn that asked once), or carried
