@@ -267,6 +267,54 @@ inside an indexer pool, the donor moved on, cut below the head, a regroup pendin
 K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
 before and after, on the 35B.
 
+**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; not built). The borrow above is
+not a lesson's own mechanism. Three things need a stream that begins as a copy of a resident stream's past and then
+goes its own way, and each was about to build it: a lesson (above); a replay arm, which asks what she would have
+answered had an earlier item of her view been different; and a one-off of hers (a review, a dream) whose prompt opens
+with her head. The verb is one, in the fork and the scheduler, owner Fable:
+
+```text
+fork(parent: stream, at: a checkpoint of the parent's, basis) -> child stream | Refused
+```
+
+- **What the child holds.** Steps 1 and 2 above, for any caller: table entries for the parent's whole pages below
+  `at` (read where they lie, no byte moved), its own copy of the page `at` lies in, the parent's recurrent state from
+  the checkpoint at `at`, and a lease on those pages and that checkpoint. Everything past `at` is the child's own. Its
+  marginal bytes (the one copied page a layer, the checkpoint if it is copied, its own tail) are charged through the
+  pager like any stream's.
+- **`at` is a checkpoint, never an arbitrary row.** A hybrid's recurrent state exists only where one was taken
+  (`driver/history.rs`: her view ends, her settled front, the ladder's rungs). A caller that differs from the parent
+  at row `d` forks at the deepest checkpoint at or below `d` and reads forward from there; those rows are counted as
+  replayed.
+- **Conditions** (Codex, 2026-12-27): the same authorized principal and activity as the parent's turn (an external
+  driver's streams are never a parent for a resident's, nor the reverse); the child's input equal to the parent's
+  token for token up to `at`; the same model and applied genes at `at`; K/V and recurrent state taken at the same
+  boundary; the parent's pages and checkpoint leased, immutable, until the child completes or is cancelled.
+- **A refusal is typed and costs the parent nothing**: no checkpoint at or below, another basis, another principal,
+  the parent no longer held, a regroup pending below `at`. The caller then reads its whole input as today and says
+  which refusal it met. For a past turn, "the parent's state then is not available" is its own answer, never a
+  measured zero of shared rows.
+- **The parent is untouched, proven**: after sibling children with different tails, after a refused fork and after a
+  child cancelled part way, the parent's next logits and its checkpoint are byte for byte what they were (the
+  `WALK_LIVE_SHARED` cases above, on streams, with those three added).
+
+The callers, in the order they are built:
+1. *A lesson*: `lesson_stream` forks the stream its turn was served on (step 0) in place of prefilling. Gate: prefilled
+   context rows per lesson and time to the first trained row on the M5's 35B, before and after.
+2. *A replay arm* (`cognition/replay-request`): a third identity beside `isolated` and `resident`, forked from her
+   stream, with typed message edits bound to the captured request's hash. It exists because a resident's captured call
+   is a continuation: its messages are only that turn's tail, the rest is her K/V (Atlas, the M5, 2026-12-27 07:13Z:
+   32 tail messages of a 519-message view, 90,142 input tokens), so no arm that changes her earlier view can be
+   rebuilt from a capture. Her own stream, memory, history and learning are never written.
+3. *A one-off of hers*, when the one-off lane is built.
+
+What the verb does not give (measured 2026-12-27): a lesson older than her present head shares only the bytes before
+the first changed tool with her stream (the M5: 2,252 of 502,068 and of 198,313 tokens; the 5090: 70 of 27,867 and of
+33,948), because its turn was served behind another head. Only her state from then would serve it. Open, the cache
+owner's to price (Codex): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
+reference, against the read it saves; and the order lessons are taken in (Cormac's `next_lesson`), which decides how
+many meet a parent that still holds their past.
+
 **One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
 so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
 hers (`driver.rs` `shadows`, `driver/in_work.rs`), and her kept pair is one per mind and model
