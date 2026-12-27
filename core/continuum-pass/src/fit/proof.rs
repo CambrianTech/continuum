@@ -10,7 +10,7 @@ use continuum_frame::{CaptureSeq, CaptureTime, Device, Edges, FrameId, Generatio
 
 use super::{Channels, Fit, FitRefused, Fits, Fitting, Framed, Landed, Norm, Plane, Submission, Target};
 use crate::resample::Filter;
-use crate::{Cpu, Hold, Queues, Ran, Refused, View};
+use crate::{Cpu, Hold, Kept, Queues, Ran, Refused};
 
 #[cfg_attr(feature = "metal", path = "proof/metal.rs")]
 #[cfg_attr(not(feature = "metal"), path = "proof/none.rs")]
@@ -305,40 +305,22 @@ pub fn lent_on_every_device(regions: &dyn Regions, case: &Case) -> Vec<(&'static
     std::iter::once(("cpu", lent(&Cpu, regions, case))).chain(gpu::lent(regions, case)).collect()
 }
 
-/// A frame as a reader holds it: one slot of a ring whose other slots belong to others. The neighbours hold
-/// [`Ringed::OTHERS`], so a kernel that reads outside the held slot fits a different picture.
-pub struct Ringed {
-    ring: Region,
-    held: View<'static>,
-}
+/// A frame as a reader holds it: one slot of a ring whose other slots belong to others, kept by the ring itself.
+pub type Ringed = Kept<Region>;
 
-impl Ringed {
-    /// What every byte outside the held slot holds.
-    pub const OTHERS: u8 = 0xa5;
+/// What every byte of a proof's ring outside the held slot holds, so a kernel that reads outside the slot fits a
+/// different picture.
+pub const OTHERS: u8 = 0xa5;
 
-    /// `frame` copied into the middle slot of a ring of three, each neighbour as long as `before`.
-    pub fn around(regions: &dyn Regions, frame: &Region, before: usize) -> Result<Self, Unproven> {
-        let mut ring = regions.region(before + frame.len() + before)?;
-        ring.as_mut_slice().fill(Self::OTHERS);
-        ring.as_mut_slice()[before..before + frame.len()].copy_from_slice(frame.as_slice());
-        // SAFETY: the ring's mapping is this hold's own and lives as long as it, wherever the hold is moved, and
-        // nothing writes it again: the view outlives neither
-        let held = unsafe { View::new(ring.as_ptr(), ring.len(), before..before + frame.len()) }?;
-        Ok(Self { ring, held })
-    }
-
-    /// The whole ring's length, the held slot's included.
-    pub fn ring_len(&self) -> usize {
-        self.ring.len()
-    }
-}
-
-// SAFETY: the view names the middle of `ring`'s mapping, which moves with nothing and is written by nobody
-// while this hold lives.
-unsafe impl Hold for Ringed {
-    fn view(&self) -> View<'_> {
-        self.held
-    }
+/// `frame` copied into the middle slot of a ring of three, each neighbour as long as `before`.
+pub fn ringed(regions: &dyn Regions, frame: &Region, before: usize) -> Result<Ringed, Unproven> {
+    let mut ring = regions.region(before + frame.len() + before)?;
+    ring.as_mut_slice().fill(OTHERS);
+    ring.as_mut_slice()[before..before + frame.len()].copy_from_slice(frame.as_slice());
+    let (base, mapped_len) = (ring.as_ptr(), ring.len());
+    // SAFETY: a region's bytes lie where they are wherever the region is moved, for as long as it lives, and only
+    // its exclusive borrow writes them: the hold owns it and lends no such borrow
+    Ok(unsafe { Kept::new(ring, base, mapped_len, before..before + frame.len()) }?)
 }
 
 /// A landing told to a waiting proof: the submission and what the device said.
@@ -386,7 +368,7 @@ pub fn queued<D: Queued>(device: &D, regions: &dyn Regions, case: &Case, rounds:
     let fitting = Fitting::new(regions, framed, target)?;
     let (fit, len) = (device.fit()?, fitting.fitted_bytes());
     // a slot is no page: the held frame starts a whole number of words into its mapping, off every page boundary
-    let source = Ringed::around(regions, &case.frame(regions)?, 4160)?;
+    let source = ringed(regions, &case.frame(regions)?, 4160)?;
     let mut submission = Submission { source, fitting, into: device.permit(regions, len)? };
     let mut made = Vec::with_capacity(rounds); // cold: a proof's results
     for _ in 0..rounds {
