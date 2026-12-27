@@ -59,9 +59,9 @@ impl Chooser {
         Ok(Self { channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
     }
 
-    fn choose(&mut self, choice: &Choice) -> Result<(), NotAMember> {
+    fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {
         match choice.act {
-            Act::Open => self.wants.open(choice.activity, choice.wanted.clone()),
+            Act::Open => self.wants.open(choice.activity, choice.wanted),
             Act::Close => self.wants.close(choice.activity, &choice.wanted),
         }
     }
@@ -81,7 +81,7 @@ impl Component for Chooser {
         let mut asked = None;
         match input {
             Choosing::Joined(activities) => self.wants.members(&activities),
-            Choosing::Chose(choice, answer) => asked = Some((self.choose(&choice), answer)),
+            Choosing::Chose(choice, answer) => asked = Some((self.choose(choice), answer)),
             Choosing::Offered => {}
         }
         let open = self.wants.of(&self.channels.offered());
