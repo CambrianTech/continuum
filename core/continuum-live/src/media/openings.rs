@@ -49,6 +49,17 @@ pub struct Offered {
     pub newest: Option<CaptureTime>,
 }
 
+/// One continuous choice to hear or see a publication: another each time she opens it. Closing and opening again can leave its
+/// producer and its clock as they were, so this is what tells what still comes of the first from what comes of the second.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelGrant(Stay);
+
+impl ChannelGrant {
+    pub(crate) fn begins() -> Self {
+        Self(Stay::begins())
+    }
+}
+
 /// One of them, open to her.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Opened {
@@ -56,6 +67,7 @@ pub struct Opened {
     pub kind: ChannelKind,
     pub opening: Opening,
     pub stay: Stay,
+    pub grant: ChannelGrant,
     /// What was captured up to here was before it was hers: something noticed of it, still queued when she opened the
     /// channel, is not for her (Codex, 2026-12-27). On the producer's clock; `None` when it had nothing yet.
     pub after: Option<CaptureTime>,
@@ -204,8 +216,11 @@ impl Wants {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
-            let since = staying.open.iter().find(|held| held.of == *of && held.opening == *opening).map(|held| held.after);
-            open.push(Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, after: since.unwrap_or(*newest) }); // unwrap_or: hers from now on
+            let held = staying.open.iter().find(|held| held.of == *of && held.kind == *kind && held.opening == *opening);
+            open.push(match held {
+                Some(held) => held.clone(),
+                None => Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, grant: ChannelGrant::begins(), after: *newest }, // hers from now on
+            });
         }
         for staying in self.0.values_mut() {
             staying.open = open.iter().filter(|held| held.stay == staying.stay).cloned().collect();
@@ -284,7 +299,16 @@ mod tests {
         wants.close(meeting, &every).unwrap();
         wants.of(&at(11));
         wants.open(meeting, every).unwrap();
-        assert_eq!(wants.of(&at(13)).0[0].after, Some(CaptureTime(13)), "opened again is from then");
+        let again = wants.of(&at(13));
+        assert_eq!(again.0[0].after, Some(CaptureTime(13)), "opened again is from then");
+        // (Codex on #6631) closed and opened again while it showed nothing new: the same stay, the same moment, another grant
+        assert_eq!(wants.of(&at(13)), again, "held without a break, it is the one she was given");
+        wants.close(meeting, &Wanted::Every(ChannelKind::Camera)).unwrap();
+        wants.of(&at(13));
+        wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
+        let anew = wants.of(&at(13));
+        assert_eq!((anew.0[0].stay, anew.0[0].after), (again.0[0].stay, again.0[0].after));
+        assert_ne!(anew.0[0].grant, again.0[0].grant);
     }
 
     // what this catches (Codex on #6627): a camera she closed by name still open to her, and still made for her, because she

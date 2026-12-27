@@ -12,7 +12,7 @@ use std::sync::Arc;
 use continuum_flow::dataflow::TopicName;
 use uuid::Uuid;
 
-use super::frame_block::Opening;
+use super::openings::ChannelGrant;
 use super::rings::Publication;
 use super::voice_ring::{Heeded, Listened};
 
@@ -24,14 +24,16 @@ pub const HEARING: TopicName = TopicName("mind/hearing");
 pub struct Hearing(pub Vec<HeardVoice>);
 
 impl Hearing {
-    pub fn voice(&mut self, opening: Opening) -> Option<&mut HeardVoice> {
-        self.0.iter_mut().find(|voice| voice.opening == opening)
+    /// The voice she was given by `grant`; none once she closed it, so what an earlier listen to the same voice still had to
+    /// say is nothing to a later one (Codex on #6631).
+    pub fn voice(&mut self, grant: ChannelGrant) -> Option<&mut HeardVoice> {
+        self.0.iter_mut().find(|voice| voice.grant == grant)
     }
 
-    /// Only the voices of `openings` are hers now. True when one was let go.
-    pub fn keep(&mut self, openings: &[Opening]) -> bool {
+    /// Only the voices of `grants` are hers now. True when one was let go.
+    pub fn keep(&mut self, grants: &[ChannelGrant]) -> bool {
         let before = self.0.len();
-        self.0.retain(|voice| openings.contains(&voice.opening));
+        self.0.retain(|voice| grants.contains(&voice.grant));
         self.0.len() != before
     }
 
@@ -68,7 +70,7 @@ pub struct HeardLine {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeardVoice {
     pub of: Publication,
-    pub opening: Opening,
+    pub grant: ChannelGrant,
     /// What it says now, or said last.
     pub line: Option<HeardLine>,
     /// Whether it is open to her still.
@@ -78,8 +80,8 @@ pub struct HeardVoice {
 }
 
 impl HeardVoice {
-    pub fn of(of: &Publication, opening: Opening) -> Self {
-        Self { of: of.clone(), opening, line: None, open: true, from: 0 }
+    pub fn of(of: &Publication, grant: ChannelGrant) -> Self {
+        Self { of: of.clone(), grant, line: None, open: true, from: 0 }
     }
 
     /// Whether she hears it speaking now.
@@ -146,7 +148,7 @@ fn tenths(part: u64, whole: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::frame_block::{camera, open_voice};
+    use crate::media::frame_block::open_voice;
     use continuum_blocks::{fixtures::Pages, TierKind};
     use continuum_frame::{CaptureTime, Generation, Sentence, SourceId, Unheard, VoiceGeometry};
     use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
@@ -162,7 +164,7 @@ mod tests {
             let geometry = VoiceGeometry { rate: NonZeroU32::new(1000).unwrap(), channels: NonZeroU16::MIN, span: ten, slots: ten };
             let writer = VoiceWriter::create(VoiceRing { path: dir.join("v"), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
             let reader = open_voice(&Pages(TierKind::Ram), writer.ring()).unwrap();
-            let hears = HeardVoice::of(&Publication { activity: Uuid::new_v4(), channel: "asha".into() }, reader.opening());
+            let hears = HeardVoice::of(&Publication { activity: Uuid::new_v4(), channel: "asha".into() }, ChannelGrant::begins());
             Self(writer, reader, hears)
         }
 
@@ -238,10 +240,14 @@ mod tests {
         }
         let room = room.unwrap();
         assert_eq!((hears.speaking(room).count(), hears.speaking(Uuid::new_v4()).count()), (2, 0));
-        let first = hears.0[0].opening;
+        let first = hears.0[0].grant;
         assert!(hears.keep(&[first]) && !hears.keep(&[first]));
         assert_eq!(hears.speaking(room).count(), 1);
-        let gone = camera(SourceId(9), NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap(), 1).unwrap().opening();
-        assert!(hears.voice(gone).is_none());
+        // closed and opened again: the same voice, and what the first listen still says of it, a span or its end, finds nothing
+        let of = hears.0[0].of.clone();
+        hears.keep(&[]);
+        hears.0.push(HeardVoice::of(&of, ChannelGrant::begins()));
+        assert!(hears.voice(first).is_none());
+        assert!(hears.0[0].open && hears.0[0].line.is_none(), "the one she opened now has heard nothing yet");
     }
 }

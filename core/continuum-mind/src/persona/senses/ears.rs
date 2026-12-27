@@ -48,9 +48,9 @@ impl Ears {
     fn listen(&self, voice: &Opened) -> Option<Running<Listening<Told>>> {
         let ask = Ask { reader: self.persona, of: voice.of.clone() };
         let listen = self.voices.listen(ask, voice.since()).ok()?;
-        let (hearing, opening) = (self.hearing.clone(), voice.opening);
+        let (hearing, grant) = (self.hearing.clone(), voice.grant);
         let heeded: Told = Box::new(move |heeded| {
-            hearing.change(|hears| hears.voice(opening).map(|voice| voice.heeds(&heeded)).is_some());
+            hearing.change(|hears| hears.voice(grant).map(|voice| voice.heeds(&heeded)).is_some());
         });
         Some(start(Listening { listen, heeded }, &self.bus, OwnerId(self.persona), 0))
     }
@@ -67,9 +67,9 @@ impl Component for Ears {
 
     async fn handle(&mut self, Heard(open): Heard, _: &mut Ctx<Self>) {
         let voices = || open.0.iter().filter(|channel| channel.kind == ChannelKind::Voice);
-        // by opening and stay: one she closed and opened again, or came back to, is another hearing of it
+        // by grant: one she closed and opened again, or came back to, is another hearing of it
         self.ears.retain(|(held, _)| voices().any(|voice| voice == held));
-        let kept: Vec<_> = self.ears.iter().map(|(held, _)| held.opening).collect();
+        let kept: Vec<_> = self.ears.iter().map(|(held, _)| held.grant).collect();
         self.hearing.change(|hears| hears.keep(&kept));
         for voice in voices() {
             if self.ears.iter().any(|(held, _)| held == voice) {
@@ -77,7 +77,7 @@ impl Component for Ears {
             }
             // hers to hear before the part starts: its first word finds its place
             self.hearing.change(|hears| {
-                hears.0.push(HeardVoice::of(&voice.of, voice.opening));
+                hears.0.push(HeardVoice::of(&voice.of, voice.grant));
                 true
             });
             if let Some(ear) = self.listen(voice) {

@@ -108,6 +108,7 @@ impl Drop for OwnVoice {
 mod tests {
     use super::*;
     use crate::media::hearing::{HeardVoice, Said};
+    use crate::media::openings::ChannelGrant;
     use crate::media::perception_registry::audience;
     use crate::media::rings::Ask;
     use crate::media::voice_ring::{Heeded, Listened, Listening};
@@ -172,9 +173,8 @@ mod tests {
         let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [asha, benchy].map(|mind| audience::enters(room, mind));
         let (ashas, of) = voice(rings, room, asha, "asha");
-        let opening = ashas.opening;
         let turns_to = |since: CaptureTime| {
-            let (hears, heard) = tokio::sync::watch::channel(HeardVoice::of(&of, opening));
+            let (hears, heard) = tokio::sync::watch::channel(HeardVoice::of(&of, ChannelGrant::begins()));
             let listen = rings.listen(Ask { reader: benchy, of: of.clone() }, since).expect("test: she may listen");
             (start(Listening { listen, heeded: move |heeded| hears.send_modify(|voice| voice.heeds(&heeded)) }, node(), OwnerId(benchy), 0), heard)
         };
