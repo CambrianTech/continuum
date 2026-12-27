@@ -156,6 +156,38 @@ pub(super) fn tail_of(prompt: &str) -> Result<&str, ChatTurnError> {
     }
 }
 
+/// Why a replay arm's lived prefix could not be laid ahead of its turn's tail.
+#[derive(Debug, thiserror::Error)]
+pub(super) enum OntoUnlaid {
+    #[error(transparent)]
+    Turn(#[from] ChatTurnError),
+    #[error(transparent)]
+    Cut(#[from] crate::inference::onto::OntoRefused),
+    #[error("this model's vocabulary is not held: {0}")]
+    Vocabulary(crate::inference::backends::llamacpp::TurnBlockRefused),
+    #[error("the turn seam could not be read in this model's tokens: {0}")]
+    Tokens(String),
+}
+
+impl From<OntoUnlaid> for InferenceError {
+    fn from(refused: OntoUnlaid) -> Self {
+        Self::Protocol(refused.to_string()) // cold: a replay arm's refusal, once
+    }
+}
+
+/// What this template lays between a message and a turn of hers (the message's end, then the generation prompt): a
+/// continuation that holds no message renders exactly it. A replay arm cuts a turn of hers with the seam that opened it.
+pub(super) fn turn_seam(request: &TextGenerationRequest, thinking: bool, render: &dyn Fn(&Value) -> Result<llama::ChatRender, ChatTurnError>) -> Result<String, OntoUnlaid> {
+    let seam = render(&continuation_request(request, &[], thinking)?)?;
+    Ok(tail_of(seam.prompt())?.into())
+}
+
+/// A replay arm's prefix with its cuts (`inference::onto`), each cut turn opened by `seam` ([`turn_seam`]).
+pub(super) fn laid_onto(onto: &crate::inference::onto::Onto, seam: &str, backend: &crate::inference::backends::llamacpp::LlamaCppBackend) -> Result<Vec<i32>, OntoUnlaid> {
+    let model = backend.vocabulary().map_err(OntoUnlaid::Vocabulary)?.model;
+    Ok(onto.laid(&model.tokenize(seam, false, true).map_err(OntoUnlaid::Tokens)?)?)
+}
+
 /// What the model wrote, read by her render: the visible text, her reasoning, and her native calls.
 pub(super) struct ParsedTurn {
     pub(super) text: String,

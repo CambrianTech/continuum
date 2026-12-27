@@ -393,6 +393,15 @@ impl AIProviderAdapter for LlamaCppAdapter {
             (prompt, collected_media, None)
         };
 
+        // A replay arm's prefix (`inference::onto`): her lived ids with its cuts, laid ahead of this turn's tail. A cut
+        // turn is cut with the seam that opened it: what this template lays between a message and a turn of hers, read
+        // from a continuation that holds no message.
+        let onto_prefix = match (crate::inference::onto::current(), dispatched.terms().after, &chat_render) {
+            (None, _, _) => None,
+            (Some(onto), Some(_), Some(_)) => Some(super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, backend)?),
+            (Some(_), _, _) => return Err(InferenceError::Protocol("a lived prefix was given to a turn that follows no generation of hers, or carries media: only a continuation's tail is laid onto one".into())),
+        };
+
         // No hardcoded cap. If the caller didn't specify, the model can
         // decode up to its trained context. Capping silently at 2048 was
         // the source of clipped JSON/XML output — the model would stop
@@ -439,6 +448,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let prompt_for_blocking = prompt;
         let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
         let after_for_blocking = dispatched.terms().after;
+        let onto_for_blocking = onto_prefix;
         let spliced_for_blocking = spliced_parts;
         let stop_for_closure = stop_owned.clone();
         let request_for_blocking = request.request_id;
@@ -490,7 +500,14 @@ impl AIProviderAdapter for LlamaCppAdapter {
                     backend_for_blocking.submit_for_persona(
                         allocation, stream,
                         crate::inference::backends::llamacpp::TurnPrompt { text: match after_for_blocking {
-                            Some(generation) => crate::inference::backends::llamacpp::PromptText::After { generation, tail: super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))? }, // cold: the refusal's text, only when a render refuses
+                            Some(generation) => {
+                                let tail = super::chat_turn::tail_of(&prompt_for_blocking).map_err(|refused| InferenceError::Protocol(refused.to_string()))?; // cold: the refusal's text, only when a render refuses
+                                match onto_for_blocking.as_deref() {
+                                    // a replay arm: her lived ids with its cuts, then this turn's tail (`inference::onto`)
+                                    Some(prefix) => crate::inference::backends::llamacpp::PromptText::Onto { prefix, tail },
+                                    None => crate::inference::backends::llamacpp::PromptText::After { generation, tail },
+                                }
+                            }
                             None => match spliced_for_blocking.as_deref() {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
                                 None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },

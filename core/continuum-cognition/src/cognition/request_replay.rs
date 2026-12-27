@@ -13,6 +13,9 @@ use crate::cognition::prompt_capture::{
 };
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
+mod lived;
+pub use lived::{LivedReplay, LivedSpan};
+
 #[derive(Default)]
 pub struct CognitionReplayRequest;
 
@@ -47,6 +50,15 @@ pub struct ReplayRequestParams {
     /// separate replay identity, so a replay never enters her history or her learning.
     #[serde(default)]
     pub identity: ReplayIdentity,
+    /// `lived` only: turns of hers to leave out of the prompt, each by its request id (a replay with none returns
+    /// them, with their lengths). A cut turn goes with the seam that opened it.
+    #[serde(default)]
+    pub cut_turns: Vec<crate::ai::RequestId>,
+    /// `lived` only: the replay mind of an earlier lived replay (its `replay_persona_id`), so this arm is read on
+    /// the same stream and the engine keeps what the two prompts share. Absent: a fresh one.
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub replay_mind: Option<Uuid>,
 }
 
 /// Which mind the engine serves a replay as.
@@ -61,6 +73,10 @@ pub enum ReplayIdentity {
     /// Interleaving with her live loop is safe (one serial queue per mind, reuse checked against the
     /// prompt) but spoils a measurement, so hold and despawn her first.
     Resident,
+    /// A replay mind sent the source turn's whole prompt in her own ids, read back from her capture: the only way
+    /// a turn that continues a generation of hers is replayed apart from her. `cut_turns` makes it an arm of an
+    /// experiment. Her stream, memory, history and learning are never written.
+    Lived,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -124,6 +140,9 @@ pub struct ReplayRequestResult {
     /// Always false: proposed model calls are recorded, never dispatched by replay.
     pub tools_executed: bool,
     pub input_comparison: InputComparison,
+    /// A `lived` replay's prompt, in lengths.
+    #[ts(optional)]
+    pub lived: Option<LivedReplay>,
 }
 
 use super::super::prompt_capture::{InputComparison, ToolSchemaComparison};
@@ -235,6 +254,8 @@ struct Prepared {
     model: String,
     /// What the replay reproduces, for its result; the call's capture records the same facts.
     provenance: Provenance,
+    /// The captured turn's own id: what a lived replay reads its prompt back by.
+    source: crate::ai::RequestId,
 }
 
 /// The source a replay reproduces.
@@ -280,9 +301,15 @@ fn prepare(
     let terms = head.terms.ok_or_else(|| {
         CommandError::Invalid("this call was captured before its dispatch terms were recorded: a replay would guess her think and whether it continues her turn".into())
     })?;
-    if terms.after.is_some() && matches!(p.identity, ReplayIdentity::Isolated) {
-        return Err(CommandError::Invalid("this call continues a generation of hers (its messages are only her turn's tail): only her own mind holds it, replay it as resident".into()));
+    match (terms.after, p.identity) {
+        (Some(_), ReplayIdentity::Isolated) => return Err(CommandError::Invalid("this call continues a generation of hers (its messages are only her turn's tail): replay it as lived, from her own tokens, or as resident".into())),
+        (None, ReplayIdentity::Lived) => return Err(CommandError::Invalid("this call was sent whole: it follows no turn of hers, replay it isolated".into())),
+        _ => {}
     }
+    if !matches!(p.identity, ReplayIdentity::Lived) && (!p.cut_turns.is_empty() || p.replay_mind.is_some()) {
+        return Err(CommandError::Invalid("cut_turns and replay_mind belong to a lived replay".into()));
+    }
+    let source = head.key.request_id;
     let input_comparison = compare_input(&mut request, p)?;
     let original = response.as_ref().map(ReplayOutcome::from);
     // An implicit provider default is only reproducible when the terminal receipt
@@ -305,13 +332,20 @@ fn prepare(
     if let Some(tokens) = p.max_tokens {
         request.max_tokens = Some(tokens);
     }
-    let replay = Uuid::new_v4();
-    let room = Uuid::new_v4();
+    // a lived arm may be read on an earlier arm's replay mind, in its one room, so the engine keeps what they share
+    let (replay, room) = match (p.identity, p.replay_mind) {
+        (ReplayIdentity::Lived, Some(mind)) => (mind, mind),
+        (ReplayIdentity::Lived, None) => {
+            let mind = Uuid::new_v4();
+            (mind, mind)
+        }
+        _ => (Uuid::new_v4(), Uuid::new_v4()),
+    };
     let request_id = crate::ai::RequestId::mint();
     // The capture is always owned by the fresh replay identity, so a replay never enters her
     // history or learning. The engine serves it as a stranger (cold) or as her own mind (warm).
     let served_as = match p.identity {
-        ReplayIdentity::Isolated => replay,
+        ReplayIdentity::Isolated | ReplayIdentity::Lived => replay,
         ReplayIdentity::Resident => persona,
     };
     request.persona_id = Some(served_as.to_string());
@@ -339,6 +373,7 @@ fn prepare(
         provider: p.provider.clone(),
         model,
         provenance,
+        source,
     })
 }
 
@@ -346,7 +381,7 @@ fn prepare(
 impl ActionCommand for CognitionReplayRequest {
     const NAME: &'static str = "cognition/replay-request";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
-    const DESCRIPTION: &'static str = "Rerun a captured model request with optional max_tokens override, hash-bound collapsed-receipt omission, or one named tool schema override, using an explicit provider, served as a fresh mind (identity isolated, cold) or as the source persona herself (identity resident, her parked blocks reused); the capture is always owned by a separate replay identity. Records original provenance and new lifecycle; returns outcome comparison. Never dispatches tool calls or writes her memory, history or learning; a resident replay does change her native KV cache and the checkpoint a stop saves from it, so a measuring run snapshots and restores her preserved blocks. Fresh inference, not deterministic full-mind replay.";
+    const DESCRIPTION: &'static str = "Rerun a captured model request (identity lived: a turn that continues hers, from her own captured tokens, with cut_turns left out) with optional max_tokens override, hash-bound collapsed-receipt omission, or one named tool schema override, using an explicit provider, served as a fresh mind (identity isolated, cold) or as the source persona herself (identity resident, her parked blocks reused); the capture is always owned by a separate replay identity. Records original provenance and new lifecycle; returns outcome comparison. Never dispatches tool calls or writes her memory, history or learning; a resident replay does change her native KV cache and the checkpoint a stop saves from it, so a measuring run snapshots and restores her preserved blocks. Fresh inference, not deterministic full-mind replay.";
     type Params = ReplayRequestParams;
     type Output = ReplayRequestResult;
 
@@ -359,10 +394,16 @@ impl ActionCommand for CognitionReplayRequest {
             let detail = prompt_capture::Playback::of(&class, persona)
                 .detail(&selected)
                 .map_err(crate::cognition::introspect_commands::playback_refusal)?;
-            prepare(detail, &p, persona)
+            let prepared = prepare(detail, &p, persona)?;
+            let onto = match p.identity {
+                ReplayIdentity::Lived => Some(lived::onto(prompt_capture::Playback::of(&class, persona), prepared.source, &p.cut_turns)?),
+                ReplayIdentity::Isolated | ReplayIdentity::Resident => None,
+            };
+            Ok::<_, CommandError>((prepared, onto))
         })
         .await
         .map_err(|e| CommandError::Internal(e.to_string()))??;
+        let (prepared, onto) = prepared;
         let registry = crate::ai::adapter::global_registry();
         let (provider, model) = (prepared.provider.as_str(), prepared.model.as_str());
         let adapter = registry.read().await.get_arc(provider).ok_or_else(|| {
@@ -375,7 +416,7 @@ impl ActionCommand for CognitionReplayRequest {
         }
         let replay_persona = prepared.call.persona_id;
         let sink = FramePromptCaptureSink::new(replay_persona, continuum_capture::capture_writer::Delivery::Node);
-        execute(prepared, adapter, sink).await
+        execute(prepared, adapter, sink, onto).await
     }
 }
 
@@ -383,6 +424,7 @@ async fn execute(
     prepared: Prepared,
     adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,
     sink: FramePromptCaptureSink,
+    onto: Option<(Arc<continuum_engine::inference::onto::Onto>, LivedReplay)>,
 ) -> Result<ReplayRequestResult, CommandError> {
     let Prepared {
         request,
@@ -404,7 +446,16 @@ async fn execute(
     let replay_max_tokens = request.max_tokens;
     // No faculty invocation, tool executor, memory writer or learning update. The terms are the captured call's.
     let terms = call.terms.terms();
-    let response = adapter.generate_under(request, terms).await.map_err(|e| e.to_string());
+    let (onto, lived) = match onto {
+        Some((onto, lived)) => (Some(onto), Some(lived)),
+        None => (None, None),
+    };
+    let response = match onto {
+        // her lived prefix rides the call (`inference::onto`): the adapter lays this turn's tail after it
+        Some(onto) => continuum_engine::inference::onto::with_onto(onto, adapter.generate_under(request, terms)).await,
+        None => adapter.generate_under(request, terms).await,
+    }
+    .map_err(|e| e.to_string());
     match response {
         Ok(response) => {
             capture.finish(Some(&response), None);
@@ -421,6 +472,7 @@ async fn execute(
                 replay: ReplayOutcome::from(&response),
                 tools_executed: false,
                 input_comparison: provenance.input_comparison,
+                lived,
             })
         }
         Err(error) => {
@@ -497,6 +549,8 @@ mod tests {
             expected_request_sha256: None,
             tool_schema_override: None,
             identity: ReplayIdentity::Isolated,
+            cut_turns: Vec::new(),
+            replay_mind: None,
         };
         let read = || prompt_capture::Playback::at(dir.path(), persona).detail(&cursor).expect("original capture");
         let ended = |response: TextGenerationResponse| prompt_capture::CapturedEnd {
@@ -538,6 +592,12 @@ mod tests {
         assert_eq!(served.request.persona_id.as_deref(), Some(persona.to_string().as_str()), "a resident replay is served as her own mind");
         assert_ne!(served.call.persona_id, persona, "its capture is still owned by a separate replay identity");
         assert_eq!(served.provenance.identity, ReplayIdentity::Resident);
+        // what this catches: a lived replay of a call sent whole (its rendered prompt laid after itself), or an arm's
+        // cut silently ignored by a replay that reads no lived tokens.
+        let lived = ReplayRequestParams { identity: ReplayIdentity::Lived, ..p.clone() };
+        assert!(prepare(read(), &lived, persona).is_err(), "a call sent whole follows no turn of hers");
+        let cut = ReplayRequestParams { cut_turns: vec![original], ..p.clone() };
+        assert!(prepare(read(), &cut, persona).is_err(), "a cut belongs to a lived replay");
         // A diagnostic changes only named historical pointers, never tool protocol or settings.
         let mut diagnostic = request.clone();
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);
@@ -728,7 +788,7 @@ mod tests {
         let adapter = crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new()
             .with_responses(vec![response])
             .with_request_recorder(seen.clone());
-        let result = execute(prepared, Arc::new(adapter), sink)
+        let result = execute(prepared, Arc::new(adapter), sink, None)
             .await
             .expect("replay execution");
         assert_eq!(result.replay.tool_calls, 1);
