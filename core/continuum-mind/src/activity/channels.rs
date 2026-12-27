@@ -73,6 +73,8 @@ impl ActionCommand for ActivityOpen {
     }
 }
 
+crate::register_command!(ActivityOpen);
+
 /// Stop hearing or seeing it.
 pub(crate) struct ActivityClose {
     pub registry: PersonaAircRuntimeRegistry,
@@ -92,3 +94,5 @@ impl ActionCommand for ActivityClose {
         choose(&self.registry, ctx, p, Act::Close).await
     }
 }
+
+crate::register_command!(ActivityClose);
