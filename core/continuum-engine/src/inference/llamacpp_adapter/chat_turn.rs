@@ -169,7 +169,7 @@ pub(super) enum OntoUnlaid {
     Tokens(String),
 }
 
-impl From<OntoUnlaid> for InferenceError {
+impl From<OntoUnlaid> for crate::ai::inference_error::InferenceError {
     fn from(refused: OntoUnlaid) -> Self {
         Self::Protocol(refused.to_string()) // cold: a replay arm's refusal, once
     }

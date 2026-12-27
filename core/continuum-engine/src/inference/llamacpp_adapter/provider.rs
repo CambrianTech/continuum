@@ -398,7 +398,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // from a continuation that holds no message.
         let onto_prefix = match (crate::inference::onto::current(), dispatched.terms().after, &chat_render) {
             (None, _, _) => None,
-            (Some(onto), Some(_), Some(_)) => Some(super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, backend)?),
+            (Some(onto), Some(_), Some(_)) => Some(super::chat_turn::laid_onto(&onto, &super::chat_turn::turn_seam(&request, thinking, &render_body)?, &backend)?),
             (Some(_), _, _) => return Err(InferenceError::Protocol("a lived prefix was given to a turn that follows no generation of hers, or carries media: only a continuation's tail is laid onto one".into())),
         };
 
