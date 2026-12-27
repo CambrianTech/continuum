@@ -68,7 +68,8 @@ impl OwnVoice {
         let writer = VoiceWriter::create(VoiceRing { path: path.clone(), source, generation: Generation(1), geometry })?;
         let reader = open_voice(regions().map_err(Unheld::Node)?.as_ref(), writer.ring())?;
         let opening = reader.opening();
-        rings.open(of.clone(), OpenedRing { reader, per_second: SPANS_A_SECOND, opened_by: opening });
+        let publication = of.clone();
+        rings.open(publication, OpenedRing { reader, per_second: SPANS_A_SECOND, opened_by: opening });
         let now = Instant::now();
         let mouth = Mouth::new(writer, Anchor { at: now, captured: CaptureTime(0) }); // her clock starts as her voice opens
         let told = {
@@ -76,7 +77,7 @@ impl OwnVoice {
             Box::new(move |said| match said {
                 Said::Begins(sentence) => drop(rings.begins(&of, opening, sentence)), // false once she closed: nobody is left to tell
                 Said::Span(note) => drop(rings.note(&of, opening, note)),
-                Said::Lost(why) => continuum_base::probe!(class = "live.voice.span_lost", channel = &*of.channel, error = %why, "a span of a voice was not written: every listener is told it missed it"),
+                Said::Lost(_) => {} // the next span's own count tells every listener what it missed
                 Said::Playout(playout) => heard(VoiceHeard::Played { by: by.clone(), playout }),
             }) as Told
         };
@@ -99,8 +100,64 @@ impl Drop for OwnVoice {
     /// Her listeners are told; what one holds of her stays mapped until it lets go.
     fn drop(&mut self) {
         self.rings.close(&self.of, self.opening);
-        if let Err(kept) = std::fs::remove_file(&self.path) {
-            continuum_base::probe!(class = "live.voice.file_kept", path = %self.path.display(), error = %kept, "a closed voice's file could not be removed while it is mapped");
+        drop(std::fs::remove_file(&self.path)); // refused only where a mapped file cannot go: it is the system's temporary file then
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::perception_registry::audience;
+    use crate::media::rings::Ask;
+    use crate::media::voice_ring::{Listen, Listened};
+    use continuum_blocks::{fixtures::Pages, TierKind};
+    use continuum_bridge_protocol::Utterance;
+    use std::time::Duration;
+
+    /// `ms` of `value` at 16 kHz.
+    fn line(id: u64, text: &str, value: i16, ms: usize) -> Line {
+        Line { utterance: Utterance(id), text: text.into(), samples: vec![value; 16 * ms], tells: true }
+    }
+
+    async fn words(ear: &mut Listen) -> (String, i16) {
+        loop {
+            match ear.next().expect("test: she may hear it") {
+                Some(Listened { span, words, .. }) => {
+                    if let Some(said) = words.first() {
+                        return (said.sentence.text.to_string(), span.samples()[0]);
+                    }
+                }
+                None => tokio::time::sleep(Duration::from_millis(2)).await,
+            }
         }
+    }
+
+    // what this catches (card f2252e5e): two minds in one room who cannot hear each other without a person's browser or a
+    // call; one who must wait for the other to finish before she is heard; and a voice that goes on after she closed it.
+    #[tokio::test]
+    async fn two_minds_hear_each_other_at_once_with_no_call_and_no_person() {
+        let rings: &'static VoiceRings = Box::leak(Box::default());
+        let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        [asha, benchy].map(|mind| audience::enters(room, mind));
+        let voice = |mind: Uuid, name: &str| {
+            let of = Publication { activity: room, channel: name.into() };
+            let by = Speaking { call: room.to_string(), user: mind.to_string() };
+            let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
+            (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
+        };
+        let ((ashas, of_asha), (benchys, of_benchy)) = (voice(asha, "asha"), voice(benchy, "benchy"));
+        let ear = |reader, of| rings.listen(Ask { reader, of }, CaptureTime(0)).expect("test: she may listen");
+        let (mut benchys_ear, mut ashas_ear) = (ear(benchy, of_asha.clone()), ear(asha, of_benchy));
+        assert!(ashas.say(line(1, "It is up, and it took the whole night.", 7, 800)).await && benchys.say(line(2, "I see it.", 9, 60)).await);
+        let long = words(&mut benchys_ear);
+        tokio::pin!(long);
+        let short = tokio::select! {
+            short = words(&mut ashas_ear) => short,
+            _ = &mut long => panic!("benchy was heard only once asha had finished"),
+        };
+        assert_eq!(short, ("I see it.".to_owned(), 9));
+        assert_eq!(long.await, ("It is up, and it took the whole night.".to_owned(), 7));
+        drop(ashas);
+        assert!(rings.listen(Ask { reader: benchy, of: of_asha }, CaptureTime(0)).is_err(), "she closed her voice");
     }
 }

@@ -187,10 +187,10 @@ impl ReplySpeaker {
             return None;
         }
         let text = speakable_text(&posted.content)?;
-        let hers = self.replies.entry(by.clone()).or_insert_with(|| Reply { by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false });
+        let hers = self.replies.entry(by).or_insert_with_key(|by| Reply { by: by.clone(), persona: posted.sender_id, of, posted: posted.timestamp, says: Utterances::default(), sent: None, called: false });
         hers.says.post(&text);
         hers.posted = posted.timestamp;
-        Some(by)
+        Some(hers.by.clone())
     }
 
     /// Voice what `by` has due, for whoever would hear it now.
@@ -245,7 +245,8 @@ impl ReplySpeaker {
         if !self.channels.asked.wanted(&reply.of, ChannelKind::Voice, reply.persona) {
             return if called { Ok(sent) } else { Err(Unsaid::Untaken) };
         }
-        let said = self.own_voice(by, reply.of.clone(), rate).map_err(Unsaid::from);
+        let of = reply.of.clone();
+        let said = self.own_voice(by, of, rate).map_err(Unsaid::from);
         let line = Line { utterance: sent.utterance, text: words.into(), samples, tells: !called };
         let taken = match said {
             Ok(voice) => voice.say(line).await.then_some(()).ok_or(Unsaid::Untaken),
@@ -253,7 +254,9 @@ impl ReplySpeaker {
         };
         match taken {
             Err(why) if called => {
-                continuum_base::probe!(class = "live.voice.unopened", room = by.call.as_str(), error = %why, "a voice other minds asked for is heard only by the call");
+                if let Some(reply) = self.replies.get(by) {
+                    reply.unsaid(&why); // by the minds who asked; the call has it
+                }
                 Ok(sent)
             }
             taken => taken.map(|()| sent),
@@ -263,8 +266,9 @@ impl ReplySpeaker {
     /// Her voice there, at the rate she speaks at now.
     fn own_voice(&mut self, by: &Speaking, of: Publication, rate: u32) -> Result<&OwnVoice, crate::live::audio::own_voice::Voiceless> {
         if self.voices.get(by).is_none_or(|voice| voice.rate() != rate) {
+            let hers = by.clone();
             let opens = Opens { by: by.clone(), of, rings: self.channels.voices, regions: crate::media::frame_block::node };
-            self.voices.insert(by.clone(), OwnVoice::open(opens, rate)?);
+            self.voices.insert(hers, OwnVoice::open(opens, rate)?);
         }
         self.voices.get(by).ok_or(crate::live::audio::own_voice::Voiceless::Rate(rate))
     }
