@@ -2,8 +2,8 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-/// Process-local identity of one opened block: a [`Reader`](crate::Reader), every clone of it and every lease it
-/// gives. It is the one identity of the track that reads the block: what the track opens beside it (its luma
+/// Process-local identity of one opened block: a [`Reader`](crate::Reader) or a [`VoiceReader`](crate::voice::VoiceReader),
+/// every clone of it and every lease it gives. It is the one identity of the track that reads the block: what the track opens beside it (its luma
 /// ring) is opened by it, and its close names it. A reconnect can reuse every field of a wire binding (source,
 /// generation), and a track's close can arrive after its replacement opened, so a holder of the publication's
 /// frames ends only what is of the opening that closed.

@@ -243,7 +243,7 @@ impl VoiceModule {
             .await;
 
         // The call is no session now, so its listener room is owed a leave: `modules/live/rooms` asks for it.
-        self.state.livekit_manager.session_changed(&call_id);
+        self.state.livekit_manager.session_ended(&call_id, &self.state.active_sessions.lock());
 
         // Track session end for resource lifecycle (triggers idle timeout).
         // Avatar models and audio adapters unload after the idle timeout

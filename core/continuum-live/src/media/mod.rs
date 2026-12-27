@@ -25,6 +25,7 @@
 //! `MediaFrame` that caches derivatives on `SharedCompute` (compute-once, shared).
 
 pub mod artifact;
+pub mod channels;
 pub mod frame;
 pub mod frame_block; // the camera's block, mapped and claimed
 pub mod image_ops;
@@ -32,11 +33,14 @@ pub mod image_ops;
 mod luma_watch;
 pub mod luma_ring;
 pub mod noticing;
+pub mod openings;
 pub mod perception_buffer;
 mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
+pub mod rings;
+pub mod voice_ring;
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{

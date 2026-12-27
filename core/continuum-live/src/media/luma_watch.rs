@@ -2,8 +2,9 @@
 
 use crate::media::{
     frame_block::open_luma,
-    luma_ring::{LumaAsk, LumaRefused, LumaRings, LumaWindow, OpenedRing, Publication},
+    luma_ring::{LumaRings, LumaWindow},
     perception_registry::audience,
+    rings::{Ask, OpenedRing, Publication, RingRefused},
 };
 use continuum_blocks::{fixtures::Pages, TierKind};
 use continuum_frame::{CaptureSeq, CaptureTime, Generation, LumaEntry, LumaGeometry, SourceId};
@@ -26,11 +27,11 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     audience::enters(call, fast);
     audience::enters(call, slow);
     let publication = || Publication {
-        call,
-        track: "door".into(),
+        activity: call,
+        channel: "door".into(),
     };
-    let ask = |viewer| LumaAsk {
-        viewer,
+    let ask = |viewer| Ask {
+        reader: viewer,
         of: publication(),
     };
     let geometry = LumaGeometry {
@@ -117,16 +118,16 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
     audience::leaves(call, slow);
     assert!(matches!(
         rings.sample(&mut glance),
-        Err(LumaRefused::NotInAudience)
+        Err(RingRefused::NotInAudience)
     ));
     send(5);
     assert!(matches!(
         b.next(sparse).await,
-        Err(LumaRefused::NotInAudience)
+        Err(RingRefused::NotInAudience)
     ));
     assert_eq!(a.next(every).await.unwrap().entry().seq, CaptureSeq(5));
     rings.close(&of, opening);
-    assert!(matches!(a.next(every).await, Err(LumaRefused::NoRing)));
+    assert!(matches!(a.next(every).await, Err(RingRefused::NoRing)));
     audience::leaves(call, fast);
 }
 
@@ -174,8 +175,8 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
         let camera = Camera::new(source, size, 1).unwrap();
         let opening = camera.opening();
         let of = || Publication {
-            call,
-            track: index.to_string().into(),
+            activity: call,
+            channel: index.to_string().into(),
         };
         rings.open(
             of(),
@@ -186,7 +187,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
             },
         );
         let watches =
-            viewers.map(|viewer| rings.watch(LumaAsk { viewer, of: of() }, opening).unwrap());
+            viewers.map(|viewer| rings.watch(Ask { reader: viewer, of: of() }, opening).unwrap());
         channels.push((camera, of(), writer, watches));
     }
     let mut produced = 0;
@@ -233,7 +234,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
                     panic!("eligible capture lost for reader {j} at {seq}")
                 };
                 if j == 12 && seq >= 16 {
-                    assert!(matches!(seen, Err(LumaRefused::NotInAudience)));
+                    assert!(matches!(seen, Err(RingRefused::NotInAudience)));
                     revoked += 1;
                     continue;
                 }
@@ -266,7 +267,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
     assert_eq!(channels[4].2.skipped_held(), 0);
     let layout =
         continuum_frame::LumaLayout::new(geometry, continuum_host::page::size().unwrap()).unwrap();
-    assert_eq!(mapped, 14 * layout.len() as u64);
+    assert_eq!(mapped, 14 * layout.slots().len() as u64);
     assert_eq!(changed, 94);
 
     for viewer in viewers {

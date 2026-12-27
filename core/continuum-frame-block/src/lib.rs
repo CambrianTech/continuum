@@ -6,8 +6,8 @@
 //! given back ([`Release`]) so its slot may be written again. Nothing is converted, encoded or repacked, and a
 //! held slot is never overwritten: when every slot is held the new frame is skipped and counted.
 //!
-//! [`luma`] is the source's second, much smaller block: a ring of recent low-resolution Y planes, held by a count
-//! in the block itself.
+//! [`luma`] is the source's second, much smaller block: a ring of recent low-resolution Y planes. [`voice`] is a voice's: a
+//! ring of recent samples. Both are [`slots`], held by a count in the block itself.
 //!
 //! This crate owns the header, the slot table and the lease. It has no decoder and no socket: the bridge hands it
 //! planes and carries its two messages.
@@ -34,10 +34,13 @@ pub mod header;
 pub mod luma;
 mod opening;
 mod reader;
+mod slots;
+pub mod voice;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
 pub use opening::{Close, Opening};
+pub use slots::{Held, RingError, SlotBinding};
 pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
 pub use writer::{slot_bytes, Counts, NewBlock, Plane, Shot, Skipped, Writer};
 

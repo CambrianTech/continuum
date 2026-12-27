@@ -9,7 +9,7 @@ use parking_lot::Mutex;
 
 use super::delivered::Intake;
 use super::{Bus, Component, Key};
-use continuum_flow::dataflow::{Event, Resize, Snapshot, TopicName};
+use continuum_flow::dataflow::{Event, Reader, Resize, Snapshot, TopicName};
 
 /// One declared subscription, attached once the component's intake exists.
 type Attach<I> = Box<dyn FnOnce(&Intake<I>) + Send>;
@@ -88,8 +88,16 @@ impl<'a, P: Component> Wiring<'a, P> {
         T: Send + Sync + 'static,
         P::Input: From<Snapshot<T>>,
     {
+        self.watch_reader(self.bus.reader::<T>(topic, key));
+    }
+
+    /// [`Self::watch`] a state this component was handed the reader of.
+    pub fn watch_reader<T>(&mut self, reader: Reader<T>)
+    where
+        T: Send + Sync + 'static,
+        P::Input: From<Snapshot<T>>,
+    {
         self.holds = self.holds.saturating_add(1); // a watched state coalesces to its newest
-        let reader = self.bus.reader::<T>(topic, key);
         self.attach.push(Box::new(move |input| reader.attach(input)));
     }
 }
