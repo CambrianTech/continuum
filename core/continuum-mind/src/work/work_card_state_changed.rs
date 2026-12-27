@@ -46,6 +46,20 @@ pub(super) async fn resolve_card_id(
     }
 }
 
+/// What airc refused of the card she named as `requested`, in words she can act on. Refused as not on this room's board
+/// after the verb has followed the card, it is on no board she can see: she is told so, and which card begins like the id
+/// she wrote (Eitan, 2026-12-27: six claims of ids whose first digits alone were right, each answered with a room to switch to).
+pub(super) async fn refused_by_airc(airc: &Arc<Airc>, card_id: WorkCardId, requested: &str, refusal: airc_lib::AircError) -> CommandError {
+    if matches!(refusal, airc_lib::AircError::WorkCardNotInCurrentRoom { .. }) {
+        if let Ok(horizon) = board_horizon_for_card(airc, Some(card_id)).await {
+            if horizon.boards.iter().all(|(_, board)| board.card(card_id).is_none()) {
+                return horizon.not_found(<WorkCardId as ShownKind>::LABEL, requested);
+            }
+        }
+    }
+    CommandError::Internal(refusal.to_string())
+}
+
 /// Resolve against an already-read view, so reading a card need not fold the
 /// subscribed boards again after expanding its short id.
 pub(super) fn resolve_card_id_in_boards(horizon: &BoardHorizon, s: &str) -> Result<WorkCardId, CommandError> {

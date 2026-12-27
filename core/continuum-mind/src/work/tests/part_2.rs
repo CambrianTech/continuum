@@ -315,6 +315,24 @@ async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: Wor
             .await
             .expect("the academy card resolves by prefix from the run room");
         assert_eq!(resolved, card);
+        // regression for card c274f405: a claim of an id whose first digits alone are a card's was answered with a room
+        // to switch to, and tried again; it is told no card has that id, and which card begins so
+        let invented = format!("{}-150e-4d7f-b52b-67387ef77cd7", &full_id[..8]);
+        let claimed = resolve_card_id(&airc, &invented).await.expect("a whole id is read as written");
+        let refusal = airc.claim_work_card(ClaimWorkCard { card_id: claimed, ttl_ms: DEFAULT_CLAIM_TTL_MS }).await
+            .expect_err("no card has that id");
+        match refused_by_airc(&airc, claimed, &invented, refusal).await {
+            CommandError::NotFound(said) => assert!(said.contains(&full_id) && said.contains("serve-time pin match gap"), "{said}"),
+            other => panic!("an id no card has is not found, not {other}"),
+        }
+        // (Codex on #6660) with a board of hers unread the card may be on that one: she is told to try again, and no other
+        // card is named in its place
+        let mut partial = board_horizon_for_card(&airc, Some(claimed)).await.expect("her boards");
+        partial.unreadable.push(("away".to_string(), "daemon outage".to_string()));
+        match partial.not_found("card", &invented) {
+            CommandError::Internal(said) => assert!(said.contains("read failure") && !said.contains(&full_id), "{said}"),
+            other => panic!("a board unread is a failure to read, not {other}"),
+        }
         for id in [&full_id, &prefix] {
             let read = WorkGet::read_card(&airc, id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default())
                 .await
