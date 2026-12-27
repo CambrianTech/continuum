@@ -571,6 +571,17 @@ impl Contribution {
         contribution
     }
 
+    /// An act refused because her genes could not be read: nothing was sent, bare or in another activity's genes, and she is
+    /// parked until they can be (her readiness's `with_genes`).
+    pub fn genes_unread_refused(why: crate::genome::composer::Unread) -> Self {
+        let cause = CapacityCause::Genes(why);
+        let mut contribution = Self::deliberation_fault(cause.to_string());
+        contribution.fault = None;
+        contribution.reasoning = "her genes could not be read".into();
+        contribution.capacity_refusal = Some(cause.into());
+        contribution
+    }
+
     /// An act refused because her required floors and measured output need do not fit her window
     /// ([`IrreducibleShortfall`]): parked like any capacity refusal, its cause typed.
     pub fn output_room_refused(short: IrreducibleShortfall) -> Self {
