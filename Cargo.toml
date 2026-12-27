@@ -43,6 +43,7 @@ members = [
     "core/continuum-host",
     "core/continuum-fetch",
     "core/continuum-frame-block",
+    "core/continuum-lived",
     "core/continuum-orm-derive",
     "core/continuum-persona-engine",
     "core/continuum-positron",
