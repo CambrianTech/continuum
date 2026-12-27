@@ -22,7 +22,7 @@
 //!
 //! [`Staging`]: super::Staging
 
-use std::fs::{File, TryLockError};
+use super::staging::Locked;
 use std::io;
 use std::ops::Range;
 use std::path::Path;
@@ -108,7 +108,7 @@ pub enum PartialError {
 pub struct Partial {
     dir: Dir,
     identity: Identity,
-    file: File,
+    file: Locked,
     kept: Kept,
 }
 
@@ -124,10 +124,11 @@ impl Partial {
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => None,
             Err(other) => return Err(other.into()),
         };
-        if let Some(file) = &existing {
-            // before anything is decided: a writer that has not fenced yet has a file and no record
-            hold(file)?.ok_or(PartialError::Held)?;
-        }
+        // before anything is decided: a writer that has not fenced yet has a file and no record
+        let existing = match existing {
+            Some(file) => Some(Locked::try_hold(file)?.ok_or(PartialError::Held)?),
+            None => None,
+        };
         let record = Kept::read(&dir, Path::new(&identity.name(EXTENTS_SUFFIX)), &identity)?;
         let (file, kept) = match (existing, record) {
             (Some(file), Some(kept)) if file.metadata()?.len() == identity.length => (file, kept),
@@ -138,7 +139,7 @@ impl Partial {
                 remove(&dir, &identity)?;
                 drop(untrusted);
                 let file = dir.open_with(&data, OpenOptions::new().read(true).write(true).create_new(true))?.into_std();
-                hold(&file)?.ok_or(PartialError::Held)?;
+                let file = Locked::try_hold(file)?.ok_or(PartialError::Held)?;
                 file.set_len(identity.length)?;
                 (file, Kept::Open(Extents::default()))
             }
@@ -275,7 +276,7 @@ pub fn sweep(dir: &Dir, wanted: &[Identity]) -> io::Result<usize> {
     let mut removed = 0;
     for identity in unwanted {
         let idle = match dir.open_with(identity.name(DATA_SUFFIX), OpenOptions::new().read(true).write(true)) {
-            Ok(file) => hold(&file.into_std())?.is_some(),
+            Ok(file) => Locked::try_hold(file.into_std())?.is_some(),
             // a record whose bytes are already gone: a removal a crash interrupted
             Err(absent) if absent.kind() == io::ErrorKind::NotFound => true,
             Err(other) => return Err(other),
@@ -286,15 +287,6 @@ pub fn sweep(dir: &Dir, wanted: &[Identity]) -> io::Result<usize> {
         }
     }
     Ok(removed)
-}
-
-/// Take the writer's lock on `file`: `None` while another handle holds it.
-fn hold(file: &File) -> io::Result<Option<()>> {
-    match file.try_lock() {
-        Ok(()) => Ok(Some(())),
-        Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(error),
-    }
 }
 
 /// Remove a partial's names, the writable one first. A cut between the two leaves a record with
