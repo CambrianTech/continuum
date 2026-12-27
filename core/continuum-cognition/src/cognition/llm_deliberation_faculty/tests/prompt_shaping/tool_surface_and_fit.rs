@@ -757,6 +757,8 @@ fn a_build_that_makes_a_held_verb_uncallable_turns_her_head_over() {
     let changed = &held.names[0];
     let mut after = asha_with_hands().with_working_memory(resumed);
     after.surface = after.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
+    let charge = |tokens: usize| tokens as u32;
+    assert!(after.offer_of(after.hands(&ws), &charge).head().held.is_none(), "a head turned over is priced as new, never as held");
     let next = served_tools_view(&after, &ws, 200_000);
     let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
     let now = after.surface.offered(changed).expect("test: her surface offers it");

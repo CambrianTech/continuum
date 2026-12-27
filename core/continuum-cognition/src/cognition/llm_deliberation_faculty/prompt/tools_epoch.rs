@@ -305,7 +305,9 @@ impl LlmDeliberationFaculty {
         let Hands { surface, kept, moves, adopt, levels, .. } = hands;
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
-        let held = levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels));
+        // Held only while her head is kept: a head turned over names the same verbs at the same levels, and priced as
+        // held its tools would be left out of what this act reads fresh and her old view kept as sent (Cormac on #6630).
+        let held = if kept { levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels)) } else { None };
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }
 
