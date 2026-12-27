@@ -246,7 +246,8 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
 }
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
-/// focused line). `None` when her genome cannot be read (no serving base, an unreadable trial
+/// focused line; empty when nothing was said, and then each gene stays as these blocks hold it, but for one that may run
+/// no more). `None` when her genome cannot be read (no serving base, an unreadable trial
 /// file): the caller then keeps the genome she has, and the reason is on the probe stream. Beside
 /// it, what the blocks of `blocks` hold ([`Composed::held`]: the stream of hers this turn continues, each activity
 /// its own), so a changed set can wait for her view's start there. Read under her own id, a mind with a stream for
@@ -293,14 +294,6 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
     Some(Composed { proposed: selection.phenotype, held: holds })
-}
-
-/// What the blocks of `blocks` hold, as requests (see [`Composed::held`]): what a turn with no line to choose by
-/// carries, so it runs under the genes its own stream was computed under. `None` when her genome cannot be read,
-/// she holds no blocks there, or a held gene left her pool.
-pub async fn held(blocks: Stream) -> Option<Phenotype> {
-    let all = her_pool(blocks.owner())?;
-    held_phenotype(blocks, runnable(&all))
 }
 
 /// Why her genes could not be read.

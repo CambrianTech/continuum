@@ -15,7 +15,7 @@ use arc_swap::ArcSwap;
 use parking_lot::Mutex;
 
 use crate::ai::types::ActiveAdapterRequest;
-use crate::genome::composer::{Composed, Phenotype};
+use crate::genome::composer::Composed;
 
 /// The shared slot: the cycle proposes into it and pages genes in for exams; the faculty reads what
 /// a request carries and adopts the proposal at her view's start.
@@ -79,27 +79,33 @@ impl GenomeSlot {
         self.asked.lock().take()
     }
 
-    /// A turn with no line to choose by continues blocks that hold `held`: its request carries them, whichever
-    /// activity her last request was for, and a proposal that waits keeps waiting for her view's start. Holding no
-    /// blocks there (`None`) she has nothing to keep, and her request carries what it carried.
-    pub fn keep(&self, held: Option<Phenotype>) {
-        let Some(held) = held else { return };
+    /// The composer's answer to a turn with no line to choose by: what this activity's blocks hold, whichever activity
+    /// her last request was for. It is [`Self::propose`]d, but a proposal that already waits, made by a line, keeps
+    /// waiting for her view's start.
+    pub fn keep(&self, composed: Composed) -> Proposed {
         let mut guard = self.pending.lock();
         let waits = guard.take();
-        self.publish(&mut guard, Arc::new(held.genes), waits);
+        let proposed = self.settle(&mut guard, composed);
+        if waits.is_some() {
+            *guard = waits;
+        }
+        proposed
     }
 
     /// The composer's choice for this turn (see the module docs).
     pub fn propose(&self, composed: Composed) -> Proposed {
+        self.settle(&mut self.pending.lock(), composed)
+    }
+
+    fn settle(&self, guard: &mut PendingGuard<'_>, composed: Composed) -> Proposed {
         let Composed { proposed, held } = composed;
-        let mut guard = self.pending.lock();
         match held {
             Some(held) if !same_basis(&held.genes, &proposed.genes) => {
-                self.publish(&mut guard, Arc::new(held.genes), Some(proposed.genes));
+                self.publish(guard, Arc::new(held.genes), Some(proposed.genes));
                 Proposed::Deferred
             }
             _ => {
-                self.publish(&mut guard, Arc::new(proposed.genes), None);
+                self.publish(guard, Arc::new(proposed.genes), None);
                 Proposed::Applied
             }
         }

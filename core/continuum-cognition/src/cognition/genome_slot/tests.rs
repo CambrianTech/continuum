@@ -78,10 +78,11 @@ fn a_turn_with_no_line_carries_what_its_own_blocks_hold_and_keeps_what_waits() {
     let (here, there) = ([gene("code/owner", 0.5)], [gene("speech", 0.25)]);
     slot.propose(composed(&[gene("routed", 1.0)], Some(&here)));
     assert_eq!(*slot.applied(), here, "in one activity her request carries what its blocks hold");
-    slot.keep(Some(Phenotype { genes: there.to_vec() }));
+    slot.keep(composed(&there, Some(&there)));
     assert_eq!(*slot.applied(), there, "a turn in another carries that activity's, never the last one's");
-    slot.keep(None);
-    assert_eq!(*slot.applied(), there, "an activity holding no blocks has nothing to keep: her request is as it was");
+    // the gene its blocks hold was retired: it is not carried on, and neither is what the last activity's blocks hold
+    slot.keep(composed(&[], None));
+    assert!(slot.applied().is_empty(), "never another activity's genes, never a retired one");
     let adopted = slot.adopt_at_start().expect("test: the proposal still waits"); // JUSTIFIED: test fixture
     assert_eq!(*adopted, [gene("routed", 1.0)], "the proposal waited through both turns");
 }

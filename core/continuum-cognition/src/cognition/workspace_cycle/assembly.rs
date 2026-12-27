@@ -296,17 +296,20 @@ impl WorkspaceCycle {
             return;
         };
         let blocks = continuum_base::mind_room::Stream::of(body.persona_id, activity_room);
-        let line = match asked {
-            Asked::By(line) => line,
-            Asked::Kept => return self.genome.keep(crate::genome::composer::held(blocks).await),
+        let line = match &asked {
+            Asked::By(line) => line.as_str(),
+            Asked::Kept => "",
         };
         let agent_name = &body.persona_name;
-        let Some(composed) = crate::genome::composer::compose(blocks, &line).await else {
+        let Some(composed) = crate::genome::composer::compose(blocks, line).await else {
             return;
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
-        let outcome = self.genome.propose(composed);
+        let outcome = match asked {
+            Asked::By(_) => self.genome.propose(composed),
+            Asked::Kept => self.genome.keep(composed),
+        };
         continuum_base::probe!(
             class = "persona.genome.turn_genes",
             persona = %agent_name,
