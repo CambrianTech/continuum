@@ -210,7 +210,7 @@ impl Ctx {
     pub fn handle(&self) -> Result<HandleRef, CommandError> {
         self.handle
             .clone()
-            .ok_or_else(|| CommandError::Arguments(ArgumentsRefusal::field("handle", FieldProblem::Missing { sent: None, sent_as: None })))
+            .ok_or_else(|| CommandError::Arguments(ArgumentsRefusal::field("handle", FieldProblem::Missing { sent: None, sent_as: None, choices: None })))
     }
 }
 

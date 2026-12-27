@@ -14,6 +14,7 @@
 //! [`UnparsedArguments::Cut`], whose way out is never a retry.
 
 pub mod accepted_shape;
+pub mod declared_choices;
 mod json_args;
 #[cfg(test)]
 mod tests;
@@ -69,7 +70,9 @@ pub enum FieldProblem {
     /// envelope's own); `sent_as` is the one of them that reads as this field under another name
     /// (`path` for `file_path`, `cmd` for `command`). `sent` is `None` when the refuser is not
     /// the decoder and does not know her keys (a handler's own check of an envelope field).
-    Missing { sent: Option<Vec<String>>, sent_as: Option<String> },
+    /// `choices` is what the field accepts, when the command's schema declares it one of a fixed
+    /// set of words ([`declared_choices`]): the refusal then says what to send.
+    Missing { sent: Option<Vec<String>>, sent_as: Option<String>, choices: Option<declared_choices::Choices> },
     /// Present with the wrong JSON type. `expected` is serde's rendering of the field's type.
     WrongType { expected: String, sent: JsonKind },
     /// The right JSON type, outside what the field accepts.
@@ -254,17 +257,23 @@ impl std::fmt::Display for FieldRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let path = &self.path;
         match &self.problem {
-            FieldProblem::Missing { sent_as: Some(near), .. } => write!(
-                f,
-                "`{path}` is required. You sent `{near}`: this command calls that field `{path}`, not `{near}`. Re-send it as `{path}`."
-            ),
-            FieldProblem::Missing { sent: None, sent_as: None } => write!(f, "`{path}` is required and was not sent."),
-            FieldProblem::Missing { sent: Some(sent), sent_as: None } if sent.is_empty() => {
-                write!(f, "`{path}` is required, and you sent no parameters at all.")
-            }
-            FieldProblem::Missing { sent: Some(sent), sent_as: None } => {
-                let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
-                write!(f, "`{path}` is required. You sent {}, but not `{path}`.", quoted(&sent))
+            FieldProblem::Missing { sent, sent_as, choices } => {
+                match (sent_as, sent) {
+                    (Some(near), _) => write!(
+                        f,
+                        "`{path}` is required. You sent `{near}`: this command calls that field `{path}`, not `{near}`. Re-send it as `{path}`."
+                    )?,
+                    (None, None) => write!(f, "`{path}` is required and was not sent.")?,
+                    (None, Some(sent)) if sent.is_empty() => write!(f, "`{path}` is required, and you sent no parameters at all.")?,
+                    (None, Some(sent)) => {
+                        let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+                        write!(f, "`{path}` is required. You sent {}, but not `{path}`.", quoted(&sent))?;
+                    }
+                }
+                match choices {
+                    Some(choices) => write!(f, " `{path}` is one of: {choices}."),
+                    None => Ok(()),
+                }
             }
             FieldProblem::WrongType { expected, sent } => write!(f, "`{path}` must be {expected}; you sent {}.", sent.noun()),
             FieldProblem::WrongValue { expected, sent } => {
@@ -321,7 +330,7 @@ pub fn decode<T: DeserializeOwned>(value: &Value, keep: fn(&str) -> bool) -> Res
                     .unwrap_or_default(); // unwrap_or_default: a holder that is not an object sent no keys
                 let sent_as = sent_as(field, &sent);
                 path.0.push(Segment::Key(field.to_string()));
-                FieldProblem::Missing { sent: Some(sent), sent_as }
+                FieldProblem::Missing { sent: Some(sent), sent_as, choices: None }
             }
             ArgError::WrongType { expected } => FieldProblem::WrongType { expected, sent: sent(&path) },
             ArgError::WrongValue { expected } => FieldProblem::WrongValue { expected, sent: sent(&path) },
