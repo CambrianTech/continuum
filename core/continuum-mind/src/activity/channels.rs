@@ -44,7 +44,8 @@ async fn choose(registry: &PersonaAircRuntimeRegistry, ctx: &Ctx, p: ActivityCha
     };
     let stopped = || CommandError::Internal("your senses stopped before taking your choice".into());
     let open = senses.choose(Choice { activity, act, wanted }).await.ok_or_else(stopped)?.map_err(|NotAMember(_)| {
-        CommandError::Invalid("you are not in that activity: room/join it first".into())
+        // the room resolved, so she is subscribed: her senses were told of fewer rooms than her airc handle has
+        CommandError::Invalid("your senses have not taken in that you are in that activity; ask again".into())
     })?;
     let open = open.0.iter().filter(|open| open.of.activity == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
     Ok(ActivityChannelsResult { open })
