@@ -40,7 +40,8 @@ impl Default for Asked {
 impl Asked {
     /// All `mind` asks now.
     pub fn says(&self, mind: Uuid, wants: &Wants) {
-        let (mut hers, asks) = (self.0.lock(), wants.asks());
+        let asks = wants.asks(); // copied before the lock every mind shares
+        let mut hers = self.0.lock();
         if hers.asks.get(&mind) != Some(&asks) {
             hers.asks.insert(mind, asks);
             hers.moved.say(Moved);
