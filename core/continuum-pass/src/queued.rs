@@ -40,9 +40,17 @@ pub trait Lands: Send + 'static {
 /// the scope and gives back work that borrows nothing; the scope ends; [`Queues::finish`] is given the landing. A
 /// device that completed its work before `finish` was called (the CPU, a GPU faster than its caller) tells the
 /// landing then, and one still working tells it later: either way after every borrow of the submission has ended.
+///
+/// What an implementor owes, since no type can say it:
+/// - a permit's range, like a region's bytes and a hold's view, lies at one address wherever the value that owns it
+///   is moved: a submission is moved into its landing after `begin`, while the device may already be working on it;
+/// - nothing a begun submission touches is released, reused or unmapped before its landing is told, on any path:
+///   a device error, a lost device and an unwinding caller included. Work that failed is told as failed, with the
+///   submission whole; work whose end the device cannot report keeps its landing, and so the submission, forever;
+/// - `finish` tells its landing exactly once, and never from inside `begin`.
 pub trait Queues: Device + 'static {
     /// The owned form of a lent range: its owner's memory (an engine's graph input, a cache's row), given to one
-    /// submission and handed back at its landing.
+    /// submission and handed back at its landing. The range it names does not move when the permit does.
     type Permit: Send + 'static;
     /// One submission's work once it borrows nothing: encoded and waiting, running, or done.
     type Begun: Send + 'static;
