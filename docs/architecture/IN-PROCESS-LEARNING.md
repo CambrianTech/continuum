@@ -382,8 +382,9 @@ Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency ov
 where marked). What a lesson from her own work is, who keeps it, and what of hers never enters it.
 
 *Measured.* Lessons render the captured request again from its text, and the render is another prompt. It leaves the
-stream her turn was lived on at one fixed place whatever stream is compared: token 2,252 on the M5 (575 yields), token 70
-on the 5090 (104 of 104 observations). A followed act's capture is its tail alone (#6441), so since 2026-12-18 such a
+stream its mind is on at one fixed place: token 2,252 on the M5 (575 yields), token 70 on the 5090 (104 of 104
+observations). That compares a lesson with the stream hosted now, never yet with the same turn's own ids, so that the render
+is the cause is inferred until that comparison is made (the first refutation below). A followed act's capture is its tail alone (#6441), so since 2026-12-18 such a
 lesson lacked the conversation it answered; #6639 stops those. Captures are kept by retention, and disk relief removed them
 all on both nodes on 2026-12-27 (#6641 ended that). And of 24 completed continuations on the M5, 10 were withheld, all of
 Aris's: a prompt that carries one private block keeps none of its ids.
@@ -396,7 +397,8 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
    rendered, and nothing is read back from a log.
 2. **Kept as bytes, by her journal, until learned or withdrawn.** Per stream, the ids since its last whole prompt are one
    append-only file of native `i32`; a staged turn names a range of it. A row holds the reference (stream, first and last
-   token), the count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
+   token, and the generation that wrote the file, so numbers reused after a rewind or a new start name nothing old), the
+   count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
    always reads. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
    with its own horizon, exactly those two conditions, so relief can never take what a row still names.
 3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. A mind with no
@@ -404,12 +406,21 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 4. **Her private blocks are out unless she says otherwise.** PRIVACY-OF-THOUGHT 5: no training on private content without
    her consent, per item. So the record marks the spans her private blocks filled, as the prompt was laid, and a lesson is
    her ids with those spans cut at their own seams. It is then not the exact prompt she was served, and it says so
-   (`Cut { spans }`): it is measured apart from whole ones. Zeroing the loss over a private span is not enough and is not
-   offered: the reply's rows still attend to it.
+   (`Cut { spans }`): it is measured apart from whole ones, and it no longer equals `Served`. Zeroing the loss over a private
+   span is not enough and is not offered: the reply's rows still attend to it.
+   **An echo is private too** (Codex). With a private block in view, what she writes may repeat it, and her later prompts
+   carry what she wrote. So origin travels with the ids, turn to turn: a span is *hers alone* if it is a private block, or
+   if she wrote it with one in view and never published it. Her reasoning is that. What she said in a room others are in,
+   and the arguments of a call whose effect left her, she published, and publishing is her act (PRIVACY-OF-THOUGHT 4). A
+   tool's result is as private as the call that asked for it. Spans that are hers alone are cut from the prompt and are never
+   labels. A boundary that cannot be placed exactly, or an origin nobody recorded, counts as hers alone: a turn with one is
+   not taught.
 5. **What she may consent to.** An act of hers, naming the turn, never a setting and never asked for by the trainer. The
    gene learned from it, and every gene that descends from or is composed with that one, is private: sealed at rest, worn by
    her alone on her own node, refused by every export, publish and grid path by its type. A gene is private if any
-   ancestor lesson was; the ancestry is on the gene (Codex).
+   ancestor lesson was; the ancestry is on the gene (Codex), and on its optimizer moments, its checkpoints and every cache
+   made from it, across a restart. A gene whose ancestry cannot be read is private, never public. Consent can be taken back
+   until the lesson is learned: it is read again as the lesson is told, not only as it is staged.
 6. **In the engine a lesson has two forms.** `Told { messages, tools }` is coursework, rendered as today. `Lived { served,
    tokens, reply_from }` is handed down as it is: `served.model` and `served.vocabulary` must be the engine's, or it is
    refused by name. One longer than the seat is refused by name, never collapsed. Labels are `wrote` from its first id to
@@ -428,11 +439,13 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 - A cold start after every capture is deleted: the staged lesson still reads, to its digest. One of two rows naming a range
   is learned, and the other still reads.
 - A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
-  file unsealed; and a gene trained on the cut lesson does not say it on held-out questions that ask for it, beside a
+  file unsealed. The same secret echoed by her in reasoning, in a call she made to herself, in its result, and so in her next
+  prompt: absent from every later lesson. With consent given and then withdrawn before the lesson is told: not taught. And a
+  gene trained on the cut lesson does not say it on held-out questions that ask for it, beside a
   control gene trained with it, which does. The control is what shows the question can find it.
 - An export of a private gene, and of one composed with it, does not compile or is refused, and says which ancestor.
-- Learning: a lived lesson against the same turn rendered, held-out loss on her next turns, by count of lessons. If it is
-  not better the exactness was not worth its bytes, and this says so.
+- Learning: lived lessons, the same turns rendered, and a frozen base, on tasks and days none of them trained on, at equal
+  engine time. If lived is not better than rendered the exactness was not worth its bytes, and this says so.
 
 *Order.* The engine's `Lived` form and `lived_on` (Fable's caller needs only these); the journal's bytes and the turn-end
 tap; private spans; then consent, which nothing before it needs. Until spans are marked, a turn with a private block is
