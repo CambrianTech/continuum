@@ -34,6 +34,15 @@ pub enum NotLived {
     Unread(#[from] PlaybackError),
 }
 
+/// The whole prompt a turn was served from, and where each earlier turn's own words lie in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Laid {
+    pub tokens: Arc<[i32]>,
+    /// What each turn before it wrote of which the engine decoded, oldest first: the turn, and its span in `tokens`.
+    /// Everything between two spans is what the later turn was sent.
+    pub wrote: Vec<(RequestId, std::ops::Range<usize>)>,
+}
+
 /// One mind's turns in tokens. The places are read once, as it is made.
 pub struct LivedTurns {
     playback: Playback,
@@ -61,6 +70,11 @@ impl LivedTurns {
 
     /// The whole prompt `turn` was served from, as one block.
     pub fn prompt(&self, turn: &Lived) -> Result<Arc<[i32]>, NotLived> {
+        self.laid(turn).map(|laid| laid.tokens)
+    }
+
+    /// The whole prompt `turn` was served from, with the span each earlier turn of hers wrote.
+    pub fn laid(&self, turn: &Lived) -> Result<Laid, NotLived> {
         // from this turn back to the one sent whole: the newest last to be laid
         let mut later: Vec<(RequestId, Arc<[i32]>, u64)> = Vec::new(); // each follower: itself, its tail, its prompt's count
         let mut seen = HashSet::from([turn.served.generation]);
@@ -87,14 +101,16 @@ impl LivedTurns {
         let counts = |step, read: usize, counted: u64| if read as u64 == counted { Ok(()) } else { Err(NotLived::Counts { step, read: read as u64, counted }) };
         counts(at.served.generation, prompt.len(), at.served.prompt_tokens)?;
         // forward again: what each turn wrote of which the engine decoded, then what the next was sent
+        let mut wrote = Vec::with_capacity(later.len());
         while let Some((generation, tail, counted)) = later.pop() {
             let held = at.decoded().ok_or(NotLived::Counts { step: at.served.generation, read: prompt.len() as u64 + at.wrote.len() as u64, counted: at.served.held })?;
+            wrote.push((at.served.generation, prompt.len()..prompt.len() + held.len()));
             prompt.extend_from_slice(held);
             prompt.extend_from_slice(&tail);
             counts(generation, prompt.len(), counted)?;
             at = if later.is_empty() { break } else { self.turn(generation)? };
         }
-        Ok(prompt.into())
+        Ok(Laid { tokens: prompt.into(), wrote })
     }
 }
 
@@ -151,6 +167,9 @@ mod tests {
         let last = read.turn(turns[2].served.generation).expect("test: kept");
         assert_eq!(read.prompt(&last).expect("test: whole").as_ref(), [1, 2, 3, 10, 11, 99, 20, 21, 30]);
         assert_eq!(read.prompt(&turns[0]).expect("test: whole").as_ref(), [1, 2, 3]);
+        // each earlier turn's own words, where an arm of a replay cuts them: never the token the engine did not hold
+        let spans = read.laid(&last).expect("test: whole").wrote;
+        assert_eq!(spans, [(turns[0].served.generation, 3..5), (turns[1].served.generation, 7..8)]);
     }
 
     // what this catches: a turn whose context is missing, withheld, another's or miscounted answered with a shorter
