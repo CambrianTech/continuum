@@ -111,9 +111,14 @@ impl LlmDeliberationFaculty {
         })
     }
 
-    /// Whether the last prompt her view was sent in still waits for its answer (`View::unanswered`).
-    pub(in super::super) fn view_unanswered(&self, activity: continuum_persona_engine::protocol::ActivityId) -> bool {
-        self.views.with(activity, |view| view.is_some_and(continuum_context::view::View::unanswered))
+    /// Whether this act goes on with the prompt her view was last sent in: it still waits for its answer
+    /// (`View::unanswered`), and the engine says it holds blocks of hers in this activity. What her view remembers is not
+    /// that evidence (Codex on #6629): over a restart that could not restore her, or in an engine that never saw her, the
+    /// same prompt would be read whole again, so it is priced as any new one.
+    pub(in super::super) fn goes_on(&self, activity: continuum_persona_engine::protocol::ActivityId, room: uuid::Uuid) -> bool {
+        let stream = continuum_base::mind_room::Stream::of(self.persona_id, room);
+        let held = crate::inference::applied_basis::of(stream.id()) != crate::inference::applied_basis::Applied::Unobserved;
+        held && self.views.with(activity, |view| view.is_some_and(continuum_context::view::View::unanswered))
     }
 
     pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
