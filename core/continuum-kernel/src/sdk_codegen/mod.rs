@@ -75,7 +75,7 @@ mod verb_ref;
 pub use verb_ref::{wire_name, VerbRef};
 pub use command::{
     natives_without_an_outcome, outcome_projector, project_result, read_outcome, read_refusals_only, stateless_command_objects,
-    ActVerdict, ActionCommand, DynCommand, OutcomeProjector, ProjectsOutcome, StatelessCommand, ToolVerdict,
+    ActVerdict, ActionCommand, Declared, DynCommand, OutcomeProjector, ProjectsOutcome, StatelessCommand, ToolVerdict,
 };
 /// A call's arguments, refused typed before it runs (ONE-ACT 6b); re-exported beside
 /// [`CommandError`], whose `Arguments` arm carries it.
@@ -106,6 +106,7 @@ macro_rules! register_command {
                 || $crate::sdk_codegen::CommandDescriptor::of::<$cmd>(),
             )
         }
+        impl $crate::sdk_codegen::Declared for $cmd {}
     };
 }
 
