@@ -111,6 +111,11 @@ impl LlmDeliberationFaculty {
         })
     }
 
+    /// Whether the last prompt her view was sent in still waits for its answer (`View::unanswered`).
+    pub(in super::super) fn view_unanswered(&self, activity: continuum_persona_engine::protocol::ActivityId) -> bool {
+        self.views.with(activity, |view| view.is_some_and(continuum_context::view::View::unanswered))
+    }
+
     pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
@@ -300,6 +305,8 @@ impl LlmDeliberationFaculty {
                     }
                 }
             }
+        } else if act.price == continuum_context::price::ContextPrice::Sent {
+            return kept(); // it goes on with the prompt it sent: nothing already sent is ever moved
         } else {
             // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut once
             // holding it has paid for the cut's re-prefill (`epoch/cache.rs`).

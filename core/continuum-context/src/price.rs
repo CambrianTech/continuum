@@ -393,6 +393,10 @@ pub enum ContextPrice {
     #[default]
     Unmeasured,
     Measured(ActTime),
+    /// This act goes on with a prompt already handed to the engine and not answered ([`crate::view::View::unanswered`]):
+    /// its context was priced when it was sent. Priced again, what she has read counts as if she had not, and letting it
+    /// go looks cheaper than finishing. The window alone bounds it.
+    Sent,
 }
 
 #[cfg(test)]

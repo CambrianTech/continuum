@@ -382,6 +382,32 @@ fn a_restored_view_holds_the_tail_it_offered() -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+// what this catches (Eitan, the Intel Mac, 2026-12-26): a prompt interrupted, retried and interrupted again, its view sized
+// anew because nothing said it was still unanswered. The retry holds the tail, so it may offer none of its own: that it
+// waits is remembered by itself, and over a restart. An answer, a refusal before any of it was held, or a new start ends it.
+#[test]
+fn a_prompt_waits_for_its_answer_through_retries_and_restarts() -> Result<(), Box<dyn std::error::Error>> {
+    let mut acts = Acts(Vec::new());
+    let (mut view, judged, _) = offered_act_2(&mut acts)?;
+    assert!(!view.unanswered(), "nothing sent");
+    view.offer_tail(judged);
+    view.hold_offered();
+    view.offer_tail(Vec::new());
+    let saved = serde_json::to_string(&view)?; // boundary: disk format, the checkpoint a restored view reads back
+    let restored = || serde_json::from_str::<View<String>>(&saved); // boundary: disk format, the checkpoint read back
+    let mut view = restored()?;
+    assert!(view.hold_offered().is_none() && view.unanswered(), "the retry added nothing, and still waits");
+    view.append_tail(Vec::new());
+    assert!(!view.unanswered(), "answered");
+    let mut view = restored()?;
+    view.withdraw_tail();
+    assert!(!view.unanswered(), "the engine never held it");
+    let mut view = restored()?;
+    view.turn_over(&crate::cost::Chars, Vec::new(), &[&acts], all_full)?;
+    assert!(!view.unanswered(), "a start is a new prompt");
+    Ok(())
+}
+
 // what this catches: the M5's tail re-prefill (2026-11-06, 2,822 s over 78 acts): her tail sent once
 // and re-rendered the next act as an item of her actions, so no prompt was the next one's prefix.
 // Joined once served, her tail is the next prompt's prefix, the act it showed never arrives again

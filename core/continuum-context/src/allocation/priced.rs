@@ -50,6 +50,8 @@ pub enum Priced {
     /// No measured act time: no cost term, the window filled as before (said in her receipt).
     #[default]
     Unmeasured,
+    /// Her act goes on with the prompt it sent ([`ContextPrice::Sent`]): the window planned with all her view holds.
+    Sent,
     /// What she must hold (every hard limit, her newest result whole, her reply's need, what she
     /// acts through at its summary) already fills the window: nothing to price.
     WindowBinds,
@@ -200,8 +202,10 @@ fn peak(low: u32, high: u32, probe: impl Fn(u32) -> (f64, ActPlan)) -> (f64, Opt
 /// The plan of one act: at the window where her value per second peaks within `window`, with her
 /// need the window that peak chose ([`ActNeed`]).
 pub(super) fn hold(window: u32, claims: ActClaims) -> ActPlan {
-    let ContextPrice::Measured(time) = claims.price else {
-        return plan_at(window, claims);
+    let time = match claims.price {
+        ContextPrice::Measured(time) => time,
+        ContextPrice::Unmeasured => return plan_at(window, claims),
+        ContextPrice::Sent => return ActPlan { priced: Priced::Sent, ..plan_at(window, claims) },
     };
     let trained = claims.trained;
     let priced_claims = choosable(&claims);

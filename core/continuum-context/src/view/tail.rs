@@ -126,6 +126,7 @@ impl<T: Block> View<T> {
     /// it is held, so her next prompt extends this one.
     pub fn append_tail(&mut self, judged: Vec<Judged<T>>) -> Advance {
         self.offered.clear(); // answered, or held now: nothing stays in flight
+        self.unanswered = false; // [`View::hold_offered`] says otherwise
         let mut advance = Advance::default();
         for Judged { id, element, level, text, visibility, attribution } in judged {
             if matches!(level, Level::Repeat { .. }) {
@@ -154,12 +155,23 @@ impl<T: Block> View<T> {
     /// attempt prefilled it again (prompt 239,207, reused 25,845; four times between 07:04Z and 08:25Z, no turn served).
     pub fn offer_tail(&mut self, judged: Vec<Judged<T>>) {
         self.offered = judged;
+        self.unanswered = true;
+    }
+
+    /// Whether the prompt this view was sent in still waits for its answer: the engine read it, or is part way through, and
+    /// the act that follows goes on with it. What it may hold was decided when it was sent. Deciding again while it waits
+    /// gives a prompt that parts from what was read near its start, and on a node whose reading takes longer than its
+    /// restarts are apart no act ends at all (Eitan, the Intel Mac, 2026-12-26: 122,000 to 126,000 tokens asked for at
+    /// 16:49, 18:41, 21:02 and 22:33Z, each read again from token 12,233 or so with 63,845 of them held).
+    pub fn unanswered(&self) -> bool {
+        self.unanswered
     }
 
     /// The engine refused the offered prompt before holding any of it (it does not fit, her grant moved): her next
     /// render judges her tail afresh, as if it had never been offered.
     pub fn withdraw_tail(&mut self) {
         self.offered.clear();
+        self.unanswered = false;
     }
 
     /// Let go of a tail offered and never answered when its engine would read past it sooner by starting it again: her
@@ -189,6 +201,7 @@ impl<T: Block> View<T> {
         let advance = self.append_tail(offered);
         self.sent_events = self.epoch.events().len();
         self.act = None;
+        self.unanswered = true;
         Some(advance)
     }
 }
