@@ -94,7 +94,7 @@ default = []
 # 3D avatars (Bevy renderer, GPU frame conversion); enabled per node by deploy profile.
 avatar-3d = ["dep:bevy", "dep:wgpu", "dep:wgpu-hal"]
 livekit-webrtc = ["dep:livekit"]
-metal = ["continuum-engine/metal"]
+metal = ["continuum-engine/metal", "continuum-frame-block/metal"]
 pocket-tts = ["dep:pocket-tts"]
 test-fixtures = ["continuum-engine/test-fixtures", "continuum-frame-block/test-fixtures"]
 

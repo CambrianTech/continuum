@@ -15,6 +15,14 @@ pub struct Passes {
     planar: PlaneParams,
 }
 
+/// The sizes of the three distinct ranges the placement owner lends a native fit, named so no two can be swapped.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ranges {
+    pub source: usize,
+    pub working: usize,
+    pub destination: usize,
+}
+
 impl Plan {
     /// The cache can share tables across frames and streams. Include the
     /// rebased strides and offsets, crop, turn, filter, norm and dimensions.
@@ -33,7 +41,8 @@ impl Plan {
 
     /// The placement owner lends three distinct ranges to this plan. Reject
     /// undersized leases before the first pass. The tables belong to this plan.
-    pub fn passes(&self, source: usize, working: usize, destination: usize) -> Result<Passes, FitRefused> {
+    pub fn passes(&self, lent: Ranges) -> Result<Passes, FitRefused> {
+        let Ranges { source, working, destination } = lent;
         self.holds(source, destination)?;
         if working < self.working_bytes {
             return Err(FitRefused::WorkingShort { holds: working, writes: self.working_bytes });
@@ -58,6 +67,8 @@ mod tests {
     use crate::fit::proof::CASES;
     use continuum_blocks::{fixtures::Pages, TierKind};
 
+    // what this catches: a native graph handed a range shorter than the plan reads, works in or writes, which the
+    // device would run past; and a plan reused for a target that differs only in its normalization.
     #[test]
     fn a_native_fit_checks_every_range_and_the_exact_layout() -> Result<(), Box<dyn std::error::Error>> {
         assert_eq!(std::mem::size_of::<Passes>(), 292);
@@ -68,12 +79,12 @@ mod tests {
             let mut other = target;
             other.norm.mean[0] += 0.125;
             assert!(!plan.matches(frame, other));
-            let (r, w, d) = (plan.reads, plan.working_bytes(), plan.fitted_bytes());
-            let actual = plan.passes(r, w, d)?;
+            let lent = Ranges { source: plan.reads, working: plan.working_bytes(), destination: plan.fitted_bytes() };
+            let actual = plan.passes(lent)?;
             assert_eq!(actual.count as usize, case.pixels.planes());
-            assert!(matches!(plan.passes(r - 1, w, d), Err(FitRefused::FrameShort { .. })));
-            assert!(matches!(plan.passes(r, w - 1, d), Err(FitRefused::WorkingShort { .. })));
-            assert!(matches!(plan.passes(r, w, d - 1), Err(FitRefused::FittedShort { .. })));
+            assert!(matches!(plan.passes(Ranges { source: lent.source - 1, ..lent }), Err(FitRefused::FrameShort { .. })));
+            assert!(matches!(plan.passes(Ranges { working: lent.working - 1, ..lent }), Err(FitRefused::WorkingShort { .. })));
+            assert!(matches!(plan.passes(Ranges { destination: lent.destination - 1, ..lent }), Err(FitRefused::FittedShort { .. })));
         }
         Ok(())
     }
