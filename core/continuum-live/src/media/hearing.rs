@@ -103,7 +103,8 @@ impl HeardVoice {
                         line.heard += u64::from(span.span().frames.get()).min(sentence.to - span.span().first);
                     }
                 }
-                if let (Some(line), Some(_)) = (&mut self.line, words.iter().find(|said| said.sentence.from == self.from)) {
+                if let (Some(line), Some(whole)) = (&mut self.line, words.iter().find(|said| said.sentence.from == self.from)) {
+                    line.missed = line.missed.max(whole.missed); // its end may be what went by, told only here
                     line.said = Said::Whole;
                 }
             }
@@ -123,7 +124,7 @@ impl HeardVoice {
         let missed = if line.missed == 0 { String::new() } else { format!(", and you missed {} of it", tenths(line.missed, line.frames)) };
         match (line.said, line.line) {
             (Said::Now, _) if self.open => Some(format!("{who} is speaking aloud now: {} of this line is said{missed}", tenths(line.heard + line.missed, line.frames))),
-            (Said::Whole, None) if line.missed == 0 => Some(format!("{who} said aloud: {:?}", line.text)), // {:?}: one line, its quotes and breaks escaped
+            (Said::Whole, None) if line.missed == 0 && line.heard == line.frames => Some(format!("{who} said aloud: {:?}", line.text)), // {:?}: one line, its quotes and breaks escaped
             (Said::Whole, None) => Some(format!("{who} said something aloud{missed}")),
             (Said::BrokenOff, _) => Some(format!("{who} broke off after {} of a line{missed}", tenths(line.heard + line.missed, line.frames))),
             _ => None,
@@ -208,7 +209,15 @@ mod tests {
         asha.span(&aside, false, None);
         asha.span(&aside, true, Some(Unheard { expected: 70, next: 80 }));
         assert_eq!((asha.line(), asha.2.told().as_deref()), ((10, 10, Said::Whole), Some("asha said something aloud, and you missed 50% of it")), "words she did not hear are not quoted to her");
-        asha.span(&sentence("And then", Some(2), 90, 130), true, None);
+        // the end of one goes by, and the next span she is given is of no sentence: only its end says what she missed
+        let cut = sentence("I am leaving now.", None, 90, 110);
+        asha.span(&cut, true, None);
+        asha.span(&cut, false, None);
+        let note = asha.0.open(NonZeroU16::new(10).unwrap(), CaptureTime(0)).unwrap().commit();
+        let (span, words) = (asha.1.hold(note).unwrap(), vec![Worded { sentence: cut, missed: 10 }]);
+        asha.2.heeds(&Heeded::Span(Listened { unheard: Some(Unheard { expected: 100, next: 110 }), span, words, during: None }));
+        assert_eq!((asha.line(), asha.2.told().as_deref()), ((10, 10, Said::Whole), Some("asha said something aloud, and you missed 50% of it")));
+        asha.span(&sentence("And then", Some(2), 120, 160), true, None);
         asha.2.heeds(&Heeded::Closed);
         assert_eq!((asha.line(), asha.2.is_speaking()), ((10, 0, Said::BrokenOff), false));
         assert_eq!(asha.2.told().as_deref(), Some("asha broke off after 20% of a line"));
