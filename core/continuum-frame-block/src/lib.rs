@@ -31,6 +31,7 @@
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
 pub mod header;
+mod hold;
 pub mod luma;
 mod opening;
 mod reader;
@@ -39,6 +40,7 @@ pub mod voice;
 mod writer;
 
 pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
+pub use hold::Unheld;
 pub use opening::{Close, Opening};
 pub use slots::{Held, RingError, SlotBinding};
 pub use reader::{Admission, Announced, Binding, Lease, Reader, Refused};
@@ -127,6 +129,52 @@ mod tests {
     fn as_written(seq: u8, lease: &Lease) -> bool {
         let wrote = planes(seq);
         [lease.plane(0), lease.plane(1), lease.plane(2)] == [Some(&wrote[0][..30]), Some(&wrote[1][..7]), Some(&wrote[2][..7])]
+    }
+
+    // what this catches (Codex): using mapping-relative plane offsets in a kernel that sees just one lease works for
+    // the first slot and walks past every other slot.
+    #[test]
+    fn successive_camera_slots_have_the_same_fit_and_distinct_lifetimes() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (reader, released) = reader(&writer);
+        let mut take = |seq| {
+            let frame = write(&mut writer, seq).unwrap();
+            let lease = reader.admit(sent(&frame), ArrivalTime(9)).unwrap();
+            let offset = lease.binding().unwrap().held.start;
+            let (held, fit) = lease.for_fit(continuum_frame::Region::WHOLE).unwrap();
+            assert!(as_written(seq, held.keeper()));
+            (offset, held, fit)
+        };
+        let (first, a, shape) = take(1);
+        let (second, b, next) = take(2);
+        assert_ne!(first, second);
+        assert_eq!(shape, next);
+        assert!(released.lock().unwrap().is_empty());
+        drop(a);
+        assert_eq!(released.lock().unwrap().len(), 1);
+        assert!(as_written(2, b.keeper()));
+        drop(b);
+        assert_eq!(released.lock().unwrap().len(), 2);
+    }
+
+    // what this catches: a queued pass whose frame is given back to the producer while the device still reads it,
+    // or which is handed more than the frame's own range. The hold a pass takes IS the lease: the slot comes back
+    // only when the hold is let go, and its view is the lease's binding.
+    #[test]
+    fn a_pass_holds_a_frame_by_its_lease_and_the_slot_comes_back_only_when_it_lets_go() {
+        use continuum_pass::Hold;
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let (reader, released) = reader(&writer);
+        let lease = reader.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(9)).unwrap();
+        let held = lease.binding().map(|binding| binding.held.len());
+        let Ok(kept) = lease.hold() else { panic!("test: a bound lease is held") };
+        assert_eq!(Some(kept.view().len()), held, "exactly the frame's planes");
+        assert!(as_written(5, kept.keeper()), "read where the producer wrote it");
+        assert!(released.lock().unwrap().is_empty(), "the pass holds the only lease: nothing is given back");
+        drop(kept);
+        assert_eq!(released.lock().unwrap().len(), 1, "let go once, when the hold is");
     }
 
     // what this catches: the consumer reading anything but the producer's bytes, or the slot coming back while

@@ -50,7 +50,9 @@ impl<'a> View<'a> {
         self.len == 0
     }
 
-    /// The mapping a device wraps once, and where in it this view starts.
+    /// The mapping a device wraps once, and where in it this view starts. Only an adapter that wraps host memory
+    /// asks (Metal today); a build without one has no caller, so it is not compiled there.
+    #[cfg(feature = "metal")]
     pub(crate) fn mapping(&self) -> (NonNull<u8>, usize, usize) {
         (self.base, self.mapped_len, self.start)
     }

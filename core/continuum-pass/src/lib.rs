@@ -38,7 +38,7 @@ use std::time::Duration;
 use continuum_blocks::Region;
 
 pub use cpu::Cpu;
-pub use queued::{Hold, Lands, Queues};
+pub use queued::{Hold, Kept, Lands, Queues};
 pub use read::{Read, View};
 #[cfg(feature = "metal")]
 pub use metal::Metal;

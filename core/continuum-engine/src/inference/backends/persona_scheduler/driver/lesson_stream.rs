@@ -97,7 +97,7 @@ impl Driver<'_, '_> {
             self.record(|stream| stream.tokens.cut(0)).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
         }
         self.record(|stream| stream.genome = basis.clone()).map_err(|why| why.to_string())?;
-        let context: Arc<[i32]> = Arc::from(rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?);
+        rendered.tokens.get(..last_context).ok_or("the lesson ends before its reply")?;
         let mut pos = shared;
         let started = std::time::Instant::now();
         while pos < last_context {
@@ -111,10 +111,10 @@ impl Driver<'_, '_> {
             let end = slice_end(pos, last_context, self.batch_tokens(), turns_wait.then_some(rows));
             let at = llama::Pos::try_from(pos).map_err(|_| "a lesson longer than a sequence can address".to_string())?; // cold: refusal path of a lesson's prefill
             self.engine
-                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&context), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(genes), learns: None })
+                .submit(continuum_persona_llama::Step { tokens: continuum_persona_llama::Tokens::Span { of: Arc::clone(&rendered.tokens), from: pos, to: end }, from: at, logits_at_end: false, genes: Arc::clone(genes), learns: None })
                 .map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
             self.engine.settle().map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
-            self.record(|stream| stream.tokens.append(&context[pos..end])).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
+            self.record(|stream| stream.tokens.append(&rendered.tokens[pos..end])).map_err(|why| why.to_string())?; // cold: refusal path of a lesson's prefill
             pos = end;
         }
         if pos > shared {
@@ -156,23 +156,24 @@ mod tests {
     // no context before its reply taken as one; and a kept lesson stream resumed for rows that are not its context.
     #[test]
     fn a_lesson_says_what_it_shares_with_her_and_keeps_only_its_own_stream_rows() {
+        let rendered = |tokens: &[i32], reply_from| Rendered { tokens: tokens.into(), reply_from, lived_on: None };
         let context: Vec<i32> = (0..1_000).collect();
         let act: Vec<i32> = context.iter().copied().chain(5_000..5_200).collect();
-        let latest = Rendered { tokens: act.clone(), reply_from: context.len() };
+        let latest = rendered(&act, context.len());
         assert_eq!(shared_of(&act, &latest), Ok(Shared { shared: 999, context: 999, held: 1_200 }), "never counted into its reply");
         let history: Vec<i32> = (0..226_638).collect();
-        let academy = Rendered { tokens: std::iter::once(0).chain(900_000..902_836).collect(), reply_from: 2_537 };
+        let academy = rendered(&std::iter::once(0).chain(900_000..902_836).collect::<Vec<_>>(), 2_537);
         assert_eq!(shared_of(&history, &academy), Ok(Shared { shared: 1, context: 2_536, held: 226_638 }));
-        let partial = Rendered { tokens: (0..600).chain(8_000..8_300).collect(), reply_from: 800 };
+        let partial = rendered(&(0..600).chain(8_000..8_300).collect::<Vec<_>>(), 800);
         assert_eq!(shared_of(&act, &partial), Ok(Shared { shared: 600, context: 799, held: 1_200 }));
-        assert!(shared_of(&act, &Rendered { tokens: vec![1], reply_from: 0 }).is_err(), "no context before its reply");
+        assert!(shared_of(&act, &rendered(&[1], 0)).is_err(), "no context before its reply");
         // what this catches (Astra, 2026-12-11): a yielded stream resumed for another lesson of the seat, or
         // for the same lesson after her genes changed, learning against rows that are not its context.
         let basis = |genes: &str| super::super::basis::Basis::resumed(genes.to_string(), Vec::new());
         let partly: Vec<i32> = (0..400).collect();
         assert_eq!(kept_of(&partly, &basis("a@1"), &latest, &basis("a@1"), 999), 400, "the same lesson under the same genes goes on");
         assert_eq!(kept_of(&partly, &basis("a@1"), &latest, &basis("a@2"), 999), 0, "her genes changed since it yielded");
-        assert_eq!(kept_of(&partly, &basis("a@1"), &Rendered { tokens: (50..1_200).collect(), reply_from: 1_000 }, &basis("a@1"), 999), 0, "another lesson of the seat");
+        assert_eq!(kept_of(&partly, &basis("a@1"), &rendered(&(50..1_200).collect::<Vec<_>>(), 1_000), &basis("a@1"), 999), 0, "another lesson of the seat");
         assert_eq!(kept_of(&[], &basis(""), &latest, &basis("a@1"), 999), 0, "a fresh stream");
     }
 }

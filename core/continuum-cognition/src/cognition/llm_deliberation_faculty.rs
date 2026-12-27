@@ -685,6 +685,16 @@ pub mod test_support {
         }
     }
 
+    /// Where the scripted engine stands.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Serves {
+        Elsewhere,
+        /// It admits by the engine's exact prompt count (`counts_prompts_exactly`).
+        Counting,
+        /// It is the node's own engine, which counts too and runs her genes (`serves_on_shared_pool`).
+        OnThisNode,
+    }
+
     /// Adapter that replays a canned response sequence and records every
     /// request it received — so a test can assert the agent loop both
     /// re-generated and threaded the tool results back into the re-prompt.
@@ -694,8 +704,7 @@ pub mod test_support {
         pub seen: Mutex<Vec<TextGenerationRequest>>,
         pub rejections: Mutex<VecDeque<crate::ai::inference_error::InferenceError>>,
         pub live_window: Option<u32>,
-        /// The adapter admits by the engine's exact prompt count (`counts_prompts_exactly`).
-        pub counts_exactly: bool,
+        pub serves: Serves,
         /// Where a served prompt stays (`prompt_cache`): `PinnedSlot` makes her act warm her prefix.
         pub prompt_cache: crate::ai::adapter::PromptCache,
         /// The dispatch terms of every request, in order (`generate_admitted`), aligned with `seen`.
@@ -712,7 +721,7 @@ pub mod test_support {
                 seen: Mutex::new(Vec::new()),
                 rejections: Mutex::new(VecDeque::new()),
                 live_window: None,
-                counts_exactly: false,
+                serves: Serves::Elsewhere,
                 prompt_cache: crate::ai::adapter::PromptCache::NotKept,
                 terms_seen: Mutex::new(Vec::new()),
                 window_sequence: Mutex::new(VecDeque::new()),
@@ -757,7 +766,10 @@ pub mod test_support {
             "scripted"
         }
         fn counts_prompts_exactly(&self) -> bool {
-            self.counts_exactly
+            self.serves != Serves::Elsewhere
+        }
+        fn serves_on_shared_pool(&self) -> bool {
+            self.serves == Serves::OnThisNode
         }
         fn prompt_cache(&self) -> crate::ai::adapter::PromptCache {
             self.prompt_cache

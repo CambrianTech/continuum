@@ -812,7 +812,7 @@ mod tests {
         let case = &CASES[0];
         let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
         let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
-        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let Ok(source) = proof::ringed(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
         let (Ok(fit), Ok(region)) = (Watched.fit(), PAGES.region(fitting.fitted_bytes())) else { panic!("test: the watched device fits") };
         let order = Order::default();
         let into = WatchedPermit { region, order: order.clone() };
@@ -827,15 +827,15 @@ mod tests {
         let case = &CASES[0];
         let Ok((framed, target)) = case.layout() else { panic!("test: the case lays out") };
         let (Ok(fitting), Ok(frame)) = (Fitting::new(&PAGES, framed, target), case.frame(&PAGES)) else { panic!("test: the case plans") };
-        let Ok(source) = proof::Ringed::around(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
+        let Ok(source) = proof::ringed(&PAGES, &frame, 4160) else { panic!("test: the ring holds the frame") };
         let (Ok(fit), Ok(short)) = (Cpu.fit(), PAGES.region(64)) else { panic!("test: the reference device fits") };
-        let given = (source.ring_len(), fitting.fitted_bytes(), short.len());
+        let given = (source.keeper().len(), fitting.fitted_bytes(), short.len());
         let (tell, told) = std::sync::mpsc::channel();
         let Err(unqueued) = fit.queue(&Cpu, Submission { source, fitting, into: short }, proof::Told(tell)) else {
             panic!("test: a destination shorter than the fitted frame is refused");
         };
         assert!(matches!(unqueued.refused, FitRefused::FittedShort { .. }), "refused for what was short: {:?}", unqueued.refused);
-        assert_eq!((unqueued.submission.source.ring_len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
+        assert_eq!((unqueued.submission.source.keeper().len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
         drop(unqueued.landed);
         assert!(told.recv().is_err(), "a refused submission tells no landing");
     }

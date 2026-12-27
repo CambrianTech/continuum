@@ -33,6 +33,8 @@ pub enum Refusal {
         #[ts(type = "number")]
         bytes: u64,
     },
+    /// Her genes could not be read: refused before inference, parked until they can be.
+    GenesUnread,
     /// The model call faulted and its retries were spent.
     InferenceFailed,
     /// She waited at the serving gate and never reached the model.
@@ -46,7 +48,7 @@ impl Refusal {
 
     /// The one refusal that parks her until something changes: no new turn asks again.
     fn parks(&self) -> bool {
-        matches!(self, Self::PromptCapacity { .. } | Self::NoPlace { .. })
+        matches!(self, Self::PromptCapacity { .. } | Self::NoPlace { .. } | Self::GenesUnread)
     }
 }
 
@@ -357,6 +359,7 @@ impl ResidentAlarm {
                 format!(", prompt capacity {required_tokens} > {budget_tokens}{at}")
             }
             Some(Refusal::NoPlace { bytes }) => format!(", no room for {bytes} bytes of her prompt"),
+            Some(Refusal::GenesUnread) => ", genes unread".to_string(),
             Some(Refusal::InferenceFailed) => ", inference failed".to_string(),
             Some(Refusal::LaneStarved) => ", lane starved".to_string(),
             None => String::new(),

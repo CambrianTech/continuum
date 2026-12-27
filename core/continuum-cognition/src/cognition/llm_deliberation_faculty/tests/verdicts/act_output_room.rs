@@ -20,7 +20,7 @@ fn measured(persona: Uuid, reasoning: u32, answer: u32) -> WorkingSetRegistry {
 /// An adapter that admits by the engine's exact count, answering PASS `n` times.
 fn counted_adapter(n: usize) -> Arc<ScriptedAdapter> {
     let responses = (0..n).map(|_| make_response(FinishReason::Stop, "PASS", None)).collect();
-    Arc::new(ScriptedAdapter { counts_exactly: true, ..ScriptedAdapter::new(responses) })
+    Arc::new(ScriptedAdapter { serves: Serves::Counting, ..ScriptedAdapter::new(responses) })
 }
 
 // what this catches: the live numbers, at the pricing seam. An estimate of 46,317 the engine counted
@@ -315,6 +315,32 @@ fn every_turn_she_has_hands_for_is_an_act() {
     assert_eq!(with_hands.turn_kind(&message), TurnKind::Act, "a message turn, no card, no deliverable: still hers to act in");
     let no_hands = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter()).with_context_window(65_536);
     assert_eq!(no_hands.turn_kind(&message), TurnKind::Pass, "a mind with no hands can only speak");
+}
+
+// what this catches (Codex, card 10503fbf): a turn sent bare, or in another activity's genes, over blocks that hold hers, because
+// her genes could not be read; one that failed instead of being parked, which loses the message that woke her; a parked one
+// woken by any other change into the same refusal; and a mind served elsewhere held for genes she cannot run there.
+#[tokio::test]
+async fn a_turn_whose_genes_were_not_read_is_parked_unsent_until_they_can_be() {
+    use crate::cognition::workspace::CapacityCause;
+    use crate::genome::composer::Unread;
+    let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 20, true);
+    let mind = |serves: Serves| {
+        let responses = vec![make_response(FinishReason::Stop, "PASS", None)];
+        let adapter = Arc::new(ScriptedAdapter { serves, ..ScriptedAdapter::new(responses) });
+        let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter)).with_context_window(65_536);
+        faculty.genome.unread(Unread::NoBase);
+        (faculty, adapter)
+    };
+    let (hers, engine) = mind(Serves::OnThisNode);
+    let refused = hers.contribute(&ws).await.expect("test: a typed refusal");
+    let refusal = refused.capacity_refusal.as_ref().expect("test: parked, so what woke her is kept");
+    assert_eq!((refusal.cause == CapacityCause::Genes(Unread::NoBase), refused.fault.is_none(), engine.call_count()), (true, true, 0));
+    // no model is served in this process: still unread, and nothing else wakes her into the same refusal
+    assert!(!refusal.readiness.as_ref().expect("test: something she waits on").changed());
+    let (elsewhere, cloud) = mind(Serves::Elsewhere);
+    elsewhere.contribute(&ws).await;
+    assert_eq!(cloud.call_count(), 1, "served elsewhere she has no genes to know: her turn is sent");
 }
 
 // what this catches (Cormac on #6630, card 257bec05; Aiko, the M5, 2026-12-27): an engine that stops in the middle of reading

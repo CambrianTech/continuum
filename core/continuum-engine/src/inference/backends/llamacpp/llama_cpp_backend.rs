@@ -640,13 +640,18 @@ impl LlamaCppBackend {
         let served = Served {
             stream: stream.id(),
             generation: request,
-            model: self.config.model_path.display().to_string(), // cold: once for a captured act, on its own thread
+            model: self.served_model(),
             vocabulary: self.turn_blocks()?.revision().0,
             genes: crate::inference::backends::persona_scheduler::genes_signature(worn),
             prompt_tokens: 0, // counted by the engine: `Living::ended`
             held: 0,
         };
         Ok(Some(Living { served, sent }))
+    }
+
+    /// The model as a turn's record names it, and as a lesson lived on it is asked for by.
+    pub(super) fn served_model(&self) -> String {
+        self.config.model_path.display().to_string() // cold: once for a captured act or a lesson, off the engine's thread
     }
 
     /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.
