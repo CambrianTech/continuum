@@ -232,6 +232,9 @@ impl CapacityReadiness {
     }
     pub fn change_reason(&self) -> Option<&'static str> {
         if self.waits == WaitsFor::Genes {
+            if !self.handle.load().adapter.serves_on_shared_pool() {
+                return Some("placement"); // served elsewhere, she has no genes to wait for
+            }
             return crate::genome::composer::readable(self.persona).then_some("genes");
         }
         if self.room_freed() {
@@ -259,7 +262,20 @@ impl CapacityReadiness {
         }
         .then_some("window")
     }
+    /// Until her genes can be read, or she is served where they do not run.
+    async fn wait_for_genes(&self) {
+        let told = GenesToldBy {
+            binding: self.handle.subscribe(),
+            serving: crate::inference::llama_server::serving_state_receiver(),
+            trials: || crate::genome::gene_trial::GeneTrials::default_store().map(|store| crate::genome::known_trials::Known::of(&store).reader()),
+        };
+        told.until(|| self.changed()).await;
+    }
+
     pub async fn wait(&self) {
+        if self.waits == WaitsFor::Genes {
+            return self.wait_for_genes().await;
+        }
         let mut binding_changes = self.handle.subscribe();
         loop {
             let current = self.handle.load_full();
@@ -314,9 +330,85 @@ impl CapacityReadiness {
     }
 }
 
+/// Everything that can make her genes readable, or make them matter no more. Nothing else sends a turn that waits for them.
+struct GenesToldBy<B, T> {
+    binding: tokio::sync::watch::Receiver<B>,
+    /// Which model is served here: with none, whose genes they are cannot be said. `None` where nothing serves.
+    serving: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
+    trials: T,
+}
+
+impl<B, T: Fn() -> Option<continuum_flow::dataflow::Reader<crate::genome::known_trials::Reading>>> GenesToldBy<B, T> {
+    /// Return once `ready`. Each thing told is marked heard before `ready` is asked, so a change between the two still wakes it.
+    async fn until(mut self, ready: impl Fn() -> bool) {
+        loop {
+            let mut trials = (self.trials)();
+            self.binding.borrow_and_update();
+            if let Some(serving) = &mut self.serving {
+                serving.borrow_and_update();
+            }
+            if ready() {
+                return;
+            }
+            let unread = trials.as_ref().and_then(|trials| trials.latest()).is_some_and(|said| said.value.is_err());
+            let put_right = async {
+                match trials.as_mut().filter(|_| unread) {
+                    Some(trials) => drop(trials.wait_for(|said| said.is_ok()).await),
+                    None => std::future::pending().await,
+                }
+            };
+            let serving = &mut self.serving;
+            let served = async {
+                let told = match serving {
+                    Some(serving) => serving.changed().await.is_ok(),
+                    None => false,
+                };
+                if !told {
+                    std::future::pending::<()>().await; // nothing serves here, or never will again
+                }
+            };
+            tokio::select! {
+                rebound = self.binding.changed() => if rebound.is_err() { return std::future::pending().await },
+                () = put_right => {}
+                () = served => {}
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches (Codex, card 10503fbf): a turn parked for its genes that nothing wakes when a model comes to be served
+    // on the binding it already has, or when the damaged file is put right in a node where nothing else happens; and one woken
+    // by a change that leaves them as unreadable as before.
+    #[test]
+    fn a_turn_waiting_for_her_genes_is_woken_by_what_makes_them_readable() {
+        use crate::inference::llama_server::ServingSnapshot;
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let served = |model: Option<&str>| ServingSnapshot { active_model: model.map(str::to_owned), ..ServingSnapshot::empty() };
+        let (binding, bound) = tokio::sync::watch::channel(());
+        let (serving, serves) = tokio::sync::watch::channel(served(None));
+        let mut file = continuum_sage::component::Source::<crate::genome::known_trials::Reading>::unnamed(continuum_flow::dataflow::TopicName("test/trials"), "test");
+        file.say(Err(crate::genome::known_trials::damaged("half a file")));
+        let (says, asked) = (file.reader(), AtomicU32::new(0));
+        let ready = || {
+            asked.fetch_add(1, Ordering::Relaxed);
+            serves.borrow().active_model.is_some() && says.latest().is_some_and(|said| said.value.is_ok())
+        };
+        let told = GenesToldBy { binding: bound, serving: Some(serves.clone()), trials: || Some(says.clone()) };
+        let mut wait = std::pin::pin!(told.until(ready));
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+        let mut parked = || std::future::Future::poll(wait.as_mut(), &mut cx).is_pending();
+        assert!(parked() && parked());
+        assert_eq!(asked.load(Ordering::Relaxed), 1, "nothing moved: it was asked once");
+        serving.send_replace(served(Some("qwen")));
+        assert!(parked(), "a model is served, and the file is still damaged");
+        file.say(Ok(Vec::new().into()));
+        assert!(!parked(), "the file put right wakes it, with nothing else going on");
+        drop(binding);
+    }
 
     /// A readiness at the window the one determiner decides for this binding (a test adapter is
     /// never on the shared pool, so it is always decided).

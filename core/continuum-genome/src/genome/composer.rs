@@ -29,6 +29,7 @@
 //!   `a = 0`, so the next recompute drops it.
 //! - **No perception, no change.** Without a perception embedding, routed genes stay as they were.
 
+use super::known_trials::{Damaged, Known};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -304,14 +305,15 @@ pub enum Unread {
     NoBase,
     #[error("there is no continuum home")]
     NoHome,
-    #[error("{0}")]
-    Trials(String),
+    #[error(transparent)]
+    Trials(#[from] Damaged),
 }
 
 /// Every gene of `persona`'s on the serving base with its standing.
 fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
     let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
-    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?.load().map_err(Unread::Trials)?;
+    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?;
+    let trials = Known::of(&trials).now()?;
     Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
 }
 
