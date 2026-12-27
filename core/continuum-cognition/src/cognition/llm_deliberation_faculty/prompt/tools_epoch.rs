@@ -179,8 +179,6 @@ pub(in super::super) struct ToolsChoice {
     pub(in super::super) next: Option<NextHead>,
 }
 
-/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
-/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
 /// Why her head turned over before its epoch ended: the two changes that leave her unable to act.
 #[derive(Clone, Copy, Debug)]
 enum HeadTurned {
@@ -190,6 +188,8 @@ enum HeadTurned {
     Uncallable,
 }
 
+/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
+/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
 fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
     let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
     moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
