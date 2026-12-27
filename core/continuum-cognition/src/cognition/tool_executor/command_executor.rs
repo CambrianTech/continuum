@@ -566,6 +566,7 @@ impl ToolExecutor for CommandToolExecutor {
                         verdict,
                         dispatch_handle,
                         next_commands: Vec::new(),
+                        unmet: None,
                     });
 
                     // boundary: tool-result transcript now contains a durable image reference.
@@ -619,6 +620,7 @@ impl ToolExecutor for CommandToolExecutor {
                         Refused::Client(ClientError::Refused { refusal: Some(refusal), .. }) => refusal.next.commands().map(str::to_owned).collect(),
                         _ => Vec::new(),
                     };
+                    let unmet = super::arguments::unmet_of(&refused);
                     let (raw, guidance) = match refused {
                         // A reported sentinel held with its cut generation keeps its own words.
                         Refused::Held(_) if is_reported_sentinel(attempted) => {
@@ -681,6 +683,7 @@ impl ToolExecutor for CommandToolExecutor {
                         verdict: ActVerdict::Declared(crate::sdk_codegen::ToolVerdict::Failed),
                         dispatch_handle: None,
                         next_commands,
+                        unmet,
                     });
                     // Nothing ran, so there is no output to save: the refusal reaches her in this
                     // act's result only (`ResultCustody::Refused`), never under an id she could

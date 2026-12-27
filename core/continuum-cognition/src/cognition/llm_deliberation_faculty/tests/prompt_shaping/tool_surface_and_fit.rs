@@ -738,10 +738,12 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
 }
 
 // what this catches (Aris on the M5, 2026-12-27): a head kept byte for byte through a build that made one of its verbs
-// REQUIRE a parameter the held text never declared. Her tool list did not have it, so every `work/note` she wrote for
-// hours was refused. Such a head is sent as this build renders it, at once.
+// REQUIRE a parameter the held text never declared, so every `work/note` she wrote for hours was refused; and the
+// first fix, which turned every mind's head at the deploy (700k tokens re-read, two acts by four residents in 54
+// minutes). Her head stays, the change is said in her view, and it turns when a call of HERS is refused for that field.
 #[test]
-fn a_build_that_makes_a_held_verb_uncallable_turns_her_head_over() {
+fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
+    use crate::cognition::tool_head::Unmet;
     use crate::cognition::working_memory::WorkingMemory;
     let memory = Arc::new(WorkingMemory::new(8));
     let ws = Workspace::new("what changed on the board?");
@@ -754,11 +756,25 @@ fn a_build_that_makes_a_held_verb_uncallable_turns_her_head_over() {
     let resumed = Arc::new(WorkingMemory::new(8));
     resumed.restore(serde_json::from_str(&encoded).expect("decode"));
     let held = resumed.held_tools().expect("her first act held a head");
-    let changed = &held.names[0];
-    let mut after = asha_with_hands().with_working_memory(resumed);
+    let (changed, other) = (&held.names[0], &held.names[1]);
+    let mut after = asha_with_hands().with_working_memory(Arc::clone(&resumed));
     after.surface = after.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
     let charge = |tokens: usize| tokens as u32;
-    assert!(after.offer_of(after.hands(&ws), &charge).head().held.is_none(), "a head turned over is priced as new, never as held");
+    let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
+    // the build alone turns nothing: her head as it was sent, and the verb as it must now be called said in her view
+    let kept = served_tools_view(&after, &ws, 200_000);
+    assert_eq!(kept.tools.specs, first.tools.specs, "a mind who has not called it keeps her head");
+    assert!(said(&kept).contains("[Changed tools]") && said(&kept).contains("added_by_this_build"), "the change is said in her view first");
+    // refusals that are hers to correct turn nothing: another verb, and a field her head does declare
+    let declared = first.tools.specs.as_ref().expect("test: her hands are a surface")[0].input_schema.properties.as_object().and_then(|fields| fields.keys().next()).expect("test: the verb takes a field");
+    resumed.tool_head().refused_for(&Unmet { verb: other.into(), field: "added_by_this_build".into() });
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: declared.into() });
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, first.tools.specs, "her own slip leaves her head as it was sent");
+    // her call of the changed verb, refused for the field her head never declared
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
+    // what the turnover must not do (Aiko, the M5, 2026-12-27: 293,754 tokens held, 845,423 sent): price the act as a
+    // start, so her view is fitted again and her whole history returns at full detail
+    assert!(after.offer_of(after.hands(&ws), &charge).head().held.is_some(), "the turned head is priced at the levels she holds, so her view goes as it was sent");
     let next = served_tools_view(&after, &ws, 200_000);
     let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
     let now = after.surface.offered(changed).expect("test: her surface offers it");

@@ -186,7 +186,7 @@ pub(in super::super) struct ToolsChoice {
 enum HeadTurned {
     /// A held card's deciding move names a verb her head lacks, on a server that takes no tail.
     Moves,
-    /// A verb of her head now requires a parameter the text she holds never declared.
+    /// A call of hers was refused for a parameter its verb now requires and the text she holds never declared.
     Uncallable,
 }
 
@@ -215,11 +215,13 @@ impl LlmDeliberationFaculty {
         // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
         // resumed warm).
         let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
-        // A verb of her head this build made uncallable as she holds it: said in her view it is still not in her tool
-        // list, and she writes the call her list shows, refused every time (Aris on the M5, 2026-12-27, `work/note`
-        // for hours). Tail or no tail, no later epoch is worth waiting for.
-        let uncallable = held.as_ref().zip(sent_head.as_ref()).is_some_and(|(held, sent)| {
-            self.surface.changes_since(held, sent).iter().any(|change| matches!(change, VerbChange::Uncallable { .. }))
+        // A call of hers refused for a field this build requires and the head she holds never declared: said in her
+        // view it is still not in her tool list, and she writes the call her list shows, refused every time (Aris on
+        // the M5, 2026-12-27, `work/note` for hours). Her head turns when SHE meets it, never when the build changes:
+        // turned at the deploy, every stream of every mind was re-read whole for a verb most of them never called (the
+        // M5, 2026-12-27: 700k tokens, two acts by four residents in 54 minutes).
+        let uncallable = held.as_ref().zip(sent_head.as_ref()).zip(self.working_memory.as_deref()).is_some_and(|((held, sent), memory)| {
+            memory.tool_head().any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
         });
         let turned = if uncallable {
             Some(HeadTurned::Uncallable)
@@ -305,9 +307,11 @@ impl LlmDeliberationFaculty {
         let Hands { surface, kept, moves, adopt, levels, .. } = hands;
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
-        // Held only while her head is kept: a head turned over names the same verbs at the same levels, and priced as
-        // held its tools would be left out of what this act reads fresh and her old view kept as sent (Cormac on #6630).
-        let held = if kept { levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels)) } else { None };
+        // Her held levels price her head even in the act that turns it over, so her view goes again as it was sent.
+        // Priced as new, the act was a start and her whole history came back at full detail: Aiko's stream held
+        // 293,754 tokens and was sent 845,423 (the M5, 2026-12-27 03:27Z, `persona.engine.diverged`), where the same
+        // turnover an hour earlier re-read the 291k she held.
+        let held = levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels));
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }
 
@@ -347,7 +351,7 @@ impl LlmDeliberationFaculty {
         let mut said = String::from("The tool list at the top is the one your context began with. These are different now; use them as they are here:");
         for change in &changes {
             match change {
-                VerbChange::Changed { now } | VerbChange::Uncallable { now } => say_tool(&mut said, now),
+                VerbChange::Changed { now } => say_tool(&mut said, now),
                 VerbChange::Withdrawn { verb } => said.push_str(&format!("\n{verb}: no longer available")),
             }
         }

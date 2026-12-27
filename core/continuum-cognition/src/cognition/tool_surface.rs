@@ -369,9 +369,20 @@ impl ToolSurface {
                     let levels = VerbLevels::of(now, name, finder, self.floor_of(name));
                     level < levels.len() && levels.spec(level) == was
                 };
-                (!same).then(|| VerbChange::of(was, now))
+                (!same).then(|| VerbChange::Changed { now: now.clone() })
             })
             .collect()
+    }
+
+    /// Whether the head `sent` holds is why a call of hers was refused: `unmet` names a verb of it and a field this
+    /// build requires that the text she was sent never declared. Every level keeps every parameter's name
+    /// (`tool_surface::levels`), so a name the held text lacks is one she was never shown.
+    pub(crate) fn never_declared(&self, held: &HeldTools, sent: &SentHead, unmet: &crate::cognition::tool_head::Unmet) -> bool {
+        held.names.iter().zip(sent.specs.iter()).any(|(name, was)| {
+            *name == unmet.verb
+                && was.input_schema.properties.get(&unmet.field).is_none()
+                && self.offered(name).is_some_and(|now| now.input_schema.required.iter().flatten().any(|required| *required == unmet.field))
+        })
     }
 
     /// This surface as a later build would offer it: `changed` with one more parameter (`added`), `removed` gone.
@@ -545,24 +556,7 @@ pub(crate) enum AddedByBuild {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum VerbChange {
     Changed { now: NativeToolSpec },
-    /// It now requires a parameter the text she holds never declared: a call written from her head is refused every
-    /// time (Aris on the M5, 2026-12-27: her head held `work/note` from before `after` was required, and every note
-    /// she wrote for hours was refused, the refusal naming a parameter her tool list did not have).
-    Uncallable { now: NativeToolSpec },
     Withdrawn { verb: String },
-}
-
-impl VerbChange {
-    /// `was` as her head holds it, changed to `now`: every level keeps every parameter's name (`tool_surface::levels`),
-    /// so a required name the held text lacks is one she was never shown, at whatever level she holds it.
-    fn of(was: &NativeToolSpec, now: &NativeToolSpec) -> Self {
-        let undeclared = now.input_schema.required.iter().flatten().any(|name| was.input_schema.properties.get(name).is_none());
-        if undeclared {
-            Self::Uncallable { now: now.clone() }
-        } else {
-            Self::Changed { now: now.clone() }
-        }
-    }
 }
 
 /// One natively offered verb and where its command declares it sits in her hands
