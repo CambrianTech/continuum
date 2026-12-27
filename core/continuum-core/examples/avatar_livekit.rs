@@ -17,7 +17,7 @@
 //! 2. The bridge, on the socket the core looks for (under the continuum home) and the same server URL:
 //!      export LIVEKIT_URL="ws://localhost:7880"
 //!      export LIVEKIT_API_KEY=devkey LIVEKIT_API_SECRET=secret
-//!      cargo run -p livekit-bridge --release -- "$HOME/.continuum/sockets/livekit-bridge.sock"
+//!      cargo build -p livekit-bridge --release   # then copy it beside this example's binary: it is started from there
 //!
 //! 3. This example (same continuum home):
 //!      export CARGO_TARGET_DIR="$HOME/.continuum/cache/cargo-target"
@@ -67,7 +67,7 @@ async fn main() -> Result<(), String> {
     // The bridge process holds the LiveKit address (its own LIVEKIT_URL); this example only tells the viewer
     // which one to paste, when this shell knows it.
     let livekit = std::env::var("LIVEKIT_URL").ok();
-    let livekit = livekit.as_deref().map_or("the LIVEKIT_URL the bridge was started with", |url| url);
+    let livekit = livekit.as_deref().map_or("the bridge's default server", |url| url);
     println!("   bridge/livekit target: {livekit}");
 
     // Boot Bevy up front so the first slot allocation isn't also paying cold
@@ -81,7 +81,7 @@ async fn main() -> Result<(), String> {
     let _agent = manager
         .get_or_create_agent(&room, &identity, Some(&identity))
         .await
-        .map_err(|e| format!("get_or_create_agent failed (is livekit-bridge running + connected to a livekit-server?): {e}"))?;
+        .map_err(|e| format!("get_or_create_agent failed (is livekit-bridge beside this program, and a livekit-server running?): {e}"))?;
 
     // 2) Start the real production video pump — allocates a Bevy slot for this
     //    identity and streams its frames into the LiveKit video track.

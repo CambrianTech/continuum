@@ -102,8 +102,8 @@ pub fn relieve(drives: &[DriveInfo], holders: &[Arc<dyn Holder>], pools: &[Arc<d
             }
         }
         // Each pool on the volume, sized once. Remakeable bytes go first and toward the low water. Bytes that cannot
-        // be made again are spared while the volume is only High, and at Critical are asked last, and only for what
-        // takes it out of High: a volume something else filled is no reason to lose a record.
+        // be made again are spared while the volume is only High, and at Critical are asked last, only for what
+        // takes it out of High, and only when they can: a volume something else filled is no reason to lose a record.
         let sizing = std::time::Instant::now();
         type Sized<'p> = Vec<(u64, &'p Arc<dyn ResourcePool>)>;
         let (mut remade, mut records): (Sized<'_>, Sized<'_>) = pools
@@ -115,21 +115,28 @@ pub fn relieve(drives: &[DriveInfo], holders: &[Arc<dyn Holder>], pools: &[Arc<d
         remade.sort_by_key(|(keeps, _)| std::cmp::Reverse(*keeps));
         records.sort_by_key(|(keeps, _)| std::cmp::Reverse(*keeps));
         continuum_base::probe!(class = "disk.relief.sized", mount = %drive.mount.display(), pools = (remade.len() + records.len()) as u64, took_ms = sizing.elapsed().as_millis() as u64, "relief read the size of every pool on a pressured volume");
-        if room.level != DiskPressureLevel::Critical {
-            spared.extend(records.drain(..).map(|(_, pool)| pool.tier_name().to_owned()));
-        }
-        let toward_wish = remade.into_iter().map(|sized| (sized, room.wish));
-        let toward_need = records.into_iter().map(|sized| (sized, room.need));
-        for ((keeps, pool), toward) in toward_wish.chain(toward_need) {
-            held = held.saturating_add(keeps);
-            if freed >= toward {
-                continue;
+        let mut ask = |sized: Sized<'_>, toward: u64, freed: &mut u64, held: &mut u64| {
+            for (keeps, pool) in sized {
+                *held = held.saturating_add(keeps);
+                if *freed >= toward {
+                    continue;
+                }
+                let asking = std::time::Instant::now();
+                let gave = pool.evict_at_least(toward - *freed);
+                continuum_base::probe!(class = "disk.relief.asked", pool = pool.tier_name(), gave = gave, took_ms = asking.elapsed().as_millis() as u64, "relief asked one pool for room");
+                asked.push(Ask { pool: pool.tier_name().to_owned(), held: Held(keeps), gave });
+                *freed = freed.saturating_add(gave);
             }
-            let asking = std::time::Instant::now();
-            let gave = pool.evict_at_least(toward - freed);
-            continuum_base::probe!(class = "disk.relief.asked", pool = pool.tier_name(), gave = gave, took_ms = asking.elapsed().as_millis() as u64, "relief asked one pool for room");
-            asked.push(Ask { pool: pool.tier_name().to_owned(), held: Held(keeps), gave });
-            freed = freed.saturating_add(gave);
+        };
+        ask(remade, room.wish, &mut freed, &mut held);
+        // Records leave only when they can take the volume out of High: asked for a need beyond everything they hold,
+        // a record pool gives all of it and the level does not move (the M5, 2026-12-27: each stop wrote minds' K/V
+        // out, the volume crossed Critical, and megabytes of captures went for a 51 GB need).
+        let records_hold = records.iter().fold(0u64, |sum, (keeps, _)| sum.saturating_add(*keeps));
+        if room.level == DiskPressureLevel::Critical && freed.saturating_add(records_hold) >= room.need {
+            ask(records, room.need, &mut freed, &mut held);
+        } else {
+            spared.extend(records.into_iter().map(|(_, pool)| pool.tier_name().to_owned()));
         }
         reliefs.push(Relief { mount: drive.mount.clone(), room, reach: room.reach(Held(held)), dropped, asked, spared, freed });
     }
@@ -416,5 +423,14 @@ mod tests {
         assert_eq!(critical.room, Room { level: DiskPressureLevel::Critical, need: 61, wish: 161 });
         assert_eq!(critical.asked, vec![Ask { pool: "builds".to_owned(), held: Held(0), gave: 0 }, Ask { pool: "captures".to_owned(), held: Held(300), gave: 61 }], "the largest record gives what leaves High, not the 161 wished");
         assert_eq!((critical.reach, critical.spared.is_empty(), logs.asked.load(Ordering::Relaxed)), (Reach::Within, true, 0), "and no further record is disturbed");
+
+        // Critical, and the records hold less than leaves High (regression for the M5, 2026-12-27 07:02Z and 07:36Z):
+        // giving all of them would not move the level, so none is asked, and the record says the need was beyond reach.
+        let (few, some) = (kept("captures", 30, Recovery::Record), kept("logs", 20, Recovery::Unknown));
+        let short: Vec<Arc<dyn ResourcePool>> = vec![few.clone(), some.clone(), builds.clone()];
+        let beyond = relieve(&drive(40), &[], &short, 0).remove(0);
+        assert_eq!(beyond.spared, vec!["captures".to_owned(), "logs".to_owned()], "50 against a need of 61: spared and named");
+        assert_eq!((few.bytes.load(Ordering::Relaxed), some.bytes.load(Ordering::Relaxed), few.asked.load(Ordering::Relaxed)), (30, 20, 0));
+        assert_eq!(beyond.reach, Reach::Beyond { held: Held(0) }, "what the pass could ask held nothing");
     }
 }

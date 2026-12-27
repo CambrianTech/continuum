@@ -193,7 +193,8 @@ mod whole_loop {
         let mut rows = state.counts_of(&key).await.expect("test: read");
         let mut asked = Vec::new();
         let none = HashMap::new();
-        while let Some((at, lesson)) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+        while let Some(lived::Found { at, lesson, accepted_at, .. }) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+            assert!(!accepted_at.is_empty(), "it says when it was accepted");
             asked.push((at.learned, lesson.messages[0]["content"].as_str().map(str::to_owned)));
             store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
             rows = state.counts_of(&key).await.expect("test: read");
@@ -233,7 +234,7 @@ mod whole_loop {
         std::fs::write(&file, kept).expect("test: readable again");
         let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
         assert_eq!(rows[0].learned, 0, "the journal did not move past what is still owed");
-        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|(at, _)| at.learned);
+        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|found| found.at.learned);
         assert_eq!((found, demand.waiting()), (Some(1), 0));
     }
 

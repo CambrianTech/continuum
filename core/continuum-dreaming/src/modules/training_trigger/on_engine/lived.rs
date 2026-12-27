@@ -89,6 +89,16 @@ pub(super) struct Lived {
     pub(super) signature: GeneSignature,
 }
 
+/// The next lesson, and where it is from: how old it is decides what of its context she still holds.
+pub(super) struct Found {
+    pub(super) at: Position,
+    pub(super) lesson: Lesson,
+    /// When its submission was accepted.
+    pub(super) accepted_at: String,
+    /// The served call it was lived in, as its capture names it: `None` for a lesson nobody lived.
+    pub(super) capture: Option<String>,
+}
+
 impl TrainingTriggerState {
     /// What of `key`'s `counted` rows may be learned, and its signature: the one minted for these same rows if there is
     /// one, otherwise minted now (every example of every row embedded) and kept for the next pass. The rows are read one
@@ -137,16 +147,17 @@ impl TrainingTriggerState {
     /// The next lesson of `rows` that `next` finds and she lived, one row decoded at a time. A flattened turn standing
     /// before it in a row that holds lessons too is passed over in the journal, so it is never found again, and its
     /// siblings keep their place. `next` is asked again after each.
-    pub(super) async fn next_lived(store: &DurableStore, rows: &mut [Counted], next: impl Fn(&[Counted]) -> Option<Position>) -> Result<Option<(Position, Lesson)>, OnEngineError> {
+    pub(super) async fn next_lived(store: &DurableStore, rows: &mut [Counted], next: impl Fn(&[Counted]) -> Option<Position>) -> Result<Option<Found>, OnEngineError> {
         while let Some(position) = next(rows) {
             let row = store.arrival_of(position.submission).await?;
             let persona = rows.iter().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?.key.persona_id;
-            let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.get(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?;
-            let Some(why) = not_taught(persona, example).await? else {
-                return Ok(Some((position, learn_messages(example))));
+            let example = usize::try_from(position.learned).ok().and_then(|index| row.examples.into_iter().nth(index)).ok_or(OnEngineError::Unanswered("a counted lesson is not in its row"))?; // the one example: the rest of the row goes here
+            let Some(why) = not_taught(persona, &example).await? else {
+                let lesson = learn_messages(&example);
+                return Ok(Some(Found { at: position, lesson, accepted_at: row.accepted_at, capture: example.lived.map(|call| call.capture) }));
             };
-            let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(example));
-            drop(row); // the whole submission, read again below: never held twice
+            let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(&example));
+            drop(example); // its submission is read again below: never held twice
             continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned, why = %why,
                 "an example that may not be taught is passed over; the lessons beside it stay");
             let counted = rows.iter_mut().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?;

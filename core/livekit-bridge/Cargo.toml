@@ -36,6 +36,7 @@ futures-util = { workspace = true }
 continuum-frame-block.workspace = true
 continuum-pass.workspace = true
 continuum-base.workspace = true
+continuum-host.workspace = true # own_helper: the core that started this bridge
 tempfile.workspace = true
 # A bridge's frame names live in its own directory under a lease; the next bridge removes a gone one's
 continuum-blocks.workspace = true

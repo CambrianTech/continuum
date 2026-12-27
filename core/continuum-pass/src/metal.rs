@@ -10,11 +10,11 @@ use std::ptr::NonNull;
 use std::time::Instant;
 
 use metal::{
-    Buffer, CommandQueue, CompileOptions, ComputePipelineDescriptor, ComputePipelineReflectionRef, ComputePipelineState, MTLArgumentAccess, MTLCommandBufferStatus,
+    Buffer, CommandBufferRef, CommandQueue, CompileOptions, ComputePipelineDescriptor, ComputePipelineReflectionRef, ComputePipelineState, MTLArgumentAccess, MTLCommandBufferStatus,
     MTLPipelineOption, MTLResourceOptions, MTLSize,
 };
 
-use crate::{Access, Device, NotAddressable, On, Ran, Refused, Scope, Slot, Step};
+use crate::{Access, Device, Lands, NotAddressable, On, Queues, Ran, Read, Refused, Scope, Slot, Step};
 
 mod fit;
 
@@ -149,48 +149,138 @@ impl Device for Metal {
         // the command buffer and encoder are autoreleased: without a pool they live as long as the thread
         objc::rc::autoreleasepool(|| {
             let began = Instant::now();
-            let shared = scope.shared.iter().map(|region| self.view(region.as_ptr(), region.len())).collect::<Result<Vec<_>, _>>()?;
-            // the device writes these through their exclusive borrow, which `scope` keeps until the wait below returns
-            let held = (scope.held.iter_mut())
-                .map(|region| {
-                    let bytes = region.as_mut_slice();
-                    self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            // a region is its buffer from its first byte; a lent range is its owner's buffer at its offset
-            let buffer = |slot: Slot| {
-                let found = match slot {
-                    Slot::Shared(at) => shared.get(at).map(|buffer| (&**buffer, 0)),
-                    Slot::Held(at) => held.get(at).map(|buffer| (&**buffer, 0)),
-                    Slot::Lent(at) => scope.lent.get(at).map(|lent| (lent.buffer, lent.offset)),
-                };
-                found.ok_or(Refused::NoSuchSlot { slot })
-            };
-            let commands = self.queue.new_command_buffer();
-            let encoder = commands.new_compute_command_encoder();
-            for step in steps {
-                encoder.set_compute_pipeline_state(step.compiled);
-                for (bind, slot) in step.slots.iter().enumerate() {
-                    let (bound, offset) = buffer(*slot)?;
-                    encoder.set_buffer(bind as u64, Some(bound), offset);
-                }
-                encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
-                let across = step.compiled.thread_execution_width();
-                let down = (step.compiled.max_total_threads_per_threadgroup() / across).max(1);
-                let groups = MTLSize { width: u64::from(step.grid.width).div_ceil(across), height: u64::from(step.grid.height).div_ceil(down), depth: 1 };
-                encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
-            }
-            encoder.end_encoding();
+            // the device writes the held regions through their exclusive borrow, which `scope` keeps until the wait
+            // below returns
+            let commands = self.encode(scope, steps)?;
             commands.commit();
             commands.wait_until_completed();
-            match commands.status() {
-                MTLCommandBufferStatus::Completed => Ok(Ran { took: began.elapsed() }),
-                _ => Err(Refused::Failed),
-            }
+            ran(commands, began)
         })
     }
 }
 
+/// What the device says of a command buffer whose work has ended.
+fn ran(commands: &CommandBufferRef, began: Instant) -> Result<Ran, Refused> {
+    match commands.status() {
+        MTLCommandBufferStatus::Completed => Ok(Ran { took: began.elapsed() }),
+        _ => Err(Refused::Failed),
+    }
+}
+
+impl Metal {
+    /// `steps` over `scope` encoded into one command buffer, not yet committed. Every bind is found before the
+    /// encoder exists, so a refusal leaves nothing half encoded. The buffer keeps what it binds until its work ends.
+    fn encode(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<&CommandBufferRef, Refused> {
+        // a region is its buffer from its first byte; a view is its mapping's buffer from where the view starts
+        let shared = (scope.shared.iter())
+            .map(|read| match read {
+                Read::Region(region) => Ok((self.view(region.as_ptr(), region.len())?, 0)),
+                Read::View(view) => {
+                    let (base, mapped_len, start) = view.mapping();
+                    Ok((self.view(base, mapped_len)?, start as u64)) // usize to u64: lossless on every target Metal runs on
+                }
+            })
+            .collect::<Result<Vec<_>, Refused>>()?;
+        let held = (scope.held.iter_mut())
+            .map(|region| {
+                let bytes = region.as_mut_slice();
+                self.view(NonNull::from(&mut *bytes).cast(), bytes.len())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // a lent range is its owner's buffer at its offset
+        let buffer = |slot: &Slot| {
+            let found = match *slot {
+                Slot::Shared(at) => shared.get(at).map(|(buffer, offset)| (&**buffer, *offset)),
+                Slot::Held(at) => held.get(at).map(|buffer| (&**buffer, 0)),
+                Slot::Lent(at) => scope.lent.get(at).map(|lent| (lent.buffer, lent.offset)),
+            };
+            found.ok_or(Refused::NoSuchSlot { slot: *slot })
+        };
+        let bound = steps.iter().map(|step| step.slots.iter().map(buffer).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>()?;
+        let commands = self.queue.new_command_buffer();
+        let encoder = commands.new_compute_command_encoder();
+        for (step, binds) in steps.iter().zip(&bound) {
+            encoder.set_compute_pipeline_state(step.compiled);
+            for (bind, (buffer, offset)) in binds.iter().enumerate() {
+                encoder.set_buffer(bind as u64, Some(buffer), *offset);
+            }
+            encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
+            let across = step.compiled.thread_execution_width();
+            let down = (step.compiled.max_total_threads_per_threadgroup() / across).max(1);
+            let groups = MTLSize { width: u64::from(step.grid.width).div_ceil(across), height: u64::from(step.grid.height).div_ceil(down), depth: 1 };
+            encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
+        }
+        encoder.end_encoding();
+        Ok(commands)
+    }
+}
+
+/// A range of a buffer on this device that its owner gives to one submission: [`Lent`], owned.
+pub struct Permit {
+    buffer: Buffer,
+    offset: u64,
+    len: usize,
+}
+
+impl Permit {
+    /// `len` bytes at `offset` in `buffer`, which this permit keeps alive. Refused as [`Lent::new`] refuses.
+    ///
+    /// # Safety
+    /// Nothing else reads or writes that range from the commit of the submission this permit is given to until
+    /// that submission lands, and the buffer is this adapter's device's.
+    pub unsafe fn new(buffer: &metal::BufferRef, offset: u64, len: usize) -> Result<Self, Refused> {
+        // SAFETY: the caller's promise covers this check's borrow, which reads and writes nothing
+        unsafe { Lent::new(buffer, offset, len) }?;
+        Ok(Self { buffer: buffer.to_owned(), offset, len })
+    }
+
+    /// The buffer its range lies in, for the owner that takes it back.
+    pub fn buffer(&self) -> &metal::BufferRef {
+        &self.buffer
+    }
+
+    /// Where its range starts in that buffer.
+    pub fn offset(&self) -> u64 {
+        self.offset
+    }
+}
+
+/// A submission encoded into a command buffer that holds what it binds, not yet committed.
+pub struct Encoded {
+    commands: metal::CommandBuffer,
+    began: Instant,
+}
+
+impl Queues for Metal {
+    type Permit = Permit;
+    type Begun = Encoded;
+
+    fn lend(permit: &mut Permit) -> Lent<'_> {
+        Lent { buffer: &permit.buffer, offset: permit.offset, len: permit.len }
+    }
+
+    unsafe fn begin(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Encoded, Refused> {
+        // the encoder is autoreleased; the command buffer is kept past the pool by its own handle
+        objc::rc::autoreleasepool(|| {
+            let began = Instant::now();
+            Ok(Encoded { commands: self.encode(scope, steps)?.to_owned(), began })
+        })
+    }
+
+    fn finish<L: Lands>(&self, begun: Encoded, landed: L) {
+        let Encoded { commands, began } = begun;
+        // Metal calls the handler once, on a thread of its own, when the buffer's work has ended either way
+        let landed = std::cell::Cell::new(Some(landed));
+        let handler = block::ConcreteBlock::new(move |done: &CommandBufferRef| {
+            if let Some(landed) = landed.take() {
+                landed.land(ran(done, began));
+            }
+        })
+        .copy();
+        commands.add_completed_handler(&handler);
+        commands.commit();
+    }
+}
 
 #[cfg(test)]
 mod tests {

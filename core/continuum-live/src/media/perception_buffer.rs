@@ -47,13 +47,13 @@ pub struct Observation {
 
 impl Observation {
     /// Subscribe to this exact publication without keeping a decoder slot.
-    pub fn watch_luma(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> Result<super::luma_ring::LumaWatch<'static>, super::luma_ring::LumaRefused> {
-        use super::luma_ring::{rings, LumaAsk, Publication};
+    pub fn watch_luma(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> Result<super::luma_ring::LumaWatch<'static>, super::rings::RingRefused> {
+        use super::rings::{Ask, Publication, RingRefused};
         if room.is_nil() || self.source.room != room {
-            return Err(super::luma_ring::LumaRefused::WrongRoom);
+            return Err(RingRefused::WrongRoom);
         }
-        let of = Publication { call: self.source.call, track: Arc::clone(&self.source.track) };
-        rings().watch(LumaAsk { viewer, of }, self.opening)
+        let of = Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
+        super::luma_ring::rings().watch(Ask { reader: viewer, of }, self.opening)
     }
 
     fn at(source: &VideoSource, frame: &MediaFrame) -> Option<Self> {

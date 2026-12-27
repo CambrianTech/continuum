@@ -442,7 +442,7 @@ impl TrainingTriggerState {
         };
         let checkpointed: HashMap<Uuid, u32> = generation.iter().flat_map(|g| g.positions.iter()).map(|p| (p.submission, p.learned)).collect();
         let next = |rows: &[Counted]| next_lesson(rows, &checkpointed, &HashMap::new());
-        let Some((_, sized_for)) = Self::next_lived(&store, &mut rows, next).await? else {
+        let Some(lived::Found { at, lesson: sized_for, accepted_at, capture }) = Self::next_lived(&store, &mut rows, next).await? else {
             return Ok(()); // everything pending is already in her newest generation
         };
         let id = Uuid::new_v4();
@@ -462,6 +462,7 @@ impl TrainingTriggerState {
         let measure = Measure { seat: SeatId(id), mind: PersonaId(key.persona_id), shadow, optimizer: Optimizer::adamw(policy.learning_rate), sized_for };
         let run = SeatRun::measure(port.as_ref(), measure)?;
         continuum_base::probe!(class = "training.on_engine.measure_told", persona = %key.persona_id, trait_kind = %key.trait_kind, seat = %id, from_generation, lesson_messages,
+            submission = %at.submission, learned = at.learned, accepted_at = %accepted_at, capture = ?capture,
             "a seat was measured on the node engine; its Measured (or Refused) is what follows");
         let seat = EngineSeat {
             key: key.clone(),
@@ -728,7 +729,7 @@ impl TrainingTriggerState {
         }
         // told to finish while the lesson was read: it finishes instead, as if told before
         if !held.finishing {
-            if let Some((position, lesson)) = lesson {
+            if let Some(lived::Found { at: position, lesson, .. }) = lesson {
                 let within = elastic::at_boundary(&self.authority.resources, held, rows.len());
                 let admission = {
                     let workspace = held.run.workspace_mut().ok_or(OnEngineError::Unanswered("a ready seat holds no workspace lease"))?;

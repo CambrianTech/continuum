@@ -176,6 +176,8 @@ impl WorkingMemory {
     /// the same serialization grid-sync will ship (one format, one seam —
     /// [[persona-mind-persists-across-shutdowns]]).
     pub fn snapshot(&self) -> VolatileSnapshot {
+        let _whole = self.together();
+        let head = self.kept_head();
         // ONE lock for both parallel arrays. Two `.lock()` calls inside the same
         // struct literal self-deadlock: literal temporaries (the first guard) live
         // until the whole expression ends, so the second lock waits on ourselves
@@ -230,8 +232,8 @@ impl WorkingMemory {
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
-            held_tools: self.held_tools.lock().clone(),
-            sent_head: self.sent_head.lock().clone(),
+            held_tools: head.tools,
+            sent_head: head.sent,
             unread: self.unread.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
@@ -261,28 +263,38 @@ impl WorkingMemory {
         }
     }
 
-    /// Keep her head's held tool set as this act left it, for the checkpoint; `None` forgets it.
-    pub(crate) fn keep_tools(&self, held: Option<super::held_tools::HeldTools>) {
+    /// Keep her head as an act sends it, for the checkpoint: the tool set it holds and the text it was sent with.
+    /// Returns the head it replaced, so an act the engine refused before holding any of it puts that one back.
+    pub(crate) fn replace_head(&self, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
         self.touch();
-        *self.held_tools.lock() = held;
+        std::mem::replace(&mut *self.head.lock(), head)
     }
 
-    /// Keep the text her held head was sent with, for the checkpoint.
-    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
-        self.touch();
-        *self.sent_head.lock() = Some(sent.clone());
+    /// Her head as last kept (or restored), both parts from one read.
+    pub(crate) fn kept_head(&self) -> super::held_tools::KeptHead {
+        let head = self.head.lock();
+        super::held_tools::KeptHead { tools: head.tools.clone(), sent: head.sent.clone() }
+    }
+
+    /// Hold this across a change of parts that belong to one generation of her checkpoint (her head and the tail
+    /// sent behind it): a `snapshot` taken meanwhile waits, so it keeps all of the change or none of it. Taken
+    /// before any other lock of hers or of the faculty's, and never held across an await.
+    pub(crate) fn together(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.whole.lock()
     }
 
     /// The text her held head was sent with, as last kept (or restored).
+    #[cfg(test)]
     pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
-        self.sent_head.lock().clone()
+        self.head.lock().sent.clone()
     }
 
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
-    /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+    /// `replace_head` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
+    #[cfg(test)]
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
-        self.held_tools.lock().clone()
+        self.head.lock().tools.clone()
     }
 
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
@@ -355,8 +367,7 @@ impl WorkingMemory {
         *self.receipt_children.lock() = snap.receipt_children;
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
-        *self.held_tools.lock() = snap.held_tools;
-        *self.sent_head.lock() = snap.sent_head;
+        *self.head.lock() = super::held_tools::KeptHead { tools: snap.held_tools, sent: snap.sent_head };
         let unread = snap.unread.len();
         *self.unread.lock() = snap.unread;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);

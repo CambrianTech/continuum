@@ -84,7 +84,8 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
         menu: ["code".to_owned()].into_iter().collect(),
         listed: vec!["code/edit".into(), "code/read".into(), "work/list".into()],
     };
-    memory.keep_tools(Some(held.clone()));
+    let before = memory.replace_head(crate::cognition::working_memory::held_tools::KeptHead { tools: Some(held.clone()), sent: None });
+    assert_eq!(before, Default::default(), "nothing was held before her first head");
     let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
     let after = WorkingMemory::new(8);
     after.restore(serde_json::from_str(&encoded).expect("decode"));
