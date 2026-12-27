@@ -29,23 +29,31 @@ pub(super) struct Head {
 }
 
 /// Why a lesson took no head and reads its context itself.
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(super) enum NoHead {
     /// The stream its turn was lived on is not bound on this Core now.
+    #[error("the stream its turn was lived on is not bound")]
     NotSeated,
     /// That stream wears other genes than the lesson is told under.
+    #[error("that stream wears other genes")]
     OtherGenes,
     /// She keeps no point at or below what the lesson shares with her.
+    #[error("she keeps no point at or below what they share")]
     NoPoint,
     /// Her point there was restored from a stop and its rows did not prove.
+    #[error("her point there did not prove")]
     Unproven,
     /// The lesson's stream was not the active one.
+    #[error("the lesson's stream was not the active one")]
     Unbound,
     /// The engine refused the head, changing nothing.
+    #[error("the engine refused her head: {0}")]
     Refused(DecodeError),
     /// The head stood somewhere other than her point, or its record could not be written: the stream was emptied.
+    #[error("the head stood somewhere other than her point")]
     Misplaced,
     /// And the stream would not empty: it reads her pages still.
+    #[error("the head was misplaced and its stream would not empty: {0}")]
     Held(DecodeError),
 }
 

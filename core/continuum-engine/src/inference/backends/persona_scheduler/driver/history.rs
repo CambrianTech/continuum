@@ -559,6 +559,29 @@ mod tests {
         assert_eq!(history.follows(first), Err(ContinuationLost::NothingHeld), "a cut below its end ends it");
     }
 
+    // what this catches: a lesson taking a head of hers kept under other genes (rows computed under another adapter set
+    // read as its own context), or her empty start as a head. Only a point under the lesson's basis, past her first
+    // token and at or below what they share, is one; `deepest_at_or_below` keeps answering for her own rewinds.
+    #[test]
+    fn a_lessons_head_is_her_deepest_point_under_its_own_genes() {
+        let (base, other) = (Basis::default(), Basis { genes: "another gene set".into(), ..Basis::default() }); // cold: a test's basis
+        let mut history = History::from((0..100).collect::<Vec<i32>>());
+        let mut view_at = |end: usize, basis: &Basis| {
+            let captured = history.capture_buffer(Boundary::View, end);
+            assert!(captured.is_some(), "a checkpoint buffer for her view end at {end}");
+            if let Some(blocks) = captured {
+                history.save(Boundary::View, CheckpointBody::Warm(blocks), end, basis);
+            }
+        };
+        view_at(40, &base);
+        view_at(80, &other);
+        assert_eq!(history.deepest_at_or_below(90), Some(80), "her own rewind takes her deepest point whatever its genes");
+        assert_eq!(history.head_at_or_below(90, &base), Some(40), "a lesson under the base takes the point kept under the base");
+        assert_eq!(history.head_at_or_below(90, &other), Some(80));
+        assert_eq!(history.head_at_or_below(79, &other), None, "none under its genes at or below what they share");
+        assert_eq!(history.head_at_or_below(39, &base), None);
+    }
+
     // what this catches (the M5, 2026-11-30 03:15:35Z): a rewrite just before her newest view end rewinding her past
     // every act to her head, because only the newest view end was kept (Atlas: 991 tokens rewritten, 168k re-prefilled).
     // Two view ends are kept: a change between them rewinds to the earlier, a cut below both keeps neither, and a third
