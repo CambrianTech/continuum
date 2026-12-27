@@ -6,7 +6,7 @@ use uuid::Uuid;
 
 /// The words of a frame's header, after the generation it is.
 const WORDS: usize = 6;
-const GENERATION: usize = 16;
+const GENERATION: usize = std::mem::size_of::<Uuid>();
 pub(crate) const HEADER: usize = GENERATION + WORDS * 8;
 
 /// A turn's counts, in tokens of its stream.
