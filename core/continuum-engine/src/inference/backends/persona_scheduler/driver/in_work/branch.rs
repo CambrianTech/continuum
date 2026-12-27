@@ -60,6 +60,10 @@ impl Driver<'_, '_> {
     /// into the buffer kept for her. Taken before, because after it her stream stands past the rows the branch decodes.
     pub(in super::super) fn point_before(&mut self, owner: Option<PersonaId>, pos: usize) -> Result<(PersonaId, Begins), Unbranched> {
         let owner = owner.ok_or(Unbranched::NotHers)?;
+        // before her point is read: with no stream for her branch nothing learns, and the read is not free
+        if !self.has_a_stream_for_the_branch_of(owner) {
+            return Err(Unbranched::NoStream);
+        }
         if pos == 0 {
             return Ok((owner, Begins::AtStart));
         }
@@ -87,6 +91,16 @@ impl Driver<'_, '_> {
                 Ok(None)
             }
         }
+    }
+
+    fn is_beside(&self, branch: PersonaId) -> bool {
+        self.engine.beside().any(|bound| bound == branch)
+    }
+
+    /// Whether `owner`'s branch is bound beside her already, or a stream is free to bind it on.
+    fn has_a_stream_for_the_branch_of(&self, owner: PersonaId) -> bool {
+        let bound = self.shadows.get(&owner).and_then(|hers| hers.branch).is_some_and(|branch| self.is_beside(branch));
+        bound || self.bound() < self.streams
     }
 
     /// The labelled step on `owner`'s branch, from her point.
@@ -117,7 +131,7 @@ impl Driver<'_, '_> {
     fn branch_of(&mut self, owner: PersonaId) -> Result<PersonaId, Unbranched> {
         let hers = self.shadows.entry(owner).or_default();
         let branch = *hers.branch.get_or_insert_with(|| PersonaId(uuid::Uuid::now_v7()));
-        if self.engine.beside().any(|bound| bound == branch) {
+        if self.is_beside(branch) {
             return Ok(branch);
         }
         if self.bound() >= self.streams {
