@@ -54,19 +54,6 @@ pub(super) async fn run_turn_cycle(
     let respond_started = std::time::Instant::now();
     // A turn in her mind room runs on her MIND cycle (PRIVACY-OF-THOUGHT.md §4).
     let cycle = ctx.cycles.for_room(turn_room);
-    // HER GENES ARE IN HER HEAD ON EVERY TURN, chosen by what her mind is on
-    // (GENE-REUSE-FORK-MINT §3d): every gene whose region the turn's focused line is
-    // inside, weighted by depth (`genome::composer`). They stay on her cycle until
-    // the next turn selects, so nothing between turns flips her slot's adapters (each
-    // flip clears her KV); a changed set waits for her view's next start (card
-    // c4905d7f). Unreadable: the genome she has. The receipt names the genes that ran
-    // (GenerationReceipt::genes).
-    // Nothing said (a wake briefing alone): no line to choose by, so her genes stay as the blocks of the
-    // activity this turn continues hold them (each activity of hers its own stream, `mind_room::Stream::of`).
-    cycle.ask_genes(match crate::cognition::recall_faculty::focused_query(&workspace_burst.rendered) {
-        Some(need) => crate::cognition::genome_slot::Asked::By(need.to_owned()),
-        None => crate::cognition::genome_slot::Asked::Kept,
-    });
     // Run the mind over the metadata-rich burst built above
     // (WHO/WHEN/WHAT per inbox item, own posts attributed, room as the
     // WHERE). Recall (the persona's own memories) is injected by the
