@@ -40,11 +40,13 @@ pub(super) enum NotTaught {
     Unproven,
     #[error("nothing says it holds her whole prompt, and retention removed its capture")]
     CaptureGone,
+    #[error("nothing says it holds her whole prompt, and what it names as its capture is no capture")]
+    NoCapture,
 }
 
 /// Why `example` of `persona`'s is not taught, if it is not. One staged before a call said how much of her prompt it holds
 /// is asked of its capture; a capture that cannot be read now is an error, never a reason to withdraw her work.
-async fn not_taught(persona: Uuid, example: &TrainingExample) -> Result<Option<NotTaught>, OnEngineError> {
+pub(super) async fn not_taught(persona: Uuid, example: &TrainingExample) -> Result<Option<NotTaught>, OnEngineError> {
     let source = example.metadata.as_ref().and_then(|metadata| metadata.get("source")).and_then(|source| source.as_str());
     if source == Some(crate::cognition::training_sources::SPEECH_DISCIPLINE_SOURCE) {
         return Ok(Some(NotTaught::Silence));
@@ -52,27 +54,31 @@ async fn not_taught(persona: Uuid, example: &TrainingExample) -> Result<Option<N
     let Some(call) = example.lived.as_ref() else {
         return Ok((source == Some(CARD_CREDIT)).then_some(NotTaught::Flattened));
     };
-    let held = match call.prompt_held() {
-        PromptHeld::Unsaid => captured(persona, &call.capture).await?,
-        said => Some(said),
-    };
-    Ok(match held {
-        Some(PromptHeld::Whole) => None,
-        Some(PromptHeld::Tail) => Some(NotTaught::Tail),
-        Some(PromptHeld::Unsaid) => Some(NotTaught::Unproven),
-        None => Some(NotTaught::CaptureGone),
-    })
+    match call.prompt_held() {
+        PromptHeld::Unsaid => captured(persona, &call.capture).await,
+        said => Ok(unless_whole(said)),
+    }
 }
 
-/// How much of her prompt the call at `cursor` holds, by the terms in its capture's head; `None` when the capture is gone.
-/// A lived call exists only because its capture was read back whole, its end included, so one that is not there now was
-/// removed by retention: never an append still on its way.
-async fn captured(persona: Uuid, cursor: &str) -> Result<Option<PromptHeld>, OnEngineError> {
+/// Why a call that holds `held` of her prompt is not taught, if it is not.
+fn unless_whole(held: PromptHeld) -> Option<NotTaught> {
+    match held {
+        PromptHeld::Whole => None,
+        PromptHeld::Tail => Some(NotTaught::Tail),
+        PromptHeld::Unsaid => Some(NotTaught::Unproven),
+    }
+}
+
+/// Why the call at `cursor` is not taught, if it is not, by the terms in its capture's head. A lived call exists only
+/// because its capture was read back whole, its end included, so one that is not there now was removed by retention:
+/// never an append still on its way.
+async fn captured(persona: Uuid, cursor: &str) -> Result<Option<NotTaught>, OnEngineError> {
     let cursor = cursor.to_owned();
     let class = crate::cognition::capture::prompt_class().map_err(OnEngineError::CaptureClass)?;
     match Playback::of(&class, persona).reading(move |playback| playback.submitted_head(&cursor)).await? {
-        Ok(head) => Ok(head.map(|head| head.prompt_held())),
-        Err(PlaybackError::NotCaptured(_) | PlaybackError::BadCursor(_)) => Ok(None),
+        Ok(Some(head)) => Ok(unless_whole(head.prompt_held())),
+        Ok(None) | Err(PlaybackError::NotCaptured(_)) => Ok(Some(NotTaught::CaptureGone)),
+        Err(PlaybackError::BadCursor(_)) => Ok(Some(NotTaught::NoCapture)),
         Err(unread) => Err(unread.into()),
     }
 }

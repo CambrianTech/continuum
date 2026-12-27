@@ -16,7 +16,7 @@ async fn a_queued_tail_is_withdrawn_and_a_whole_call_is_taught() {
     let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
     let state = trigger.state.clone(); // the fixture's own handle
     let persona = Uuid::new_v4();
-    let lived = |said: &str, held: PromptHeld, view: Option<u32>| {
+    let example = |said: &str, held: PromptHeld, view: Option<u32>| {
         let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "what did the build say?")]);
         request.view_messages = view;
         let capture = format!("{}/{}", Uuid::new_v4(), request.request_id);
@@ -27,13 +27,22 @@ async fn a_queued_tail_is_withdrawn_and_a_whole_call_is_taught() {
         let call = crate::genome::fine_tuning::LivedCall { capture, request, response, prompt_held: held };
         crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), lived: Some(call), ..ex("what did the build say?", said) }
     };
-    for example in [
-        lived("a tail its request gives away", PromptHeld::Unsaid, Some(519)),
-        lived("a tail its capture named", PromptHeld::Tail, None),
-        lived("nothing vouches for it", PromptHeld::Unsaid, Some(1)),
-        lived("whole", PromptHeld::Whole, Some(1)),
+    // a capture retention removed and a name that is no capture's are told apart, and neither is asked again
+    let mut nameless = example("its capture is no capture's name", PromptHeld::Unsaid, None);
+    let gone = example("its capture is gone", PromptHeld::Unsaid, None);
+    if let Some(call) = nameless.lived.as_mut() {
+        call.capture = "no cursor".into();
+    }
+    for (asked, why) in [(&nameless, lived::NotTaught::NoCapture), (&gone, lived::NotTaught::CaptureGone)] {
+        assert_eq!(lived::not_taught(persona, asked).await.expect("test: answered"), Some(why));
+    }
+    for queued in [
+        example("a tail its request gives away", PromptHeld::Unsaid, Some(519)),
+        example("a tail its capture named", PromptHeld::Tail, None),
+        example("nothing vouches for it", PromptHeld::Unsaid, Some(1)),
+        example("whole", PromptHeld::Whole, Some(1)),
     ] {
-        let params = serde_json::json!({ "personaId": persona, "personaName": "tail-fixture", "baseModel": "qwen", "traitKind": "code", "examples": [example], "source": "operator_curated" });
+        let params = serde_json::json!({ "personaId": persona, "personaName": "tail-fixture", "baseModel": "qwen", "traitKind": "code", "examples": [queued], "source": "operator_curated" });
         assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
     }
     let key = BucketKey { persona_id: persona, trait_kind: "code".into(), base_model: "qwen".into() };
