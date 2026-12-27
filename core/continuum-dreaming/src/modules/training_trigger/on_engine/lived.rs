@@ -85,16 +85,16 @@ impl TrainingTriggerState {
             if !flattened(example) {
                 return Ok(Some((position, learn_messages(example))));
             }
-            let past = position.learned.saturating_add(1);
-            store.record_learned(position.submission, past).await.map_err(OnEngineError::Journal)?;
-            let owed = TrainingDemand::key_of(example);
+            let (past, owed) = (position.learned.saturating_add(1), TrainingDemand::key_of(example));
+            drop(row); // the whole submission, read again below: never held twice
             continuum_base::probe!(class = "training.on_engine.unlived_passed", submission = %position.submission, at = position.learned,
-                "a turn flattened into one answer was passed over, never taught; the lessons beside it stay");
-            if let Some(counted) = rows.iter_mut().find(|counted| counted.id == position.submission) {
-                counted.learned = past;
-                // what it was owed goes with it: a lesson never taught reserves no window
-                TrainingDemand::for_persona(counted.key.persona_id).clear(&[owed])?;
-            }
+                "a turn flattened into one answer is passed over, never taught; the lessons beside it stay");
+            let counted = rows.iter_mut().find(|counted| counted.id == position.submission).ok_or(OnEngineError::Unanswered("a found lesson is of no counted row"))?;
+            // what it was owed goes first: a lesson never taught reserves no window, and once the journal is past it nothing
+            // finds it to clear (Codex on #6623). Stopped between the two, it is found and cleared again.
+            TrainingDemand::for_persona(counted.key.persona_id).clear(&[owed])?;
+            store.record_learned(position.submission, past).await.map_err(OnEngineError::Journal)?;
+            counted.learned = past;
         }
         Ok(None)
     }
