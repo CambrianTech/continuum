@@ -138,7 +138,8 @@ async fn a_scrub_under_way_does_not_bring_back_what_is_forgotten_beside_it() -> 
     admitted(&mind, episode)?;
     let disk = mind.persistence.read().clone();
     let held = Arc::new(Held { disk, reached: Mutex::default(), scrubbing: Default::default(), release: Default::default() });
-    mind.swap_persistence(held.clone());
+    let sink: Arc<dyn AdmissionPersistenceSink> = Arc::<Held>::clone(&held);
+    mind.swap_persistence(sink);
     let policy = secrets();
     let forget = async {
         held.scrubbing.notified().await;
@@ -187,7 +188,8 @@ impl AdmissionPersistenceSink for Watching {
 #[test]
 fn a_memory_is_seen_only_once_its_write_is_counted() -> Checked {
     let watching = Arc::new(Watching::default());
-    let mind = Arc::new(AdmissionState::new_with_persistence(Arc::new(RecallMetadataRegistry::new()), watching.clone()));
+    let sink: Arc<dyn AdmissionPersistenceSink> = Arc::<Watching>::clone(&watching);
+    let mind = Arc::new(AdmissionState::new_with_persistence(Arc::default(), sink));
     watching.mind.set(Arc::downgrade(&mind)).map_err(|_| "test: set once")?;
     mind.admit(&synthetic_human_message("a message worth keeping, said once"), None)?;
     mind.admit_reflection(semantic_reflection("and a thought about it", Uuid::new_v4()))?;
