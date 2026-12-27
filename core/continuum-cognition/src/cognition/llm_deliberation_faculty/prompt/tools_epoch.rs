@@ -307,10 +307,8 @@ impl LlmDeliberationFaculty {
         let Hands { surface, kept, moves, adopt, levels, .. } = hands;
         let set = self.tool_set_of(&surface, &moves);
         let leveled = set.leveled(charge);
-        // Her held levels price her head even in the act that turns it over, so her view goes again as it was sent.
-        // Priced as new, the act was a start and her whole history came back at full detail: Aiko's stream held
-        // 293,754 tokens and was sent 845,423 (the M5, 2026-12-27 03:27Z, `persona.engine.diverged`), where the same
-        // turnover an hour earlier re-read the 291k she held.
+        // Her held levels price her head in the act that turns it over too, as they always have for the `Moves`
+        // turnover. What pricing a turned head as new would change is not measured (#6630).
         let held = levels.as_ref().and_then(|levels| set.rungs_of(&leveled, levels));
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }

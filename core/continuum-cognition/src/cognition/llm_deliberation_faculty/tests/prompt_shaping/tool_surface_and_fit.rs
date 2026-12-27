@@ -759,7 +759,6 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     let (changed, other) = (&held.names[0], &held.names[1]);
     let mut after = asha_with_hands().with_working_memory(Arc::clone(&resumed));
     after.surface = after.surface.rebuilt_for_test(changed, None, crate::cognition::tool_surface::AddedByBuild::Required);
-    let charge = |tokens: usize| tokens as u32;
     let said = |view: &DeliberationPromptView| view.messages.iter().map(|m| m.content_text()).collect::<Vec<_>>().join("\n");
     // the build alone turns nothing: her head as it was sent, and the verb as it must now be called said in her view
     let kept = served_tools_view(&after, &ws, 200_000);
@@ -772,16 +771,25 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, first.tools.specs, "her own slip leaves her head as it was sent");
     // her call of the changed verb, refused for the field her head never declared
     resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
-    // what the turnover must not do (Aiko, the M5, 2026-12-27: 293,754 tokens held, 845,423 sent): price the act as a
-    // start, so her view is fitted again and her whole history returns at full detail
-    assert!(after.offer_of(after.hands(&ws), &charge).head().held.is_some(), "the turned head is priced at the levels she holds, so her view goes as it was sent");
-    let next = served_tools_view(&after, &ws, 200_000);
+    let mut next = served_tools_view(&after, &ws, 200_000);
     let sent = next.tools.specs.as_ref().expect("test: her hands are a surface");
     let now = after.surface.offered(changed).expect("test: her surface offers it");
     // every level of a verb keeps its required list (`tool_surface::levels`), whatever detail her head holds it at
     assert!(sent.iter().any(|spec| spec.name == now.name && spec.input_schema.required == now.input_schema.required),
         "her head declares the verb as it must now be called");
     assert_ne!(next.tools.specs, first.tools.specs, "the head she held is not sent again");
+    // across the turnover her prompt is the same view under another head: every byte after the head as it was sent
+    // (the engine re-reads it all, so a view laid out again would be a second cost on top of the first)
+    assert_eq!(said(&next), said(&kept), "the view she held goes again byte for byte under the turned head");
+    // the turned head is hers once sent: the same refusal, still on record or told again, turns nothing a second time
+    let Some(head) = next.pending_tools.take() else {
+        panic!("test: the act that turned her head holds it to commit");
+    };
+    after.commit_tools(head);
+    assert_eq!(after.head_changes(), None, "her head now says the verb as it is: nothing is left to say");
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "the refusal on record does not turn the head that answers it");
+    resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
+    assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");
 }
 
 // what this catches (card 9cf06ade, slice 1): the request and contribute's per-act template clone
