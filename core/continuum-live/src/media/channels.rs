@@ -72,22 +72,20 @@ mod tests {
         [asha, benchy].map(|mind| audience::enters(meeting, mind));
         let (asked, voice) = (Asked::default(), Publication { activity: meeting, channel: "asha".into() });
         let wanted = || asked.wanted(&voice, ChannelKind::Voice, asha);
-        let says = |mind, asks: &[Wanted]| {
+        let says = |mind, asks: Vec<Wanted>| {
             let mut wants = Wants::default();
             wants.members(&[meeting]);
-            for wanted in asks {
-                wants.open(meeting, wanted.clone()).unwrap();
-            }
+            asks.into_iter().for_each(|wanted| wants.open(meeting, wanted).unwrap());
             asked.says(mind, &wants);
         };
         let one = |name: &str| Wanted::One(ChannelKind::Voice, name.into());
         assert!(!wanted());
-        says(asha, &[Wanted::Every(ChannelKind::Voice)]);
-        says(benchy, &[one("eitan"), Wanted::Every(ChannelKind::Camera)]);
+        says(asha, vec![Wanted::Every(ChannelKind::Voice)]);
+        says(benchy, vec![one("eitan"), Wanted::Every(ChannelKind::Camera)]);
         assert!(!wanted(), "her own ear, another's voice, and the cameras");
-        says(benchy, &[one("asha")]);
+        says(benchy, vec![one("asha")]);
         assert!(wanted());
-        says(benchy, &[Wanted::Every(ChannelKind::Voice)]);
+        says(benchy, vec![Wanted::Every(ChannelKind::Voice)]);
         assert!(wanted());
         audience::leaves(meeting, benchy);
         assert!(!wanted(), "she left the room");
