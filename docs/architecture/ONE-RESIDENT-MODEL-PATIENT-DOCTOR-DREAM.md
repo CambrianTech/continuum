@@ -433,6 +433,19 @@ force us into minds entirely of room parts, just that these typical LLM roles ca
   idempotently. Tests: a crash between her digest and the role's first read loses nothing; two readers advance
   independently.
 - A room can seat several roles and residents together; that is a team, with no new mechanism.
+- **The room is an airc room, so it is already two-way** (Joel, 12-27: "They can talk with their own subconscious
+  by these being airc rooms"; "It's really a shared subconscious, scoped. Up to the room persona what to do with any
+  messages, and this room can be monitored, by anyone connected"; "Any airc room is this way"). A mind and her roles
+  talk there: a lesson arrives as a message from the role, by name, and she can message it back. No return path is
+  built.
+  - Scope is membership. Whoever is joined (her roles, minds she shares it with, an operator, an agent) can read and
+    post; the mind whose room it is decides what to do with anything said there. Watching a mind think is joining her
+    room.
+  - Reading is free; posting is speaking to her. An observer's post enters her context (12-01: an audit posted where
+    a resident read it changed what she did).
+  - The room carries what she chose to say to a role, and references into her store. Private text stays in her store
+    and is read under her grant: a room message is copied into the event store of every joined node, so only what
+    stays in her store is let go of everywhere when she lets go of it once (Cormac, card 1a581e4f).
 - The second role is chosen from the measured one-off callers and must differ from the historian as much as possible,
   so the contract is designed against both. Not a vision describer: a mind sees projected pixels directly, and
   description stays optional on explicit request (Codex).
