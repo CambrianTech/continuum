@@ -267,7 +267,7 @@ impl CapacityReadiness {
         let told = GenesToldBy {
             binding: self.handle.subscribe(),
             serving: crate::inference::llama_server::serving_state_receiver(),
-            trials: || crate::genome::gene_trial::GeneTrials::default_store().map(|store| crate::genome::known_trials::Known::of(&store).reader()),
+            trials: crate::genome::gene_trial::GeneTrials::default_store().map(|store| crate::genome::known_trials::Known::of(&store).reader()),
         };
         told.until(|| self.changed()).await;
     }
@@ -331,46 +331,39 @@ impl CapacityReadiness {
 }
 
 /// Everything that can make her genes readable, or make them matter no more. Nothing else sends a turn that waits for them.
-struct GenesToldBy<B, T> {
+struct GenesToldBy<B> {
     binding: tokio::sync::watch::Receiver<B>,
     /// Which model is served here: with none, whose genes they are cannot be said. `None` where nothing serves.
     serving: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
-    trials: T,
+    /// What the trial file says. `None` without a home to keep one in.
+    trials: Option<continuum_flow::dataflow::Reader<crate::genome::known_trials::Reading>>,
 }
 
-impl<B, T: Fn() -> Option<continuum_flow::dataflow::Reader<crate::genome::known_trials::Reading>>> GenesToldBy<B, T> {
-    /// Return once `ready`. Each thing told is marked heard before `ready` is asked, so a change between the two still wakes it.
+impl<B> GenesToldBy<B> {
+    /// Return once `ready`. Each was subscribed before `ready` is first asked and keeps its own place from then on, so
+    /// whatever changes after that, during the asking too, asks again.
     async fn until(mut self, ready: impl Fn() -> bool) {
-        loop {
-            let mut trials = (self.trials)();
-            self.binding.borrow_and_update();
-            if let Some(serving) = &mut self.serving {
-                serving.borrow_and_update();
-            }
-            if ready() {
-                return;
-            }
-            let unread = trials.as_ref().and_then(|trials| trials.latest()).is_some_and(|said| said.value.is_err());
-            let put_right = async {
-                match trials.as_mut().filter(|_| unread) {
-                    Some(trials) => drop(trials.wait_for(|said| said.is_ok()).await),
-                    None => std::future::pending().await,
-                }
-            };
+        while !ready() {
             let serving = &mut self.serving;
             let served = async {
-                let told = match serving {
+                match serving {
                     Some(serving) => serving.changed().await.is_ok(),
                     None => false,
-                };
-                if !told {
-                    std::future::pending::<()>().await; // nothing serves here, or never will again
                 }
             };
+            let trials = &mut self.trials;
+            let read = async {
+                match trials {
+                    Some(trials) => trials.changed().await.is_ok(),
+                    None => false,
+                }
+            };
+            // a branch that ends without a word has nothing left to tell, and the others go on
             tokio::select! {
-                rebound = self.binding.changed() => if rebound.is_err() { return std::future::pending().await },
-                () = put_right => {}
-                () = served => {}
+                Ok(()) = self.binding.changed() => {}
+                true = served => {}
+                true = read => {}
+                else => return std::future::pending().await,
             }
         }
     }
@@ -390,14 +383,14 @@ mod tests {
         let served = |model: Option<&str>| ServingSnapshot { active_model: model.map(str::to_owned), ..ServingSnapshot::empty() };
         let (binding, bound) = tokio::sync::watch::channel(());
         let (serving, serves) = tokio::sync::watch::channel(served(None));
-        let mut file = continuum_sage::component::Source::<crate::genome::known_trials::Reading>::unnamed(continuum_flow::dataflow::TopicName("test/trials"), "test");
+        let mut file = continuum_sage::component::Source::<crate::genome::known_trials::Reading>::of_its_owner(continuum_flow::dataflow::TopicName("test/trials"), "test");
         file.say(Err(crate::genome::known_trials::damaged("half a file")));
         let (says, asked) = (file.reader(), AtomicU32::new(0));
         let ready = || {
             asked.fetch_add(1, Ordering::Relaxed);
             serves.borrow().active_model.is_some() && says.latest().is_some_and(|said| said.value.is_ok())
         };
-        let told = GenesToldBy { binding: bound, serving: Some(serves.clone()), trials: || Some(says.clone()) };
+        let told = GenesToldBy { binding: bound, serving: Some(serves.clone()), trials: Some(says.clone()) };
         let mut wait = std::pin::pin!(told.until(ready));
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let mut parked = || std::future::Future::poll(wait.as_mut(), &mut cx).is_pending();
@@ -407,7 +400,20 @@ mod tests {
         assert!(parked(), "a model is served, and the file is still damaged");
         file.say(Ok(Vec::new().into()));
         assert!(!parked(), "the file put right wakes it, with nothing else going on");
-        drop(binding);
+
+        // put right while it was being asked, and answered for the file as it was before
+        file.say(Err(crate::genome::known_trials::damaged("half a file")));
+        let (reader, file) = (file.reader(), std::cell::RefCell::new(Some(file)));
+        let ready = || match file.borrow_mut().take() {
+            Some(mut file) => {
+                file.say(Ok(Vec::new().into()));
+                false
+            }
+            None => true,
+        };
+        let told = GenesToldBy { binding: binding.subscribe(), serving: None, trials: Some(reader) };
+        let mut wait = std::pin::pin!(told.until(ready));
+        assert!(std::future::Future::poll(wait.as_mut(), &mut cx).is_ready(), "a repair made during the asking is not lost");
     }
 
     /// A readiness at the window the one determiner decides for this binding (a test adapter is
