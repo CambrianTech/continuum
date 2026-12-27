@@ -312,6 +312,7 @@ sysinfo = "0.33"
 # macOS
 metal = "0.32" # 0.32 is the version wgpu-hal 27 (Bevy 0.18) uses, so their types are one
 objc = "0.2"   # the Metal calls the `metal` crate does not wrap
+block = "0.1"  # a Metal completion handler is a block; the version `metal` itself uses
 # Linux
 landlock = "0.4"
 # Windows

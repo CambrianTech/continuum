@@ -3717,6 +3717,7 @@ dependencies = [
 name = "continuum-pass"
 version = "0.1.0"
 dependencies = [
+ "block",
  "bytemuck",
  "continuum-blocks",
  "continuum-frame",
