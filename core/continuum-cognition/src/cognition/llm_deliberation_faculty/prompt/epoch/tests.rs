@@ -327,3 +327,46 @@ fn the_final_fit_and_a_view_start_price_a_multi_role_sequence_identically() {
     assert_eq!(fitted.receipt.dropped_messages, 0, "so a budget of the view's price keeps all of it");
     assert!(view_price > PromptCalibration::default().estimate_all(&sequence), "precondition: the measured template adds to text alone");
 }
+
+// what this catches (card 1a3494e5; Cormac and Codex on #6653): a prompt called open, and captured in its words,
+// because her view was read again as the request left. Between the fit and the send her view can shed a private
+// block or change its tail; the prompt that was fitted still carries it. Also a private block withheld by its
+// words: the same line said in the open is kept, and only the one from her mind room is withheld.
+#[test]
+fn what_is_hers_in_a_prompt_is_what_was_rendered_into_it_whatever_her_view_does_after() {
+    use crate::inference::kept_turns::Privacy;
+    let persona = uuid::Uuid::from_u128(7);
+    let (mind, open) = (continuum_base::mind_room::mind_room_id(persona), uuid::Uuid::from_u128(9));
+    let activity = continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1));
+    let memory = WorkingMemory::new(8);
+    for room in [open, mind] {
+        memory.record_receipt_in("I ran code/list Result: 4 files", room);
+        memory.record_settlement("listed", Some(room));
+    }
+    let memory_streams = MemoryStreams::of(&memory, persona, activity);
+    let first = streams(0, "RECALL: the repro lives in tests/");
+    let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &LlmDeliberationFaculty::view_sources(&first, Some(&memory_streams)), whole)
+        .expect("test: one grant per source");
+    let (messages, hers) = LlmDeliberationFaculty::render(Some(&view)).into_parts();
+    let fitted = messages.len();
+    let super::super::Hers::Read(private) = &hers else { panic!("test: a rendered view is read") };
+    assert!(!private.is_empty(), "her act in her mind room is hers alone");
+    assert!(view.render_visible().enumerate().all(|(at, (_, seen))| (seen == continuum_context::perceived::Visibility::Private) == private.iter().any(|(hers, _)| *hers == at)));
+    let said = |message: &crate::ai::types::ChatMessage| matches!(&message.content, crate::ai::types::MessageContent::Text(text) if text.contains("4 files"));
+    let open_lines = messages.iter().enumerate().filter(|(at, message)| said(message) && !private.iter().any(|(hers, _)| hers == at)).count();
+    assert!(open_lines > 0, "the same words were said in the open too");
+    let request = crate::ai::types::TextGenerationRequest { messages, ..crate::ai::types::TextGenerationRequest::mint(Vec::new()) };
+
+    // her tail changes inside the epoch, then her view starts again without her acts: read now, it holds nothing private
+    memory.record_receipt_in("I ran code/read Result: 9 lines", mind);
+    memory.record_settlement("read it", Some(mind));
+    view.advance(&LlmDeliberationFaculty::view_sources(&streams(1, "RECALL: main.rs calls the parser"), Some(&memory_streams)));
+    let (shed, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &LlmDeliberationFaculty::view_sources(&first, None), whole).expect("test: one grant per source");
+    assert_eq!(super::super::Hers::of(Some(&shed)).as_sent(fitted, fitted).privacy(), Privacy::Open, "a read of her view as the request leaves says open");
+
+    let sent = hers.as_sent(fitted, fitted);
+    assert_eq!(sent.privacy(), Privacy::Private, "the prompt that was fitted carries what is hers");
+    let kept = sent.projected(&request);
+    assert!(private.iter().all(|(at, _)| matches!(&kept.messages[*at].content, crate::ai::types::MessageContent::Text(text) if text.starts_with("[private: "))));
+    assert_eq!(kept.messages.iter().filter(|message| said(message)).count(), open_lines, "what she said in the open is kept, and only that");
+}
