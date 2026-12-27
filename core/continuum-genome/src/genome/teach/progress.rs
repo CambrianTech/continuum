@@ -78,7 +78,7 @@ fn ledger_name(run_id: &str) -> std::path::PathBuf {
 /// Replace `run_id`'s ledger row whole (staged, synced, placed through the class): the one writer
 /// of a teach run's ledger, for its live progress rows and its terminal row alike.
 pub fn write_teach_ledger(run_id: &str, row: &serde_json::Value) -> std::io::Result<()> {
-    progress_class()?.replace(&ledger_name(run_id), serde_json::to_string(row)?.as_bytes())
+    progress_class()?.replace(&ledger_name(run_id), serde_json::to_string(row)?.as_bytes()) // disk boundary: the run's ledger, a file an operator reads
 }
 
 /// The run_id of the teach pass executing NOW — set at `run_teach` entry so the emit
@@ -182,5 +182,4 @@ pub(crate) fn emit_teach_milestone(phase: &str, done: usize, total: usize, solve
             }),
         );
     }
-    tracing::info!(target: "genome::teach", phase, done, total, solved, "teach milestone");
 }
