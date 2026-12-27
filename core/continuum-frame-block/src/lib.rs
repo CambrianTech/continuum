@@ -106,12 +106,7 @@ mod tests {
         let released = Arc::new(Mutex::new(Vec::new()));
         let sink = released.clone();
         let reader = Reader::open(
-            Announced {
-                path: writer.path().to_path_buf(),
-                len: writer.mapped_len(),
-                source: SourceId(3),
-                generation: writer.generation(),
-            },
+            writer.announced(),
             move |release| sink.lock().unwrap().push(release),
         )
         .unwrap();
@@ -176,15 +171,10 @@ mod tests {
         }
         let dir = tempfile::tempdir().unwrap();
         let mut writer = writer(dir.path(), 1, 2);
-        let announced = Announced {
-            path: writer.path().to_path_buf(),
-            len: writer.mapped_len(),
-            source: SourceId(3),
-            generation: writer.generation(),
-        };
+        let announced = writer.announced();
         let owned = Owned(announced.map().unwrap());
         let reader_base = owned.0.as_ptr();
-        let reader = Reader::over(owned, SourceId(3), writer.generation(), |_| {});
+        let reader = Reader::over(owned, &announced, |_| {});
         let lease = reader.admit(sent(&write(&mut writer, 5).unwrap()), ArrivalTime(9)).unwrap();
         let binding = lease.binding().unwrap();
         assert_eq!((binding.base, binding.mapped_len), (reader_base, writer.mapped_len() as usize), "the owner's own mapping");
@@ -393,6 +383,40 @@ mod tests {
         assert_eq!(released.lock().unwrap().len(), 2, "a frame nobody holds is given back by its refusal");
         assert_eq!(reader.admit(sent(&unheld), ArrivalTime(0)).err(), Some(Refused::Repeated(unheld.desc.id)));
         assert_eq!(released.lock().unwrap().len(), 2);
+    }
+
+    // what this catches (Codex on #6640): a header naming one slot whose planes lie in another, or across two, or a slot the
+    // block does not have. All of it is inside the mapping, so it read as sound; the lease then holds the slot it named
+    // while the producer writes the bytes it reads. Each is refused by name and given back once.
+    #[test]
+    fn a_frame_outside_the_slot_it_names_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut writer = writer(dir.path(), 1, 2);
+        let slot_len = writer.announced().slot_len;
+        let (reader, released) = reader(&writer);
+        let (first, second) = (write(&mut writer, 1).unwrap(), write(&mut writer, 2).unwrap());
+        let moved = |frame: &BlockFrame, slot: u8, by: [u64; 3]| {
+            let mut spans = [PlaneSpan { offset: 0, stride: 0, rows: 0 }; 3];
+            spans.copy_from_slice(frame.spans());
+            spans.iter_mut().zip(by).for_each(|(span, by)| span.offset += by);
+            BlockFrame::new(frame.desc, Slot(slot), &spans).unwrap()
+        };
+        let in_the_next = moved(&first, 0, [slot_len; 3]);
+        let straddling = moved(&first, 0, [0, 0, slot_len]);
+        let in_the_one_before = moved(&second, 1, [0; 3]);
+        assert_eq!(reader.admit(sent(&in_the_next), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(0))));
+        assert_eq!(reader.admit(sent(&straddling), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(0))));
+        assert_eq!(released.lock().unwrap().len(), 1, "one frame, however often its header is refused");
+        assert!(reader.admit(sent(&in_the_one_before), ArrivalTime(0)).is_ok(), "fixture: the second frame, as it was written");
+        let nowhere = moved(&write_after(&mut writer, &released, 3), 9, [0; 3]);
+        assert_eq!(reader.admit(sent(&nowhere), ArrivalTime(0)).err(), Some(Refused::OutsideSlot(Slot(9))));
+    }
+
+    /// Frame `seq`, written once the first release the reader emitted has freed its slot.
+    fn write_after(writer: &mut Writer, released: &Arc<Mutex<Vec<Release>>>, seq: u8) -> BlockFrame {
+        let release = released.lock().unwrap()[0];
+        assert!(writer.release(release), "the refused frame's slot is free again");
+        write(writer, seq).unwrap()
     }
 
     // what this catches: an opening read off the wire binding, which a reconnect can repeat, and a close that

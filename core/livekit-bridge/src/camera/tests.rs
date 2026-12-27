@@ -72,6 +72,7 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
                 path: block.path.into(),
                 source: SourceId(7),
                 len: block.len,
+                slot_len: block.slot_len,
                 generation: Generation(block.generation),
             },
             move |r| {

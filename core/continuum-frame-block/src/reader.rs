@@ -18,6 +18,8 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 pub struct Announced {
     pub path: PathBuf,
     pub len: u64,
+    /// How long each of its slots is: slot `n` is the bytes from `n * slot_len`, and a frame's planes lie in the one it names.
+    pub slot_len: u64,
     pub source: SourceId,
     pub generation: Generation,
 }
@@ -30,6 +32,9 @@ pub enum Refused {
     Binding { given: (SourceId, Generation), block: (SourceId, Generation) },
     #[error("the frame's planes are not inside the block: {0}")]
     Planes(PlanesError),
+    /// Its planes are in the block and not all in the slot it names: what holds that slot unwritten does not hold them.
+    #[error("the frame's planes are not inside the slot {0:?} it names")]
+    OutsideSlot(Slot),
     /// The header of a frame already given back: its slot may hold another frame by now. Nothing is released.
     #[error("frame {0:?} was already given back")]
     Repeated(FrameId),
@@ -46,6 +51,7 @@ enum Seat<M> {
 
 struct Block<M> {
     region: M,
+    slot_len: u64,
     source: SourceId,
     generation: Generation,
     opening: Opening,
@@ -79,7 +85,7 @@ impl<M> Reader<M> {
 impl Reader {
     /// Map the announced file. `released` is as in [`Reader::over`].
     pub fn open(announced: Announced, released: impl Fn(Release) + Send + Sync + 'static) -> io::Result<Self> {
-        Ok(Self::over(announced.map()?, announced.source, announced.generation, released))
+        Ok(Self::over(announced.map()?, &announced, released))
     }
 }
 
@@ -93,18 +99,18 @@ impl Announced {
 }
 
 impl<M: Mapping> Reader<M> {
-    /// Read binding (`source`, `generation`) from `mapping`. `released` is called once per frame, when its last
-    /// lease drops or when its header is refused; it must only enqueue.
+    /// Read the binding `announced` names from `mapping`, which is its file mapped. `released` is called once per frame,
+    /// when its last lease drops or when its header is refused; it must only enqueue.
     pub fn over(
         mapping: M,
-        source: SourceId,
-        generation: Generation,
+        announced: &Announced,
         released: impl Fn(Release) + Send + Sync + 'static,
     ) -> Self {
         Self(Arc::new(Block {
             region: mapping,
-            source,
-            generation,
+            slot_len: announced.slot_len,
+            source: announced.source,
+            generation: announced.generation,
             opening: Opening::next(),
             released: Box::new(released),
             seats: Mutex::default(),
@@ -115,13 +121,26 @@ impl<M: Mapping> Reader<M> {
         self.0.region.mapped_len() as u64
     }
 
-    /// Take the frame a header names. Its spans are checked against the mapped length here, once, before any
+    /// The frame's planes, when every one lies in the block and in the slot it names: a lease keeps that slot unwritten,
+    /// and nothing else.
+    fn planes_of(&self, frame: &BlockFrame) -> Result<HostPlanes, Refused> {
+        let planes = HostPlanes::new(&frame.desc, frame.spans(), self.mapped_len()).map_err(Refused::Planes)?;
+        let outside = Refused::OutsideSlot(frame.slot);
+        let start = self.0.slot_len.checked_mul(u64::from(frame.slot.0)).ok_or(outside)?;
+        let end = start.checked_add(self.0.slot_len).ok_or(outside)?;
+        if frame.spans().iter().any(|span| span.offset < start) || HostPlanes::new(&frame.desc, frame.spans(), end).is_err() {
+            return Err(outside);
+        }
+        Ok(planes)
+    }
+
+    /// Take the frame a header names. Its spans are checked against the slot it names here, once, before any
     /// holder reads through them.
     pub fn admit(&self, frame: BlockFrame, arrived_at: ArrivalTime) -> Result<Lease<M>, Refused> {
         let block = (self.0.source, self.0.generation);
         let given = (frame.desc.id.source, frame.desc.id.generation);
         let checked = if given == block {
-            HostPlanes::new(&frame.desc, frame.spans(), self.mapped_len()).map_err(Refused::Planes)
+            self.planes_of(&frame)
         } else {
             Err(Refused::Binding { given, block })
         };

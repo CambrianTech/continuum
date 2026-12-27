@@ -246,6 +246,7 @@ impl Camera {
             block: Some(MappedBlock {
                 path,
                 len: w.mapped_len(),
+                slot_len: w.announced().slot_len,
                 generation,
             }),
         };
