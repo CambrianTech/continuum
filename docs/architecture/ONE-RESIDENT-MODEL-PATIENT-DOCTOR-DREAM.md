@@ -397,7 +397,7 @@ facts). This section removes the one-off path itself.
 
 | It needs | It uses |
 |---|---|
-| to be scheduled | the lane, by its own temperature, as Background work that ages; never ahead of a resident's act |
+| to be scheduled | the lane, by its own temperature, aging under the same fairness and measured deadlines as every mind, so a busy resident cannot starve it (Codex) |
 | to stay warm | its own streams and K/V, swapped and paged by the block layer like any mind's |
 | a context | the one codec (`continuum-context`); its role and what it has digested are the head |
 | recall | the same RAG |
@@ -441,5 +441,13 @@ genes it suggests... or approve manually. So suggestions need a reasoning line, 
 **Owners.** Fable: the seat (MindMemory, streams, lane class). Cormac: its queue, what it reads, how a mind receives
 what it writes. Codex: permissions through composition and export, the placement owner's scoring.
 
-**Order.** #6664 lands first. Then the queue and the seat with one validator: the same review replayed as a seated
-mind against the one-off, fresh tokens per review and time to verdict. Then the genome activity.
+**Order.** #6664 lands first. Then the queue and the seat, then the genome activity.
+
+**Validation before it is live** (Codex):
+
+- the same review replayed as a seated mind against the one-off: fresh tokens per review and time to verdict;
+- sustained load: residents continuously busy, and the historian still reaches the Core by aging;
+- two visibility scopes with disjoint grants: what it may use is the intersection across its sources, in its learned
+  deltas, its RAG and its restored state alike;
+- revocation in flight: a grant withdrawn during a turn;
+- the same verdict quality on held-out work as the one-off gave.
