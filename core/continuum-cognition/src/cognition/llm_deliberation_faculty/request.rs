@@ -161,13 +161,17 @@ impl LlmDeliberationFaculty {
         // The genome this turn runs on, read before the request moves: the receipt names it,
         // so the room's outcome for the turn can be credited to the genes that produced it.
         let genes = crate::ai::provenance::genes_of(request.active_adapters.as_deref());
+        // Whether this prompt carries what only she may keep, said to the engine on every turn, captured or not: who
+        // keeps her turns reads it there (`inference::kept_turns`).
+        let privacy = self.hers_alone(crate::cognition::context_streams::activity::of_step(ws));
+        let terms = crate::ai::types::DispatchTerms { privacy, ..terms };
         let mut capture = self.prompt_capture.as_ref().map(|sink| {
             // What a capture may keep: her private blocks projected away (CONTINUUM-ENGINE 5.1), and with any of them
             // here, none of the prompt's tokens.
             let kept = self.projected_for_capture(crate::cognition::context_streams::activity::of_step(ws), &request);
-            let keep = match kept {
-                std::borrow::Cow::Borrowed(_) => crate::inference::lived::Keep::Whole,
-                std::borrow::Cow::Owned(_) => crate::inference::lived::Keep::WithoutPrompt,
+            let keep = match privacy {
+                crate::inference::kept_turns::Privacy::Open => crate::inference::lived::Keep::Whole,
+                crate::inference::kept_turns::Privacy::Private => crate::inference::lived::Keep::WithoutPrompt,
             };
             super::super::prompt_capture::CaptureLease::start(
                 Arc::clone(sink),

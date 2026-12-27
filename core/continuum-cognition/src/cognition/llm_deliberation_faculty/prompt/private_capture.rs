@@ -13,6 +13,16 @@ use continuum_context::epoch::SourceId;
 use super::super::LlmDeliberationFaculty;
 
 impl LlmDeliberationFaculty {
+    /// Whether her view of `activity` holds a block that is hers alone, so a prompt rendered from it carries one. A
+    /// prompt no view rendered carries no block of hers, as its capture has always read it.
+    pub(in super::super) fn hers_alone(&self, activity: continuum_persona_engine::protocol::ActivityId) -> crate::inference::kept_turns::Privacy {
+        use crate::inference::kept_turns::Privacy;
+        self.views.with(activity, |view| match view {
+            Some(view) if view.private_blocks().next().is_some() => Privacy::Private,
+            Some(_) | None => Privacy::Open,
+        })
+    }
+
     /// `request` as a capture may keep it: every message her view rendered from a private block
     /// replaced by a marker. Unchanged when her view holds nothing private.
     pub(in super::super) fn projected_for_capture<'r>(&self, activity: continuum_persona_engine::protocol::ActivityId, request: &'r TextGenerationRequest) -> std::borrow::Cow<'r, TextGenerationRequest> {
