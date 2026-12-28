@@ -24,6 +24,21 @@ pub(crate) struct Claimed {
 /// Which directories met in a walk the class claims, for whom, and why they are derived.
 pub(crate) type Claim<'a> = &'a (dyn Fn(&Path) -> Option<(uuid::Uuid, crate::system_resources::build_output::Derived)> + Sync);
 
+/// How complete a tree's first full enumeration is (card a90fc524 Req 3). A budgeted cold-start pass publishes its
+/// lower bound under `Partial` instead of hiding behind "pending" or looking final; consumers read the label, never
+/// guess from it. Once `Complete`, it stays: later change-driven passes re-dirty nodes by design, and that staleness
+/// belongs to the cadence, not to an unfinished first walk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coverage {
+    /// Never walked: no measurement exists at all.
+    Unknown,
+    /// Passes have run but the first full enumeration is not done; `swept_entries` are the entries walked so far —
+    /// a price paid toward the whole tree, and every published total below it is a lower bound.
+    Partial { swept_entries: u64 },
+    /// The first full enumeration completed; totals are exact walks, never estimates.
+    Complete,
+}
+
 /// One measured part of the tree.
 struct Node {
     path: PathBuf,
@@ -32,11 +47,14 @@ struct Node {
     children: Vec<Node>,
     /// Something below it changed since its last walk, or it was never walked.
     dirty: bool,
+    /// This tree's cold-start state (card a90fc524 Req 3). Meaningful on the root node only; child nodes carry
+    /// `Coverage::Unknown` and are never read from.
+    cold: Coverage,
 }
 
 impl Node {
     fn new(path: PathBuf) -> Self {
-        Self { path, own: TreeWalk::default(), children: Vec::new(), dirty: true }
+        Self { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown }
     }
 
     fn total(&self) -> TreeWalk {
@@ -71,6 +89,20 @@ impl Node {
         self.children.iter_mut().for_each(|child| child.take_dirty(work));
     }
 
+    /// Whether any node in this subtree still waits to be walked — the cold-start convergence check (Req 3).
+    fn any_dirty(&self) -> bool {
+        self.dirty || self.children.iter().any(Node::any_dirty)
+    }
+
+    /// A descent the budget deferred (Req 2): it waits here as its own dirty node until a pass walks it whole. An
+    /// existing child is never replaced — changes may have landed under it since it was met.
+    fn note_unwalked(&mut self, path: PathBuf) {
+        if self.children.iter().any(|child| child.path == path) {
+            return;
+        }
+        self.children.push(Node { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown });
+    }
+
     fn find(&mut self, path: &Path) -> Option<&mut Node> {
         if self.path == path {
             return Some(self);
@@ -95,13 +127,18 @@ struct NodeWalk {
     claimed: Vec<Claimed>,
     /// Every repository root met (a directory holding `.git`, a directory or a worktree's file).
     repositories: Vec<PathBuf>,
+    /// Descents this pass's credits could not make yet (card a90fc524 Req 2), as (the directory that met it, the
+    /// child that waits): each is stored as its own dirty node under its true parent and walked whole on a later
+    /// pass, so no entry goes unmeasured between passes. Nested deferrals propagate up unchanged — re-parenting one
+    /// at an outer level would break the disjointness skip lists rely on and double-count what both walks then see.
+    deferred_descents: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Walk `path`, skipping `skip` (its child nodes) and never following a link; a directory `claim` names is
 /// measured whole and reported apart (and still counted in `own`). A directory below the class's root counts its own
 /// entry, so that entry leaves with it when it is removed and only its node is re-walked.
-fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_itself: bool) -> NodeWalk {
-    let mut found = NodeWalk { own: TreeWalk::default(), subdirs: Vec::new(), claimed: Vec::new(), repositories: Vec::new() };
+fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_itself: bool, budget: &mut u64) -> NodeWalk {
+    let mut found = NodeWalk { own: TreeWalk::default(), subdirs: Vec::new(), claimed: Vec::new(), repositories: Vec::new(), deferred_descents: Vec::new() };
     let Ok(entries) = std::fs::read_dir(path) else { return found };
     found.own.entries = u64::from(counts_itself);
     for entry in entries.flatten() {
@@ -114,14 +151,24 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
             Ok(metadata) if metadata.is_file() => {
                 found.own.entries = found.own.entries.saturating_add(1);
                 found.own.bytes = found.own.bytes.saturating_add(metadata.len());
+                *budget = budget.saturating_sub(1); // the stat is this pass's price (Req 2)
                 continue;
             }
             // a link, a junction, another kind or an entry gone meanwhile: one entry holding no bytes of its own
             _ => {
                 found.own.entries = found.own.entries.saturating_add(1);
+                *budget = budget.saturating_sub(1);
                 continue;
             }
         }
+        // Cold-start credits (card a90fc524 Req 2): past the line, further descents wait as dirty nodes of their own
+        // while the level being counted finishes — no entry is skipped between passes. A completed tree never spends
+        // them: steady-state passes carry u64::MAX and this check never fires.
+        if *budget == 0 {
+            found.deferred_descents.push((path.to_path_buf(), child));
+            continue;
+        }
+        *budget = budget.saturating_sub(1); // the descent itself costs one credit
         if child.join(".git").exists() {
             found.repositories.push(child.clone());
         }
@@ -132,9 +179,10 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
                 TreeWalk { bytes: walk.bytes, entries: walk.entries.saturating_add(1) }
             }
             None => {
-                let mut deeper = walk_node(&child, &[], claim, true);
+                let mut deeper = walk_node(&child, &[], claim, true, budget);
                 found.claimed.append(&mut deeper.claimed);
                 found.repositories.append(&mut deeper.repositories);
+                found.deferred_descents.append(&mut deeper.deferred_descents);
                 deeper.own
             }
         };
@@ -178,8 +226,22 @@ impl SizeTree {
         self.0.lock().find(path).map(|node| node.total().bytes)
     }
 
-    /// Walk what changed, store it, and split what grew large.
-    pub(crate) fn refresh(&self, claim: Option<Claim<'_>>) -> Refresh {
+    /// How complete this tree's first full enumeration is (card a90fc524 Req 3). The lock discipline is the
+    /// existing one: held to read, never across a walk.
+    pub(crate) fn coverage(&self) -> Coverage {
+        self.0.lock().cold
+    }
+
+    /// A file root is weighed whole on every pass (a handful of stats): its first enumeration is complete by
+    /// definition — it never spends cold-start credits and never reports `Partial` (card a90fc524 Req 3).
+    pub(crate) fn note_whole_walked(&self) {
+        self.0.lock().cold = Coverage::Complete;
+    }
+
+    /// Walk what changed, store it, and split what grew large. `budget` is this pass's cold-start credit line
+    /// (card a90fc524 Req 2): descents past the credits wait as dirty nodes for later passes; `None` walks every
+    /// dirty node whole, exactly as before — steady-state semantics are untouched.
+    pub(crate) fn refresh(&self, claim: Option<Claim<'_>>, budget: Option<u64>) -> Refresh {
         let mut work = Vec::new();
         let root_path = {
             let mut root = self.0.lock();
@@ -187,15 +249,17 @@ impl SizeTree {
             root.path.clone()
         };
         let dirty = work.len();
+        let mut credits = budget.unwrap_or(u64::MAX);
         let walked: Vec<(PathBuf, NodeWalk)> = work.into_iter().map(|(path, skip)| {
             let counts_itself = path != root_path;
-            let walk = walk_node(&path, &skip, claim, counts_itself);
+            let walk = walk_node(&path, &skip, claim, counts_itself, &mut credits);
             (path, walk)
         }).collect();
         let mut root = self.0.lock();
         let mut cost = TreeWalk::default();
         let mut claimed = Vec::new();
         let mut repositories = Vec::new();
+        let mut deferred: Vec<(PathBuf, PathBuf)> = Vec::new(); // (the walked item's path, a descent it deferred)
         for (path, mut walk) in walked {
             cost = add(cost, walk.own);
             claimed.append(&mut walk.claimed);
@@ -204,12 +268,34 @@ impl SizeTree {
             node.own = walk.own;
             node.children.retain(|child| child.path.exists());
             node.subdirs_measured(walk.subdirs);
+            deferred.append(&mut walk.deferred_descents);
         }
         let total = root.total();
         // a subtree above the mean per node is its own node: big trees split where they are big, small ones stay whole
         // a subtree above the square root of the class's entries is its own node: node count and node size both stay
         // near the root, which minimises the larger of the two (more nodes cost marks, bigger nodes cost re-walks)
         root.split(total.entries.isqrt());
+        // Deferred descents become dirty nodes only AFTER the split: a placeholder holds no measured entries and
+        // split folds small children back — it would fold an unwalked one away. A directory that met a deferral may
+        // itself have been folded away by the split, so its descent attaches to the root instead; totals stay exact
+        // either way, because each placeholder is counted once, when it is walked (card a90fc524 Req 2).
+        for (parent, dir) in deferred {
+            if let Some(node) = root.find(&parent) {
+                node.note_unwalked(dir);
+            } else {
+                root.note_unwalked(dir);
+            }
+        }
+        // Cold-start coverage (card a90fc524 Req 3): Partial while any descent was deferred or any node still waits;
+        // Complete once a pass leaves nothing pending — latched thereafter (see `Coverage`).
+        if !matches!(root.cold, Coverage::Complete) {
+            root.cold = if root.any_dirty() {
+                let swept = match root.cold { Coverage::Partial { swept_entries } => swept_entries, _ => 0 };
+                Coverage::Partial { swept_entries: swept.saturating_add(cost.entries) }
+            } else {
+                Coverage::Complete
+            };
+        }
         Refresh { total, walked: cost, nodes: root.count(), dirty, claimed, repositories }
     }
 }
@@ -220,7 +306,7 @@ impl Node {
     fn subdirs_measured(&mut self, subdirs: Vec<(PathBuf, TreeWalk)>) {
         for (path, below) in subdirs {
             self.own = sub(self.own, below);
-            self.children.push(Node { path, own: below, children: Vec::new(), dirty: false });
+            self.children.push(Node { path, own: below, children: Vec::new(), dirty: false, cold: Coverage::Unknown });
         }
     }
 
@@ -253,17 +339,17 @@ mod tests {
         }
         std::fs::write(root.path().join("loose"), [0u8; 5]).unwrap();
         let tree = SizeTree::new(root.path().to_path_buf());
-        let first = tree.refresh(None);
+        let first = tree.refresh(None, None);
         assert_eq!(first.total, super::super::walk_tree(root.path()));
         assert!(first.nodes > 1, "a class this large splits into nodes");
 
-        let quiet = tree.refresh(None);
+        let quiet = tree.refresh(None, None);
         assert_eq!((quiet.dirty, quiet.walked.entries), (0, 0), "an unchanged class walks nothing");
 
         let changed = root.path().join("a/d3/new");
         std::fs::write(&changed, [0u8; 11]).unwrap();
         tree.mark(&changed);
-        let after = tree.refresh(None);
+        let after = tree.refresh(None, None);
         assert_eq!(after.dirty, 1);
         assert!(after.walked.entries < first.total.entries * 2 / 3, "only the changed top node is walked: {}", after.walked.entries);
         assert_eq!(after.total, super::super::walk_tree(root.path()));
@@ -271,12 +357,90 @@ mod tests {
         // walked itself once, `a` has split too: the next change under it walks one leaf directory
         std::fs::write(root.path().join("a/d3/newer"), [0u8; 2]).unwrap();
         tree.mark(&root.path().join("a/d3/newer"));
-        let deeper = tree.refresh(None);
+        let deeper = tree.refresh(None, None);
         assert!(deeper.walked.entries < first.total.entries / 8, "only the changed leaf is walked: {}", deeper.walked.entries);
         assert_eq!(deeper.total, super::super::walk_tree(root.path()));
 
         std::fs::remove_dir_all(root.path().join("b")).unwrap();
         tree.mark(&root.path().join("b"));
-        assert_eq!(tree.refresh(None).total, super::super::walk_tree(root.path()), "a removed node leaves the total");
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "a removed node leaves the total");
+    }
+
+    // what this catches (card a90fc524 Req 2+3): a budgeted cold start that never converges, loses or double-counts
+    // an entry between passes, or reports a lower bound as if it were the whole tree.
+    #[test]
+    fn a_budgeted_cold_start_converges_to_the_full_walk_total() {
+        let root = tempfile::tempdir().unwrap();
+        for big in ["a", "b"] {
+            for i in 0..40 {
+                std::fs::create_dir_all(root.path().join(big).join(format!("d{}", i % 5))).unwrap();
+                std::fs::write(root.path().join(big).join(format!("d{}", i % 5)).join(i.to_string()), [0u8; 3]).unwrap();
+            }
+        }
+        let tree = SizeTree::new(root.path().to_path_buf());
+        assert_eq!(tree.coverage(), Coverage::Unknown, "never walked: no measurement exists at all");
+
+        // A credit line far below the tree's size: every pass is Partial until nothing waits anymore.
+        let mut passes = 0;
+        let mut previous_bytes = 0u64;
+        loop {
+            let refresh = tree.refresh(None, Some(8));
+            assert!(refresh.total.bytes >= previous_bytes, "a cold start's lower bound never goes backwards");
+            previous_bytes = refresh.total.bytes;
+            passes += 1;
+            assert!(passes <= 500, "convergence: {} passes at 8 credits each", passes);
+            if tree.coverage() == Coverage::Complete {
+                break;
+            }
+        }
+        assert_eq!(tree.coverage(), Coverage::Complete);
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "the converged total is the full walk's");
+    }
+
+    #[test]
+    fn an_unvisited_descent_waits_as_its_own_dirty_node_and_is_counted_once() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("d1")).unwrap();
+        std::fs::write(root.path().join("d1/g"), [0u8; 7]).unwrap();
+        std::fs::create_dir_all(root.path().join("d2")).unwrap();
+        std::fs::write(root.path().join("d2/h"), [0u8; 11]).unwrap();
+
+        let tree = SizeTree::new(root.path().to_path_buf());
+        // Two credits: whichever descent comes first is walked whole (its file saturates the line at zero), the other
+        // waits as its own dirty node. Which one readdir meets first is not ours to choose; both orders are correct.
+        let first = tree.refresh(None, Some(2));
+        assert!(matches!(tree.coverage(), Coverage::Partial { .. }), "a descent waited: the enumeration is unfinished");
+        assert!(first.total.bytes == 7 || first.total.bytes == 11, "only one subtree is counted yet: {}", first.total.bytes);
+
+        let second = tree.refresh(None, Some(8));
+        assert_eq!(tree.coverage(), Coverage::Complete, "the waiting descent was walked whole");
+        assert_eq!(second.total.bytes, 18, "each entry counted exactly once across the passes");
+        assert_eq!(second.total, super::super::walk_tree(root.path()));
+    }
+
+    #[test]
+    fn cold_complete_is_latched_and_steady_state_passes_spend_no_credits() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("d")).unwrap();
+        std::fs::write(root.path().join("d/g"), [0u8; 7]).unwrap();
+        let tree = SizeTree::new(root.path().to_path_buf());
+
+        assert_eq!(tree.refresh(None, Some(1)).total.bytes, 7); // one credit: the descent fits, nothing waits
+        assert_eq!(tree.coverage(), Coverage::Complete);
+
+        // A change-driven pass after completion is steady state: no budget, exact totals, and the latch holds even
+        // while nodes are dirty mid-pass — that staleness belongs to the cadence, not to an unfinished first walk.
+        let changed = root.path().join("d/new");
+        std::fs::write(&changed, [0u8; 11]).unwrap();
+        tree.mark(&changed);
+        let after = tree.refresh(None, None);
+        assert_eq!(tree.coverage(), Coverage::Complete, "completion is latched");
+        assert_eq!(after.total, super::super::walk_tree(root.path()));
+
+        // A file root never spends credits and never reports Partial (card a90fc524 Req 3).
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let mut file_tree = SizeTree::new(file.path().to_path_buf());
+        file_tree.note_whole_walked();
+        assert_eq!(file_tree.coverage(), Coverage::Complete);
     }
 }
