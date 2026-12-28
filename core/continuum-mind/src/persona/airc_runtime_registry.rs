@@ -104,9 +104,21 @@ pub struct PersonaSlot {
 /// `Arc<PersonaSlot>` for the values). Cheap to clone the registry
 /// handle and pass it to N modules — each gets a view of the same
 /// shared roster.
-#[derive(Default, Clone)]
+#[derive(Clone)]
 pub struct PersonaAircRuntimeRegistry {
     inner: Arc<DashMap<Uuid, Arc<PersonaSlot>>>,
+    /// "The roster changed" edge (card 55b808b7): bumped on every register and removal.
+    /// The hosting reconciler selects on it — a despawn or a failed start's removal wakes
+    /// the pass that re-fills the freed seat at once, instead of waiting for the next
+    /// serving-plan tick (or forever, when no edge comes).
+    roster_changes: Arc<tokio::sync::watch::Sender<u64>>,
+}
+
+impl Default for PersonaAircRuntimeRegistry {
+    fn default() -> Self {
+        let (tx, _rx) = tokio::sync::watch::channel(0u64);
+        Self { inner: Arc::new(DashMap::new()), roster_changes: Arc::new(tx) }
+    }
 }
 
 /// RAII lease that suspends a set of personas' autonomic self-tick for a
@@ -197,6 +209,7 @@ impl PersonaAircRuntimeRegistry {
             replaced.hosting.end();
         }
         continuum_engine::inference::resource_admission::resident_seated(persona_id);
+        self.note_roster_change();
         tracing::info!(
             persona_id = %persona_id,
             agent_name = %agent_name,
@@ -233,6 +246,23 @@ impl PersonaAircRuntimeRegistry {
         self.inner
             .get(&persona_id)
             .map(|entry| entry.runtime.clone())
+    }
+
+    /// Mark the roster-changed edge (see [`Self::roster_changes`]). Never blocks; a send
+    /// with no receiver yet is simply unobserved — the reconciler subscribes before any
+    /// registration can matter, and watch semantics collapse missed marks into its next
+    /// `changed()`.
+    fn note_roster_change(&self) {
+        let next = self.roster_changes.borrow().wrapping_add(1);
+        let _ = self.roster_changes.send(next);
+    }
+
+    /// A receiver for the roster-changed edge — every [`Self::register`] and removal bumps
+    /// it. The hosting reconciler holds one as an arm of its select loop (card 55b808b7:
+    /// "and so does a despawn"); clones share the same channel (`Arc`-backed), so any view
+    /// of the registry announces the same changes.
+    pub fn roster_change_receiver(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.roster_changes.subscribe()
     }
 
     /// Every live persona's id — the set the SubstrateGovernor ticks cognitive
@@ -569,6 +599,7 @@ impl PersonaAircRuntimeRegistry {
             return Some(slot_arc.runtime.clone());
         };
         continuum_engine::inference::resource_admission::resident_departed(persona_id);
+        self.note_roster_change();
         let agent_name = slot_owned.runtime.agent_name().to_string();
         tracing::info!(
             persona_id = %persona_id,
@@ -588,6 +619,7 @@ impl PersonaAircRuntimeRegistry {
         self.inner.remove(&persona_id).map(|(_, slot)| {
             slot.hosting.end();
             continuum_engine::inference::resource_admission::resident_departed(persona_id);
+            self.note_roster_change();
             tracing::info!(
                 persona_id = %persona_id,
                 agent_name = %slot.runtime.agent_name(),

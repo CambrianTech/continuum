@@ -584,6 +584,7 @@ pub(crate) async fn draw_intents(
     plan: &[DesiredRole],
     operator: &OperatorRoster,
     already_hosted: usize,
+    backed_off: &[(String, u64)],
 ) -> Result<Vec<PersonaIdentityIntent>, BootstrapPlannedError> {
     let hold = operator.hold.as_ref();
     let required = plan.len();
@@ -635,6 +636,24 @@ pub(crate) async fn draw_intents(
             });
         };
         drawn += 1;
+        // A BACKED-OFF SEAT (card 55b808b7): her start failed and the substrate is waiting
+        // out its backoff before trying again — she is not drawn, so not registered, so never
+        // listed as here meanwhile. Skipping HERE (not just at the plan filter) is what keeps
+        // a mid-backoff edge or a rewound boot retry from re-seating and re-listing a mind
+        // that just failed; the reconciler's wake fires at the deadline and draws her then.
+        // `until_ms > now`: due means drawable.
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        if backed_off
+            .iter()
+            .any(|(name, until)| *until > now_ms && name.eq_ignore_ascii_case(&intent.agent_name))
+        {
+            continuum_base::probe!(
+                class = "persona.host.backoff_skipped",
+                agent = %intent.agent_name,
+                "a failed start's seat is inside its backoff — not drawn this pass; the wake re-draws it at expiry"
+            );
+            continue;
+        }
         // A RESTING seat (the substrate paged her out: card aed15611) is not re-drawn —
         // she returns on a change, never on the next reconcile. The seat count already
         // excludes her (`plan()`), so the loop never asks the provider for a seat it
@@ -757,6 +776,7 @@ pub async fn bootstrap_planned(
     tier_id: &str,
     registry: &crate::model_registry::Registry,
     already_hosted: usize,
+    backed_off: &[(String, u64)],
 ) -> Result<Vec<MaterializedPersonaPlan>, BootstrapPlannedError> {
     let plan = missing_plan(module, already_hosted);
     if plan.is_empty() {
@@ -769,7 +789,7 @@ pub async fn bootstrap_planned(
     // PHASE 1 — draw every identity from the provider. Sequential because the
     // provider hands out one identity at a time (`&mut`), but this is CHEAP: the
     // cost is `bootstrap_one` below, not `next_persona`.
-    let intents = draw_intents(provider, &plan, &module.operator_roster(), already_hosted).await?;
+    let intents = draw_intents(provider, &plan, &module.operator_roster(), already_hosted, backed_off).await?;
 
     // PHASE 2 — bootstrap ALL personas CONCURRENTLY (fork/join). The airc keypair
     // ceremony + room join + seed are INDEPENDENT per persona, so a serial loop

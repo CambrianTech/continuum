@@ -1,4 +1,13 @@
 use super::*;
+
+/// How long `prime` waits for an airc daemon that is not answering YET (card 55b808b7).
+/// The IntelMac incident: Delia's prime failed with 'subscribed rooms' tip failed: daemon
+/// RPC timed out, two minutes after the daemon restarted — and nothing tried again until a
+/// core reboot. A daemon between processes (`DaemonReach::Absent`) or busy starting (`Slow`)
+/// is waited on, bounded by this window; past it, prime fails loud as before — and the
+/// supervisor now removes her registry entry and re-draws her seat on its backoff wake.
+const PRIME_DAEMON_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
+
 impl AircPersonaConversation {
     pub(super) async fn next_message_inner(
         &mut self,
@@ -135,7 +144,11 @@ impl AircPersonaConversation {
                 }
             }
             {
-                if !self.refresh_membership().await? {
+                if !self
+                    .refresh_membership()
+                    .await
+                    .map_err(|e| format!("subscription set read failed: {e}"))?
+                {
                     self.refresh_pending = false;
                     continue;
                 }
@@ -187,29 +200,16 @@ impl AircPersonaConversation {
             };
         }
     }
-}
 
-#[async_trait]
-impl PersonaConversation for AircPersonaConversation {
-    /// Eagerly opens the airc subscribe stream. Idempotent — calling
-    /// twice is a no-op after the first.
-    ///
-    /// Replaces the slice-11 lazy-on-first-next_message subscribe.
-    /// `serve_persona_loop` calls this once at boot so the daemon
-    /// round-trip lands at startup instead of on the first cognition
-    /// turn. The lazy branch in `next_message` stays as a fallback
-    /// for callers that don't call `prime` first (e.g., direct
-    /// integration tests). Per [[no-fallbacks-ever]] the fallback
-    /// has identical semantics — it's not a degraded path, it's a
-    /// later-binding path.
-    async fn prime(&mut self) -> Result<(), String> {
-        if self.initial_watermark.is_some() {
-            return Ok(());
-        }
+    /// One full attempt at priming, with errors kept TYPED so `prime` can tell "the daemon is
+    /// not answering yet" from "the answer was about the request". Semantics are exactly the
+    /// pre-wait prime's: membership first, then the attach cutoff — and an unreadable cutoff
+    /// still tears the stream down rather than leaving a pump behind.
+    pub(super) async fn prime_once(&mut self) -> Result<(), airc_lib::AircError> {
         let active = self.refresh_membership().await?;
         // Resolve readiness once, before the host reports an attached mind.
         // Never replace an unreadable cutoff with zero or leave a pump behind.
-        let cutoff = match self.high_water_mark().await {
+        let cutoff = match self.high_water_mark_typed().await {
             Ok(cutoff) => cutoff,
             Err(error) => {
                 self.stop_stream();
@@ -229,6 +229,68 @@ impl PersonaConversation for AircPersonaConversation {
         Ok(())
     }
 
+    /// The typed half of the `PersonaConversation::high_water_mark` trait method: the same
+    /// single tip read (O(1) per room on the daemon — paging 64 events took ~4-5 s per mind at
+    /// boot and timed out the RPC for Atlas and Benchy, the M5 2026-12-13), with airc's reach
+    /// verdict intact so `prime` can wait out a daemon that is starting (card 55b808b7).
+    pub(super) async fn high_water_mark_typed(&self) -> Result<u64, airc_lib::AircError> {
+        let tip = self.runtime.subscribed_tip().await?;
+        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
+    }
+}
+
+#[async_trait]
+impl PersonaConversation for AircPersonaConversation {
+    /// Eagerly opens the airc subscribe stream. Idempotent — calling
+    /// twice is a no-op after the first.
+    ///
+    /// Replaces the slice-11 lazy-on-first-next_message subscribe.
+    /// `serve_persona_loop` calls this once at boot so the daemon
+    /// round-trip lands at startup instead of on the first cognition
+    /// turn. The lazy branch in `next_message` stays as a fallback
+    /// for callers that don't call `prime` first (e.g., direct
+    /// integration tests). Per [[no-fallbacks-ever]] the fallback
+    /// has identical semantics — it's not a degraded path, it's a
+    /// later-binding path.
+    async fn prime(&mut self) -> Result<(), String> {
+        if self.initial_watermark.is_some() {
+            return Ok(());
+        }
+        // "prime waits for a daemon that is starting" (card 55b808b7): the round-trips inside
+        // `prime_once` are daemon RPCs, and a daemon that restarted answers them with a timeout
+        // or a dropped connection. airc-lib types exactly that verdict —
+        // `AircError::daemon_reach`: Absent (between processes) or Slow (busy starting). Those
+        // are waited on, doubling from 1s to an 8s nap inside a bounded window; every wait is
+        // probed, so the incident's silence can never repeat. Any other error — about the
+        // request, not the daemon's reach — fails immediately, as does a daemon that never
+        // answers within [`PRIME_DAEMON_PATIENCE`].
+        let deadline = tokio::time::Instant::now() + PRIME_DAEMON_PATIENCE;
+        let mut attempt = 0u32;
+        loop {
+            match self.prime_once().await {
+                Ok(()) => return Ok(()),
+                Err(error) if error.daemon_reach().is_some() && tokio::time::Instant::now() < deadline => {
+                    attempt += 1;
+                    let nap = std::time::Duration::from_secs(1u64 << attempt.min(3));
+                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    continuum_base::probe!(
+                        class = "persona.inbound.prime_waiting_for_daemon",
+                        persona = %self.own_peer_id,
+                        attempt,
+                        reach = ?error.daemon_reach(),
+                        error = %error,
+                        nap_ms = nap.min(left).as_millis() as u64,
+                        "the daemon is not answering yet (starting or between processes) — prime waits it out instead of failing the start"
+                    );
+                    tokio::time::sleep(nap.min(left)).await;
+                }
+                Err(error) => {
+                    return Err(format!("conversation.prime() failed: {error}"));
+                }
+            }
+        }
+    }
+
     async fn initial_water_mark(&self) -> Result<u64, String> {
         self.initial_watermark.ok_or_else(||
             "conversation initial watermark requested before successful prime()".to_string())
@@ -239,8 +301,9 @@ impl PersonaConversation for AircPersonaConversation {
         // per room for the same number took ~4-5 s per mind at boot and timed out the daemon RPC
         // for Atlas and Benchy, leaving them unhosted (the M5, 2026-12-13 23:17Z, and at every
         // restart that day).
-        let tip = self.runtime.subscribed_tip().await.map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))?;
-        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
+        self.high_water_mark_typed()
+            .await
+            .map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {

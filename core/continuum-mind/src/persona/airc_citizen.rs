@@ -326,6 +326,11 @@ pub struct StubAircCitizen {
     boards: std::collections::HashMap<Uuid, Vec<airc_lib::WorkCard>>,
     /// Whole boards for her held-work read (`AircWorkReader::boards`): none by default.
     board_snapshots: Vec<crate::persona::held_work::ScopedBoard>,
+    /// `subscribed_rooms` failures to inject before succeeding (card 55b808b7 tests): each
+    /// call pops the next error; empty = no injection. A daemon that is STARTING answers with
+    /// `AircError::DaemonClient(ClientError::Timeout)` — prime waits those out — while any
+    /// other variant fails immediately, loud.
+    subscribed_rooms_errors: std::sync::Mutex<Vec<AircError>>,
 }
 
 impl StubAircCitizen {
@@ -339,6 +344,7 @@ impl StubAircCitizen {
             held: Vec::new(),
             boards: std::collections::HashMap::new(),
             board_snapshots: Vec::new(),
+            subscribed_rooms_errors: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -364,6 +370,14 @@ impl StubAircCitizen {
     /// Seed a subscribed board without changing which cards the citizen holds.
     pub fn with_board(mut self, room: Uuid, cards: Vec<airc_lib::WorkCard>) -> Self {
         self.boards.insert(room, cards);
+        self
+    }
+
+    /// Fail the first `errors.len()` `subscribed_rooms` calls with these errors, in order —
+    /// then answer normally (card 55b808b7): a daemon that is starting times out RPCs before
+    /// it answers them. Tests inject `DaemonClient(ClientError::Timeout)` for the wait path.
+    pub fn with_subscribed_rooms_errors(mut self, errors: Vec<AircError>) -> Self {
+        self.subscribed_rooms_errors = std::sync::Mutex::new(errors);
         self
     }
 
@@ -524,6 +538,14 @@ impl AircCitizen for StubAircCitizen {
     }
 
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {
+        // Injected daemon faults first (card 55b808b7): each call pops the next seeded error.
+        let fault = {
+            let mut faults = self.subscribed_rooms_errors.lock().unwrap_or_else(|e| e.into_inner());
+            if faults.is_empty() { None } else { Some(faults.remove(0)) }
+        };
+        if let Some(error) = fault {
+            return Err(error);
+        }
         Ok(self.rooms.clone())
     }
 

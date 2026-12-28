@@ -312,6 +312,7 @@ impl PersonaSpawnSupervisor {
             &self.tier_id,
             self.model_registry,
             already_hosted,
+            &self.backed_off_seats(),
         )
         .await
         {
@@ -404,11 +405,16 @@ impl PersonaSpawnSupervisor {
         filter_by_backoff_with(now, &map, plans)
     }
 
-    fn note_slot_failure(&self, persona_id: Uuid, reason: &str) {
+    fn note_slot_failure(&self, persona_id: Uuid, agent_name: &str, reason: &str) {
         let now = EpochMs::now().millis();
         let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
-        let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, until_ms: 0 });
+        let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, agent_name: String::new(), until_ms: 0 });
         entry.attempts = entry.attempts.saturating_add(1);
+        if !agent_name.is_empty() {
+            // The name rides the deadline so a due seat can be handed back to the
+            // provider's draw order — an empty lookup never overwrites a known one.
+            entry.agent_name = agent_name.to_string();
+        }
         let delay = backoff_delay(entry.attempts);
         entry.until_ms = now.saturating_add(delay.as_millis() as u64);
         continuum_base::probe!(
@@ -425,6 +431,48 @@ impl PersonaSpawnSupervisor {
         if let Ok(mut map) = self.slot_backoff.lock() {
             map.remove(&persona_id);
         }
+    }
+
+    /// The live roster this supervisor hosts into — the hosting reconciler subscribes to
+    /// its change edge (card 55b808b7, "and so does a despawn"): every register and removal
+    /// wakes the pass that re-fills the freed seat at once, instead of waiting for a serving
+    /// tick that may never come.
+    pub fn registry(&self) -> &PersonaAircRuntimeRegistry {
+        &self.registry
+    }
+
+    /// How long until the earliest failed seat may be tried again — `None` when no seat is
+    /// waiting on a clock (or every deadline has passed: due is not a future wake). The
+    /// reconciler sleeps THIS duration as one arm of its select loop: a backoff that is not
+    /// an edge means "retried never" on a node whose serving plan stopped republishing
+    /// (IntelMac 2026-12-27: four silent minutes after a failed prime, then a reboot).
+    pub fn backoff_wake_after(&self) -> Option<std::time::Duration> {
+        let now = EpochMs::now().millis();
+        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
+        backoff_wake_after_with(now, &map).map(std::time::Duration::from_millis)
+    }
+
+    /// Names whose backoff has EXPIRED — what the reconciler hands to the provider's
+    /// returning queue (`admit_returning`) so the draw yields her again: the cursor already
+    /// walked past a failed start when she was first drawn. A seat that succeeds clears its
+    /// entry ([`Self::clear_slot_failure`]); one that fails again renews it, doubled.
+    pub fn backoff_due_names(&self) -> Vec<String> {
+        let now = EpochMs::now().millis();
+        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
+        due_return_names_with(now, &map)
+    }
+
+    /// (name, deadline ms) of every seat still INSIDE its backoff — the draw skips these
+    /// names ([`bootstrap_planned`]): a failed start is neither drawn nor registered nor
+    /// listed as here while it backs off. Expired entries are not included: due means
+    /// drawable, and the wake timer guarantees the pass that draws her.
+    fn backed_off_seats(&self) -> Vec<(String, u64)> {
+        let now = EpochMs::now().millis();
+        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
+        map.values()
+            .filter(|b| b.until_ms > now && !b.agent_name.is_empty())
+            .map(|b| (b.agent_name.clone(), b.until_ms))
+            .collect()
     }
 
     fn filter_by_hold(
@@ -660,7 +708,14 @@ impl PersonaSpawnSupervisor {
                     let (slot_index, role) = supervisor_error_facts(&err);
                     let persona_id = supervisor_error_persona(&err);
                     if let Some(pid) = persona_id {
-                        self.note_slot_failure(pid, &format!("{err}"));
+                        // A failed start leaves NO registry entry (card 55b808b7): her name
+                        // is looked up while she is still listed, the failure is backed off,
+                        // and the slot is shut down — `persona/instances/list` never shows a
+                        // mind who is not here, and the reconciler's wake re-draws her when
+                        // the backoff expires.
+                        let name = self.registry.get(pid).map(|rt| rt.agent_name().to_string()).unwrap_or_default();
+                        self.note_slot_failure(pid, &name, &format!("{err}"));
+                        let _ = self.registry.shutdown_slot(pid).await;
                     }
                     summary.failures.push(BootSlotFailure {
                         slot_index: slot_index.unwrap_or(slot_idx), // Before slot assignment the roster ordinal identifies the failed request.
@@ -729,13 +784,22 @@ impl PersonaSpawnSupervisor {
         {
             Ok(h) => h,
             Err(reason) => {
+                // A failed start leaves no registry entry and its backoff is an edge of the
+                // reconciler's loop (card 55b808b7): she is removed from the roster — `list`
+                // never shows a mind who is not here, `wake` honestly answers nobody sleeps —
+                // her name re-enters the provider's draw when the backoff expires, and the
+                // wake timer fires the pass that draws her. No serving edge needed: the clock
+                // IS the edge.
+                self.note_slot_failure(persona_id, &agent_name, &reason);
+                let _ = self.registry.shutdown_slot(persona_id).await;
                 tracing::error!(
                     slot = slot_idx,
                     persona_id = %persona_id,
                     reason = %reason,
                     "PersonaSpawnSupervisor: spawn_persona_service failed \
                      before task spawn (prime round-trip). No service loop \
-                     started; persona's registry entry is unattended."
+                     started; her registry entry is removed and her seat re-drawn \
+                     after the backoff expires."
                 );
                 summary.failures.push(BootSlotFailure {
                     slot_index: slot_idx,
@@ -753,13 +817,17 @@ impl PersonaSpawnSupervisor {
             Err((returned_handle, reason)) => {
                 returned_handle.abort();
                 let _ = returned_handle.await;
+                // Same contract as the prime-failure arm (card 55b808b7): a failed start
+                // leaves no registry entry; the backoff's wake re-draws her seat.
+                self.note_slot_failure(persona_id, &agent_name, reason);
+                let _ = self.registry.shutdown_slot(persona_id).await;
                 tracing::error!(
                     slot = slot_idx,
                     persona_id = %persona_id,
                     reason = reason,
                     "PersonaSpawnSupervisor: attach_service_loop failed; \
-                     spawned task drained. Persona registered but unattended — \
-                     fire `persona/spawn` to retry."
+                     spawned task drained, registry entry removed — her seat is \
+                     re-drawn after the backoff expires."
                 );
                 summary.failures.push(BootSlotFailure {
                     slot_index: slot_idx,
@@ -776,10 +844,13 @@ impl PersonaSpawnSupervisor {
 /// place — the error enum's variants both carry these fields but
 /// behind different names. Centralizing the extraction keeps the
 /// summary-construction site clean.
-/// A failed seat's attempts and the instant it may be tried again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// A failed seat's attempts, its name, and the instant it may be tried again. The NAME is
+/// what the provider's draw skips while the seat backs off (card 55b808b7): a failed start
+/// is neither drawn nor registered nor listed as here meanwhile.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SlotBackoff {
     pub attempts: u32,
+    pub agent_name: String,
     pub until_ms: u64,
 }
 
@@ -804,6 +875,35 @@ pub(crate) fn filter_by_backoff_with(
             map.get(&p.instance.peer_id.as_uuid())
                 .map_or(true, |b| now_ms >= b.until_ms)
         })
+        .collect()
+}
+
+/// Pure half of the wake computation (card 55b808b7): ms until the earliest FUTURE deadline,
+/// `None` when no seat is waiting on a clock. Past deadlines are DUE — [`due_return_names_with`]'s
+/// business — and must never read as "wake now", or one lapsed entry spins the reconciler at
+/// full rate for the life of the process.
+pub(crate) fn backoff_wake_after_with(
+    now_ms: u64,
+    map: &std::collections::HashMap<Uuid, SlotBackoff>,
+) -> Option<u64> {
+    map.values()
+        .map(|b| b.until_ms)
+        .filter(|until| *until > now_ms)
+        .min()
+        .map(|until| until - now_ms)
+}
+
+/// Pure half of the due-names computation (card 55b808b7): names PAST their deadline — what
+/// the reconciler hands to the provider's returning queue so the draw yields her again. An
+/// entry with no name (a failure whose registry lookup came up empty) is never due-by-name:
+/// there is nothing to hand the provider.
+pub(crate) fn due_return_names_with(
+    now_ms: u64,
+    map: &std::collections::HashMap<Uuid, SlotBackoff>,
+) -> Vec<String> {
+    map.values()
+        .filter(|b| b.until_ms <= now_ms && !b.agent_name.is_empty())
+        .map(|b| b.agent_name.clone())
         .collect()
 }
 

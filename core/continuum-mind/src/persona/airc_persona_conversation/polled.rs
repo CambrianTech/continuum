@@ -285,12 +285,12 @@ impl AircPersonaConversation {
     /// Rebind her perception to its durable room set: her senses learn the rooms, the core
     /// attaches any new one, and her inbox is fed from the one feed alone (object model 5.7).
     /// An empty membership parks here. The existing epoch is also how this state resumes.
-    pub(super) async fn refresh_membership(&mut self) -> Result<bool, String> {
-        let rooms = self
-            .runtime
-            .subscribed_rooms()
-            .await
-            .map_err(|e| format!("subscription set read failed: {e}"))?;
+    ///
+    /// The error stays TYPED ([`airc_lib::AircError`]) so a caller can tell "the daemon is not
+    /// answering yet" (`daemon_reach`) from "the answer was about the request" — prime waits on
+    /// the former (card 55b808b7); stringifying here would erase exactly that distinction.
+    pub(super) async fn refresh_membership(&mut self) -> Result<bool, airc_lib::AircError> {
+        let rooms = self.runtime.subscribed_rooms().await?;
         let active = !rooms.is_empty();
         if active {
             // THE ONE FEED: the core's single attach per room, with its persisted cursor and

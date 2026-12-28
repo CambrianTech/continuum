@@ -289,6 +289,46 @@
         assert_eq!(conversation.initial_water_mark().await.unwrap(), cutoff);
     }
 
+    // what this catches (card 55b808b7): prime failing a start on a daemon that is merely
+    // STARTING — the IntelMac incident where Delia's prime died on 'daemon RPC timed out'
+    // two minutes after the restart and nothing tried again for ten. A DaemonClient(Timeout)
+    // is `DaemonReach::Slow`: waited out, not fatal. The stub fails once, then answers.
+    #[tokio::test(start_paused = true)]
+    pub(super) async fn prime_waits_out_a_daemon_that_is_starting() {
+        use crate::persona::airc_citizen::StubAircCitizen;
+        let own = Uuid::new_v4();
+        let room = Uuid::new_v4();
+        let runtime = Arc::new(
+            StubAircCitizen::new(own)
+                .with_rooms(vec![room])
+                .with_subscribed_rooms_errors(vec![airc_lib::AircError::DaemonClient(
+                    airc_ipc::ClientError::Timeout,
+                )]),
+        );
+        let mut conversation = AircPersonaConversation::new(runtime);
+        // One timeout, then the daemon answers: prime succeeds only if it WAITED and retried.
+        conversation.prime().await.expect("a starting daemon is waited out, not fatal");
+        assert!(conversation.initial_water_mark().await.is_ok(), "the cutoff was resolved after the wait");
+    }
+
+    // what this catches (card 55b808b7): the patience window must be for the DAEMON's reach,
+    // not a blanket retry — an error about the request itself fails prime at once, loud.
+    #[tokio::test(start_paused = true)]
+    pub(super) async fn prime_fails_loud_on_an_error_that_is_not_the_daemon() {
+        use crate::persona::airc_citizen::StubAircCitizen;
+        let own = Uuid::new_v4();
+        let runtime = Arc::new(
+            StubAircCitizen::new(own)
+                .with_subscribed_rooms_errors(vec![airc_lib::AircError::NoCurrentRoom]),
+        );
+        let mut conversation = AircPersonaConversation::new(runtime);
+        let err = conversation
+            .prime()
+            .await
+            .expect_err("a request-level error is not waited on");
+        assert!(err.contains("conversation.prime() failed"), "got: {err}");
+    }
+
     // what this catches: c5910be2 — ready intake must use the real decoder, keep
     // both rooms, return promptly on an empty inbox, and retain source ownership
     // if a drive drops its snapshot before submitting another request.

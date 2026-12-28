@@ -139,7 +139,7 @@ async fn wake_resumes_her_and_the_wake_is_durable() {
         served_context_window: 4096,
     }];
     let mut provider = OneHome(Some(esme));
-    let drawn = crate::persona::spawner_module::draw_intents(&mut provider, &plan, &roster, 0).await.expect("draw"); // test: a failure here is the assertion failing loudly
+    let drawn = crate::persona::spawner_module::draw_intents(&mut provider, &plan, &roster, 0, &[]).await.expect("draw"); // test: a failure here is the assertion failing loudly
     assert_eq!(drawn.iter().map(|i| i.agent_name.as_str()).collect::<Vec<_>>(), vec!["Esme"], "the draw seats her again");
 }
 
