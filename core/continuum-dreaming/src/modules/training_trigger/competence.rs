@@ -36,7 +36,7 @@ impl SignatureMint {
     pub(crate) async fn finish(mut self) -> Result<GeneSignature, crate::genome::signature::MintRefusal> {
         let bytes = self.corpus.hasher.bytes() as usize; // as: a probe's byte count
         self.trace.reached("framed", self.texts.len(), bytes);
-        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+        let embedder = crate::ai::embedding::resolve_recall_embedder().await;
         self.trace.reached("embedder_resolved", self.texts.len(), bytes);
         let corpus = self.corpus.finish(self.name);
         let minted = GeneSignature::mint(&self.texts, corpus, &embedder, continuum_base::time::EpochMs::now().millis()).await;

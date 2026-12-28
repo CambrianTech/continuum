@@ -438,9 +438,7 @@ pub async fn materialize_adapters(
             // — decided once here (process-stable; query + stored vectors
             // must share one embedding space). Already cached by the
             // resolver (embed-once-per-content, shared across personas).
-            embedder: Some(
-                crate::ai::embedding::resolve_recall_embedder(adapter.clone()).await,
-            ),
+            embedder: Some(crate::ai::embedding::resolve_recall_embedder().await),
             // Roster + doctrine bridged into the brain as STANDING-FRAMING
             // grounding faculties (high salience floor). Without these the
             // gating cutover routes decisions through the Workspace and the
