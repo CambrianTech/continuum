@@ -302,11 +302,40 @@ pub enum LookFidelity {
 /// fabricated image ([[fallbacks-are-illegal-fail-loud]]).
 #[derive(Clone)]
 pub struct LookImage {
-    observation: Option<Observation>,
     pub source: VideoSource,
     pub content_hash: String,
     pub fidelity: LookFidelity,
     pixels: LookPixels,
+}
+
+/// What let a look take one picture: the exact publication, and her grant to it then.
+enum Permit {
+    Granted(Box<Observation>, ChannelGrant),
+    /// A test's frame, which no camera made. It does not exist in a production build.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    Fixture,
+}
+
+impl Permit {
+    #[cfg(any(test, feature = "test-fixtures"))]
+    fn for_a_fixture() -> Option<Self> {
+        Some(Self::Fixture)
+    }
+
+    #[cfg(not(any(test, feature = "test-fixtures")))]
+    fn for_a_fixture() -> Option<Self> {
+        None
+    }
+
+    fn same_choice(&self, then: &Self) -> bool {
+        match (self, then) {
+            (Self::Granted(_, now), Self::Granted(_, then)) => now == then,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            (Self::Fixture, Self::Fixture) => true,
+            #[cfg(any(test, feature = "test-fixtures"))]
+            (Self::Granted(..), Self::Fixture) | (Self::Fixture, Self::Granted(..)) => false,
+        }
+    }
 }
 
 /// Keep the existing cache cell alive through the last reader. Neither
@@ -548,40 +577,28 @@ impl PerceptionBuffer {
         fidelity: LookFidelity,
         compute: &SharedCompute,
     ) -> Vec<LookImage> {
-        // Snapshot the target heads UNDER the lock (cheap Arc-backed clones), then await
-        // compute OUTSIDE it — never hold a Mutex across an await.
-        let targets: Vec<(VideoSource, MediaFrame)> = {
-            let rings = self.rings.lock();
-            rings
-                .iter()
-                .filter(|(source, _)| scope.includes(room, source))
-                .filter_map(|(id, r)| r.head().cloned().map(|f| (id.clone(), f)))
-                .collect()
-        };
-
+        let targets = self.heads(|source| scope.includes(room, source));
         let mut out = Vec::with_capacity(targets.len());
         for (source, frame) in targets {
             // A frame outlives the choice that brought it: she may have closed the camera, or left, since.
-            let observation = Observation::at(&source, &frame);
-            let grant = observation.as_ref().map(|view| self.granted(viewer, view));
-            if grant == Some(None) {
-                continue;
-            }
+            let Some(permit) = self.permits(viewer, &source, &frame) else { continue };
             let pixels = match fidelity {
                 LookFidelity::Thumbnail => LookPixels::Scaled(frame.scaled(compute, None, self.ambient).await),
                 LookFidelity::Res(dest) => LookPixels::Scaled(frame.scaled(compute, None, dest).await),
                 LookFidelity::Full => LookPixels::Full(frame.full(compute, "image/*").await),
             };
-            out.push((grant, LookImage {
-                observation,
-                source,
-                content_hash: frame.content_hash().to_string(),
-                fidelity,
-                pixels,
-            }));
+            // Her choices can change while a view resolves: it is shown only under the choice it was taken by.
+            if self.permits(viewer, &source, &frame).is_some_and(|now| now.same_choice(&permit)) {
+                let content_hash = frame.content_hash().to_string();
+                out.push((permit, LookImage { source, content_hash, fidelity, pixels }));
+            }
         }
-        // Her choices can change while any of the views resolves: only what the same choice still holds is shown.
-        out.retain(|(grant, image)| image.observation.as_ref().map(|view| self.granted(viewer, view)) == *grant);
+        // And while the views after it resolved.
+        out.retain(|(permit, _)| match permit {
+            Permit::Granted(view, grant) => self.granted(viewer, view) == Some(*grant),
+            #[cfg(any(test, feature = "test-fixtures"))]
+            Permit::Fixture => true,
+        });
         out.into_iter().map(|(_, image)| image).collect()
     }
 
@@ -626,13 +643,26 @@ impl PerceptionBuffer {
         view.grant_in(&opened.value).filter(|grant| super::perception_registry::attendance(view.source.call, viewer) == Some(grant.attendance))
     }
 
+    /// By what `viewer` may see `frame` of `source` now. A frame that names no camera opening has no grant to ask for, so
+    /// it is never shown; only a test holds such frames.
+    fn permits(&self, viewer: uuid::Uuid, source: &VideoSource, frame: &MediaFrame) -> Option<Permit> {
+        let Some(view) = Observation::at(source, frame) else { return Permit::for_a_fixture() };
+        let grant = self.granted(viewer, &view)?;
+        Some(Permit::Granted(Box::new(view), grant))
+    }
+
+    /// The newest frame of each publication `chosen` takes, all at one moment. The rings are free again when this returns:
+    /// what a grant asks of other owners is never asked under their lock.
+    fn heads(&self, chosen: impl Fn(&VideoSource) -> bool) -> Vec<(VideoSource, MediaFrame)> {
+        let rings = self.rings.lock();
+        rings.iter().filter(|(source, _)| chosen(source)).filter_map(|(source, ring)| Some((source.clone(), ring.head()?.clone()))).collect()
+    }
+
     /// Every camera `viewer` could look at now, in any activity, in a stable order.
     pub fn sources_for(&self, viewer: uuid::Uuid) -> Vec<VideoSource> {
-        let mut sources: Vec<_> = self.rings.lock().iter()
-            .filter(|(source, ring)| ring.head().is_some_and(|frame| Observation::at(source, frame).is_none_or(|view| self.granted(viewer, &view).is_some())))
-            .map(|(source, _)| source)
-            .cloned()
-            .collect();
+        let mut heads = self.heads(|_| true);
+        heads.retain(|(source, frame)| self.permits(viewer, source, frame).is_some());
+        let mut sources: Vec<_> = heads.into_iter().map(|(source, _)| source).collect();
         sources.sort_unstable_by(|a, b| (a.room, a.call, &a.participant, &a.track).cmp(&(b.room, b.call, &b.participant, &b.track)));
         sources
     }
