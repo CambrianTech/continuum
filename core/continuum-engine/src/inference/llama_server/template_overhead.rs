@@ -18,8 +18,6 @@
 //! from them against its own text estimate, per kind of message, at their highest, so its estimate
 //! errs high on every observation (cognition's `prompt/template.rs`).
 
-use std::sync::Arc;
-
 pub use continuum_types::ai::template_measurement::{TemplateMeasurement, TemplateSample};
 
 use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
