@@ -657,14 +657,18 @@ source's grant like any item.
 when the cut has paid, wherever the wall is. The M5, 2026-12-28, 5e8913d956, all three collapses of 10:51-12:03Z
 (`delib.view.cache`):
 
-| When | Held of allowed (tokens) | Freed | Re-prefilled | Price per held token an act | Pays after | Held as laid |
+| When | Held of allowed (tokens) | Freed | Re-prefilled | Price per held token an act | Predicted to pay after | Held as laid |
 |---|---|---|---|---|---|---|
 | 11:07:42Z | 58,081 of 59,120 | 37,591 | 14,956 | 0.00719 | 55 acts | 112 acts |
 | 11:18:31Z | 476,052 of 481,628 | 352,080 | 59,454 | 0.00507 | 33 acts | 84 acts |
 | 11:35:19Z | 416,146 of 843,311 | 375,211 | 26,329 | 0.01004 | 7 acts | 144 acts |
 
-The third is the case in question: 49 pct of what she was allowed, and the cut had paid twenty times over. That is the
-rule working. What the rule does not yet know is one kind of work in hand.
+The third is the case in question: 49 pct of what she was allowed, and by the decision's own prices the cut had paid
+twenty times over. That is the rule working as designed. Two limits on what the table shows: "pays after" is the
+decision's estimate (re-prefilled / (freed x price)), counted over acts already taken, and the price is in tokens only.
+What a cut really saved is known from the acts after it, and what it cost her includes the acts she spends finding
+again what it lowered; neither is measured here (the validator below counts the second). What the rule does not yet
+know is one kind of work in hand.
 
 **Proposed (2026-12-28, with Cormac and Codex): the newest note on a card she holds is in hand.** A mind who holds a
 card writes notes on it as she goes (`work/note`): where she is, what she ruled out, what is next. That note is her own
@@ -672,23 +676,40 @@ statement of her work in progress, and nothing else in her view says it; lowered
 and starts the step over (the same loss as the "item 4 is done" note of 2026-11-14 that `InHand::notes` was built for,
 on a card instead of a file).
 
-- **The fact and its owner.** `InHand` gains her held notes: for each card she holds now, her newest note on it made
-  under her present claim. One item per held card, so the protected set grows with the cards she holds and never with
-  her acts.
-- **Keyed by the claim, never by the card's name or the call's text.** An act that is a note on a card records its
-  typed subject when it is made (the card and the claim it was made under, from the command's own parameters), beside
-  the verbs an act record already carries (`ActionRecord::verbs`). Her act log today holds only the call as text
-  (`operation`), and a subject parsed back out of it would be a second owner of the fact.
-- **Both ways.** Protection is read each act from her claims, so it ends by itself: a newer note on the same card under
-  the same claim takes its place, and a claim that is released, ended or replaced by a new one (the card changed hands
-  and came back) protects nothing. From her next decision the old note is priced like any item.
+- **The fact and its owner.** `InHand` gains her held notes: for each card she holds now, the newest note of hers that
+  LANDED on it during her present tenure of the card. One item per held card, so the protected set grows with the cards
+  she holds and never with her acts.
+- **A note is one that landed, in the board's order.** An act that is a note on a card records its typed subject when
+  it completes: the card, the claim it was made under, and the identity and place the board gave the committed note
+  (from the command's result, never from what was asked). A refused `work/note` is an act with the same subject and no
+  committed note, and it never displaces the note that landed. "Newest" is the board's order of committed notes, so two
+  completions that return out of order, or one that returns after she claimed the card again, resolve the same way on
+  every node. Her act log today holds only the call as text (`operation`); a subject parsed back out of it would be a
+  second owner of the fact.
+- **Keyed by her tenure of the card, never by one claim id** (Cormac, 2026-12-28). A claim lapses under a mind who is
+  still working (a turn longer than its lease) and she claims again: a new claim id, the same work. Her tenure of a
+  card is her unbroken holding of it: it continues across a lapse and her own reclaim, and it ends when she releases
+  the card, when the card ends, or when anyone else held it in between. Keyed by the claim id alone, her note would
+  become collapsible exactly after her longest acts.
+- **Both ways.** Protection is read each act from her claims and the card's own history, so it ends by itself: a newer
+  landed note in the same tenure takes its place, and a tenure that ended protects nothing. From her next decision the
+  old note is priced like any item.
+- **What yields when there is no room.** A priced cut never lowers a held note. An overflow start can have no choice:
+  several held notes and her newest may exceed what her window leaves. Then the oldest held note goes first, to its
+  summary and handle, and her newest never does (codec invariant 2).
 - **Nothing is added about her.** The note is the item she already holds, kept at its whole; no line restates it and
   nothing re-sends it (THE-WHOLE-MIND §7, "Nothing is added about her").
-- **Measured where it can fail.** Every collapse reports how many held cards had their newest note lowered
-  (`delib.view.cache`); the number is 0, and anything else is a defect with the card and claim named.
-- **Validator first** (`continuum-context` replay, seconds): a held card's note behind large results, under a priced
-  cut and under an overflow start, stays whole; with a newer note the older one is collapsible; after release, and
-  after a new claim on the same card, the old note is collapsible; two held cards keep one note each.
+- **Measured where it can fail.** Every collapse reports held notes lowered by cause (`delib.view.cache`): priced,
+  which is 0 always and a defect otherwise, with the card and claim named; and no room, which is reported with the
+  same names. A held card whose notes cannot be told (acts recorded before the subject existed, a card row that could
+  not be read) is reported as unobservable, never counted into the 0.
+- **Validator first** (`continuum-context` replay, seconds). Whole: a held card's note behind large results under a
+  priced cut; a lapse and her own reclaim; two held cards, one note each. Collapsible: an older note once a newer one
+  landed; after a release and reclaim; after another holder in between. Order and landing: a refused note leaves the
+  landed one protected; a completion arriving after her reclaim; two completions out of order. No room: an overflow
+  start lowers the oldest held note first and reports it. And the cost the price does not see: reads of the same card
+  in the acts after a collapse, before and after the rule, so the gain is seen and not assumed (first recorded case
+  to replay: the M5, 2026-12-28 09:26:37Z, named by Cormac).
 
 #### The object map of a mind's context (2026-12-05)
 
