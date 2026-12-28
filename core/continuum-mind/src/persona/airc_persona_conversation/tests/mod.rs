@@ -289,12 +289,13 @@
         assert_eq!(conversation.initial_water_mark().await.unwrap(), cutoff);
     }
 
-    // what this catches (card 55b808b7): prime failing a start on a daemon that is merely
-    // STARTING — the IntelMac incident where Delia's prime died on 'daemon RPC timed out'
-    // two minutes after the restart and nothing tried again for ten. A DaemonClient(Timeout)
-    // is `DaemonReach::Slow`: waited out, not fatal. The stub fails once, then answers.
-    #[tokio::test(start_paused = true)]
-    pub(super) async fn prime_waits_out_a_daemon_that_is_starting() {
+    // what this catches (card 55b808b7): the IntelMac shape — Delia's prime died on 'daemon RPC
+    // timed out' two minutes after the restart and NOTHING tried again for ten. Prime now fails
+    // that attempt at once (the wait is the seat's backoff, an edge of the reconciler loop, not a
+    // clock inside this call); this plays both halves: the first prime surfaces the typed timeout
+    // loud, and the NEXT draw — what the wake performs — primes clean against the started daemon.
+    #[tokio::test]
+    pub(super) async fn a_starting_daemon_fails_prime_once_and_the_next_draw_hosts() {
         use crate::persona::airc_citizen::StubAircCitizen;
         let own = Uuid::new_v4();
         let room = Uuid::new_v4();
@@ -306,9 +307,11 @@
                 )]),
         );
         let mut conversation = AircPersonaConversation::new(runtime);
-        // One timeout, then the daemon answers: prime succeeds only if it WAITED and retried.
-        conversation.prime().await.expect("a starting daemon is waited out, not fatal");
-        assert!(conversation.initial_water_mark().await.is_ok(), "the cutoff was resolved after the wait");
+        let err = conversation.prime().await.expect_err("a daemon that is starting fails THIS prime at once");
+        assert!(err.contains("conversation.prime() failed"), "got: {err}");
+        // The seat's backoff wake re-draws her; the daemon now answers.
+        conversation.prime().await.expect("the next draw hosts against a started daemon");
+        assert!(conversation.initial_water_mark().await.is_ok(), "the cutoff resolved on the retry");
     }
 
     // what this catches (card 55b808b7): the patience window must be for the DAEMON's reach,

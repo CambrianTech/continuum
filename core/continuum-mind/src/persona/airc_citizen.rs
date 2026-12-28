@@ -540,7 +540,7 @@ impl AircCitizen for StubAircCitizen {
     async fn subscribed_rooms(&self) -> Result<Vec<Uuid>, AircError> {
         // Injected daemon faults first (card 55b808b7): each call pops the next seeded error.
         let fault = {
-            let mut faults = self.subscribed_rooms_errors.lock().unwrap_or_else(|e| e.into_inner());
+            let mut faults = self.subscribed_rooms_errors.lock().unwrap_or_else(|e| e.into_inner()); // Injected faults are read as last left even if a test panicked mid-injection — the same poisoned-lock policy as every lock in this crate.
             if faults.is_empty() { None } else { Some(faults.remove(0)) }
         };
         if let Some(error) = fault {

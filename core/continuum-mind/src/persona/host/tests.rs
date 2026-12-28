@@ -1,5 +1,6 @@
 #![cfg(test)]
     use super::*;
+    use crate::persona::slot_backoff::{backoff_delay, filter_by_backoff_with, SlotBackoff};
 
     // what this catches: a refused seat re-attempted at pass rate (the 2026-09-12
     // storm: 34 attempts/min, 24 leaked daemon streams each), a backoff that never
@@ -195,14 +196,14 @@
     #[test]
     fn the_backoff_wake_is_the_earliest_future_deadline_or_nothing() {
         let mut map = std::collections::HashMap::new();
-        assert_eq!(super::backoff_wake_after_with(1_000, &map), None, "no failed seat: no wake");
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), None, "no failed seat: no wake");
         let pid_a = Uuid::new_v4();
         let pid_b = Uuid::new_v4();
         map.insert(pid_a, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 9_000 , announced_until_ms: 0 });
         map.insert(pid_b, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 5_000 , announced_until_ms: 0 });
-        assert_eq!(super::backoff_wake_after_with(1_000, &map), Some(4_000), "the EARLIEST future deadline");
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), Some(4_000), "the EARLIEST future deadline");
         map.insert(pid_a, SlotBackoff { attempts: 2, agent_name: "Delia".into(), until_ms: 500 , announced_until_ms: 0 });
-        assert_eq!(super::backoff_wake_after_with(1_000, &map), Some(4_000), "a lapsed entry is DUE, never a wake-now");
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), Some(4_000), "a lapsed entry is DUE, never a wake-now");
     }
 
     // what this catches (card 55b808b7): the names handed back to the provider's draw order —
@@ -220,6 +221,6 @@
         map.insert(expired, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 900 , announced_until_ms: 0 });
         map.insert(future, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 9_000 , announced_until_ms: 0 });
         map.insert(unnamed, SlotBackoff { attempts: 1, agent_name: String::new(), until_ms: 100 , announced_until_ms: 0 });
-        let due = super::due_return_names_with(1_000, &map);
+        let due = crate::persona::slot_backoff::due_return_names_with(1_000, &map);
         assert_eq!(due, vec!["Delia".to_string()], "expired+named only — at expiry itself (until == now) she is due");
     }

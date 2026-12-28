@@ -1,11 +1,12 @@
 use super::*;
 
-/// How long `prime` waits for an airc daemon that is not answering YET (card 55b808b7).
-/// The IntelMac incident: Delia's prime failed with 'subscribed rooms' tip failed: daemon
-/// RPC timed out, two minutes after the daemon restarted — and nothing tried again until a
-/// core reboot. A daemon between processes (`DaemonReach::Absent`) or busy starting (`Slow`)
-/// is waited on, bounded by this window; past it, prime fails loud as before — and the
-/// supervisor now removes her registry entry and re-draws her seat on its backoff wake.
+/// How `prime` meets an airc daemon that is not answering YET (card 55b808b7). The IntelMac
+/// incident: Delia's prime failed with 'subscribed rooms' tip failed: daemon RPC timed out, two
+/// minutes after the daemon restarted — and nothing tried again until a core reboot. Prime now
+/// fails THAT attempt at once (no clock inside this call; its errors stay typed through
+/// `prime_once`), and the retry is the seat's backoff in the supervisor: a NAMED deadline that
+/// wakes the hosting reconciler as an edge of its own loop and re-draws her when it lands — one
+/// retry mechanism, no timer of its own.
 
 impl AircPersonaConversation {
     pub(super) async fn next_message_inner(
@@ -200,9 +201,10 @@ impl AircPersonaConversation {
         }
     }
 
-    /// One full attempt at priming, with errors kept TYPED so `prime` can tell "the daemon is
-    /// not answering yet" from "the answer was about the request". Semantics are exactly the
-    /// pre-wait prime's: membership first, then the attach cutoff — and an unreadable cutoff
+    /// One full attempt at priming, with errors kept TYPED to the caller: a daemon that is not
+    /// answering yet (`AircError::daemon_reach`) fails THIS attempt and the supervisor's seat
+    /// backoff retries her; an error about the request itself fails loud. Membership first, then
+    /// the attach cutoff — and an unreadable cutoff
     /// still tears the stream down rather than leaving a pump behind.
     pub(super) async fn prime_once(&mut self) -> Result<(), airc_lib::AircError> {
         let active = self.refresh_membership().await?;
@@ -231,7 +233,7 @@ impl AircPersonaConversation {
     /// The typed half of the `PersonaConversation::high_water_mark` trait method: the same
     /// single tip read (O(1) per room on the daemon — paging 64 events took ~4-5 s per mind at
     /// boot and timed out the RPC for Atlas and Benchy, the M5 2026-12-13), with airc's reach
-    /// verdict intact so `prime` can wait out a daemon that is starting (card 55b808b7).
+    /// verdict intact so prime's failure names the daemon for the seat backoff (card 55b808b7).
     pub(super) async fn high_water_mark_typed(&self) -> Result<u64, airc_lib::AircError> {
         let tip = self.runtime.subscribed_tip().await?;
         Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach

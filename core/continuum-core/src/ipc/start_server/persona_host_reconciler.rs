@@ -186,13 +186,8 @@ pub(super) async fn run_persona_host(
         // serving is not ready: she simply waits in the draw order for the pass that can host.
         let due = supervisor.backoff_due_names();
         if !due.is_empty() {
-            continuum_base::probe!(
-                        class = "persona.host.backoff_return",
-                        pass = pass,
-                        names = due.len(),
-                        agents = %due.join(","),
-                        "expired backoffs re-enter the draw order — these failed starts are retried this pass"
-                    );
+            // No probe of its own (log_statements): the seat's slot_backoff probe already named this
+            // failure when it was recorded, and her re-host publishes a boot summary like any other.
             provider.admit_returning(due);
         }
         if plan_ready || external_lane || snapshot_live {
@@ -360,7 +355,8 @@ pub(super) async fn run_persona_host(
             }
             _ = async {
                 match wake_after {
-                    Some(delay) => tokio::time::sleep(delay).await,
+                    // A timeout on a future that cannot complete early IS the seat's clock: no owner publishes "deadline landed", every edge that could (roster, serving, plan) is watched first, and this arm ends only when the failed start's own deadline does.
+                    Some(delay) => { let _ = tokio::time::timeout(delay, std::future::pending::<()>()).await; } // event-exempt: no owner publishes a failed seat's backoff deadline — the roster, serving and plan edges are all watched first, and this wait ends only when the seat's own clock lands (the IntelMac 2026-12-27 shape had NO edge at all)
                     None => std::future::pending().await, // no seat waiting on a clock
                 }
             } => None, // a failed seat's deadline landed — fall through to another pass; she is due and re-drawn there

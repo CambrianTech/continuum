@@ -41,6 +41,7 @@ use crate::experience::role::RoleId;
 use crate::cognition::conversation::PersonaConversation;
 use crate::persona::service_loop::{serve_persona_loop, ServeOptions, ServeOutcome};
 use crate::persona::spawner_module::{bootstrap_planned, PersonaSpawnerModule};
+use crate::persona::slot_backoff::{backoff_delay, backoff_wake_after_with, due_return_names_with, filter_by_backoff_with, SlotBackoff};
 use crate::persona::supervisor::{materialize_adapters, HostedPersona, PersonaAdapterFactory, PersonaContext, SupervisorError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -442,9 +443,9 @@ impl PersonaSpawnSupervisor {
 
     /// How long until the earliest failed seat may be tried again — `None` when no seat is
     /// waiting on a clock (or every deadline has passed: due is not a future wake). The
-    /// reconciler sleeps THIS duration as one arm of its select loop: a backoff that is not
-    /// an edge means "retried never" on a node whose serving plan stopped republishing
-    /// (IntelMac 2026-12-27: four silent minutes after a failed prime, then a reboot).
+    /// reconciler waits THIS duration as one bounded arm of its select loop — a timeout on the
+    /// seat's own clock, never a tick: a backoff that is not an edge means "retried never" on a
+    /// node whose serving plan stopped republishing (IntelMac 2026-12-27: four silent minutes).
     pub fn backoff_wake_after(&self) -> Option<std::time::Duration> {
         let now = EpochMs::now().millis();
         let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
@@ -888,73 +889,6 @@ impl PersonaSpawnSupervisor {
 /// place — the error enum's variants both carry these fields but
 /// behind different names. Centralizing the extraction keeps the
 /// summary-construction site clean.
-/// A failed seat's attempts, its name, and the instant it may be tried again. The NAME is
-/// what the provider's draw skips while the seat backs off (card 55b808b7): a failed start
-/// is neither drawn nor registered nor listed as here meanwhile.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SlotBackoff {
-    pub attempts: u32,
-    pub agent_name: String,
-    pub until_ms: u64,
-    /// The deadline value already handed to the provider (Cormac on #6690): a name is
-    /// announced once per deadline, not every pass while its entry stands. A new failure
-    /// moves `until_ms`, and a different value announces again.
-    pub announced_until_ms: u64,
-}
-
-/// Doubling from 2 s, capped at 10 min: a refused seat is tried again soon in case the
-/// cause was transient (a daemon mid-restart), then rarely, and never at pass rate.
-pub(crate) fn backoff_delay(attempts: u32) -> std::time::Duration {
-    // derived-or-floor: cap retries at the existing ten-minute service backoff even after repeated failures.
-    const MAX_RETRY_DELAY_SECS: u64 = 600;
-    let seconds = if attempts > 9 { MAX_RETRY_DELAY_SECS } else { 2u64 << attempts.saturating_sub(1) };
-    std::time::Duration::from_secs(seconds)
-}
-
-/// Pure half of the backoff filter. Plans whose persona is inside its backoff are dropped.
-pub(crate) fn filter_by_backoff_with(
-    now_ms: u64,
-    map: &std::collections::HashMap<Uuid, SlotBackoff>,
-    plans: Vec<crate::persona::spawner_module::MaterializedPersonaPlan>,
-) -> Vec<crate::persona::spawner_module::MaterializedPersonaPlan> {
-    plans
-        .into_iter()
-        .filter(|p| {
-            map.get(&p.instance.peer_id.as_uuid())
-                .map_or(true, |b| now_ms >= b.until_ms)
-        })
-        .collect()
-}
-
-/// Pure half of the wake computation (card 55b808b7): ms until the earliest FUTURE deadline,
-/// `None` when no seat is waiting on a clock. Past deadlines are DUE — [`due_return_names_with`]'s
-/// business — and must never read as "wake now", or one lapsed entry spins the reconciler at
-/// full rate for the life of the process.
-pub(crate) fn backoff_wake_after_with(
-    now_ms: u64,
-    map: &std::collections::HashMap<Uuid, SlotBackoff>,
-) -> Option<u64> {
-    map.values()
-        .map(|b| b.until_ms)
-        .filter(|until| *until > now_ms)
-        .min()
-        .map(|until| until - now_ms)
-}
-
-/// Pure half of the due-names computation (card 55b808b7): names PAST their deadline — what
-/// the reconciler hands to the provider's returning queue so the draw yields her again. An
-/// entry with no name (a failure whose registry lookup came up empty) is never due-by-name:
-/// there is nothing to hand the provider.
-pub(crate) fn due_return_names_with(
-    now_ms: u64,
-    map: &std::collections::HashMap<Uuid, SlotBackoff>,
-) -> Vec<String> {
-    map.values()
-        .filter(|b| b.until_ms <= now_ms && !b.agent_name.is_empty())
-        .map(|b| b.agent_name.clone())
-        .collect()
-}
-
 /// The persona a failure names, when the error carries one.
 fn supervisor_error_persona(err: &SupervisorError) -> Option<Uuid> {
     match err {
