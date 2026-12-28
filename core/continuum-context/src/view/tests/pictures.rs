@@ -81,22 +81,15 @@ fn with_room_a_newer_picture_appends_and_nothing_she_was_sent_moves() -> Result<
 fn under_pressure_the_oldest_picture_gives_way_first_and_the_question_stands() -> Result<(), GrantMismatch> {
     let (ask, sight) = (question(), three());
     let (whole, less, least) = (rows("cam@1").len(), reduced("cam@1").len(), handle("cam@1", "03:17:01Z").len());
-    let grants = [3 * whole, 2 * whole + less, whole + less + least, whole + 2 * least, less + 2 * least];
-    let mut last = vec![2, 2, 2]; // cold: a test's three pictures
-    for grant in grants {
+    // Each grant with what her view shows of the three, oldest first (Cormac on #6683: the exact steps, so a codec
+    // that skipped the reduced form fails here).
+    let steps = [(3 * whole, [2, 2, 2]), (2 * whole + less, [1, 2, 2]), (whole + less + least, [0, 1, 2]), (whole + 2 * least, [0, 0, 2]), (less + 2 * least, [0, 0, 1])];
+    for (grant, shown) in steps {
         let (view, _) = View::start(&crate::cost::Chars, vec![], &[&ask, &sight], |claims| vec![claims[0].full, grant])?;
-        let now = details(&view, &sight);
+        assert_eq!(details(&view, &sight), shown, "at {grant}");
         assert!(rendered(&view).contains("peer: what is on the bench?"), "at {grant}: the question is whole");
-        assert!(now.windows(2).all(|pair| pair[0] <= pair[1]), "at {grant}: an older picture is more detailed than a newer one: {now:?}");
-        assert!(now.iter().zip(&last).all(|(now, was)| now <= was), "at {grant}: a smaller grant raised a picture: {last:?} -> {now:?}");
         assert!(view.chars() <= claims_total(&ask) + grant, "at {grant}: her view exceeds what it was granted: {}", view.chars());
-        last = now;
     }
-    let (roomy, _) = View::start(&crate::cost::Chars, vec![], &[&ask, &sight], all_full)?;
-    assert_eq!(details(&roomy, &sight), [2, 2, 2], "with room every picture is whole");
-    let (tight, _) = View::start(&crate::cost::Chars, vec![], &[&ask, &sight], |claims| vec![claims[0].full, whole + 2 * least])?;
-    assert_eq!(details(&tight, &sight), [0, 0, 2], "the two older are handles before the newest changes");
-    assert_eq!(last, [0, 0, 1], "a grant the newest alone exceeds: it arrives reduced, never as a bare handle");
     Ok(())
 }
 
