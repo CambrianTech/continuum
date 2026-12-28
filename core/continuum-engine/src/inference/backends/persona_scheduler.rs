@@ -45,7 +45,7 @@ pub(crate) use driver::{LearningJob, LearningLesson, LearningMeasuring};
 
 pub use geometry::{EngineGeometry, EngineState, Incarnation, Requested, ENGINE_STATE};
 
-pub use crate::ai::RequestId;
+pub use continuum_types::ai::types::RequestId;
 
 
 use std::sync::Arc;
@@ -251,7 +251,7 @@ pub enum Prompt {
     Whole { tokens: std::sync::Arc<[i32]>, seams: Seams },
     /// Only the tail after a generation of hers: the engine appends it to her blocks while they end with that
     /// generation (`History::follows`), or refuses her turn (`TokenEvent::ContinuationLost`), never prefilling it whole.
-    After { generation: crate::ai::RequestId, tail: Vec<i32> },
+    After { generation: continuum_types::ai::types::RequestId, tail: Vec<i32> },
 }
 
 impl Prompt {

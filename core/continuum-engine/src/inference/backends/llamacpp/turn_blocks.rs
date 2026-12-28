@@ -102,7 +102,7 @@ impl TurnBlocks {
 
     /// Her generated `ids` for the act `generation`, at engine frame `frame`: the block alive for those ids under this
     /// tokenizer, else a new one in token form.
-    pub fn generated(&self, generation: crate::ai::RequestId, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
+    pub fn generated(&self, generation: continuum_types::ai::types::RequestId, ids: &[i32], frame: u64) -> Result<Arc<MemoryBlock>, TurnBlockRefused> {
         let id = generation.as_uuid();
         let birth = Birth {
             id: ElementId::of(&[b"generated", id.as_bytes()]),

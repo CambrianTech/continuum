@@ -42,7 +42,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .local()
             .context_window(max_ctx)
             .max_output_tokens(output_window)
-            .protocols(crate::ai::adapter::NativeProtocols::ModelTemplate)
+            .protocols(continuum_types::ai::adapter::NativeProtocols::ModelTemplate)
             .follows_generation()
             .build()
     }
@@ -124,7 +124,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: crate::ai::RequestId::mint(),
+            request_id: continuum_types::ai::types::RequestId::mint(),
             user_id: None,
             room_id: None,
             purpose: Some("warmup".to_string()),
@@ -134,7 +134,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.
         let terms = continuum_types::ai::types::DispatchTerms::thinking(continuum_types::ai::types::Think::ModelDefault);
-        match continuum_types::ai::stream_sinks::drain_generation(|sink| crate::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
+        match continuum_types::ai::stream_sinks::drain_generation(|sink| continuum_types::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("LlamaCppAdapter warmup decode failed: {e}")),
         }
@@ -150,7 +150,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_text(
         &self,
         request: TextGenerationRequest,
-        dispatched: crate::ai::adapter::Dispatched,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         continuum_types::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
     }
@@ -159,8 +159,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_stream(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string()) // cold: refusal path
     }
@@ -173,8 +173,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_stream_checked(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, InferenceError> {
         let allocation = self.allocation()?;
         // Her think term: a stated zero budget renders no thinking; any other budget is bounded by
@@ -475,7 +475,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // A JSON schema is enforced through her render's grammar; a turn with no render (a media turn)
         // has none to enforce it with, so it is refused, never answered unconstrained.
         if chat_render.is_none() {
-            crate::ai::adapter::refuse_schema(&request)?;
+            continuum_types::ai::adapter::refuse_schema(&request)?;
         }
         let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0)).map_err(crate::ai::sampler_refused)?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {

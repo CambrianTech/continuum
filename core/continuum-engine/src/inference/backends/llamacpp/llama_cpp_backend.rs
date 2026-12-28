@@ -8,7 +8,7 @@ pub struct TurnPrompt<'a> {
     /// How much her mind needs this turn: the Core ranks waiting turns by it.
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
-    pub request: crate::ai::RequestId,
+    pub request: continuum_types::ai::types::RequestId,
     /// Whether its prompt carries what only she may keep, as its owner said (`DispatchTerms::privacy`).
     pub privacy: crate::inference::kept_turns::Privacy,
 }
@@ -22,7 +22,7 @@ pub enum PromptText<'a> {
     Whole { text: &'a str, stable_prefix: Option<&'a str>, settled_prefix: Option<&'a str> },
     /// Only what follows `generation` (one of hers her stream ends with): `tail`, rendered by the model's own
     /// template from her turn's end. Her stream's tokens through that generation are never re-encoded.
-    After { generation: crate::ai::RequestId, tail: &'a str },
+    After { generation: continuum_types::ai::types::RequestId, tail: &'a str },
     /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
     /// when each turn was answered, never her turns re-rendered from text.
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
@@ -691,7 +691,7 @@ pub struct Vocabulary<'a> {
 /// Where her answered act's generation is kept: her generated span, as a block.
 struct Keeping {
     /// The act's request id: the generation her span is born under.
-    request: crate::ai::RequestId,
+    request: continuum_types::ai::types::RequestId,
     blocks: Result<Arc<super::TurnBlocks>, super::TurnBlockRefused>,
 }
 

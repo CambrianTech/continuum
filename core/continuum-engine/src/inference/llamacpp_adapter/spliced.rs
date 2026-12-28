@@ -136,7 +136,7 @@ mod tests {
             }
             let Some((model, blocks)) = loaded.get(vocab) else { panic!("{vocab} is loaded") };
             let Ok(written) = model.tokenize("I read the file; the bug is on line 12.", false, true) else { panic!("her turn tokenizes") };
-            let span = GeneratedSpan::saved(crate::ai::RequestId::mint(), blocks.revision(), written.as_slice().into());
+            let span = GeneratedSpan::saved(continuum_types::ai::types::RequestId::mint(), blocks.revision(), written.as_slice().into());
             let mut request = TextGenerationRequest::mint(vec![
                 ChatMessage::text("system", "You are Aiko, a resident of this room."),
                 ChatMessage::text("user", "Fix the failing test in parser.rs."),
@@ -218,7 +218,7 @@ mod tests {
             panic!("her recorded turn reads as a call")
         };
         let Ok(blocks) = TurnBlocks::with(Arc::clone(&model), Arc::new(continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram))) else { panic!("her spans have a runtime") };
-        let act = crate::ai::RequestId::mint();
+        let act = continuum_types::ai::types::RequestId::mint();
         let Ok(span) = blocks.generated(act, &written, 1) else { panic!("her span is held") };
         // a restart: her view saved her span as its ids, and restored it in their vocabulary
         let held_span = GeneratedSpan::held(act, blocks.revision(), span);
