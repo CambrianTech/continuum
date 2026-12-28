@@ -29,7 +29,6 @@
 pub mod adapter;
 pub mod anthropic_adapter;
 pub mod embedding;
-pub mod generated_span;
 // HeuristicInferenceAdapter is gated behind `cfg(any(test, feature =
 // "test-fixtures"))`. Production binaries built without the feature
 // do not contain it at all — the compiler enforces what the doctrine
@@ -39,18 +38,17 @@ pub mod generated_span;
 // adapter no other form. Declaration." cfg gating IS the declaration.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod heuristic_adapter;
-pub mod inference_error;
 pub mod json_in_prompt_tools;
 pub mod openai_adapter;
 pub mod openai_endpoints;
-pub mod fresh_provenance;
 pub mod provenance;
 pub mod registry_bridge;
-pub mod stream_sinks;
-pub mod think;
 pub mod tool_dialect;
 pub mod tool_usage;
-pub mod types;
+pub(crate) mod transport_diagnostic;
+
+// What everything says is `continuum-types`'; named here until this crate's callers name it there (cut 1, card dee88481).
+pub use continuum_types::ai::{fresh_provenance, generated_span, inference_error, stream_sinks, think, types};
 
 // Re-export commonly used types
 pub use adapter::{
@@ -69,3 +67,8 @@ pub use types::{
     NativeToolSpec, RequestId, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
     ToolChoice, ToolInputSchema, ToolResult, UsageMetrics,
 };
+
+/// Her sampler refused: the engine's own error, kept as the cause.
+pub(crate) fn sampler_refused(refused: llama::ChatRefusal) -> inference_error::InferenceError {
+    inference_error::InferenceError::Sampler(continuum_types::ai::engine_cause::EngineCause::of(refused))
+}

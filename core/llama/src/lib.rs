@@ -71,5 +71,5 @@ mod mtmd;
 mod safe;
 mod decode_boundary;
 pub mod projector;
-pub use mtmd::{FrameCost, FrameView, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
+pub use mtmd::{voice_name, AudioRows, AudioStream, Heard, HearingRefused, Hears, Pause, Reading, Saying, Sound, Speaker, Speaking, Spoken, SpeechFormat, SpeechFrame, SpeechRead, SpeechRefused, Voice, FrameCost, FrameView, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 pub use safe::*;

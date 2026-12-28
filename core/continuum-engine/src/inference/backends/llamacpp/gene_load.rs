@@ -126,7 +126,7 @@ impl From<GeneLoadRefused> for crate::ai::inference_error::InferenceError {
                 },
                 consumer: GENES_CONSUMER_ID,
             },
-            GeneLoadRefused::Load(load) => Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Load(load)),
+            GeneLoadRefused::Load(load) => Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Load(continuum_types::ai::engine_cause::EngineCause::of(load))),
             GeneLoadRefused::Unread { path, kind } => {
                 Self::GeneUnloadable(crate::ai::inference_error::GeneRefusal::Unread { path: path.display().to_string(), kind }) // cold: refusal path
             }

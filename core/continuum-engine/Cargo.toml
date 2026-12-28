@@ -15,6 +15,7 @@ bytemuck = { workspace = true } # a mind's token history is written and read as 
 tempfile = { workspace = true, optional = true }
 continuum-kernel = { workspace = true }
 continuum-tool-protocol = { workspace = true }
+continuum-types = { workspace = true }
 continuum-context = { workspace = true } # a lesson too long to learn is collapsed through the one context codec, never truncated
 tokio.workspace = true
 expert-pager-policy = { workspace = true }
@@ -76,6 +77,7 @@ llama = { workspace = true, features = ["mac-cpu-only"] }
 windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Security", "Win32_Security_AppLocker", "Win32_Storage_FileSystem", "Win32_System_Console", "Win32_System_Environment", "Win32_System_JobObjects", "Win32_System_Pipes", "Win32_System_ProcessStatus", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading"] }
 
 [dev-dependencies]
+continuum-types = { workspace = true, features = ["test-fixtures"] }
 continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::Pages: host memory for a test's blocks
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }
@@ -97,4 +99,4 @@ directml = ["ort/directml"] # any DirectX 12 GPU on Windows, ONNX Runtime only
 openvino = ["ort/openvino"] # Intel CPU, GPU and NPU, ONNX Runtime only
 accelerate = ["candle-core/accelerate", "candle-nn/accelerate", "candle-transformers/accelerate"] # Apple's BLAS for candle on the CPU
 # Build kinds.
-test-fixtures = ["continuum-kernel/test-fixtures", "dep:tempfile"]
+test-fixtures = ["continuum-kernel/test-fixtures", "continuum-types/test-fixtures", "dep:tempfile"]

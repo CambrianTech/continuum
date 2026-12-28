@@ -6,7 +6,8 @@
 //! for the concern, never the wire format). Behaviour-identical to the inline block.
 
 use crate::ai::openai_adapter::OpenAICompatibleConfig;
-use crate::ai::inference_error::{transport_diagnostic, InferenceError};
+use crate::ai::inference_error::InferenceError;
+use crate::ai::transport_diagnostic::transport_diagnostic;
 
 /// Only engine measurements may calibrate the persona's next prompt fit.
 #[derive(Clone, Copy)]

@@ -5,6 +5,7 @@ edition = "2021"
 description = "The host OS seam: one module per capability whose behaviour differs by OS (durable placement, positioned reads, local streams). Each module holds its contract and logic once; its unix.rs/windows.rs hold only the calls that differ. Depends on nothing in Continuum, so every crate may use it."
 
 [dependencies]
+sysinfo = { workspace = true } # process_life: the process table, for a pid's start time
 thiserror = { workspace = true } # cow_clone::CloneRefused: why a tree was not cloned, typed
 tokio = { workspace = true } # local_stream: the async local socket (a Unix domain socket, a Windows named pipe)
 tempfile = { workspace = true } # mapped_region::scratch: a nameless file (unlinked on Unix, delete-on-close on Windows), gone with the region or the process

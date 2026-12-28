@@ -384,7 +384,7 @@ impl LlamaCppBackend {
         // honors -1 as that position.
         let capacity = super::super::persona_scheduler::Capacity::new(ctx.n_ctx() as usize);
         let end = loop {
-            let token = sampler.sample(&ctx, -1)?;
+            let token = sampler.sample(&ctx, -1).map_err(crate::ai::sampler_refused)?;
             if self.model.is_eog_token(token) {
                 break TurnEnd::Finished;
             }
