@@ -35,6 +35,7 @@ pub mod image_ops;
 #[cfg(test)]
 mod luma_watch;
 pub mod luma_ring;
+pub mod mixer; // one mix of a call for each mind who hears it
 pub mod noticing;
 pub mod openings;
 pub mod perception_buffer;
@@ -43,6 +44,7 @@ pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
 pub mod rings;
+pub(crate) mod voice_file;
 pub mod voice_ring;
 
 pub use frame::{FrameDescriber, MediaFrame};

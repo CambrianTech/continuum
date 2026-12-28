@@ -198,6 +198,15 @@ impl<F: FnMut(Heeded) + Send + 'static> Component for Listening<F> {
     }
 }
 
+/// A voice's ring as its call's mixer reads it.
+pub(super) struct Offering {
+    pub(super) of: Publication,
+    pub(super) opening: Opening,
+    pub(super) reader: VoiceReader,
+    pub(super) notes: Notes<Voice>,
+    pub(super) clock: ClockMap,
+}
+
 impl Rings<Voice> {
     /// Listen to what `ask` names from `since` on, on its speaker's clock: a mind that turns to a voice already speaking
     /// can hear the sentence from its beginning, as far back as the ring keeps it.
@@ -218,6 +227,20 @@ impl Rings<Voice> {
         let (reader, notes, words, edge) = (recent.ring.reader.clone(), Arc::clone(&recent.notes), Arc::clone(&recent.beside), recent.edge());
         drop(rings);
         Ok(Listen { ask, reader, notes, words, edge, from, heard: None, gone: 0, lost: Vec::new(), worded: 0 })
+    }
+
+    /// Every voice of `activity`, for its mixer: no mind's ears, so each of whom the mix is for is asked where she opens it.
+    pub(super) fn of_activity(&self, activity: uuid::Uuid) -> Vec<Offering> {
+        let rings = self.rings.lock();
+        let here = rings.iter().filter(|(of, _)| of.activity == activity);
+        let offering = |(of, recent): (&Publication, &super::rings::Recent<Voice>)| Offering {
+            of: of.clone(),
+            opening: recent.ring.opened_by,
+            reader: recent.ring.reader.clone(),
+            notes: Arc::clone(&recent.notes),
+            clock: recent.ring.clock,
+        };
+        here.map(offering).collect()
     }
 
     /// The speaker of `opening` begins `sentence`: told before its first span, so it is there when its last is heard. False

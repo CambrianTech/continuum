@@ -21,7 +21,7 @@ use super::frame_block::{Close, Opening};
 use super::openings::{ChannelKind, Offered};
 
 /// What one channel publishes: a camera, a screen, a voice, in the activity it is part of.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Publication {
     pub activity: Uuid,
     pub channel: Arc<str>,

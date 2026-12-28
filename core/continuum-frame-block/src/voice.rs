@@ -207,6 +207,12 @@ impl<M: Mapping> VoiceHeld<M> {
     }
 }
 
+impl<M: Mapping> continuum_frame::Laid for VoiceHeld<M> {
+    fn samples(&self) -> &[i16] {
+        VoiceHeld::samples(self)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

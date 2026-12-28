@@ -127,7 +127,7 @@ impl Track {
     /// The sample frame of the timeline `span` begins at. Before the timeline's own beginning is its beginning.
     pub fn place(&mut self, span: Span) -> u64 {
         let said = i128::from(self.clock.arrived.0) + i128::from(span.captured_at.0) - i128::from(self.clock.captured.0);
-        let stamped = u64::try_from(said * i128::from(self.rate.get()) / 1_000_000).unwrap_or(0); // unwrap_or: said before the timeline began
+        let stamped = (said.max(0) * i128::from(self.rate.get()) / 1_000_000) as u64;
         let counted = self.after.and_then(|(count, place)| Some(place + span.first.checked_sub(count)?));
         // two roundings down, of the stamp and of its place, are less than two sample frames at any rate below a megahertz
         let at = counted.filter(|counted| counted.abs_diff(stamped) < 2).unwrap_or(stamped); // unwrap_or: it did not follow on
@@ -147,9 +147,12 @@ pub struct Cut {
 
 /// One slot of one mix.
 pub struct Mixed<'a, V> {
-    pub sum: &'a Slot,
+    /// `None` when nobody in it spoke: there is nothing to hear, and it is still the mix of its ears.
+    pub sum: Option<&'a Slot>,
     /// Which mix ([`Sounded`]): empty is the whole.
     pub left_out: &'a BTreeSet<V>,
+    /// Whose it is, by their places in the ears given.
+    pub ears: &'a [usize],
     /// Who is in it: a sum has no speakers, so they are told beside it.
     pub speaking: Vec<&'a V>,
 }
@@ -213,21 +216,23 @@ impl<V: Ord + Clone, H: Laid> Desk<V, H> {
                 }
                 here.for_each(|(at, span)| self.whole.add(*at, span.samples()));
             }
-            let mixes: BTreeSet<_> = ears.iter().map(|ear| self.sounded.left_out(ear, from.saturating_sub(remembers))).collect();
-            for left_out in &mixes {
+            let mut mixes: BTreeMap<BTreeSet<V>, Vec<usize>> = BTreeMap::new();
+            for (place, ear) in ears.iter().enumerate() {
+                mixes.entry(self.sounded.left_out(ear, from.saturating_sub(remembers))).or_default().push(place);
+            }
+            for (left_out, ears) in &mixes {
                 let heard: Vec<&V> = speaking.iter().copied().filter(|voice| !left_out.contains(voice)).collect();
-                if heard.is_empty() {
-                    continue;
-                }
-                let sum = if heard.len() == speaking.len() {
-                    &self.whole
+                let sum = if heard.is_empty() {
+                    None
+                } else if heard.len() == speaking.len() {
+                    Some(&self.whole)
                 } else {
                     self.part.like(&self.whole);
                     let out_of_it = left_out.iter().filter_map(|voice| self.voices.get(voice)).flatten();
                     out_of_it.for_each(|(at, span)| self.part.take_out(*at, span.samples()));
-                    &self.part
+                    Some(&self.part)
                 };
-                out(Mixed { sum, left_out, speaking: heard });
+                out(Mixed { sum, left_out, ears, speaking: heard });
             }
             self.next = end;
             self.voices.retain(|_, spans| {
@@ -350,7 +355,10 @@ mod tests {
     fn made(desk: &mut Desk<u8, Vec<i16>>, ears: &[u8], now: u64) -> Vec<Made> {
         let mut made = Vec::new();
         let ears: Vec<_> = ears.iter().map(|me| move |voice: &u8| voice != me).collect();
-        desk.mix(now, &ears, u64::MAX, |mix| made.push((mix.left_out.clone(), mix.speaking.iter().map(|voice| **voice).collect(), mix.sum.from(), heard(mix.sum))));
+        desk.mix(now, &ears, u64::MAX, |mix| {
+            assert_eq!(mix.ears.len(), if mix.left_out.is_empty() { ears.len() - 2 } else { 1 }, "two of them have spoken");
+            made.extend(mix.sum.map(|sum| (mix.left_out.clone(), mix.speaking.iter().map(|voice| **voice).collect(), sum.from(), heard(sum))));
+        });
         made
     }
 
