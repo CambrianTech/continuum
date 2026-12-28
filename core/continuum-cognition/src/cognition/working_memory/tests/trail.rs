@@ -272,6 +272,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         receipt_children: Default::default(),
         open_views: Vec::new(),
         act_times: Default::default(),
+        heads: Vec::new(),
         held_tools: None,
         sent_head: None,
         unread: Vec::new(),

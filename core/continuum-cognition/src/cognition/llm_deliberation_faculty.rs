@@ -218,15 +218,12 @@ pub struct LlmDeliberationFaculty {
     /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
     /// that only appends, turned over when it outgrows her history's grant.
     views: prompt::Views,
-    /// The head her epoch holds (`prompt/tools_epoch.rs`): the tool set it chose and the text it was sent with, one
-    /// value under one lock, changed only where her head is.
-    head: parking_lot::Mutex<crate::cognition::working_memory::held_tools::KeptHead>,
-    /// The head her last offered prompt replaced, until the engine answers or refuses it (`prompt/tools_epoch.rs`).
-    replaced_head: parking_lot::Mutex<Option<prompt::Replaced>>,
+    /// The head each of her streams holds (`prompt/heads.rs`, `prompt/tools_epoch.rs`): per activity, the tool set
+    /// its epoch chose and the text it was sent with, and the head its last offered prompt replaced until the engine
+    /// answers or refuses it. Each is resumed from her checkpoint at its stream's first read.
+    heads: prompt::Heads,
     /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
     hands_seen: parking_lot::Mutex<Option<prompt::surface_receipt::Seen>>,
-    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
-    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
@@ -264,10 +261,8 @@ impl LlmDeliberationFaculty {
             decoding: relaxed_decoding(),
             working_set: None,
             views: prompt::Views::default(),
-            head: parking_lot::Mutex::new(Default::default()),
-            replaced_head: parking_lot::Mutex::new(None),
+            heads: prompt::Heads::default(),
             hands_seen: parking_lot::Mutex::new(None),
-            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
             page_owner: PageOwner::Mind,

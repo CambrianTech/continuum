@@ -288,10 +288,11 @@ pub struct WorkingMemory {
     /// What holding context costs her acts, per engine and model ([`act_times`]): checkpointed so
     /// a restart keeps the price her allocation holds its window at.
     act_times: Mutex<act_times::ActTimes>,
-    /// Her head across her view's turnovers ([`held_tools::KeptHead`]): the tool set it holds and the text it was
-    /// sent with, ONE value under one lock, so no reader sees the tools of one head beside the text of another.
-    /// Checkpointed beside her views, read once by the act that resumes it.
-    head: Mutex<held_tools::KeptHead>,
+    /// Her heads across her views' turnovers, one per activity ([`held_tools::ActivityHeads`]): for each stream the
+    /// tool set its head holds and the text it was sent with, ONE value under one lock, so no reader sees the tools
+    /// of one head beside the text of another, or one stream's head on another stream. Checkpointed beside her
+    /// views, each read once by the act that resumes its stream.
+    heads: Mutex<held_tools::ActivityHeads>,
     /// Held across a change of several parts that belong to one generation of her checkpoint (a head and the tail
     /// sent behind it) and by `snapshot`, so a checkpoint keeps all of such a change or none ([`Self::together`]).
     whole: Mutex<()>,
@@ -463,13 +464,17 @@ pub struct VolatileSnapshot {
     /// decode are dropped (`derived::or_empty`) and never fail the checkpoint they ride in.
     #[serde(default, skip_serializing_if = "act_times::ActTimes::is_empty", deserialize_with = "derived::or_empty")]
     pub act_times: act_times::ActTimes,
-    /// Her head's held tool set ([`held_tools`]). Derived (her head is chosen afresh without it): one that no longer
-    /// decodes (written before its menu's verbs were held) is dropped and never fails the checkpoint it rides in.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    /// Her heads, one per activity ([`held_tools`]): each stream's held tool set and the text it was sent with.
+    /// Derived (a head is chosen afresh without it): heads that no longer decode are dropped and never fail the
+    /// checkpoint they ride in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "derived::or_empty")]
+    pub heads: Vec<(continuum_persona_engine::protocol::ActivityId, held_tools::KeptHead)>,
+    /// MIGRATION (card 0ca40589), read and never written: the ONE head a checkpoint written before her heads were
+    /// kept per stream holds for the whole mind, seated on each restored view by [`held_tools::restored`].
+    #[serde(default, skip_serializing, deserialize_with = "derived::or_none")]
     pub held_tools: Option<held_tools::HeldTools>,
-    /// The text her held head was sent with. `None` when no head was held, or the build that wrote this did not keep it:
-    /// her first act then keeps what it renders.
-    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "derived::or_none")]
+    /// MIGRATION, as `held_tools`: the text that one head was sent with.
+    #[serde(default, skip_serializing, deserialize_with = "derived::or_none")]
     pub sent_head: Option<held_tools::SentHead>,
     /// Her entries this build cannot read ([`unread`]): the checkpoint's writer puts each back in its own list, so they are
     /// no field of it.
