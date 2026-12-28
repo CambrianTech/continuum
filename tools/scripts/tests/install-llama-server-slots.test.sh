@@ -29,8 +29,11 @@ sub="$repo/core/vendor/llama.cpp"
 printf '# fixture\n' > "$sub/tools/server/CMakeLists.txt"
 git -C "$sub" init -q && git -C "$sub" -c user.email=t@t -c user.name=t add -A \
   && git -C "$sub" -c user.email=t@t -c user.name=t commit -qm fixture
+# The pin decision file every canary tree carries (card e2944d68): the installer's pre-build
+# refusal compares it against this gitlink, so from case one the fixture stands as a merged tree.
+printf '%s\n' "$(git -C "$sub" rev-parse HEAD)" > "$repo/core/vendor/LLAMA_CPP_PIN"
 git -C "$repo" init -q
-git -C "$repo" add core/vendor/llama.cpp
+git -C "$repo" add core/vendor/llama.cpp core/vendor/LLAMA_CPP_PIN
 git -C "$repo" -c user.email=t@t -c user.name=t commit -qm 'pin engine'
 head="$(git -C "$repo" rev-parse --short HEAD:core/vendor/llama.cpp)"
 backend=cpu
@@ -137,6 +140,17 @@ printf 'engine-a\n' > "$CONTINUUM_HOME/bin/current"
 PROMOTE_RC=4 IDLE_RC=0 IDLE_SLOT=engine-c run || fail "deferred engine: exit $?"
 [ "$(cat "$CONTINUUM_HOME/bin/current")" = engine-a ] || fail "deferred engine changed current"
 [ "$(cat "$scratch/out")" = "$CONTINUUM_HOME/bin/engine-a/llama-server" ] || fail "deferred engine named candidate"
+
+# missing pin decision (card e2944d68): a tree without core/vendor/LLAMA_CPP_PIN refuses BEFORE
+# it builds — the M5 incident was a deploy that built the previous fork under a new pin and
+# reported success. Nothing is promoted, current stands where it was.
+fresh_home; engine_at "$CONTINUUM_HOME/bin/engine-b" "old000:$backend"; echo engine-b > "$CONTINUUM_HOME/bin/current"
+rm "$repo/core/vendor/LLAMA_CPP_PIN"
+if IDLE_RC=0 IDLE_SLOT=engine-a run; then fail 'missing pin: exited 0'; fi
+grep -q 'core/vendor/LLAMA_CPP_PIN is missing' "$scratch/err" || fail 'missing pin: the refusal does not name the file'
+! grep -q promote "$scratch/log" || fail 'missing pin: promoted without its decision'
+[ "$(cat "$CONTINUUM_HOME/bin/current")" = engine-b ] || fail 'missing pin moved current'
+git -C "$repo" checkout -- core/vendor/LLAMA_CPP_PIN
 
 # A stale working checkout cannot make a stale installed engine count as current.
 printf '# next\n' >> "$sub/tools/server/CMakeLists.txt"

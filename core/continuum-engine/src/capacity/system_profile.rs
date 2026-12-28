@@ -28,6 +28,13 @@ use crate::system_resources::drives::{detect_drives, DriveInfo, DriveRole, MIN_C
 use crate::governor::types::HardwareClass;
 use crate::inference::planning::serving_plan::{host_budget_from, HostBudgetInputs};
 
+/// The host's physical cores: what a CPU-bound computation is given a thread each of. Never the logical count, whose
+/// second thread of a core adds nothing to one that keeps its vector units busy.
+pub fn physical_cores() -> std::num::NonZeroU16 {
+    let counted = u16::try_from(num_cpus::get_physical()).ok().and_then(std::num::NonZeroU16::new);
+    counted.unwrap_or(std::num::NonZeroU16::MIN) // unwrap_or: a host that counts none, or more than 65,535, runs on one
+}
+
 /// What THIS box can do — the catalog's resolution input. Composes the hardware class,
 /// live device capacity, detected drives, and the perf-core count into one descriptor.
 #[derive(Debug, Clone)]

@@ -366,11 +366,12 @@ impl<'m> Context<'m> {
         self.set_loras(&[])
     }
 
-    /// Number of threads used for single-token generation.
-    pub fn set_n_threads(&mut self, n_threads: i32, n_threads_batch: i32) {
-        unsafe {
-            sys::llama_set_n_threads(self.ptr.as_ptr(), n_threads, n_threads_batch);
-        }
+    /// How many CPU threads a step computes on, whether it writes one token or reads many. Unsaid, the library takes 4
+    /// (`GGML_DEFAULT_N_THREADS`), whatever the machine has.
+    pub fn set_n_threads(&mut self, threads: std::num::NonZeroU16) {
+        let threads = i32::from(threads.get());
+        // SAFETY: a live context; the setting is read at its next step.
+        unsafe { sys::llama_set_n_threads(self.ptr.as_ptr(), threads, threads) }
     }
 
     pub(super) fn model_ptr(&self) -> *const sys::llama_model {

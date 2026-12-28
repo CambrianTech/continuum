@@ -477,7 +477,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         if chat_render.is_none() {
             crate::ai::adapter::refuse_schema(&request)?;
         }
-        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0))?;
+        let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0)).map_err(crate::ai::sampler_refused)?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
             // Pure-text path: scheduler-managed continuous batching.
             // RTOS timing probe: this is the actual LLM forward pass —

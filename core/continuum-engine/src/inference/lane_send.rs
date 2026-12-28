@@ -445,7 +445,7 @@ pub(crate) async fn send_with_lane_retry(
                             send_start.elapsed().as_millis(),
                             relaunch_waits,
                             ended.reason(),
-                            crate::ai::inference_error::transport_diagnostic(&e)
+                            crate::ai::transport_diagnostic::transport_diagnostic(&e)
                         )));
                     }
                 }
@@ -456,7 +456,7 @@ pub(crate) async fn send_with_lane_retry(
                     cfg.name,
                     send_start.elapsed().as_millis(),
                     relaunch_waits,
-                    crate::ai::inference_error::transport_diagnostic(&e)
+                    crate::ai::transport_diagnostic::transport_diagnostic(&e)
                 )));
             }
         }

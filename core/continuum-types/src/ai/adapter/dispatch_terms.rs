@@ -21,7 +21,7 @@
 
 use super::GenerationChunk;
 use crate::ai::inference_error::InferenceError;
-use crate::ai::types::{DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse, Think};
+use crate::ai::types::{DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse};
 
 /// The witness that a generation was dispatched under stated [`DispatchTerms`]. Its field is
 /// private and its one constructor is the engine's, so a caller outside the engine reaches a
@@ -32,7 +32,7 @@ pub struct Dispatched(DispatchTerms);
 
 impl Dispatched {
     /// Built where the engine dispatches under `terms`.
-    pub(crate) fn under(terms: &DispatchTerms) -> Self {
+    pub fn under(terms: &DispatchTerms) -> Self {
         Self(*terms)
     }
 
@@ -45,7 +45,7 @@ impl Dispatched {
     /// exercised directly. Behind the test-fixtures gate, so a production binary cannot build one.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture() -> Self {
-        Self(DispatchTerms::thinking(Think::ModelDefault))
+        Self(DispatchTerms::thinking(crate::ai::types::Think::ModelDefault))
     }
 }
 
@@ -99,7 +99,7 @@ pub async fn generate_without_thinking<A: super::AIProviderAdapter + ?Sized>(
 /// shown. Her caller sends her whole prompt.
 pub fn refuse_continuation(terms: &DispatchTerms) -> Result<(), InferenceError> {
     match terms.after {
-        Some(_) => Err(InferenceError::ContinuationLost(crate::inference::backends::persona_scheduler::ContinuationLost::NothingHeld)),
+        Some(_) => Err(InferenceError::ContinuationLost(crate::ai::refusals::ContinuationLost::NothingHeld)),
         None => Ok(()),
     }
 }
@@ -132,44 +132,6 @@ macro_rules! dispatch_without_thinking {
     };
 }
 
-// The heuristic test adapter answers canned text: it never thinks. It exists only under the
-// test-fixtures gate its module carries, so its policy does too.
-#[cfg(any(test, feature = "test-fixtures"))]
-dispatch_without_thinking!(crate::ai::heuristic_adapter::HeuristicInferenceAdapter);
-/// The cloud Anthropic adapter sends no `thinking` block, so its turns never think; it has no
-/// structured-output parameter, so a JSON schema is refused rather than answered unconstrained.
-#[async_trait::async_trait]
-impl DispatchTermsPolicy for crate::ai::anthropic_adapter::AnthropicAdapter {
-    async fn generate_admitted(
-        &self,
-        request: TextGenerationRequest,
-        terms: DispatchTerms,
-        sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
-    ) -> Result<TextGenerationResponse, InferenceError> {
-        refuse_schema(&request)?;
-        generate_without_thinking(self, request, terms, sink).await
-    }
-}
-
-/// The in-process llama adapter: it enforces a JSON schema through its template's grammar, and
-/// carries a think budget itself (llama.cpp's reasoning-budget
-/// sampler, bounded by the template's own thinking tags, in `generate_text`), the budget
-/// llama-server enforced; an admission it cannot enforce is refused typed.
-#[async_trait::async_trait]
-impl DispatchTermsPolicy for crate::inference::llamacpp_adapter::LlamaCppAdapter {
-    async fn generate_admitted(
-        &self,
-        request: TextGenerationRequest,
-        terms: DispatchTerms,
-        sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
-    ) -> Result<TextGenerationResponse, InferenceError> {
-        // A JSON schema is enforced, not refused: her render hands it to the template, which makes
-        // it the turn's grammar (`chat_turn::chat_request`).
-        refuse_unenforceable_admission(&request, &terms)?;
-        super::AIProviderAdapter::generate_stream_checked(self, request, sink, Dispatched::under(&terms)).await
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,7 +146,7 @@ mod tests {
     // estimate) is refused typed before anything is generated.
     #[test]
     fn an_unthinking_adapter_keeps_a_budget_and_refuses_an_admission_it_cannot_enforce() {
-        let think = DispatchTerms::thinking(Think::Budget(ThinkBudget(0)));
+        let think = DispatchTerms::thinking(crate::ai::types::Think::Budget(ThinkBudget(0)));
         assert_eq!(refuse_unenforceable_admission(&request(), &think), Ok(()));
         let counted = DispatchTerms {
             admission: Some(RequestAdmission { window: 4_096, lease: None, priced: PromptAdmission::EngineCounted }),
