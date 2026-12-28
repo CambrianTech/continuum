@@ -471,7 +471,7 @@ impl TextGenerationRequest {
     }
 
     /// Explicitly text-only, even if the history or answer contains a call example.
-    pub(crate) fn tools_disabled(&self) -> bool {
+    pub fn tools_disabled(&self) -> bool {
         matches!(&self.tool_choice, Some(ToolChoice::Mode(mode)) if mode == "none")
     }
 
@@ -519,7 +519,7 @@ pub struct RequestAdmission {
     /// Her grant's LEASE when the request was rendered (its size and the revision that published
     /// it); at dispatch the grant owner reserves that revision, or the request is refused
     /// (`InferenceError::GrantChanged`) and re-rendered. `None` = not on the shared pool.
-    pub lease: Option<crate::capacity::window_grant::GrantLease>,
+    pub lease: Option<super::grant_lease::GrantLease>,
     /// How its prompt was priced: below the estimate only behind the engine's count.
     pub priced: PromptAdmission,
 }

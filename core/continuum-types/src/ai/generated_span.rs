@@ -20,7 +20,7 @@ pub struct GeneratedSpan(Arc<Span>);
 
 struct Span {
     /// The act it was generated in (its request id): the block's identity on any node's library.
-    generation: super::RequestId,
+    generation: super::types::RequestId,
     /// The vocabulary its ids were decoded in.
     vocabulary: Revision,
     resident: Resident,
@@ -37,14 +37,14 @@ pub enum Resident {
 /// Her span as her saved view keeps it.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Saved {
-    generation: super::RequestId,
+    generation: super::types::RequestId,
     vocabulary: u64,
     ids: Vec<i32>,
 }
 
 impl GeneratedSpan {
     /// Her span held as `block`, decoded in act `generation` under `vocabulary`.
-    pub fn held(generation: super::RequestId, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
+    pub fn held(generation: super::types::RequestId, vocabulary: Revision, block: Arc<MemoryBlock>) -> Self {
         Self(Arc::new(Span { generation, vocabulary, resident: Resident::Held(block) }))
     }
 
@@ -52,11 +52,11 @@ impl GeneratedSpan {
     /// reads as they are. A span the board had no room to hold as a block is this, never lost: a lost span renders
     /// her turn from text, and her stream diverges there at every whole send after (the M5, 2026-12-09 22:01Z: Aris
     /// re-prefilled 99,120 tokens from a turn whose block the board refused).
-    pub fn saved(generation: super::RequestId, vocabulary: Revision, ids: Arc<[i32]>) -> Self {
+    pub fn saved(generation: super::types::RequestId, vocabulary: Revision, ids: Arc<[i32]>) -> Self {
         Self(Arc::new(Span { generation, vocabulary, resident: Resident::Saved(ids) }))
     }
 
-    pub fn generation(&self) -> super::RequestId {
+    pub fn generation(&self) -> super::types::RequestId {
         self.0.generation
     }
 

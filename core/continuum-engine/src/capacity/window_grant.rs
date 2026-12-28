@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::inference::planning::window_allocator::Tokens;
+pub use continuum_types::ai::grant_lease::{GrantLease, GrantOwner, GrantRevision};
 
 mod lease;
 pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
@@ -24,64 +25,6 @@ pub use lease::is_grant_retiring;
 #[cfg(test)]
 pub(crate) use lease::dyno_seam;
 pub use lease::{hold_for_act, ActHold, publish_at_the_act, DispatchState, DispatchWait, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
-
-/// One publication of one mind's grant: monotonic and never reused in this process. A grant that
-/// moves, or a new engine incarnation, takes a new revision, so a lease priced at an old one fails
-/// even when the size came back (shrink then regrow to the same size is the ABA case a size compare
-/// would miss).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GrantRevision(u64);
-
-impl GrantRevision {
-    /// A test's revision literal (production revisions are only issued at a publish).
-    #[cfg(test)]
-    pub(crate) const fn test(n: u64) -> Self {
-        Self(n)
-    }
-
-    /// The next revision this process has never issued.
-    fn issue() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-    }
-}
-
-/// The grant owner that issued a revision: one per process (the serving daemon's grant table), so
-/// a revision from another owner (another core on the grid, a restarted one) is never this one's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GrantOwner(uuid::Uuid);
-
-impl GrantOwner {
-    /// The owner's id on a wire (a residency or grant registered with an engine names it).
-    pub fn id(&self) -> uuid::Uuid {
-        self.0
-    }
-
-    /// This process's grant owner.
-    pub fn this_process() -> Self {
-        static OWNER: std::sync::OnceLock<GrantOwner> = std::sync::OnceLock::new();
-        *OWNER.get_or_init(|| GrantOwner(uuid::Uuid::new_v4()))
-    }
-}
-
-/// What a request is priced against: her grant's size and its IDENTITY, the revision that
-/// published it on which engine incarnation by which owner. A reserve compares the identity,
-/// never the size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GrantLease {
-    pub tokens: u32,
-    pub revision: GrantRevision,
-    /// The engine incarnation the grant is on (pid, OS start time, port: a restarted pid is another).
-    pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
-    pub owner: GrantOwner,
-}
-
-impl GrantLease {
-    /// The same publication of the same grant: revision, incarnation and owner.
-    pub fn same_identity(&self, other: &GrantLease) -> bool {
-        (self.revision, self.engine, self.owner) == (other.revision, other.engine, other.owner)
-    }
-}
 
 /// Stamp `next`'s revisions against `current` (what is published now): a mind whose grant is
 /// unchanged on the same engine incarnation keeps her revision; any other takes a new one.
