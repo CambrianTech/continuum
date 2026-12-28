@@ -7,6 +7,7 @@ pub mod fresh_provenance;
 pub mod generated_span;
 pub mod grant_lease;
 pub mod inference_error;
+mod model_info;
 pub mod page_key;
 pub mod refusals;
 pub mod stream_sinks;

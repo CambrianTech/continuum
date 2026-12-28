@@ -501,7 +501,7 @@ pub(crate) fn build_base_body(
     // happens on the response below. Native providers skip this (tool_prompt →
     // None) and use the `tools` param instead.
     if let Some(tools) = request.tools.as_ref() {
-        if let Some(block) = cfg.tool_protocol.tool_prompt(tools) {
+        if let Some(block) = crate::ai::json_in_prompt_tools::tool_prompt(cfg.tool_protocol, tools) {
             messages.push(json!({ "role": "system", "content": block }));
         }
     }

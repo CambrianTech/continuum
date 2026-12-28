@@ -10,7 +10,6 @@
 //! cargo test -p continuum-genome --lib native -- --ignored --nocapture`. Any model whose attention
 //! tensors are named `attn_q`/`attn_v` works; a tiny one is enough.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use std::process::Stdio;
 
 use tokio::io::{AsyncBufReadExt, BufReader};

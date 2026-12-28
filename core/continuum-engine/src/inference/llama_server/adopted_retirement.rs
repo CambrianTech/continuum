@@ -1,5 +1,4 @@
 //! Retire a recorded adopted engine through its existing process identity owner.
-use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 use crate::inference::engine_residency::Liveness;
 

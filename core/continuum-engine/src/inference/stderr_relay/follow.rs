@@ -6,7 +6,6 @@
 //! after one expires, or with the relay gone, the engine's silence reads as unknown, never as
 //! zero and never as a predecessor's.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::path::{Path, PathBuf};

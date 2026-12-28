@@ -14,7 +14,6 @@
 //! liveness cannot be read, or whose status never answers, keeps its record: ownership unknown is
 //! held, never guessed away. Idempotent: a second boot finds no record.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

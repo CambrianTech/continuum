@@ -1,5 +1,6 @@
 //! The window a request is priced against, and the engine process it was granted on.
 
+use continuum_host::process_life::{process_start_s, Liveness, ProcessIncarnation, ProcessProbe};
 use serde::{Deserialize, Serialize};
 
 /// One engine process: its pid, its OS start time, and the port it serves. A binding is only
@@ -45,6 +46,12 @@ impl GrantOwner {
         self.0
     }
 
+    /// A test's other owner: production has one per process.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub const fn test(id: uuid::Uuid) -> Self {
+        Self(id)
+    }
+
     /// This process's grant owner.
     pub fn this_process() -> Self {
         static OWNER: std::sync::OnceLock<GrantOwner> = std::sync::OnceLock::new();
@@ -68,5 +75,35 @@ impl GrantLease {
     /// The same publication of the same grant: revision, incarnation and owner.
     pub fn same_identity(&self, other: &GrantLease) -> bool {
         (self.revision, self.engine, self.owner) == (other.revision, other.engine, other.owner)
+    }
+}
+
+impl EngineIncarnation {
+    /// The incarnation of the process `pid` serving `port` right now, only when its start time
+    /// is readable (a binding without one could never be verified or released).
+    pub fn of(pid: u32, port: u16) -> Option<Self> {
+        process_start_s(pid).map(|started_s| Self {
+            pid,
+            started_s,
+            port,
+        })
+    }
+
+    /// The engine's process, read by the one liveness rule.
+    pub fn process(&self) -> ProcessIncarnation {
+        ProcessIncarnation { pid: self.pid, started_s: self.started_s }
+    }
+
+    pub fn liveness_with(&self, probe: impl Fn(u32) -> ProcessProbe) -> Liveness {
+        self.process().liveness_with(probe)
+    }
+
+    pub fn liveness(&self) -> Liveness {
+        self.process().liveness()
+    }
+
+    /// The root url every in-process client addresses this engine by.
+    pub fn root_url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
     }
 }

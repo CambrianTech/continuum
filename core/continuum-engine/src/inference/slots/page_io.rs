@@ -23,7 +23,6 @@
 //! returns from her last page-out and re-prefills everything since: Benchy, the M5
 //! 20:46Z, 48,584 tokens (173 s) after a stop with her in slot 0.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use std::time::Duration;
 
 use continuum_base::probed::Probed;

@@ -7,7 +7,6 @@
 //! last stderr line tell the causes apart: an engine blocked writing its log, waiting on a lock,
 //! or busy computing.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 

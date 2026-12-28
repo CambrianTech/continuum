@@ -14,7 +14,6 @@
 //! start time, an unreadable process never counting as dead).
 //! Custody is one per process ([`Custody::global`]), so it outlives any task that drives it.
 
-use crate::inference::engine_residency::EngineProcess as _;
 use crate::inference::engine_residency::Liveness;
 use crate::inference::llama_server::{LearningEngine, LedgerAnswer, LedgerEngine, ResidencyId, ResidencyRefusal};
 use crate::resources::LeaseGuard;
