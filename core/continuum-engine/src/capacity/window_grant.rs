@@ -23,7 +23,7 @@ pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
 pub use lease::is_grant_retiring;
 #[cfg(test)]
 pub(crate) use lease::dyno_seam;
-pub use lease::{hold_for_act, ActHold, publish_fair_grants, FairGrantState, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
+pub use lease::{hold_for_act, ActHold, publish_at_the_act, DispatchState, DispatchWait, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
 
 /// One publication of one mind's grant: monotonic and never reused in this process. A grant that
 /// moves, or a new engine incarnation, takes a new revision, so a lease priced at an old one fails
@@ -115,9 +115,19 @@ pub struct PoolGrants {
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// Each mind's grant revision ([`stamp_revisions`]).
     pub revisions: BTreeMap<uuid::Uuid, GrantRevision>,
+    /// Each mind owed a seat, at the publication she became owed (the dispatch owner's queue, oldest
+    /// first by value). A waiting mind reads her place in it ([`Self::owed_rank`]), never the churn.
+    pub owed: BTreeMap<uuid::Uuid, u64>,
 }
 
 impl PoolGrants {
+    /// How many owed minds wait ahead of her (owed at an earlier publication, ties by id), when she
+    /// is owed. `None` when she is not owed: granted, or not waiting on this pool.
+    pub fn owed_rank(&self, persona: uuid::Uuid) -> Option<usize> {
+        let since = *self.owed.get(&persona)?;
+        Some(self.owed.iter().filter(|(mind, at)| (**at, **mind) < (since, persona)).count())
+    }
+
     /// Her grant, when she is one of the minds on this pool.
     pub fn grant_for(&self, persona: uuid::Uuid) -> Option<u32> {
         self.by_mind.get(&persona).copied()
@@ -157,6 +167,28 @@ pub fn current_grant(persona: uuid::Uuid) -> Option<u32> {
 /// Her current grant and its revision: what a request is priced against and reserved by.
 pub fn current_lease(persona: uuid::Uuid) -> Option<GrantLease> {
     GRANTS.get()?.borrow().as_ref()?.lease_for(persona)
+}
+
+/// Where a mind waiting for her window stands in the latest publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingPlace {
+    /// She holds a grant: her wait is answered.
+    Granted,
+    /// She is owed a seat behind this many owed minds.
+    Owed { ahead: usize },
+    /// Neither granted nor owed: the dispatch owner has not queued her.
+    Unqueued,
+}
+
+/// Her place in the latest publication, or `None` when no grants are published in this process.
+pub fn waiting_place(persona: uuid::Uuid) -> Option<WaitingPlace> {
+    let grants = GRANTS.get()?.borrow();
+    let grants = grants.as_ref()?;
+    Some(match (grants.grant_for(persona), grants.owed_rank(persona)) {
+        (Some(_), _) => WaitingPlace::Granted,
+        (None, Some(ahead)) => WaitingPlace::Owed { ahead },
+        (None, None) => WaitingPlace::Unqueued,
+    })
 }
 
 /// How wide one seat on this node's engine is: the most ONE mind may be granted, as the grant owner
@@ -238,8 +270,7 @@ pub struct GrantEvaluation {
     pub seq: u64,
     /// When this evaluation began reading its inputs: a mind measured before it is in them.
     pub started: std::time::Instant,
-    /// The publisher's own interval between evaluations: a waiter that sees none begin within two
-    /// of them knows the publisher stalled (`mind_window::WindowRefused::PublisherSilent`).
+    /// The publisher's own interval between evaluations.
     pub cadence: std::time::Duration,
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// The grants current after this evaluation (`None` when none are published).
@@ -262,10 +293,13 @@ pub enum Waiting {
     NeedAbovePool { need: u32, pool: u32 },
     /// Her own grant is being reclaimed: she is regranted after its receipt.
     Reclaiming,
-    /// Queued for room behind others (1-based `position` of `of`): a holder must yield first.
-    Queued { position: usize, of: usize },
-    /// Seatable, not reclaiming, and in no queue: the fair publisher left her out, which it should
-    /// never do. Named, so a live read shows the defect instead of a reason it does not have.
+    /// Cells are being reclaimed for her from holders that are not acting: she is granted after the
+    /// engine's reclaim receipt (CONTINUUM-ENGINE 4.9 P3).
+    ForReclaim,
+    /// Every holder that could make room is mid-act (`acting` of them): her act begins when one ends.
+    BehindActs { acting: usize },
+    /// Seatable, owed nothing and not granted: the publisher left her out, which it should never
+    /// do. Named, so a live read shows the defect instead of a reason it does not have.
     Unplaced,
 }
 
@@ -298,15 +332,17 @@ pub enum Ungranted {
 }
 
 impl Ungranted {
-    /// Her turn comes once room opens: she is queued behind others, or the engine is relaunching.
+    /// Her turn comes once room opens: cells are being reclaimed for her, every holder is mid-act,
+    /// or the engine is relaunching.
     /// She waits for a later evaluation, never fails her turn (Joel, 2026-11-09: "get what it needs
-    /// and wait its turn"). A grant being RECLAIMED is not waited out inside her turn: the reclaim
-    /// takes her mind's turn lock (`MindTurn::reclaim`), so a turn waiting on it waits on itself
-    /// (the M5, d0abbddd1, 2026-11-10: Aris parked to the 1,500 s tick deadline, five times, while
-    /// her seat never came back). Her turn ends, the reclaim proceeds, and she is regranted.
-    /// Every other reason names a defect.
+    /// and wait its turn"). Her own seat being RECLAIMED is waited out too: the window is decided
+    /// before her act's custody guard is taken (`MindTurn` at admission), and warm-ahead never begins
+    /// on a retiring grant (`MindTurn::try_begin`), so a turn waiting here holds nothing the reclaim
+    /// takes. Ending her turn instead cost Aris three turns in fifteen minutes on the M5 under P3
+    /// (26512dc03, 2026-11-16 06:22-06:37Z; card d50e8e66, Joel: "Have we taken away persona freedom
+    /// and agency?"). Every other reason names a defect.
     pub fn awaits_room(&self) -> bool {
-        matches!(self, Self::Waiting(Waiting::Queued { .. }) | Self::Nobody(NoGrants::NotReady))
+        matches!(self, Self::Waiting(Waiting::ForReclaim | Waiting::Reclaiming | Waiting::BehindActs { .. }) | Self::Nobody(NoGrants::NotReady))
     }
 }
 
@@ -332,6 +368,25 @@ pub fn install_evaluations(rx: tokio::sync::watch::Receiver<Option<GrantEvaluati
 /// serving daemon installs them.
 pub fn evaluations_receiver() -> Option<tokio::sync::watch::Receiver<Option<GrantEvaluation>>> {
     EVALUATIONS.get().cloned()
+}
+
+/// How many demand moves there have been: every listener holds its own receiver, so each sees every
+/// move. A `Notify` woke one waiter of all the process's listeners (`notify_one`), so a second listener
+/// (another daemon's in the test process, a relaunch's) took the wake meant for this one (the M5,
+/// 2026-11-25: a_demand_move_publishes_the_grants_without_a_tick timing out under parallel load).
+static DEMAND_MOVED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
+
+/// A mind became ready without a grant, or an act ended and its cells came free: the grants
+/// publisher evaluates now, never at its next tick (RTOS rule 10; the M5 2026-11-15: every ready
+/// mind waited up to a 5 s tick for a grant the free cells already held).
+pub fn demand_moved() {
+    DEMAND_MOVED.send_modify(|moves| *moves = moves.wrapping_add(1));
+}
+
+/// A listener's own receiver of demand moves, made before it waits (a move after this call is never
+/// missed: its `changed()` resolves for it).
+pub fn demand_moves() -> tokio::sync::watch::Receiver<u64> {
+    DEMAND_MOVED.subscribe()
 }
 
 /// One measured mind's current demand on the pool: her floor and target, and whether a turn of hers
@@ -397,7 +452,7 @@ impl Demand<uuid::Uuid> {
             target,
             wish,
             in_flight,
-            // read off her receipts by the fair publisher, which owns them (`publish_fair_grants`)
+            // read off her receipts by the fair publisher, which owns them (`publish_at_the_act`)
             settled: false,
             ceiling,
         })
@@ -596,6 +651,20 @@ mod tests {
     /// A mind whose need is her target (a wish with no held turn yet).
     fn demand(mind: u32, need: u32, in_flight: bool, ceiling: u32) -> Demand<u32> {
         Demand { mind, need: t(need), target: t(need), wish: t(need), in_flight, settled: true, ceiling }
+    }
+
+    // what this catches (Codex on card 06254dcc): a waiting mind's place read wrong, which her grant
+    // wait counts as progress. Minds owed at the same publication are one cohort, ordered by id as the
+    // dispatch owner iterates them; a mind not owed has no rank, which is not rank zero.
+    #[test]
+    fn her_rank_counts_older_cohorts_then_ids_and_absent_is_not_rank_zero() {
+        let mind = uuid::Uuid::from_u128;
+        let grants = PoolGrants { owed: BTreeMap::from([(mind(1), 7), (mind(2), 9), (mind(3), 9), (mind(4), 12)]), ..PoolGrants::default() };
+        assert_eq!(grants.owed_rank(mind(1)), Some(0), "the oldest waits behind no one");
+        assert_eq!(grants.owed_rank(mind(2)), Some(1), "same publication as mind 3: the lower id goes first");
+        assert_eq!(grants.owed_rank(mind(3)), Some(2), "behind the older one and her cohort's lower id");
+        assert_eq!(grants.owed_rank(mind(4)), Some(3));
+        assert_eq!(grants.owed_rank(mind(5)), None, "not owed: no rank, never rank zero");
     }
 
     // what this catches: a window divided by a count (Joel, 2026-11-03: "What a mind needs not what

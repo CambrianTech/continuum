@@ -246,8 +246,11 @@ mod tests {
         fn dim(&self) -> usize {
             384
         }
-        async fn embed(&self, _text: &str) -> Vec<f32> {
-            vec![0.0; 384]
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+        }
+        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
+            Ok(vec![0.0; 384])
         }
     }
 

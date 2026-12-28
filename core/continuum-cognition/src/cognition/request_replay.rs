@@ -9,9 +9,13 @@ use uuid::Uuid;
 
 use crate::ai::{TextGenerationRequest, TextGenerationResponse};
 use crate::cognition::prompt_capture::{
-    self, CaptureLease, JsonlPromptCaptureSink, PromptCall, ReplaySource,
+    self, CaptureLease, FramePromptCaptureSink, PromptCall, ReplaySource,
 };
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
+
+#[path = "request_replay/lived.rs"]
+mod lived;
+pub use lived::LivedReplay;
 
 #[derive(Default)]
 pub struct CognitionReplayRequest;
@@ -41,6 +45,40 @@ pub struct ReplayRequestParams {
     #[serde(default)]
     #[ts(optional)]
     pub tool_schema_override: Option<ToolSchemaOverride>,
+    /// Which mind the engine serves the replay as. `isolated` (the default) is a stranger with
+    /// no cached state; `resident` is the source persona herself, so her parked blocks are reused
+    /// as her next live turn would reuse them. Either way the replay's capture is owned by a
+    /// separate replay identity, so a replay never enters her history or her learning.
+    #[serde(default)]
+    pub identity: ReplayIdentity,
+    /// `lived` only: turns of hers to leave out of the prompt, each by its request id (a replay with none returns
+    /// them, with their lengths). A cut turn goes with the seam that opened it.
+    #[serde(default)]
+    pub cut_turns: Vec<crate::ai::RequestId>,
+    /// `lived` only: the experiment of an earlier lived replay of this same turn (its `lived.experiment`), so this
+    /// arm is read on that arm's stream and the engine keeps what the two prompts share. Absent: a new experiment.
+    /// The replay mind is derived from her id, this handle and the source turn, never given.
+    #[serde(default)]
+    #[ts(optional, type = "string")]
+    pub experiment: Option<Uuid>,
+}
+
+/// Which mind the engine serves a replay as.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayIdentity {
+    /// A fresh mind with nothing cached: a cold turn.
+    #[default]
+    Isolated,
+    /// The source persona's own mind: her parked blocks are reused as live. It changes her native
+    /// KV cache (and the checkpoint a stop saves from it), never her memory, history or learning.
+    /// Interleaving with her live loop is safe (one serial queue per mind, reuse checked against the
+    /// prompt) but spoils a measurement, so hold and despawn her first.
+    Resident,
+    /// A replay mind sent the source turn's whole prompt in her own ids, read back from her capture: the only way
+    /// a turn that continues a generation of hers is replayed apart from her. `cut_turns` makes it an arm of an
+    /// experiment. Her stream, memory, history and learning are never written.
+    Lived,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
@@ -89,6 +127,8 @@ impl From<&TextGenerationResponse> for ReplayOutcome {
 pub struct ReplayRequestResult {
     /// Separate capture owner/cache identity. Inspect it with cognition/playback.
     pub replay_persona_id: String,
+    /// Which mind the engine served it as: `isolated` (cold) or `resident` (her own parked blocks).
+    pub identity: ReplayIdentity,
     /// Submission cursor; list this replay identity to inspect its terminal event.
     pub selected: String,
     pub source_persona_id: String,
@@ -102,6 +142,9 @@ pub struct ReplayRequestResult {
     /// Always false: proposed model calls are recorded, never dispatched by replay.
     pub tools_executed: bool,
     pub input_comparison: InputComparison,
+    /// A `lived` replay's prompt, in lengths.
+    #[ts(optional)]
+    pub lived: Option<LivedReplay>,
 }
 
 use super::super::prompt_capture::{InputComparison, ToolSchemaComparison};
@@ -144,7 +187,7 @@ fn compare_input(request: &mut TextGenerationRequest, p: &ReplayRequestParams) -
         if replacement.schema_type != "object" || !replacement.properties.is_object() || encoded != change.input_schema {
             return Err(CommandError::Invalid("tool schema must round-trip exactly through the native object schema".into()));
         }
-        let matches: Vec<_> = request.tools.as_deref().unwrap_or_default().iter().enumerate()
+        let matches: Vec<_> = request.tools.as_deref().unwrap_or_default().iter().enumerate() // unwrap_or_default: a captured request with no tools matches no override
             .filter(|(_, tool)| tool.name == change.tool_name).collect();
         if matches.len() != 1 {
             return Err(CommandError::Invalid(format!("tool schema override must match exactly one captured tool: {}", change.tool_name)));
@@ -183,12 +226,15 @@ fn compare_input(request: &mut TextGenerationRequest, p: &ReplayRequestParams) -
     });
     let tool_schema = if let Some((index, replacement, audit)) = schema_change {
         // The index was validated above, before any mutation, and nothing since touches the tools.
-        let Some(tool) = request.tools.as_mut().and_then(|tools| tools.get_mut(index)) else {
+        // The captured surface is shared; this diagnostic variant owns its one changed copy.
+        let mut tools = request.tools.as_deref().map(<[_]>::to_vec);
+        let Some(tool) = tools.as_mut().and_then(|tools| tools.get_mut(index)) else {
             return Err(CommandError::Internal(format!(
                 "validated tool {index} ({}) is no longer in the captured request", audit.tool_name
             )));
         };
         tool.input_schema = replacement;
+        request.tools = tools.map(Into::into);
         Some(audit)
     } else { None };
     Ok(InputComparison {
@@ -210,6 +256,10 @@ struct Prepared {
     model: String,
     /// What the replay reproduces, for its result; the call's capture records the same facts.
     provenance: Provenance,
+    /// The captured turn's own id: what a lived replay reads its prompt back by.
+    source: crate::ai::RequestId,
+    /// A lived replay's experiment: the one given, or a new one.
+    experiment: Uuid,
 }
 
 /// The source a replay reproduces.
@@ -218,6 +268,8 @@ struct Provenance {
     model_from_response: bool,
     persona: Uuid,
     cursor: String,
+    /// Which mind the engine served the replay as.
+    identity: ReplayIdentity,
 }
 
 impl Provenance {
@@ -248,11 +300,20 @@ fn prepare(
             "provider must be explicit and max_tokens must be positive".into(),
         ));
     }
-    let prompt_capture::CapturedCall {
-        context_window,
-        mut request,
-        response,
-    } = prompt_capture::decode(detail).map_err(CommandError::Invalid)?;
+    let prompt_capture::CapturedCall { head, mut request, response } = prompt_capture::decode(detail).map_err(|refusal| CommandError::Invalid(refusal.to_string()))?;
+    let context_window = head.context_window;
+    let terms = head.terms.ok_or_else(|| {
+        CommandError::Invalid("this call was captured before its dispatch terms were recorded: a replay would guess her think and whether it continues her turn".into())
+    })?;
+    match (terms.after, p.identity) {
+        (Some(_), ReplayIdentity::Isolated) => return Err(CommandError::Invalid("this call continues a generation of hers (its messages are only her turn's tail): replay it as lived, from her own tokens, or as resident".into())),
+        (None, ReplayIdentity::Lived) => return Err(CommandError::Invalid("this call was sent whole: it follows no turn of hers, replay it isolated".into())),
+        _ => {}
+    }
+    if !matches!(p.identity, ReplayIdentity::Lived) && (!p.cut_turns.is_empty() || p.experiment.is_some()) {
+        return Err(CommandError::Invalid("cut_turns and experiment belong to a lived replay".into()));
+    }
+    let source = head.key.request_id;
     let input_comparison = compare_input(&mut request, p)?;
     let original = response.as_ref().map(ReplayOutcome::from);
     // An implicit provider default is only reproducible when the terminal receipt
@@ -275,19 +336,35 @@ fn prepare(
     if let Some(tokens) = p.max_tokens {
         request.max_tokens = Some(tokens);
     }
-    let replay = Uuid::new_v4();
-    let room = Uuid::new_v4();
-    let request_id = Uuid::new_v4().to_string();
-    // Fresh identity isolates KV ownership. Prompt/model/genome/sampling remain recorded.
-    request.persona_id = Some(replay.to_string());
+    // the arms of one experiment on one source turn are one replay mind in one room, so the engine keeps what their
+    // prompts share; the mind is derived (`lived::replay_mind`), so no caller can name a resident's
+    let experiment = match p.experiment {
+        Some(experiment) => experiment,
+        None => Uuid::now_v7(),
+    };
+    let (replay, room) = match p.identity {
+        ReplayIdentity::Lived => {
+            let mind = lived::replay_mind(persona, experiment, source);
+            (mind, mind)
+        }
+        ReplayIdentity::Isolated | ReplayIdentity::Resident => (Uuid::new_v4(), Uuid::new_v4()),
+    };
+    let request_id = crate::ai::RequestId::mint();
+    // The capture is always owned by the fresh replay identity, so a replay never enters her
+    // history or learning. The engine serves it as a stranger (cold) or as her own mind (warm).
+    let served_as = match p.identity {
+        ReplayIdentity::Isolated | ReplayIdentity::Lived => replay,
+        ReplayIdentity::Resident => persona,
+    };
+    request.persona_id = Some(served_as.to_string());
     request.room_id = Some(room.to_string());
-    request.request_id = Some(request_id.clone());
+    request.request_id = request_id;
     request.provider = Some(p.provider.clone());
     request.purpose = Some("cognition/replay-request".into());
-    let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone() };
+    let provenance = Provenance { input_comparison, model_from_response, persona, cursor: p.selected.clone(), identity: p.identity };
     Ok(Prepared {
         request,
-        call: PromptCall {
+        call: PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
             request_id,
             persona_id: replay,
             room_id: room,
@@ -296,12 +373,16 @@ fn prepare(
             cause: "captured-request-replay",
             cause_root: None,
             replay_of: Some(provenance.source()),
+            thread: None,
+            terms,
         },
         original,
         original_max_tokens,
         provider: p.provider.clone(),
         model,
         provenance,
+        source,
+        experiment,
     })
 }
 
@@ -309,7 +390,7 @@ fn prepare(
 impl ActionCommand for CognitionReplayRequest {
     const NAME: &'static str = "cognition/replay-request";
     const ACCESS: AccessLevel = AccessLevel::Privileged;
-    const DESCRIPTION: &'static str = "Rerun a captured model request with optional max_tokens override, hash-bound collapsed-receipt omission, or one named tool schema override, using an explicit provider and isolated cache identity. Records original provenance and new lifecycle; returns outcome comparison. Never dispatches tool calls or changes live persona memory. Fresh inference, not deterministic full-mind replay.";
+    const DESCRIPTION: &'static str = "Rerun a captured model request (identity lived: a turn that continues hers, from her own captured tokens, with cut_turns left out) with optional max_tokens override, hash-bound collapsed-receipt omission, or one named tool schema override, using an explicit provider, served as a fresh mind (identity isolated, cold) or as the source persona herself (identity resident, her parked blocks reused); the capture is always owned by a separate replay identity. Records original provenance and new lifecycle; returns outcome comparison. Never dispatches tool calls or writes her memory, history or learning; a resident replay does change her native KV cache and the checkpoint a stop saves from it, so a measuring run snapshots and restores her preserved blocks. Fresh inference, not deterministic full-mind replay.";
     type Params = ReplayRequestParams;
     type Output = ReplayRequestResult;
 
@@ -317,15 +398,21 @@ impl ActionCommand for CognitionReplayRequest {
         let persona = Uuid::parse_str(p.persona_id.as_str())
             .map_err(|_| CommandError::Arguments(crate::sdk_codegen::ArgumentsRefusal::not_an_id("persona_id", p.persona_id.as_str(), "persona")))?;
         let selected = p.selected.clone();
-        let prepared = tokio::task::spawn_blocking(move || {
-            let dir = crate::cognition::capture::fixture_dir(prompt_capture::FIXTURE_DIR)
-                .ok_or_else(|| CommandError::Internal("capture directory unavailable".into()))?;
-            let detail = prompt_capture::detail(&dir, persona, &selected)
-                .map_err(|e| CommandError::Invalid(format!("capture: {e}")))?;
-            prepare(detail, &p, persona)
+        let class = crate::cognition::introspect_commands::prompt_class()?;
+        let prepared = prompt_capture::Playback::of(&class, persona).reading(move |playback| {
+            let detail = playback
+                .detail(&selected)
+                .map_err(crate::cognition::introspect_commands::playback_refusal)?;
+            let prepared = prepare(detail, &p, persona)?;
+            let onto = match p.identity {
+                ReplayIdentity::Lived => Some(lived::onto(prompt_capture::Playback::of(&class, persona), prepared.experiment, prepared.source, &p.cut_turns)?),
+                ReplayIdentity::Isolated | ReplayIdentity::Resident => None,
+            };
+            Ok::<_, CommandError>((prepared, onto))
         })
         .await
-        .map_err(|e| CommandError::Internal(e.to_string()))??;
+        .map_err(crate::cognition::introspect_commands::playback_refusal)??;
+        let (prepared, onto) = prepared;
         let registry = crate::ai::adapter::global_registry();
         let (provider, model) = (prepared.provider.as_str(), prepared.model.as_str());
         let adapter = registry.read().await.get_arc(provider).ok_or_else(|| {
@@ -337,20 +424,16 @@ impl ActionCommand for CognitionReplayRequest {
             )));
         }
         let replay_persona = prepared.call.persona_id;
-        let sink = tokio::task::spawn_blocking(move || {
-            JsonlPromptCaptureSink::open_for_persona(replay_persona)
-        })
-        .await
-        .map_err(|e| CommandError::Internal(e.to_string()))?
-        .map_err(|e| CommandError::Internal(format!("replay capture: {e}")))?;
-        execute(prepared, adapter, sink).await
+        let sink = FramePromptCaptureSink::new(replay_persona, continuum_capture::capture_writer::Delivery::Node);
+        execute(prepared, adapter, sink, onto).await
     }
 }
 
 async fn execute(
     prepared: Prepared,
     adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,
-    sink: JsonlPromptCaptureSink,
+    sink: FramePromptCaptureSink,
+    onto: Option<(Arc<continuum_engine::inference::onto::Onto>, LivedReplay)>,
 ) -> Result<ReplayRequestResult, CommandError> {
     let Prepared {
         request,
@@ -370,16 +453,24 @@ async fn execute(
         })?
         .to_string();
     let replay_max_tokens = request.max_tokens;
-    // No faculty invocation, tool executor, memory writer or learning update.
-    // A capture keeps no think term yet, so a replay states the model's own default, as it always
-    // resent (measured per-purpose think budgets: card, owner Fable).
-    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
-    let response = adapter.generate_under(request, terms).await.map_err(|e| e.to_string());
+    // No faculty invocation, tool executor, memory writer or learning update. The terms are the captured call's.
+    let terms = call.terms.terms();
+    let (onto, lived) = match onto {
+        Some((onto, lived)) => (Some(onto), Some(lived)),
+        None => (None, None),
+    };
+    let response = match onto {
+        // her lived prefix rides the call (`inference::onto`): the adapter lays this turn's tail after it
+        Some(onto) => continuum_engine::inference::onto::with_onto(onto, adapter.generate_under(request, terms)).await,
+        None => adapter.generate_under(request, terms).await,
+    }
+    .map_err(|e| e.to_string());
     match response {
         Ok(response) => {
             capture.finish(Some(&response), None);
             Ok(ReplayRequestResult {
                 replay_persona_id: replay_persona.to_string(),
+                identity: provenance.identity,
                 selected,
                 source_persona_id: provenance.persona.to_string(),
                 source_selected: provenance.cursor,
@@ -390,6 +481,7 @@ async fn execute(
                 replay: ReplayOutcome::from(&response),
                 tools_executed: false,
                 input_comparison: provenance.input_comparison,
+                lived,
             })
         }
         Err(error) => {
@@ -413,12 +505,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("capture directory");
         let persona = Uuid::new_v4();
         let room = Uuid::new_v4();
+        let original = crate::ai::RequestId::mint();
         let request = TextGenerationRequest {
             model: Some("captured-model".into()),
             provider: Some("original-provider".into()),
             persona_id: Some(persona.to_string()),
             room_id: Some(room.to_string()),
-            request_id: Some("original-request".into()),
+            request_id: original,
             system_prompt: Some("Original identity and instructions".into()),
             messages: vec![ChatMessage::text(
                 "user",
@@ -437,11 +530,11 @@ mod tests {
                     "type":"object", "properties":{"mode":{"$ref":"#/definitions/Mode"}},
                     "required":["mode"], "definitions":{"Mode":{"type":"string","enum":["append"]}}
                 })).unwrap(),
-            }]),
-            ..Default::default()
+            }].into()),
+            ..TextGenerationRequest::mint(Vec::new())
         };
-        let call = PromptCall {
-            request_id: "original-request".into(),
+        let call = PromptCall { keep: continuum_engine::inference::lived::Keep::Whole,
+            request_id: original,
             persona_id: persona,
             room_id: room,
             cycle_id: Some(37),
@@ -449,8 +542,10 @@ mod tests {
             cause: "synthetic",
             cause_root: None,
             replay_of: None,
+            thread: None,
+            terms: crate::cognition::prompt_capture::CapturedTerms { think: crate::ai::types::Think::ModelDefault, after: None },
         };
-        let sink = JsonlPromptCaptureSink::open(dir.path(), persona).expect("capture sink");
+        let sink = FramePromptCaptureSink::at(dir.path(), persona);
         let mut capture = CaptureLease::start(Arc::new(sink), &call, &request);
         let cursor = capture.cursor().expect("durable submission").to_string();
         capture.finish(None, Some("original interrupted"));
@@ -462,9 +557,21 @@ mod tests {
             omit_message_indices: Vec::new(),
             expected_request_sha256: None,
             tool_schema_override: None,
+            identity: ReplayIdentity::Isolated,
+            cut_turns: Vec::new(),
+            experiment: None,
         };
-        let read =
-            || prompt_capture::detail(dir.path(), persona, &cursor).expect("original capture");
+        let read = || prompt_capture::Playback::at(dir.path(), persona).detail(&cursor).expect("original capture");
+        let ended = |response: TextGenerationResponse| prompt_capture::CapturedEnd {
+            head: continuum_capture::call_frames::TerminalHead {
+                key: continuum_capture::call_playback::key_of(&cursor).expect("a capture cursor"),
+                status: prompt_capture::CallStatus::Completed,
+                elapsed_ms: 0,
+                error: None,
+            },
+            response: Some(response),
+            wire: None,
+        };
         let prepared = prepare(read(), &p, persona).expect("prepare replay");
         let actual = serde_json::to_value(&prepared.request).expect("request value");
         let mut expected = serde_json::to_value(&request).expect("original value");
@@ -487,6 +594,27 @@ mod tests {
             "all prompt/model/genome/sampling fields stay captured"
         );
         assert_eq!(prepared.original_max_tokens, Some(16_384));
+        // what this catches: a resident replay served as a stranger (cold, unlike her live turn), or
+        // its capture written as hers (a replay entering her history and learning).
+        let resident = ReplayRequestParams { identity: ReplayIdentity::Resident, ..p.clone() };
+        let served = prepare(read(), &resident, persona).expect("prepare resident replay");
+        assert_eq!(served.request.persona_id.as_deref(), Some(persona.to_string().as_str()), "a resident replay is served as her own mind");
+        assert_ne!(served.call.persona_id, persona, "its capture is still owned by a separate replay identity");
+        assert_eq!(served.provenance.identity, ReplayIdentity::Resident);
+        // what this catches: a lived replay of a call sent whole (its rendered prompt laid after itself), or an arm's
+        // cut silently ignored by a replay that reads no lived tokens.
+        let lived = ReplayRequestParams { identity: ReplayIdentity::Lived, ..p.clone() };
+        assert!(prepare(read(), &lived, persona).is_err(), "a call sent whole follows no turn of hers");
+        let cut = ReplayRequestParams { cut_turns: vec![original], ..p.clone() };
+        assert!(prepare(read(), &cut, persona).is_err(), "a cut belongs to a lived replay");
+        // what this catches: an arm served as a mind its caller named (a resident's id given as the handle reads the
+        // arm on her stream), two source turns sharing one replay stream, or one experiment's arms on two streams.
+        let (other_turn, handle) = (crate::ai::RequestId::mint(), Uuid::now_v7());
+        let mind = lived::replay_mind(persona, handle, original);
+        assert_eq!(mind, lived::replay_mind(persona, handle, original), "one experiment on one turn is one mind");
+        assert_ne!(mind, lived::replay_mind(persona, handle, other_turn), "another source turn is another mind");
+        assert_ne!(mind, lived::replay_mind(persona, Uuid::now_v7(), original), "another experiment is another mind");
+        assert_ne!(lived::replay_mind(persona, persona, original), persona, "her own id as the handle is not her");
         // A diagnostic changes only named historical pointers, never tool protocol or settings.
         let mut diagnostic = request.clone();
         let wm = crate::cognition::working_memory::WorkingMemory::new(8);
@@ -536,9 +664,7 @@ mod tests {
 
         // Regression: the named-schema experiment changes no tool identity, request,
         // adapter or protocol field, and all invalid variants refuse before mutation.
-        // Compare the immutable capture in its own JSON representation: typed f32
-        // serialization through Value widens 0.35, unlike the original JSON writer.
-        let captured_request = read().submitted.unwrap()["request"].clone();
+        let captured_request = serde_json::to_value(&read().submitted.unwrap().request).unwrap();
         let mut schema_params = p.clone();
         schema_params.max_tokens = None;
         schema_params.expected_request_sha256 = Some(request_hash(&request).unwrap());
@@ -573,38 +699,34 @@ mod tests {
             assert_eq!(serde_json::to_value(&copy).unwrap(), serde_json::to_value(&request).unwrap());
         }
         let mut duplicate = request.clone();
-        let repeated_tool = duplicate.tools.as_ref().unwrap()[0].clone();
-        duplicate.tools.as_mut().unwrap().push(repeated_tool);
+        let mut tools = duplicate.tools.as_deref().unwrap().to_vec();
+        let repeated = tools[0].clone();
+        tools.push(repeated);
+        duplicate.tools = Some(tools.into());
         let mut duplicate_params = schema_params.clone();
         duplicate_params.expected_request_sha256 = Some(request_hash(&duplicate).unwrap());
         assert!(compare_input(&mut duplicate, &duplicate_params).is_err());
-        assert_eq!(read().submitted.unwrap()["request"], captured_request);
+        assert_eq!(serde_json::to_value(&read().submitted.unwrap().request).unwrap(), captured_request);
 
         // The provenance rides the existing capture format, not an unrelated log.
         let replay_id = prepared.call.persona_id;
-        let replay_sink = JsonlPromptCaptureSink::open(dir.path(), replay_id).expect("replay sink");
+        let replay_sink = FramePromptCaptureSink::at(dir.path(), replay_id);
         let replay = CaptureLease::start(Arc::new(replay_sink), &prepared.call, &prepared.request);
         let replay_cursor = replay.cursor().expect("replay capture").to_string();
         drop(replay); // cancellation is a terminal event, never a successful replay
-        let detail =
-            prompt_capture::detail(dir.path(), replay_id, &replay_cursor).expect("replay detail");
-        let submitted = detail.submitted.expect("replay submitted");
-        assert_eq!(submitted["replay_of"]["persona_id"], persona.to_string());
-        assert_eq!(submitted["replay_of"]["cursor"], cursor);
-        assert_eq!(
-            read().submitted.expect("original retained")["request"]["maxTokens"],
-            16_384
-        );
+        let detail = prompt_capture::Playback::at(dir.path(), replay_id).detail(&replay_cursor).expect("replay detail");
+        let replay_of = detail.submitted.expect("replay submitted").replay.expect("its provenance");
+        assert_eq!((replay_of.persona_id, replay_of.cursor.as_str()), (persona, cursor.as_str()));
+        assert_eq!(read().submitted.expect("original retained").request.max_tokens, Some(16_384));
         let mut broken = read();
         broken.issues.push("request payload missing".into());
         assert!(prepare(broken, &p, persona).is_err());
         let mut missing_model = read();
-        missing_model.submitted.as_mut().expect("submitted")["request"]["model"] =
-            serde_json::Value::Null;
+        missing_model.submitted.as_mut().expect("submitted").request.model = None;
         assert!(prepare(missing_model, &p, persona).is_err());
         let prepared = schema_prepared;
         let replay_id = prepared.call.persona_id;
-        let sink = JsonlPromptCaptureSink::open(dir.path(), replay_id).expect("execution sink");
+        let sink = FramePromptCaptureSink::at(dir.path(), replay_id);
         let target = dir.path().join("must-not-be-written.txt");
         let response = TextGenerationResponse {
             text: String::new(),
@@ -613,7 +735,7 @@ mod tests {
             provider: "explicit-provider".into(),
             usage: crate::ai::UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "provider-response".into(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![crate::ai::ToolCall {
                 id: "proposed-write".into(),
@@ -624,13 +746,14 @@ mod tests {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         };
         // Actual Kimi captures leave request.model null and report the serving
         // model only at completion. Replay must pin that receipt and expose it.
         let mut implicit = read();
-        implicit.submitted.as_mut().expect("submitted")["request"]["model"] =
-            serde_json::Value::Null;
-        implicit.terminal = Some(serde_json::json!({"response": &response}));
+        implicit.submitted.as_mut().expect("submitted").request.model = None;
+        let served = response.clone();
+        implicit.terminal = Some(ended(served));
         let implicit_replay = prepare(implicit, &p, persona).expect("observed model binding");
         assert_eq!(
             implicit_replay.request.model.as_deref(),
@@ -645,8 +768,7 @@ mod tests {
                 .model_from_response
         );
         let implicit_id = implicit_replay.call.persona_id;
-        let implicit_sink =
-            JsonlPromptCaptureSink::open(dir.path(), implicit_id).expect("implicit sink");
+        let implicit_sink = FramePromptCaptureSink::at(dir.path(), implicit_id);
         let implicit_capture = CaptureLease::start(
             Arc::new(implicit_sink),
             &implicit_replay.call,
@@ -657,23 +779,19 @@ mod tests {
             .expect("implicit recorded")
             .to_string();
         drop(implicit_capture);
-        let recorded = prompt_capture::detail(dir.path(), implicit_id, &implicit_cursor)
-            .expect("binding record");
-        assert_eq!(
-            recorded.submitted.expect("binding submission")["replay_of"]["model_from_response"],
-            true
-        );
+        let recorded = prompt_capture::Playback::at(dir.path(), implicit_id).detail(&implicit_cursor).expect("binding record");
+        assert!(recorded.submitted.expect("binding submission").replay.expect("its provenance").model_from_response);
         let mut unknown = read();
-        unknown.submitted.as_mut().expect("submitted")["request"]["model"] =
-            serde_json::Value::Null;
-        unknown.terminal = Some(serde_json::json!({"response": &response}));
-        unknown.terminal.as_mut().expect("terminal")["response"]["model"] = serde_json::json!(" ");
+        unknown.submitted.as_mut().expect("submitted").request.model = None;
+        let mut blank = response.clone();
+        blank.model = " ".into();
+        unknown.terminal = Some(ended(blank));
         assert!(prepare(unknown, &p, persona).is_err());
         // A request binding takes precedence over a provider's different spelling.
         let mut explicit = read();
-        explicit.terminal = Some(serde_json::json!({"response": &response}));
-        explicit.terminal.as_mut().expect("terminal")["response"]["model"] =
-            serde_json::json!("provider-alias");
+        let mut alias = response.clone();
+        alias.model = "provider-alias".into();
+        explicit.terminal = Some(ended(alias));
         let explicit = prepare(explicit, &p, persona).expect("request binding");
         assert_eq!(explicit.request.model.as_deref(), Some("captured-model"));
         assert!(
@@ -687,7 +805,7 @@ mod tests {
         let adapter = crate::ai::heuristic_adapter::HeuristicInferenceAdapter::new()
             .with_responses(vec![response])
             .with_request_recorder(seen.clone());
-        let result = execute(prepared, Arc::new(adapter), sink)
+        let result = execute(prepared, Arc::new(adapter), sink, None)
             .await
             .expect("replay execution");
         assert_eq!(result.replay.tool_calls, 1);
@@ -700,18 +818,15 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert_eq!(serde_json::to_value(&seen[0].tools).unwrap(), expected_schema["tools"]);
         assert!(result.input_comparison.tool_schema.is_some());
-        let page =
-            prompt_capture::page(dir.path(), replay_id, None, false, 10).expect("replay lifecycle");
-        let terminal = page.entries.last().expect("terminal event");
+        let replayed = prompt_capture::Playback::at(dir.path(), replay_id);
+        let page = replayed.page(None, false, std::num::NonZeroUsize::new(10).expect("ten")).expect("replay lifecycle");
+        let terminal = page.entries.last().expect("the replayed call");
         assert!(matches!(
             terminal.status,
             prompt_capture::CallStatus::Completed
         ));
-        let final_detail = prompt_capture::detail(dir.path(), replay_id, &terminal.cursor)
-            .expect("terminal detail");
-        assert_eq!(
-            final_detail.terminal.expect("terminal")["response"]["toolCalls"][0]["name"],
-            "code/write"
-        );
+        let final_detail = replayed.detail(&terminal.cursor).expect("terminal detail");
+        let calls = final_detail.terminal.and_then(|end| end.response).and_then(|r| r.tool_calls).expect("its proposed calls");
+        assert_eq!(calls[0].name, "code/write");
     }
 }

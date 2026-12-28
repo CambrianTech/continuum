@@ -24,6 +24,7 @@ crate::action_command! {
     pub struct RuntimeMetricsAll { registry: RuntimeRegistryCell }
     name: "runtime/metrics/all",
     access: Privileged,
+    effect: Observes,
     params: super::super::RuntimeQueryParams,
     output: RuntimeMetricsAllResult,
     run(this, _ctx, _p) => {

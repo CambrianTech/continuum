@@ -150,7 +150,7 @@ impl continuum_kernel::runtime::extensions::SettleBeforeStop for TurnsSettle {
     fn settle(
         &self,
         cap: std::time::Duration,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send + 'static>> {
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Vec<continuum_kernel::runtime::HeldCustody>> + Send + 'static>> {
         Box::pin(async move {
             let s = settle(cap).await;
             continuum_base::probe!(
@@ -166,6 +166,8 @@ impl continuum_kernel::runtime::extensions::SettleBeforeStop for TurnsSettle {
                 cap_ms = cap.as_millis() as u64,
                 "the stop let unconfirmed message turns finish before saving; `handed_back` are confirmed turns the next start resumes, `self_ticks` initiative a cut loses nothing of, `cut` the ones it still tore"
             );
+            // Turns hold no process: handed back, they are durable in the core's own ledger.
+            Vec::new()
         })
     }
 }
@@ -328,9 +330,13 @@ mod tests {
         assert_eq!(outstanding(2, 2), 0, "one confirmed turn and one self-tick: nothing to wait for");
         assert_eq!(outstanding(3, 2), 1, "plus one message turn not yet durable: wait for it");
         let before = crate::turn_ledger::self_ticks_in_flight();
-        let tick = crate::turn_ledger::begin_self_tick();
+        let persona = uuid::Uuid::new_v4();
+        let tick = crate::turn_ledger::begin_self_tick(persona);
+        // what this catches (IntelMac, 2026-12-26): a mind three hours into a turn of her own read as idle, and rested
+        assert!(crate::turn_ledger::is_thinking(persona) && !crate::turn_ledger::is_thinking(uuid::Uuid::new_v4()));
         assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before + 1);
         drop(tick);
         assert_eq!(crate::turn_ledger::self_ticks_in_flight(), before, "the mark ends with the self-tick");
+        assert!(!crate::turn_ledger::is_thinking(persona));
     }
 }

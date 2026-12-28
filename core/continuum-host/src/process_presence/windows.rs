@@ -2,6 +2,8 @@ use super::Presence;
 use windows_sys::Win32::Foundation::{CloseHandle, GetLastError, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE};
 
+/// Windows has no process held in exit and no zombie: a terminated process whose handle someone retains holds
+/// nothing, and its pid is free.
 pub(super) fn kernel_says(pid: u32) -> Presence {
     // SAFETY: a query-only handle for exactly this pid, closed once below.
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE, 0, pid) };

@@ -14,6 +14,7 @@ crate::action_command! {
     pub struct SystemMemoryGate { service: Arc<SystemResourceService> }
     name: "system/memory-gate",
     access: AiSafe,
+    effect: Observes,
     params: SystemQuery,
     output: MemoryGateState,
     run(this, _ctx, _p) => {

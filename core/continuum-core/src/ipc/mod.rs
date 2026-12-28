@@ -6,7 +6,6 @@ use crate::modules::airc_bridge_directive::AircBridgeDirectiveModule;
 use crate::modules::airc_bridge_dispatch::AircBridgeDispatchModule;
 use crate::modules::auth::ExternalWebviewAuthModule;
 use continuum_live::consumers::avatar::AvatarModule;
-use crate::modules::channel::{ChannelModule, ChannelState};
 use crate::modules::code::{CodeModule, CodeState};
 use crate::modules::cognition::{CognitionModule, CognitionState};
 use crate::modules::dataset::DatasetModule;
@@ -37,11 +36,9 @@ use crate::modules::vision::VisionModule;
 /// - JSON protocol (JTAGRequest/JTAGResponse)
 /// - Performance timing on every request
 /// - Modular runtime routes commands through ServiceModule trait (Phase 1+)
-use crate::persona::ChannelRegistry;
-use crate::cognition::conversation::types::PersonaState;
 use crate::runtime::{CommandResult, Runtime};
 use crate::system_resources::SystemResourceMonitor;
-use crate::{log_debug, log_error, log_info};
+use crate::{log_error, log_info};
 use dashmap::DashMap;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -56,7 +53,6 @@ use uuid::Uuid;
 // (Response) and ipc/diagnostics.rs (per-command RSS tracking). Re-exported
 // here so existing call sites resolve unchanged.
 pub mod command_ingress;
-pub mod diagnostics;
 
 pub mod endpoint_paths;
 
@@ -97,7 +93,6 @@ pub mod vitals_emitter;
 
 pub mod ws;
 
-use diagnostics::{current_rss_mb, dump_memory_report, log_command_rss_delta};
 
 
 use protocol::Response;

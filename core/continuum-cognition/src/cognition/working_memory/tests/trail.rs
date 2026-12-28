@@ -145,7 +145,7 @@ fn recent_action_status_replaces_rolling_counts_without_replacing_history() {
 #[test]
 fn volatile_snapshot_round_trips_and_renders_the_interruption() {
     let wm = WorkingMemory::new(8);
-    wm.record("thinking about the tokenizer");
+    wm.record("thinking about the tokenizer", uuid::Uuid::nil());
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
     wm.record_settlement("shared the plan", None);
@@ -257,6 +257,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         entries: Vec::new(),
         action_statements: Vec::new(),
         last_action: None,
+        active_from_seq: 0,
         action_fps: Vec::new(),
         recent_results: Vec::new(),
         next_action_seq: 1,
@@ -267,10 +268,14 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         handoff: None,
         actions: Vec::new(),
         thoughts: Vec::new(),
-        context_view: None,
+        context_views: Vec::new(),
         receipt_children: Default::default(),
         open_views: Vec::new(),
         act_times: Default::default(),
+        held_tools: None,
+        sent_head: None,
+        unread: Vec::new(),
+        sealed_private: None,
     });
     assert!(quiet.recent().is_empty(), "an empty snapshot restores an empty window");
     let q = quiet.pinned_facts();

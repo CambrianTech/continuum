@@ -5,10 +5,13 @@ use super::*;
 use crate::ai::types::{ResultCustody, ToolCall, ToolResult};
 use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
 
+/// The room these tests act in: her acts and thoughts belong to its activity (`context_streams::activity`).
+const TEST_ROOM: uuid::Uuid = uuid::Uuid::from_u128(0x7E57);
+
 const PATH: &str = "core/source-hygiene/src/lib.rs";
 
 /// A `code/read` of `start..=end` of a `total`-line file, as the executor renders it
-/// (`spill::result_text` over the command's `ReadResult`). `stored_head` = how many
+/// (`result_store::result_text` over the command's `ReadResult`). `stored_head` = how many
 /// lines of that text she was shown when it was saved whole as `handle`.
 fn read(start: u32, end: u32, total: u32, stored_head: Option<(usize, &str)>) -> Observation {
     let body = (start..=end).map(|n| format!("{n:>6} | line {n}")).collect::<Vec<_>>().join("\n");
@@ -24,7 +27,7 @@ fn read(start: u32, end: u32, total: u32, stored_head: Option<(usize, &str)>) ->
         error: None,
     })
     .expect("test: encode");
-    let full = crate::cognition::tool_executor::spill::result_text(&value);
+    let full = crate::cognition::result_store::result_text(&value);
     let (content, custody) = match stored_head {
         None => (full, ResultCustody::Whole { handle: "small".into() }),
         Some((lines, handle)) => {
@@ -54,7 +57,7 @@ fn read(start: u32, end: u32, total: u32, stored_head: Option<(usize, &str)>) ->
 }
 
 fn record(wm: &WorkingMemory, act: Observation) {
-    wm.record_receipt_typed(&[act], "[action] code/read", None, saved("open-view-receipt"));
+    wm.record_receipt_typed(&[act], "[action] code/read", Some(TEST_ROOM), saved("open-view-receipt"));
 }
 
 // Intent is retained as detail, but cannot truthfully be described as understanding of
@@ -260,6 +263,22 @@ fn edit(path: &str) -> Observation {
     }
 }
 
+/// A `code/git/commit` that landed, as the executor reports it: the act that closes her change.
+fn commit() -> Observation {
+    Observation {
+        call: ToolCall { id: "commit".into(), name: "code/git/commit".into(), input: serde_json::json!({ "message": "the change" }) },
+        output: ToolOutput {
+            image: None,
+            additional_images: None,
+            result: ToolResult { tool_use_id: "commit".into(), content: "ok: committed".into(), is_error: None, custody: ResultCustody::Whole { handle: "commit".into() } },
+            verb: ToolVerb::classify("code/git/commit"),
+            paths: Vec::new(),
+            verdict: Default::default(),
+        },
+        status: ActStatus::Executed,
+    }
+}
+
 /// Her whole read of the 498-line file, then `newer` acts of other output after it, each `size`
 /// chars; with `edits`, an edit of the file she read (by its absolute path in her checkout, when
 /// she stands in one, as Aris's edits named it) and her note on what it did, between her plan and
@@ -267,29 +286,31 @@ fn edit(path: &str) -> Observation {
 fn working(wm: &WorkingMemory, edits: bool, newer: usize, size: usize) -> &'static str {
     let edited = wm.scope.lock().as_deref().map_or_else(|| PATH.to_owned(), |checkout| format!("{checkout}/{PATH}")); // map_or_else: no checkout, the path as read
     let body = (1..=498).map(|n| format!("{n:>6} | line {n}")).collect::<Vec<_>>().join("\n");
-    wm.record_receipt_typed(&[read(1, 498, 498, None)], &format!("[action] code/read {PATH}\n{body}"), None, saved("the-file"));
-    wm.record(&format!("items 1-4 from the review; I will do 4 first. {}", "weighing where ConcurrentClaim is decided. ".repeat(20)));
+    wm.record_receipt_typed(&[read(1, 498, 498, None)], &format!("[action] code/read {PATH}\n{body}"), Some(TEST_ROOM), saved("the-file"));
+    wm.record(&format!("items 1-4 from the review; I will do 4 first. {}", "weighing where ConcurrentClaim is decided. ".repeat(20)), TEST_ROOM);
     let note = "my edit applied: item 4 is done; next items 1-3";
     // Each later thought a millisecond after the result it follows, so which one follows a result
     // is exact whatever the test's pace (live, a thought follows a generation, seconds after it).
     let think = |text: &str| {
         let returned = wm.actions.lock().records().last().and_then(|record| record.received_ms).unwrap_or(0); // unwrap_or: every record here carries its time
         let occurrence = wm.next_entry_seq.fetch_add(1, Ordering::Relaxed);
-        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text.to_owned(), returned + 1));
+        wm.thoughts.lock().push(ThoughtRecord::new(occurrence, text, returned + 1, Some(TEST_ROOM)));
     };
     if edits {
-        wm.record_receipt_typed(&[edit(&edited)], "[action] code/edit ok: 1 replacement", None, saved("the-edit"));
+        wm.record_receipt_typed(&[edit(&edited)], "[action] code/edit ok: 1 replacement", Some(TEST_ROOM), saved("the-edit"));
         think(note);
     }
     for n in 0..newer {
-        wm.record_receipt_typed(&[], &format!("[action] code/shell cargo check {n}\n{}", "warning: unused import\n".repeat(size / 23)), None, saved(&format!("shell-{n}")));
+        wm.record_receipt_typed(&[], &format!("[action] code/shell cargo check {n}\n{}", "warning: unused import\n".repeat(size / 23)), Some(TEST_ROOM), saved(&format!("shell-{n}")));
         think(&format!("cargo check {n}: {}", "the build is still running, polling it again. ".repeat(10)));
     }
     note
 }
 
-// what this catches: what her work in hand is, read off typed state. A read of a file opens no edit;
-// an applied edit of that file (her read by its checkout-relative path, her edit by its absolute
+// what this catches: what her work in hand is, read off typed state. A read made for the change she
+// is making is in hand before any edit (Atlas on the M5, 2026-11-16, card 29f5cd07: reads made to
+// prepare an edit collapsed each other and he re-read one file nine acts running), and her commit
+// closes the change; an applied edit of that file (her read by its checkout-relative path, her edit by its absolute
 // path in the checkout, as Aris's on the M5) puts its newest read and her first thought after the
 // edit's result in hand; the thought she had before the edit is not her note on it; and the edit
 // survives her checkpoint.
@@ -299,7 +320,10 @@ fn an_edit_of_a_file_she_has_open_puts_its_read_and_her_note_on_it_in_hand() {
     let wm = WorkingMemory::new(8);
     wm.set_scope(checkout());
     working(&wm, false, 0, 0);
-    assert_eq!(wm.in_hand(), crate::cognition::working_memory::in_hand::InHand::default(), "a read alone opens no edit");
+    let her_read = wm.actions.lock().records().next().map(|record| record.seq).expect("test: her read is recorded"); // test: recorded above
+    assert_eq!(wm.in_hand().reads, std::collections::HashSet::from([ActSeq(her_read)]), "a read made for her change is in hand before any edit");
+    wm.record_receipt_typed(&[commit()], "[action] code/git/commit ok", Some(TEST_ROOM), saved("the-commit"));
+    assert_eq!(wm.in_hand(), crate::cognition::working_memory::in_hand::InHand::default(), "her commit closes the change: its reads leave her hand");
 
     let wm = WorkingMemory::new(8);
     wm.set_scope(checkout());
@@ -337,8 +361,8 @@ fn a_turnover_with_an_open_edit_keeps_the_file_and_her_note_on_it_whole() {
     let tight = |claims: &[Claim]| claims.iter().map(|claim| claim.floor + claim.newest).collect();
     let text = |view: &View<ContextMessage>| view.render().map(|m| m.text.clone()).collect::<Vec<_>>().join("\n");
     let start = |wm: &WorkingMemory| {
-        let actions = Actions { memory: wm, persona: uuid::Uuid::nil() };
-        let thoughts = Thoughts { memory: wm, persona: uuid::Uuid::nil() };
+        let actions = Actions { memory: wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(TEST_ROOM) };
+        let thoughts = Thoughts { memory: wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(TEST_ROOM) };
         let sources: &[&dyn Source<ContextMessage>] = &[&actions, &thoughts];
         let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), sources, tight).expect("matching grants"); // expect: one grant per claim cannot mismatch
         text(&view)
@@ -352,7 +376,12 @@ fn a_turnover_with_an_open_edit_keeps_the_file_and_her_note_on_it_whole() {
     assert!(shown.contains(note), "her note on what her edit did is whole");
     assert!(!shown.contains("cargo check 1\n"), "a newer act than the file collapses: the rest keeps oldest-first");
 
+    // Atlas's case: the file read for the change, no edit yet, newer acts after it: still whole
     let wm = WorkingMemory::new(8);
     working(&wm, false, 6, 2_000);
-    assert!(!start(&wm).contains(file), "with no edit open the same start collapses the file");
+    assert!(start(&wm).contains(file), "a file read for the change she is making stays whole before her edit");
+
+    // once her commit closes the change, the same start collapses it like any older act
+    wm.record_receipt_typed(&[commit()], "[action] code/git/commit ok", Some(TEST_ROOM), saved("the-commit"));
+    assert!(!start(&wm).contains(file), "after her commit the file is an older act and collapses");
 }

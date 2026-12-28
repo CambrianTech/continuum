@@ -35,7 +35,7 @@ async fn a_stream_without_its_requested_usage_frame_is_a_protocol_refusal() {
     adapter.config.base_url = format!("http://{address}");
     let request = || TextGenerationRequest {
         messages: vec![ChatMessage::text("user", "act")],
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
     let generate = |request| adapter.generate_text(request, crate::ai::adapter::Dispatched::fixture());
 

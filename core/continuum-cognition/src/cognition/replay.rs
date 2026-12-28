@@ -7,7 +7,7 @@
 //! repeat the final inference seam (`ai/generate`). This repeats the seam that
 //! actually matters: a *faculty* (`contribute(&Workspace) -> Contribution`).
 //!
-//! It stands on [`WorkspaceCycle::replay`](super::workspace::WorkspaceCycle::replay):
+//! It stands on [`WorkspaceCycle::replay`](super::workspace_cycle::WorkspaceCycle::replay):
 //! it reconstructs the `Workspace` a faculty saw (either a real captured burst
 //! from `~/.continuum/fixtures/workspace-traces/<persona>.jsonl`, or a burst you
 //! supply to probe "what does recall surface for THIS text?"), forks the
@@ -331,7 +331,7 @@ fn resolve_burst(
             path.display()
         )));
     }
-    let turn = p.turn.unwrap_or(-1);
+    let turn = p.turn.unwrap_or(-1); // JUSTIFIED: an omitted turn is the most recent one, the command's documented -1
     let idx = if turn < 0 {
         lines.len() as i64 + turn
     } else {
@@ -344,7 +344,7 @@ fn resolve_burst(
         )));
     }
     let line = &lines[idx as usize];
-    let room = p.room_id.clone().unwrap_or_else(|| line.room_id.clone());
+    let room = p.room_id.clone().unwrap_or_else(|| line.room_id.clone()); // JUSTIFIED: no room given replays the turn in the room it was recorded in
     Ok(ResolvedBurst::from_trace(
         line,
         room,
@@ -391,24 +391,20 @@ impl ActionCommand for CognitionReplay {
         // duration, paged back out after — her real mind is never touched.
         let cycle = persona_workspace::global()
             // Replay reconstructs a faithful live-like cycle — keep her hands.
-            .fork_eval_cycle(&persona_uuid, true, None, false)
+            .fork_replay_cycle(&persona_uuid)
             .ok_or_else(|| {
                 CommandError::Invalid(format!(
                     "persona {persona_uuid} has no live WorkspaceCycle — spawn her before replaying her cognition"
                 ))
             })?;
-        // The replay's hands are ITS OWN (HER-HANDS), rooted where her live hands stand, so it
-        // acts on the same files a live turn would while its engine and shell stay apart from
-        // hers. Writes still land in her real workspace, as they always did here: whether a
-        // replay should act on a copy instead is an open question for the HER-HANDS review.
+        // The replay sees the original files through a read-only context.
         // A cycle with no hands (pure cognition) is replayed as it is: nothing is rooted and
         // no workspace is provisioned for it (Astra on #5005).
         let replay_hands = persona_workspace::ActingHands::of(&cycle);
         if replay_hands.is_some() {
-            let live_root = match persona_workspace::acting_root_of(persona_uuid) {
-                Some(root) => root,
-                None => crate::code::citizen_layer::ensure_citizen_layer(&persona_uuid.to_string(), &crate::code::git_actor::GitActor::citizen(persona_uuid, None)).await?,
-            };
+            let live_root = persona_workspace::acting_root_of(persona_uuid).ok_or_else(|| {
+                CommandError::Invalid("replay has no existing workspace to inspect".to_string())
+            })?;
             persona_workspace::root_acting_workspace(&cycle, &live_root.to_string_lossy(), &[], false).await?;
         }
         let isolation = cycle.isolate_for_eval();
@@ -541,8 +537,6 @@ mod tests {
     // native-home seam, not hand-authored JSON or process environment mutation.
     #[test]
     fn native_home_capture_round_trips_through_inspection_and_replay() {
-        use crate::ai::types::{ChatMessage, FinishReason, TextGenerationResponse, UsageMetrics};
-        use crate::cognition::prompt_capture::{JsonlPromptCaptureSink, PromptCaptureSink};
         use crate::cognition::workspace::{WorkspaceCaptureSink, WorkspaceTrace};
         use crate::cognition::workspace_capture::JsonlWorkspaceCaptureSink;
 
@@ -569,45 +563,12 @@ mod tests {
         workspace.record(&trace);
         drop(workspace);
 
-        let response = TextGenerationResponse {
-            text: "The source review is complete.".into(),
-            finish_reason: FinishReason::Stop,
-            model: "fixture-model".into(),
-            provider: "fixture".into(),
-            usage: UsageMetrics::default(),
-            response_time_ms: 1,
-            request_id: "capture-roundtrip".into(),
-            content: None,
-            tool_calls: None,
-            reasoning: None,
-            routing: None,
-            error: None,
-            timing: None,
-        };
-        let prompt = JsonlPromptCaptureSink::open_for_persona(persona).unwrap();
-        prompt.record(
-            persona,
-            room,
-            "stimulus",
-            0,
-            grounding,
-            &[ChatMessage::text("user", request)],
-            &[],
-            &response,
-        );
-        drop(prompt);
-
         let persona_text = persona.to_string();
         for (relative, field, expected) in [
             (
                 super::super::workspace_capture::FIXTURE_DIR,
                 "world_state",
                 request,
-            ),
-            (
-                super::super::prompt_capture::FIXTURE_DIR,
-                "system",
-                grounding,
             ),
         ] {
             // Where the sinks wrote, through the one owner they write through (card 3c8b03ae).

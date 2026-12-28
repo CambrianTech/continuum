@@ -1,0 +1,17 @@
+//! The cache a block lives in, bound to it (Joel, 2026-12-02: "The object can give the prefetcher what it's using and
+//! a callback to notify the encapsulated objects state. Just bound together and so there's no disagreement"). The
+//! block tells its cache each change of its state, handing it the block itself; the cache keeps no copy of that state,
+//! reads it from the block when it decides, and prefetches by calling the block's own accessors, which changes the
+//! same state. There is one state and nothing to disagree with.
+
+use std::sync::Weak;
+
+use super::{FormKind, MemoryBlock};
+
+/// What changed in a block.
+pub type Change = continuum_blocks::life::Change<FormKind>;
+
+/// The cache a block is bound to.
+pub trait Watch: Send + Sync {
+    fn changed(&self, block: Weak<MemoryBlock>, change: Change);
+}

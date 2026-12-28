@@ -212,36 +212,6 @@ pub trait QueueItemBehavior: Send + Sync + Any + std::fmt::Debug {
 }
 
 //=============================================================================
-// CHANNEL STATUS — Returned by IPC for monitoring
-//=============================================================================
-
-/// Per-channel status snapshot
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/persona/ChannelStatus.ts"
-)]
-pub struct ChannelStatus {
-    pub domain: ActivityDomain,
-    pub size: u32,
-    pub has_urgent: bool,
-    pub has_work: bool,
-}
-
-/// Full channel registry status
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/persona/ChannelRegistryStatus.ts"
-)]
-pub struct ChannelRegistryStatus {
-    pub channels: Vec<ChannelStatus>,
-    pub total_size: u32,
-    pub has_urgent_work: bool,
-    pub has_work: bool,
-}
-
-//=============================================================================
 // COHERENT UNIT — one batch per channel-tick, the per-channel-typed shape
 // cognition's analyze() consumes
 //=============================================================================
@@ -340,27 +310,6 @@ impl CoherentUnit {
             | CoherentUnit::Background { window_span_ms, .. } => *window_span_ms,
         }
     }
-}
-
-/// Result from service_cycle() — what the TS loop should do next
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/persona/ServiceCycleResult.ts"
-)]
-pub struct ServiceCycleResult {
-    /// Should TS process an item?
-    pub should_process: bool,
-    /// The item to process (serialized). Null if should_process is false.
-    #[ts(optional, type = "any")]
-    pub item: Option<serde_json::Value>,
-    /// Which domain the item came from
-    #[ts(optional)]
-    pub channel: Option<ActivityDomain>,
-    /// How long TS should sleep if no work (adaptive cadence from PersonaState)
-    pub wait_ms: u64,
-    /// Current channel sizes for monitoring
-    pub stats: ChannelRegistryStatus,
 }
 
 #[cfg(test)]

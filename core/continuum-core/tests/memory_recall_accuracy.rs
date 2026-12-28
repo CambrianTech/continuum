@@ -56,7 +56,7 @@ async fn make_memory(
     room_id: &str,
 ) -> CorpusMemory {
     let provider = DeterministicEmbeddingProvider;
-    let embedding = Some(provider.embed(content).await);
+    let embedding = provider.embed(content).await.ok();
 
     CorpusMemory {
         record: MemoryRecord {
@@ -171,9 +171,9 @@ async fn build_timeline_events() -> Vec<CorpusTimelineEvent> {
                 importance: 0.8,
                 topics: vec!["rust".into(), "ownership".into(), "architecture".into()],
             },
-            embedding: Some(provider
+            embedding: provider
                 .embed("Deep discussion about Rust ownership patterns and memory management strategies")
-                .await),
+                .await.ok(),
         },
         CorpusTimelineEvent {
             event: TimelineEvent {
@@ -190,9 +190,9 @@ async fn build_timeline_events() -> Vec<CorpusTimelineEvent> {
                 importance: 0.5,
                 topics: vec!["cooking".into(), "mediterranean".into()],
             },
-            embedding: Some(provider
+            embedding: provider
                 .embed("Discussing Mediterranean cooking techniques and recipes")
-                .await),
+                .await.ok(),
         },
     ]
 }
@@ -288,7 +288,7 @@ async fn test_semantic_layer_finds_related_by_meaning() {
 
     let query_emb = provider
         .embed("How does Rust handle memory safety and concurrency?")
-        .await;
+        .await.expect("test: the deterministic provider always embeds");
 
     let query = RecallQuery {
         query_text: Some("How does Rust handle memory safety and concurrency?".into()),
@@ -332,7 +332,7 @@ async fn test_semantic_layer_cooking_query_finds_cooking() {
     let corpus = build_corpus(build_thought_chain().await, vec![]);
     let provider = DeterministicEmbeddingProvider;
 
-    let query_emb = provider.embed("What do I know about cooking pasta?").await;
+    let query_emb = provider.embed("What do I know about cooking pasta?").await.expect("test: the deterministic provider always embeds");
 
     let query = RecallQuery {
         query_text: Some("What do I know about cooking pasta?".into()),
@@ -651,7 +651,7 @@ async fn test_recall_performance_with_many_memories() {
                 "Memory #{i}: Discussion about topic {topic} with importance level {}",
                 (50 + (i % 50)) as f64 / 100.0
             );
-            let embedding = Some(provider.embed(&content).await);
+            let embedding = provider.embed(&content).await.ok();
 
             CorpusMemory {
                 record: MemoryRecord {
@@ -814,7 +814,7 @@ async fn test_corpus_replacement_clears_old_data() {
         embedding: Some(
             provider
                 .embed("This is the old memory that should disappear")
-                .await,
+                .await.expect("test: the deterministic provider always embeds"),
         ),
     }];
     manager.load_corpus(&persona(), initial, vec![]);
@@ -839,7 +839,7 @@ async fn test_corpus_replacement_clears_old_data() {
             origin_seq: None,
             relevance_score: None,
         },
-        embedding: Some(provider.embed("This is the new replacement memory").await),
+        embedding: provider.embed("This is the new replacement memory").await.ok(),
     }];
     manager.load_corpus(&persona(), replacement, vec![]);
 

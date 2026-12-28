@@ -68,6 +68,14 @@ pub struct OpenView {
     pub work: ViewWork,
 }
 
+impl OpenView {
+    /// Whether it is the view of `subject` from `scope`: what a view is known by, never when it was touched (every file one
+    /// receipt opened has that receipt's number).
+    fn is_of(&self, subject: &ViewSubject, scope: Option<&str>) -> bool {
+        self.subject == *subject && self.scope.as_deref() == scope
+    }
+}
+
 /// What her hands have done with a view, one state: an edit always has the read her view keeps
 /// beside it, so "edited but nothing read to keep" cannot be represented.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -79,7 +87,7 @@ pub enum ViewWork {
     Read(KeptRead),
     /// Edited from this checkout after `read`: her edit of it is open while the view is open where
     /// her hands stand, and her view keeps `read` whole through a turnover
-    /// ([`OpenViews::editing_reads`]).
+    /// ([`OpenViews::working_reads`]).
     Editing { read: KeptRead, edited: ActSeq },
 }
 
@@ -139,8 +147,15 @@ pub struct OpenViews {
 }
 
 impl OpenViews {
-    pub fn from_saved(mut views: Vec<OpenView>) -> Self {
-        views.sort_by_key(|v| v.touched_seq);
+    /// Her saved views, one per thing she has open: a view another build wrote and this one put back may be of a file she
+    /// has opened again since, and then the freshest stands (Codex on #6610).
+    pub fn from_saved(mut saved: Vec<OpenView>) -> Self {
+        saved.sort_by_key(|v| v.touched_seq);
+        let mut views: Vec<OpenView> = Vec::with_capacity(saved.len());
+        for view in saved {
+            views.retain(|older| !older.is_of(&view.subject, view.scope.as_deref()));
+            views.push(view);
+        }
         let mut this = Self { views };
         this.evict_over_kept();
         this
@@ -190,7 +205,7 @@ impl OpenViews {
             return false;
         }
         let result = &act.output.result;
-        let header = crate::cognition::tool_executor::spill::result_scalars(&result.content);
+        let header = crate::cognition::result_store::result_scalars(&result.content);
         let field_u32 = |key: &str| -> Option<u32> {
             header.as_ref()?.get(key)?.as_u64().and_then(|n| u32::try_from(n).ok())
         };
@@ -262,13 +277,21 @@ impl OpenViews {
         changed
     }
 
-    /// The reads her view keeps whole while she edits: for each file she is editing from where her
-    /// hands stand (`scope`) and still has open, its kept read, one per file whichever spellings
-    /// name it (a whole read before a region, then the newest).
-    pub fn editing_reads(&self, scope: Option<&str>) -> Vec<ActSeq> {
+    /// The reads her view keeps whole for the change she is making where her hands stand (`scope`):
+    /// each file she is editing, and each file she has read since the change opened (`since`, her
+    /// last commit there; `None` when she has committed nothing there), one kept read per file
+    /// whichever spellings name it (a whole read before a region, then the newest).
+    ///
+    /// Reads made to PREPARE an edit belong to the change too (Atlas on the M5, 2026-11-16
+    /// 04:49-06:46Z, card 29f5cd07): a change needing two files read each in turn, the read of one
+    /// collapsed the other, and he re-read smoke.rs nine acts running without reaching his edit.
+    /// Bounded by the views she holds open and by the change: a commit closes it.
+    pub fn working_reads(&self, scope: Option<&str>, since: Option<ActSeq>) -> Vec<ActSeq> {
         let mut kept: std::collections::BTreeMap<std::path::PathBuf, KeptRead> = std::collections::BTreeMap::new();
+        let in_change = |read: &KeptRead| since.is_none_or(|opened| read.seq > opened);
         let editing = self.views.iter().filter(|view| view.scope.as_deref() == scope).filter_map(|view| match (&view.subject, view.work) {
             (ViewSubject::File { path }, ViewWork::Editing { read, .. }) => Some((in_checkout(path, scope), read)),
+            (ViewSubject::File { path }, ViewWork::Read(read)) if in_change(&read) => Some((in_checkout(path, scope), read)),
             (ViewSubject::File { .. }, ViewWork::Seen | ViewWork::Read(_)) | (ViewSubject::Output { .. }, _) => None,
         });
         for (file, read) in editing {
@@ -285,7 +308,7 @@ impl OpenViews {
     /// touches that file's view: its line numbers are the saved result's, which open with a
     /// header line, not the file's.
     fn note_output_page(&mut self, act: &Observation, seq: u64) -> bool {
-        let header = crate::cognition::tool_executor::spill::result_scalars(&act.output.result.content);
+        let header = crate::cognition::result_store::result_scalars(&act.output.result.content);
         // The output she named, or, for a call by act number, the one the result echoes.
         let named = act.call.input.get("outputId").and_then(|v| v.as_str());
         let echoed = header.as_ref().and_then(|h| h.get("outputId")?.as_str());
@@ -323,7 +346,7 @@ impl OpenViews {
         let found = self
             .views
             .iter()
-            .position(|v| v.subject == subject && v.scope.as_deref() == scope);
+            .position(|v| v.is_of(&subject, scope));
         let view = match found {
             Some(index) => self.views.remove(index),
             None => OpenView {

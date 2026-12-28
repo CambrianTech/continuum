@@ -6,7 +6,7 @@
 //! avatar catalog AND this without forcing, the abstraction is proven and voices /
 //! binaries are trivial.
 
-use super::{disk_state_of, ArtifactKind, ArtifactSource, ArtifactSpec, DiskState, SourceKind};
+use super::{disk_state_of, ArtifactKind, ArtifactSource, ArtifactSpec, Content, DiskState, SourceKind};
 use crate::model_registry::artifacts::resolve_gguf_for_model_id;
 use crate::model_registry::catalog;
 
@@ -29,10 +29,7 @@ impl ArtifactSource for ModelSource {
                     id: m.id,
                     url,
                     source_kind: SourceKind::HfFile,
-                    // GGUF footprint is param×quant-derivable; known exactly once on
-                    // disk. Left None here (a later refinement feeds the cache budget).
-                    size_bytes: None,
-                    checksum: None,
+                    content: Content::Unpinned,
                     license: None,
                 })
             })

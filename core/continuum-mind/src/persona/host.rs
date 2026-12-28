@@ -80,7 +80,12 @@ pub async fn spawn_persona_service(
     // conversation owns the citizen handle (the RAG layer's transcript reader now
     // rides the inbound pump, not a separate reader argument).
     let citizen = ctx.runtime.clone();
-    let mut conversation = AircPersonaConversation::new(citizen);
+    // Her parts, started once here before her conversation primes, so nothing of her rooms reaches the feed
+    // before she hears it; her conversation hears her rooms through them (MIND-PARTS §8d slice 0).
+    let reader: Arc<dyn crate::cognition::conversation::transcript_reader::AircTranscriptReader> = citizen.clone();
+    let mind = crate::persona::senses::boot(ctx.identity.peer_id.as_uuid(), &ctx.identity.agent_name, reader)
+        .map_err(|unstarted| format!("her parts did not start: {unstarted:?}"))?;
+    let mut conversation = AircPersonaConversation::new(citizen).with_mind(mind);
 
     // Eager priming BEFORE the spawn (slice 13.6 reviewer fix).
     // The substrate's "hosted = ready" invariant requires that the
@@ -260,8 +265,8 @@ impl PersonaSpawnSupervisor {
     /// Follow the LIVE serving plan (called on every reconciler pass): the roster
     /// seats at most the served lane count, so a swap to a bigger model with fewer
     /// lanes shrinks the roster instead of starving it.
-    pub fn refresh_serving(&mut self, plan: Option<&crate::inference::planning::serving_plan::ServingPlan>) {
-        self.spawner.set_serving(plan);
+    pub fn refresh_serving(&mut self, snapshot: Option<&crate::inference::llama_server::ServingSnapshot>) -> bool {
+        self.spawner.set_serving(snapshot)
     }
 
     /// Follow the GRID ALLOCATION's roster for this node (card 10bba591), told each
@@ -369,29 +374,6 @@ impl PersonaSpawnSupervisor {
         self.host_plans(plans, tool_command_executor, &mut summary)
             .await;
 
-        // A pass that composed nothing is a no-op and says so at debug, never at
-        // info. The supervisor stays resident and re-runs on EVERY serving edge
-        // (each serving tick — 1/s on the 5090), and until 2026-09-18 this line
-        // fired unconditionally: 2,991 "boot composition complete — 0 citizen(s)
-        // hosted" rows in 56 minutes, evicting the real boot record from the
-        // bounded log while saying nothing. The callers in ipc/mod.rs already
-        // gate their own summary lines on `hosted > 0`; this one now matches.
-        if summary.hosted > 0 || summary.failed() > 0 {
-            tracing::info!(
-                hosted = summary.hosted,
-                failed = summary.failed(),
-                "🌐 PersonaSpawnSupervisor: boot composition complete — \
-                 {} citizen(s) hosted, {} failed",
-                summary.hosted,
-                summary.failed(),
-            );
-        } else {
-            tracing::debug!(
-                "PersonaSpawnSupervisor: composition pass hosted nothing \
-                 (roster full or nothing plannable) — quiet no-op"
-            );
-        }
-
         summary
     }
 
@@ -418,13 +400,13 @@ impl PersonaSpawnSupervisor {
     ) -> Vec<crate::persona::spawner_module::MaterializedPersonaPlan> {
         // A pre-1970 clock reads 0 here: every backoff reads as expired: a retry, never a stuck seat.
         let now = EpochMs::now().millis();
-        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner());
+        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
         filter_by_backoff_with(now, &map, plans)
     }
 
     fn note_slot_failure(&self, persona_id: Uuid, reason: &str) {
         let now = EpochMs::now().millis();
-        let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner());
+        let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
         let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, until_ms: 0 });
         entry.attempts = entry.attempts.saturating_add(1);
         let delay = backoff_delay(entry.attempts);
@@ -681,7 +663,7 @@ impl PersonaSpawnSupervisor {
                         self.note_slot_failure(pid, &format!("{err}"));
                     }
                     summary.failures.push(BootSlotFailure {
-                        slot_index: slot_index.unwrap_or(slot_idx),
+                        slot_index: slot_index.unwrap_or(slot_idx), // Before slot assignment the roster ordinal identifies the failed request.
                         role: Some(role),
                         persona_id,
                         reason: format!("{err}"),
@@ -731,9 +713,9 @@ impl PersonaSpawnSupervisor {
         let quiesced = self
             .registry
             .quiesced_flag(persona_id)
-            .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)));
+            .unwrap_or_else(|| std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))); // An unregistered service starts with a clear quiescence flag.
         // Her obligation store (card 920619c5), on the same wired executor her hands use.
-        let obligations = crate::persona::obligation::Obligations::new(executor, persona_id, &agent_name);
+        let obligations = crate::persona::obligation::Obligations::new(executor, ctx.cycles.clone(), &agent_name);
         let handle = match spawn_persona_service(
             ctx,
             ServeOptions {
@@ -767,17 +749,6 @@ impl PersonaSpawnSupervisor {
         match self.registry.attach_service_loop(persona_id, handle).await {
             Ok(()) => {
                 summary.hosted += 1;
-                tracing::info!(
-                    persona_id = %persona_id,
-                    agent_name = %agent_name,
-                    role = ?role,
-                    slot = slot_idx,
-                    "🌐 The Grid hosts citizen {} (slot {}, role {:?}) — substrate \
-                     service-loop attached",
-                    agent_name,
-                    slot_idx,
-                    role,
-                );
             }
             Err((returned_handle, reason)) => {
                 returned_handle.abort();
@@ -815,7 +786,10 @@ pub(crate) struct SlotBackoff {
 /// Doubling from 2 s, capped at 10 min: a refused seat is tried again soon in case the
 /// cause was transient (a daemon mid-restart), then rarely, and never at pass rate.
 pub(crate) fn backoff_delay(attempts: u32) -> std::time::Duration {
-    std::time::Duration::from_secs((2u64 << attempts.saturating_sub(1).min(9)).min(600))
+    // derived-or-floor: cap retries at the existing ten-minute service backoff even after repeated failures.
+    const MAX_RETRY_DELAY_SECS: u64 = 600;
+    let seconds = if attempts > 9 { MAX_RETRY_DELAY_SECS } else { 2u64 << attempts.saturating_sub(1) };
+    std::time::Duration::from_secs(seconds)
 }
 
 /// Pure half of the backoff filter. Plans whose persona is inside its backoff are dropped.

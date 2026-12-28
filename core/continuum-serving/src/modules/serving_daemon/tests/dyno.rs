@@ -74,11 +74,10 @@ fn the_launch_never_sizes_below_the_residents_pages() {
 // usable 16 GB while the stopped engine's memory was still being returned, launched -c 2045, and 15 s
 // later planned 2 x 134,690 at 25 GB; nothing applied it. The four residents' full-detail
 // requirements were ~68-110k each. Driven through the daemon's own pool sizing (`launch_pool`), the
-// settle gate (`settle::launch_gate`) and the floor-sized rule (`floor_sized::floor_sized`).
+// settle gate (`settle::launch_gate`) and the measured host budget.
 mod boot_during_memory_settle {
-    use super::super::super::floor_sized::floor_sized;
     use super::super::super::launch::{launch_pool, Seated};
-    use super::super::super::settle::{launch_gate, HostSettle, LaunchGate};
+    use super::super::super::settle::{launch_gate, HostSettle, LaunchGate, PoolGrowth};
     use crate::inference::planning::serving_plan::ModelFootprint;
     use crate::inference::planning::MIN_SERVE_CTX;
     use continuum_host::host_memory::HostMemoryReading;
@@ -121,14 +120,14 @@ mod boot_during_memory_settle {
     // what this catches: the fix. With the remembered residents in the demand, a launch below their
     // need waits while the compressor shrinks; where this model ran before, the gap reading launches
     // at the proven pool (every single need held); once the host settles the grown plan launches
-    // with every need inside it; and an engine already at the floor is retired once for it.
+    // with every need inside it.
     #[test]
     fn after_the_boot_waits_for_the_settle_and_launches_what_the_minds_need() {
         let fp = m5();
         let need: u64 = NEEDS.iter().sum();
         let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
         let at_t0 = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert!(matches!(launch_gate(returning, at_t0, need), LaunchGate::AwaitSettle { .. }), "no launch below the need while memory comes back: {at_t0}");
+        assert!(matches!(launch_gate(returning, at_t0, need, PoolGrowth::WithTheHost), LaunchGate::AwaitSettle { .. }), "no launch below the need while memory comes back: {at_t0}");
 
         let proven = 247_040;
         let at_t0_proven = launch_pool(Some(&fp), SETTLING, MIN_SERVE_CTX, 1, SEQUENCES, TRAINED, Seated { need, proven: Some(proven) });
@@ -137,12 +136,34 @@ mod boot_during_memory_settle {
 
         let settled = returning.observe(Some(&compressed(30 * GIB)));
         let at_t15 = launch_pool(Some(&fp), SETTLED, GROWN_WINDOW, 2, SEQUENCES, TRAINED, Seated { need, proven: None });
-        assert_eq!(launch_gate(settled, at_t15, need), LaunchGate::Launch, "a settled host launches");
+        assert_eq!(launch_gate(settled, at_t15, need, PoolGrowth::WithTheHost), LaunchGate::Launch, "a settled host launches");
         assert!(at_t15 >= 2 * u64::from(GROWN_WINDOW), "the settled plan's pool: {at_t15}");
         assert!(NEEDS.iter().all(|&n| n <= at_t15), "every remembered need fits the launch: {at_t15}");
+    }
 
-        let applied = floor_sized(MIN_SERVE_CTX, &NEEDS, at_t15).expect("an engine already at the floor is floor-sized");
-        assert_eq!((applied.held_now, applied.held_then), (0, NEEDS.len()), "the grown plan is applied: none held, then all");
+    // what this catches: the dark start of the in-process Core (the M5, 2026-12-06 12:27Z for 13 min, and
+    // again 14:23Z on 9b7feb4f94: `serving.launch.await_settle` pool=262144 need=748305 every 5 s). Its pool
+    // is one whole window that the minds share by paging, so their summed need never fits one launch, and
+    // a host returning memory cannot grow a pool that fits or that the device bounds: it launches. Only a
+    // pool the host's RAM bounded waits for the settle; a roster keeps waiting, as before.
+    #[test]
+    fn the_core_launches_its_whole_window_while_the_host_returns_memory() {
+        use super::super::super::host_fit::{Bound, HostRoom, PoolFit};
+        use crate::inference::llama_server::StreamLayout;
+        let (pool, need) = (u64::from(TRAINED), 748_305);
+        let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
+        let whole = PoolFit::Fits { demand: pool, fit: pool };
+        let device_fit = 196_608;
+        let device = PoolFit::Bounded { demand: pool, fit: device_fit, by: Bound::Device { room: 40 * GB } };
+        for (fit, launched) in [(whole, pool), (device, device_fit)] {
+            let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &fit);
+            assert_eq!(launch_gate(returning, launched, need, growth), LaunchGate::Launch, "a pool the host cannot grow never waits: {fit:?}");
+        }
+        let by_host = PoolFit::Bounded { demand: pool, fit: 2_048, by: Bound::Host(HostRoom { available: 16 * GB, displaced: 30 * GIB, released: 0 }) };
+        let growth = PoolGrowth::of(StreamLayout::PersonaScheduler, &by_host);
+        assert!(matches!(launch_gate(returning, 2_048, need, growth), LaunchGate::AwaitSettle { .. }), "a pool the host's RAM bounded waits for the memory coming back");
+        let roster = PoolGrowth::of(StreamLayout::Roster, &whole);
+        assert!(matches!(launch_gate(returning, pool, need, roster), LaunchGate::AwaitSettle { .. }), "a roster's plan still waits for the settled reading");
     }
 }
 
@@ -230,7 +251,7 @@ mod the_pool_fits_the_host {
         assert_eq!(need, 478_382 + u64::from(crate::inference::planning::MIN_SERVE_CTX), "the grants' 1.25 over 382,706, plus the scratch sequence");
         let fit = pool_fit(need, Some(&fp), host(room), CACHE_MIB * MIB, SEQUENCES, TRAINED);
         assert_eq!(fit, PoolFit::Fits { demand: need, fit: 566_990 }, "the room would hold 566,990: never filled");
-        let pool = fit.pool(SEQUENCES);
+        let pool = fit.pool(SEQUENCES, crate::inference::planning::MIN_SERVE_CTX);
         assert_eq!(pool, 480_430);
         let freed = demand(&fp) - pool;
         assert_eq!(freed, 142_643);
@@ -243,7 +264,7 @@ mod the_pool_fits_the_host {
         // The engine it replaces returns its measured anonymous bytes (24,969,922,712 B).
         let replacing = HostRoom::of(&HostMemoryReading { free_bytes: 32_000 * MIB, ..reading }, swap, 24_969_922_712);
         assert!(matches!(pool_fit(need, Some(&fp), host(replacing), CACHE_MIB * MIB, SEQUENCES, TRAINED), PoolFit::Fits { .. }), "a replaced engine's bytes come back");
-        assert_eq!(pool_fit(need, Some(&fp), Rooms { host: None, device: None }, CACHE_MIB * MIB, SEQUENCES, TRAINED).pool(SEQUENCES), need, "no reading: never a dark node");
+        assert_eq!(pool_fit(need, Some(&fp), Rooms { host: None, device: None }, CACHE_MIB * MIB, SEQUENCES, TRAINED).pool(SEQUENCES, crate::inference::planning::MIN_SERVE_CTX), need, "no reading: never a dark node");
     }
 }
 

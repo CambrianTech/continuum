@@ -106,8 +106,9 @@ pub fn classify_real_decode(
         return RealDecodeOutcome::ProofOfLife;
     }
     match finish_reason {
-        // The cap ended it: the lane generated, the allowance ran out. Healthy hardware.
-        FinishReason::Length => RealDecodeOutcome::CappedBeforeOutput,
+        // The cap ended it, or the Core halted a runaway repeat: either way the lane generated.
+        // Healthy hardware.
+        FinishReason::Length | FinishReason::Repeated => RealDecodeOutcome::CappedBeforeOutput,
         // Stop / ToolUse-with-no-call / Error / an unreported end, all empty: nothing was produced.
         FinishReason::Stop | FinishReason::ToolUse | FinishReason::Error | FinishReason::Unreported => {
             RealDecodeOutcome::DeliveredNothing

@@ -4,7 +4,7 @@
 //! room, and the room runs it (docs/architecture/BENCHMARKS-ARE-ADAPTERS-NOT-A-RUNNER.md).
 //!
 //! The readers below remain because step 3 of c4f4b8cd still has to move their callers
-//! onto the board (the mind sites: `verdict_board`, `training_producer`, `act_question`,
+//! onto the board (the mind sites: `verdict_board`, `training_producer`,
 //! `airc_runtime`'s lapsed-hold recovery, the nav and presence emitters, the eval
 //! experience sink). Each answers "no round" for every card until then. When step 3
 //! lands, this file is deleted.
@@ -23,3 +23,5 @@ mod round_card_snapshot;
 pub use round_card_snapshot::*;
 #[cfg(test)]
 mod tests;
+mod per_node;
+pub use per_node::*;

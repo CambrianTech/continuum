@@ -51,7 +51,7 @@ pub(super) fn verify_and_begin_initialize(
     crate::runtime::install_signal_shutdown(runtime.clone());
 
     // The init deadline derives from the slowest healthy init this node recorded on its last boot
-    // (`state/module-init.json`, rewritten by this boot); with no record it is the typed backstop.
+    // (`state/module-init.state`, rewritten by this boot); with no record it is the typed backstop.
     let home = crate::paths::continuum_home().map_err(|e| {
         std::io::Error::other(format!("the continuum home must resolve before modules initialize: {e}"))
     })?;
@@ -92,13 +92,6 @@ pub(super) fn settle_then_release(
         }
         // Tick loops run as tokio tasks; a handle dropped here detaches, never aborts.
         drop(runtime.start_tick_loops());
-        log_info!(
-            "ipc",
-            "server",
-            "Modular runtime settled with {} modules: {:?}",
-            runtime.registry().list_modules().len(),
-            runtime.registry().readiness().report()
-        );
         command_executor::release_executor_dependents(
             &handle,
             &executor,

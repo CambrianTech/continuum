@@ -117,6 +117,29 @@ async fn full_result_drops_out_after_the_persona_settles_but_a_new_act_reactivat
     );
 }
 
+// what this catches (card 1395a52a): what she had settled was not in her checkpoint, so every restart pinned her last
+// result as unanswered again (Delia, IntelMac, 2026-12-27: action #245 after five restarts, answered three times in the
+// same 1,643 characters). An act she had not settled is still waiting for her.
+#[test]
+fn a_restart_keeps_what_she_had_settled() -> Result<(), Box<dyn std::error::Error>> {
+    let restarted = |wm: &WorkingMemory| -> Result<WorkingMemory, serde_json::Error> {
+        let kept = serde_json::to_string(&wm.snapshot())?;
+        let woken = WorkingMemory::new(8);
+        woken.restore(serde_json::from_str(&kept)?);
+        Ok(woken)
+    };
+    let wm = WorkingMemory::new(8);
+    wm.record_receipt("work/get result\nthe card");
+    let woken = restarted(&wm)?;
+    assert!(woken.pinned_active_result_block().is_some(), "interrupted before she answered: still hers to answer");
+    woken.record_settlement("the card is about a hang", None);
+    let woken = restarted(&woken)?;
+    assert!(woken.pinned_active_result_block().is_none(), "answered before the restart: not asked again");
+    woken.record_receipt("code/read result\nnew");
+    assert!(woken.pinned_active_result_block().is_some(), "her next act is active");
+    Ok(())
+}
+
 // what this catches: the ASYNC feedback channel — a dispatched (background) command
 // streams status back by handle CONTINUOUSLY (running → done), updating in place; two
 // concurrent handles don't clobber; the faculty surfaces both so the mind sees what it
@@ -189,13 +212,13 @@ fn a_finished_dispatch_stays_until_a_receipt_acknowledges_it() {
 fn her_thoughts_are_a_log_and_the_ring_rolls_her_receipts() {
     let wm = WorkingMemory::new(2);
     assert!(wm.is_empty());
-    wm.record("first thought");
-    wm.record("   "); // blank → ignored
+    wm.record("first thought", uuid::Uuid::nil());
+    wm.record("   ", uuid::Uuid::nil()); // blank → ignored
     for act in 1..=3 {
         wm.record_receipt(&format!("ran act {act}"));
     }
-    wm.record("second thought");
-    wm.record("third thought");
+    wm.record("second thought", uuid::Uuid::nil());
+    wm.record("third thought", uuid::Uuid::nil());
     let thoughts: Vec<String> = wm.thoughts().into_iter().filter_map(|record| record.text().map(str::to_owned)).collect();
     assert_eq!(thoughts, ["first thought", "second thought", "third thought"], "every thought is kept");
     assert_eq!(wm.recent(), ["[action #2] ran act 2", "[action #3] ran act 3"], "the ring rolls at capacity 2");
@@ -267,7 +290,7 @@ fn record_settlement_marks_a_boundary_in_the_buffer() {
     bounded.set_scope(Some("abandoned-0".into()));
     assert_eq!(bounded.pending_emission_peak(room), 0, "discarded concern cannot resurrect its old peak");
     bounded.set_scope(Some("abandoned-11".into()));
-    for _ in 0..12 { bounded.record("intermediate read observation"); }
+    for _ in 0..12 { bounded.record("intermediate read observation", uuid::Uuid::nil()); }
     assert_eq!(bounded.pending_emission_peak(room), 3587, "reads do not discharge active truncated demand");
     let smaller = WorkingMemory::new(1);
     smaller.restore(bounded.snapshot());

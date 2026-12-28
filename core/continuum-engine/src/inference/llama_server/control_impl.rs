@@ -2,6 +2,12 @@
 use super::*;
 #[async_trait]
 impl LlamaServerControl for LlamaServerProcess {
+    fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
+
+    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
+        crate::inference::llama_server::StreamLayout::Roster
+    }
+
     fn paging_recovery_required(&self) -> bool {
         crate::inference::slots::directory()
             .endpoint(&self.root)
@@ -18,6 +24,10 @@ impl LlamaServerControl for LlamaServerProcess {
 
     async fn set_prompt_cache_limit(&self, limit_mib: std::num::NonZeroU64) -> Result<super::PromptCacheLimit, LlamaServerError> {
         super::prompt_cache_limit::post_prompt_cache_limit(&self.client, &self.root, limit_mib).await
+    }
+
+    async fn finish_pending_readiness(&self, current: &ServingLifecycleCheck<'_>) -> Result<(), LlamaServerError> {
+        self.publish_retained_engine(current).await
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
@@ -82,13 +92,14 @@ impl LlamaServerControl for LlamaServerProcess {
     async fn adopt_genome_in_place(
         &self,
         target: &ServingTarget,
+        operation: &crate::inference::serving_lifecycle::ServingOperation,
     ) -> Result<GenomeInPlace, LlamaServerError> {
         // an unasked binary is asked, never read as no; another binary's answer is not this one's
         let takes = self.engine_takes_train_dir().await?;
         let Some(dir) = engine_train_dir().filter(|_| takes) else {
             return Ok(GenomeInPlace::Unsupported);
         };
-        self.converge_genome(&dir, target).await
+        self.converge_genome(&dir, target, operation).await
     }
 
     async fn served_context_window(&self) -> Result<u32, LlamaServerError> {
@@ -353,6 +364,10 @@ impl LlamaServerControl for LlamaServerProcess {
 
     fn follow_engine_log(&self) {
         self.follow_served_engine();
+    }
+
+    fn publish_served_lane(&self) {
+        crate::inference::lane_registry::sync_live();
     }
 
     fn served_incarnation(&self) -> Option<crate::inference::engine_residency::EngineIncarnation> {

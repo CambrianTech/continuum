@@ -11,8 +11,12 @@ const select = (...paths) => {
 
 // Tested crates a kernel change does not reach: the floor (base, host, git, service, saved-state) and
 // the leaves that depend on nothing in the workspace (the codec continuum-context, the flow
-// continuum-flow, the proving ground's types continuum-proving-types).
-const BELOW_KERNEL = ['continuum-base', 'continuum-host', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-proving-types'];
+// continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest, a
+// frame's surface descriptors continuum-frame).
+const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-block', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay', 'continuum-fetch'];
+// continuum-fetch sits on continuum-host alone (durable::Partial keeps what it fetched).
+// continuum-sage is under the kernel (the kernel's disk relief is a SAGE component); step-replay reads captures
+// on continuum-base alone: neither depends on the kernel or the CLI lifecycle.
 
 test('installer repairs run installer checks without unrelated Rust builds', () => {
   for (const file of ['install.ps1', 'tools/scripts/lib/install-common.ps1', 'tools/scripts/lib/win-modules.ps1', 'tools/scripts/lib/win-engine.ps1', 'tools/scripts/lib/windows-engine-receipt.ps1', 'tools/scripts/lib/windows-service.ps1', 'tools/scripts/lib/windows-media-reconciliation.ps1', 'tools/scripts/lib/windows-elevation.ps1', 'tools/scripts/tests/windows-process.test.ps1', 'tools/scripts/tests/windows-airc-download.test.ps1', 'tools/scripts/tests/windows-xz.test.ps1', 'tools/scripts/sync-windows-bootstrap.ps1'])
@@ -73,6 +77,12 @@ test('protected publication configuration, packages and unknown paths require ar
     assert.equal(publication([publisher, path], evidence()), true);
   }
   assert.equal(selectChecks([{ filename: 'docs/moved.md', previous_filename: 'core/lib.rs' }], evidence()).publication, true);
+});
+
+test('each side of the CUDA binding independently requires a binary build', () => {
+  for (const path of ['core/vendor/llama.cpp', 'core/llama/src/cuda_frame.rs']) {
+    assert.equal(publication([path], evidence()), true, path);
+  }
 });
 
 test('missing or malformed publication source cannot prove a skip', () => {
@@ -141,21 +151,25 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   assert.deepEqual(scope(['core/continuum-hands/src/lib.rs']), crates('continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-live/src/lib.rs']), crates('continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-perception/src/lib.rs']), crates('continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-store', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
+  // capture's S5 replay frames lessons with genome's learn_messages (a dev-dependency), so capture and the crates on it run too.
+  assert.deepEqual(scope(['core/continuum-genome/src/lib.rs']), crates('continuum-genome', 'continuum-store', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-memory/src/lib.rs']), crates('continuum-memory', 'continuum-embedding', 'continuum-store', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-experience/src/lib.rs']), crates('continuum-experience', 'continuum-rooms', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-cognition/src/lib.rs']), crates('continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   const belowMind = crates('continuum-engine', 'continuum-vitals', 'continuum-prompt', 'continuum-engram', 'continuum-capture', 'continuum-embedding', 'continuum-store', 'continuum-models', 'continuum-hands', 'continuum-live', 'continuum-perception', 'continuum-genome', 'continuum-memory', 'continuum-cognition', 'continuum-academy', 'continuum-sentinel', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core', 'continuum-gateway');
   assert.deepEqual(scope(['core/continuum-engine/src/lib.rs']), belowMind);
   // The floor crates (base, host, git) sit below the kernel: a kernel change runs everything above them.
+  // The persona engine sits under serving's engine now (persona_scheduler drives it): a change runs it,
+  // its llama tier, and everything the engine reaches.
+  assert.deepEqual(scope(['core/continuum-persona-engine/src/persona/unit.rs']), crates(...belowMind.crates, 'continuum-persona-engine', 'continuum-persona-llama'));
   const aboveFloor = TESTED_CRATES.filter(n => !BELOW_KERNEL.includes(n));
   assert.deepEqual(scope(['core/continuum-kernel/src/lib.rs']), { crates: aboveFloor, cli: false });
   // A floor change runs the floor crate and every crate built on it.
-  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-base', 'continuum-service', 'continuum-context', 'continuum-flow', 'continuum-proving-types'].includes(n)), cli: true });
+  assert.deepEqual(scope(['core/continuum-host/src/durable/mod.rs']), { crates: TESTED_CRATES.filter(n => !['continuum-frame', 'continuum-base', 'continuum-service', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-sage', 'step-replay'].includes(n)), cli: true });
   // continuum-git is used by hands (a citizen's git) and core (the deploy tree): both run, and every crate above hands.
   assert.deepEqual(scope(['core/continuum-git/src/index_lock.rs']), crates('continuum-git', 'continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // Untested crates reach the tested ones through the graph: llama -> engine -> ...
-  assert.deepEqual(scope(['core/llama/src/lib.rs']), belowMind);
+  assert.deepEqual(scope(['core/llama/src/lib.rs']), crates(...belowMind.crates, 'continuum-persona-llama'));
   assert.deepEqual(scope(['core/continuum-mind/src/a.rs', 'core/continuum-live/src/b.rs']), crates('continuum-live', 'continuum-perception', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   // A crate's own manifest is that crate's change; a rename counts both ends.
   assert.deepEqual(scope(['core/continuum-hands/Cargo.toml']), crates('continuum-hands', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
@@ -208,6 +222,12 @@ test('a PR that touches an example builds it, and runs the tests of one declarin
   assert.deepEqual(examples(['core/continuum-context/src/source.rs']), {});
   assert.deepEqual(examples(['docs/a.md']), {});
   assert.deepEqual(examples(['core/continuum-context/examples/replay.rs'], 'push'), {});
+  // what this catches: #6283 built `--example learn_in_place` on the PR that deleted it. A deleted
+  // example, or a rename's old name, is not built; a rename's new name is.
+  const removed = selectChecks([{ filename: 'core/continuum-context/examples/summarize.rs', status: 'removed' }], { eventName: 'pull_request', workspace }).examples;
+  assert.deepEqual(removed, {});
+  const renamed = selectChecks([{ filename: 'core/continuum-context/examples/summarize.rs', previous_filename: 'core/continuum-context/examples/old_name.rs', status: 'renamed' }], { eventName: 'pull_request', workspace }).examples;
+  assert.deepEqual(renamed, { 'continuum-context': { all: ['summarize'], tested: [] } });
 });
 
 test('a PR that touches a declared binary\'s own source compiles that binary', () => {
@@ -311,4 +331,23 @@ test('CRLF workspace comments do not become phantom crate members', () => {
   fs.writeFileSync(path.join(root, 'Cargo.toml'), '[workspace]\r\nmembers = [\r\n # "core/removed"\r\n]\r\n');
   assert.deepEqual(readWorkspace(root).crates, []);
   fs.rmSync(root, { recursive: true });
+});
+
+// A PR adding a crate tests that crate, not the workspace (#6312: one new leaf crate ran all 41 crates' lib tests, 14
+// to 19 minutes each, and the binaries on three platforms, because its root Cargo.toml also adds the crate's
+// [workspace.dependencies] path entry). A manifest and lock edit that only adds members, and those members' path
+// entries, selects no crate by itself; the new crate is selected by its own files. Anything else still selects every
+// crate. (On the fixture graph, whose crates are not in TESTED_CRATES: the leaf's own files select nothing tested.)
+test('a new crate selects only itself, and only a provable addition narrows', () => {
+  const withEntry = { ...addsMember, patch: addsMember.patch + '\n@@ -30,2 +31,3 @@\n kernel = { path = "core/kernel" }\n+leaf = { path = "core/leaf" }' };
+  const files = [{ filename: 'core/leaf/src/lib.rs' }, { filename: 'core/leaf/Cargo.toml' }, withEntry, addsLock];
+  const select = (changed, eventName = 'pull_request') => selectChecks(changed, { eventName, workspace: graph }).crates;
+  assert.deepEqual(select(files), [], 'the member line, its path entry and its lock block select no other crate');
+  const every = extra => select([...files.filter(f => f.filename !== extra.filename), extra]);
+  assert.deepEqual(every({ ...withEntry, patch: withEntry.patch + '\n+[profile.release]' }), TESTED_CRATES, 'a manifest change beyond members');
+  assert.deepEqual(every({ ...withEntry, patch: withEntry.patch.replace('+leaf = { path', '+serde = { path') }), TESTED_CRATES, 'a path entry for something not a member');
+  assert.deepEqual(every({ ...addsLock, patch: addsLock.patch + '\n+source = "registry+https://github.com/rust-lang/crates.io-index"' }), TESTED_CRATES, 'a new external crate in the lock');
+  assert.deepEqual(every({ filename: 'Cargo.lock' }), TESTED_CRATES, 'a lock diff too large to carry its patch');
+  assert.deepEqual(select(files, 'push'), TESTED_CRATES, 'after a merge every crate runs');
+  assert.equal(selectChecks(leafPR.map(f => f.filename === 'Cargo.toml' ? withEntry : f), proof).publication, false, 'and the binaries skip a leaf crate with its path entry');
 });

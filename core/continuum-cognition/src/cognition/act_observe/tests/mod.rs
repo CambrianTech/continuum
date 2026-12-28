@@ -12,7 +12,7 @@ mod investigation;
 use super::*;
 use super::test_support::*;
 use crate::cognition::workspace::Decision;
-use crate::cognition::workspace::ActingBody;
+use crate::cognition::workspace_cycle::ActingBody;
 use crate::cognition::workspace::Contribution;
 use crate::cognition::workspace::Faculty;
 use crate::cognition::workspace::FacultyId;
@@ -88,13 +88,34 @@ impl Faculty for AlwaysAct {
     }
 }
 
+/// Reads the same file every act: a batch that cannot change state, so the same result twice is
+/// a fixed point.
+struct AlwaysRead;
+#[async_trait]
+impl Faculty for AlwaysRead {
+    fn id(&self) -> FacultyId {
+        FacultyId::Deliberation
+    }
+    fn reacts_to_broadcast(&self) -> bool {
+        true
+    }
+    async fn contribute(&self, _ws: &Workspace) -> Option<Contribution> {
+        let read = crate::ai::types::ToolCall { id: "read-1".into(), name: "code/read".into(), input: serde_json::json!({ "path": "src/lib.rs" }) };
+        Some(Contribution::verdict(
+            Decision::Act { calls: vec![read], intent: "read it again".into(), origin: crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished) },
+            0.9,
+            "reads forever",
+        ))
+    }
+}
+
 /// Only ever speaks, and COUNTS how many generations it was asked for — the
 /// instrument for "did the drive hand her another tick, or settle on the first
 /// Speak?".
 struct CountingSpeaker {
     generations: Mutex<usize>,
     /// The step each generation ran as (`admission_clock::current_act`), in order.
-    steps: Mutex<Vec<Option<crate::cognition::llm_deliberation_faculty::admission_clock::ActAt>>>,
+    steps: Mutex<Vec<Option<crate::cognition::admission_clock::ActAt>>>,
 }
 impl CountingSpeaker {
     fn new() -> Arc<Self> {
@@ -106,7 +127,7 @@ impl CountingSpeaker {
     fn generations(&self) -> usize {
         *self.generations.lock().expect("lock")
     }
-    fn steps(&self) -> Vec<Option<crate::cognition::llm_deliberation_faculty::admission_clock::ActAt>> {
+    fn steps(&self) -> Vec<Option<crate::cognition::admission_clock::ActAt>> {
         self.steps.lock().expect("lock").clone()
     }
 }
@@ -123,7 +144,7 @@ impl Faculty for CountingSpeaker {
         self.steps
             .lock()
             .expect("lock")
-            .push(crate::cognition::llm_deliberation_faculty::admission_clock::current_act());
+            .push(crate::cognition::admission_clock::current_act());
         Some(Contribution::verdict(
             Decision::Speak {
                 text: "here is my analysis of the bug: the call to subs() is wrong".into(),

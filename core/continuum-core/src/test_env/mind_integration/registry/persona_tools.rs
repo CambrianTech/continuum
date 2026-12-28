@@ -96,8 +96,10 @@ fn native_surface_is_derived_from_the_per_command_native_flag() {
     // "Persona can merge and review too"): code/github/pr-checks, code/github/pr-merge and
     // code/git/merge joined, `OnDemand` (one help away, not in her prompt), native because the merge
     // gate's refusals name pr-checks and git/merge as her next call. pr-diff stays catalog-only.
+    // < 56 -> < 58, stated plainly (2026-12-27, Joel: calls work mind to mind, and nothing decides for a mind):
+    // activity/open and activity/close joined, `OnDemand`: what she hears and sees of an activity is her act.
     assert!(
-        names.len() < 56,
+        names.len() < 58,
         "native set stayed bounded ({} tools); a full dump would re-mute personas",
         names.len()
     );
@@ -191,7 +193,7 @@ fn projection_preserves_command_name_and_emits_open_schema() {
         // No AiSafe commands compiled into this build — nothing to assert.
         return;
     };
-    let spec = descriptor_to_tool_spec(d);
+    let spec = descriptor_to_tool_spec(d).expect("test: a registered command projects to a tool");
     assert_eq!(spec.name, d.name, "tool name is the command name verbatim");
     assert_eq!(spec.input_schema.schema_type, "object");
     assert!(
@@ -217,7 +219,7 @@ fn nested_param_schema_carries_its_definitions() {
     }) else {
         return;
     };
-    let spec = descriptor_to_tool_spec(d);
+    let spec = descriptor_to_tool_spec(d).expect("test: a registered command projects to a tool");
     let defs = spec
         .input_schema
         .definitions

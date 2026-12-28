@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use async_trait::async_trait;
 
-use super::EmbeddingProvider;
+use super::{Embedded, EmbeddingProvider};
 
 /// Counts single embeds (`calls`) and batched embeds (`batches`); each text's vector is
 /// derived from its length, so equal content always gets the same vector.
@@ -39,12 +39,15 @@ impl EmbeddingProvider for CountingEmbedder {
     fn dim(&self) -> usize {
         4
     }
-    async fn embed(&self, text: &str) -> Vec<f32> {
-        self.calls.fetch_add(1, Ordering::SeqCst);
-        Self::vector_for(text)
+    async fn batch_width(&self) -> std::num::NonZeroUsize {
+        std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
     }
-    async fn embed_many(&self, texts: &[String]) -> Vec<Vec<f32>> {
+    async fn embed(&self, text: &str) -> Embedded {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Ok(Self::vector_for(text))
+    }
+    async fn embed_many(&self, texts: &[String]) -> Vec<Embedded> {
         self.batches.fetch_add(1, Ordering::SeqCst);
-        texts.iter().map(|t| Self::vector_for(t)).collect()
+        texts.iter().map(|t| Ok(Self::vector_for(t))).collect()
     }
 }

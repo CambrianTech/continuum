@@ -27,6 +27,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some(active.to_string()),
@@ -40,6 +41,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         // Flat resident estimate — the shape (window, lanes) is ignored here so the
@@ -153,6 +155,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             ready_verified_at_ms: Some(1_000),
             active_model: Some("qwen3.8-27b".into()),
             ready: true,
@@ -165,6 +168,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         let footprint_of: FootprintFn =
@@ -311,6 +315,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some("coder-14b".into()),
@@ -324,6 +329,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let footprint_of: FootprintFn = Arc::new(move |id: &str, window: u32, lanes: u32, _grant: u32| {
             *seen_w.lock() = Some((id.to_string(), window, lanes));
@@ -426,6 +432,7 @@
         let (serving_tx, serving_rx) = watch::channel(ServingSnapshot {
             loading_model: None,
             held_for: None,
+            no_model: None,
             // test fixture: no live readiness was ever CONFIRMED here.
             ready_verified_at_ms: None,
             active_model: Some(active.to_string()),
@@ -439,6 +446,7 @@
             vision_ready: false,
             vision_base_url: None,
             vision_model: None,
+            vision_sidecar_window: None,
         });
         let intent = ServingIntent::new(None);
         let pin_rx = intent.subscribe();

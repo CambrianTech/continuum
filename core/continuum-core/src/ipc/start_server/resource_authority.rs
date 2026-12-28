@@ -42,11 +42,7 @@ pub(super) fn build_model_catalog_and_resource_daemon(
     // The ONE per-machine resource authority (#56). Its VRAM ceiling comes from
     // the LIVE GpuMonitor (`gpu::monitor::detect()` — Metal + every NVIDIA host),
     // so serving leases against capacity net of Bevy/LiveKit + outstanding leases
-    // rather than a fraction of *total* VRAM (the host_budget() OOM bug). Bytes
-    // held off the top so we never lease the last sliver the driver/compositor
-    // needs; the ceiling already nets out external *resident* usage, so this is a
-    // small safety reserve, not a budget for the compositor.
-    const GPU_SAFETY_RESERVE_BYTES: u64 = 512 * 1024 * 1024;
+    // rather than a fraction of *total* VRAM (the host_budget() OOM bug).
     // `gpu::monitor::detect()` (→ `MetalMonitor::new`/`NvidiaMonitor::new`) and
     // `ResourceDaemon::start()` each adopt the canonical Daemon base, which calls
     // `tokio::spawn` from inside the constructor to own its interval task. But
@@ -83,13 +79,6 @@ pub(super) fn build_model_catalog_and_resource_daemon(
         );
         match detected_monitor {
             Some(monitor) => {
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: live VRAM scan via {} ({}) — VRAM is governed",
-                    monitor.platform(),
-                    monitor.device_name()
-                );
                 // Feed the SAME detected monitor to the system-resource snapshot
                 // so the holistic SYS view (and the Positron SYS gauge) carries
                 // live GPU stats next to cpu+mem — one probe, reused, never a
@@ -112,10 +101,7 @@ pub(super) fn build_model_catalog_and_resource_daemon(
                     crate::gpu::monitor::MemoryMode::Unified => Some(monitor.total_bytes()),
                     // Discrete: the axes really are separate pools. Unchanged.
                     crate::gpu::monitor::MemoryMode::Discrete => {
-                        capacity_sources.push(Arc::new(crate::resources::GpuCapacitySource::new(
-                            monitor,
-                            GPU_SAFETY_RESERVE_BYTES,
-                        )));
+                        capacity_sources.push(Arc::new(crate::resources::GpuCapacitySource::new(monitor)));
                         None
                     }
                 };
@@ -130,7 +116,7 @@ pub(super) fn build_model_catalog_and_resource_daemon(
                 log_error!(
                     "ipc",
                     "server",
-                    "ResourceGovernor: NO live GpuMonitor (nvidia-smi absent and the \
+                    "ResourceGovernor: NO live GpuMonitor (no NVIDIA driver tool and the \
                      non-NVIDIA Vulkan VK_EXT_memory_budget adapter is not built) — \
                      VRAM is UNGOVERNED; serving will refuse until a live monitor exists"
                 );
@@ -151,43 +137,42 @@ pub(super) fn build_model_catalog_and_resource_daemon(
                 // UMA: ONE pool, two views. Honors the contract in `ResourceKind::Vram`'s
                 // own doc — "the authority's scan layer is responsible for not
                 // double-counting" — which was written, assigned here, and never built.
-                let pool = Arc::new(crate::resources::UnifiedMemoryPool::with_default_reserve(
+                let pool = Arc::new(crate::resources::UnifiedMemoryPool::new(
                     crate::resources::LiveHostMemory::new(),
                     gpu_hint,
                 ));
                 let views = pool.views();
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: UNIFIED memory — VRAM and RAM are ONE pool, \
-                     ceiling {} MB (GPU working-set hint {} MB); both axes report one \
-                     measured usage so neither can grant into the other's bytes",
-                    views.iter().map(|v| v.ceiling_bytes()).max().unwrap_or(0) / (1024 * 1024),
-                    gpu_hint / (1024 * 1024)
-                );
                 capacity_sources.extend(views);
             }
             None => {
                 // Discrete (or no GPU): RAM is its own pool, VRAM registered above if present.
-                let host_ram = crate::resources::HostRamCapacitySource::with_default_reserve(
+                let host_ram = crate::resources::HostRamCapacitySource::new(
                     crate::resources::LiveHostMemory::new(),
-                );
-                log_info!(
-                    "ipc",
-                    "server",
-                    "ResourceGovernor: host RAM governed — ceiling {} MB \
-                     (reserve held back for the OS); VRAM is a separate pool",
-                    crate::resources::CapacitySource::ceiling_bytes(&host_ram) / (1024 * 1024)
                 );
                 capacity_sources.push(Arc::new(host_ram));
             }
         }
 
+        // the drives blocks' forms are backed on, one axis each: every region holds its backing on one for its life
+        match continuum_kernel::resources::topology::scratches() {
+            Ok(scratches) => capacity_sources.extend(scratches.iter().map(|scratch| {
+                Arc::new(continuum_kernel::resources::disk_capacity::DiskCapacitySource::new(scratch))
+                    as Arc<dyn crate::resources::CapacitySource>
+            })),
+            Err(refused) => continuum_base::probe!(class = "blocks.scratch.none", refused = %refused,
+                "no flash scratch on the home's volume: the board has no disk axis and every region is refused"),
+        }
         crate::resources::ResourceDaemon::start(
             capacity_sources,
             Vec::new(),
             crate::resources::DaemonConfig::default(),
         )
     };
+    // What is free, said on the node's bus (resources/free): a component waiting for memory (the
+    // trainer's held buckets) wakes on a release instead of sampling the board on its other wakes.
+    if let Err(taken) = resource_daemon.say_on(continuum_sage::component::node()) {
+        continuum_base::probe!(class = "resources.free.not_said", topic = taken.0 .0,
+            "the authority's free-memory topic is claimed elsewhere: nothing waiting for memory wakes on a release");
+    }
     (model_catalog, resource_daemon)
 }

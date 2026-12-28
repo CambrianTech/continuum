@@ -26,7 +26,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
         .collect();
     let admission = seeded_admission(&seeds);
     let calls = Arc::new(AtomicUsize::new(0));
-    let mut region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let mut region = region_of(StubReflectionSource {
         boundary_store: None,
         credit_unavailable: false,
         persona_id: persona,
@@ -34,7 +34,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
         adapter: Arc::new(
             HeuristicInferenceAdapter::new().with_generate_observer(calls.clone()),
         ),
-    }));
+    });
     let park = Arc::new(tokio::sync::Notify::new());
     region.idle_wait = Some(park.clone());
     region.consolidate(persona).await;
@@ -76,7 +76,7 @@ async fn a_reviewed_boundary_during_an_idle_pass_is_finished_once_without_doubli
 }
 
 // ce37fbfb: failed inference leaves the same accepted receipt pending;
-// the existing governor retries it without another review or new ID.
+// a new episode, not a tick, has it asked again without another review or new ID.
 #[tokio::test]
 async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_state() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -96,14 +96,14 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
             messages: vec![ChatMessage::text("user", "a reusable observation")],
             // A distillation answers in the lesson's shape: the canned reply is one.
             response_format: Some(super::super::lesson::DistilledLesson::format(0).expect("the lesson schema serializes")),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         }, crate::ai::adapter::Dispatched::fixture())
         .await
         .unwrap();
     let mut empty = good.clone();
     empty.text.clear();
     let calls = Arc::new(AtomicUsize::new(0));
-    let region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let region = region_of(StubReflectionSource {
         boundary_store: None,
         credit_unavailable: false,
         persona_id: persona,
@@ -113,18 +113,22 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
                 .with_responses(vec![empty.clone(), good, empty])
                 .with_generate_observer(calls.clone()),
         ),
-    }));
+    });
     let review = Uuid::new_v4();
     assert!(region.request_reviewed_boundary(persona, review));
     region.consolidate(persona).await;
     drain(&region).await;
-    assert!(region.review_boundaries.lock().unwrap()[&persona]
+    assert!(region.review_boundaries.lock()[&persona]
         .pending
         .contains(&review));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     region.consolidate(persona).await;
     drain(&region).await;
-    assert!(region.review_boundaries.lock().unwrap()[&persona]
+    assert_eq!(calls.load(Ordering::SeqCst), 1, "the same episodes are not asked again by a tick");
+    admission.admit_reflection(episodic(Uuid::new_v4(), "project observation 3", &["retry"])).expect("test: a new episode");
+    region.consolidate(persona).await;
+    drain(&region).await;
+    assert!(region.review_boundaries.lock()[&persona]
         .completed
         .contains(&review));
     assert_eq!(calls.load(Ordering::SeqCst), 3);
@@ -145,16 +149,14 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
         0,
         "optional historian failure must not be reported as an admitted thought"
     );
-    for _ in 0..REVIEW_BOUNDARY_CAPACITY {
-        assert!(region.request_reviewed_boundary(persona, Uuid::new_v4()));
+    let more: Vec<_> = (0..100).map(|_| Uuid::new_v4()).collect();
+    for acceptance in &more {
+        assert!(region.request_reviewed_boundary(persona, *acceptance));
     }
-    let overflow = Uuid::new_v4();
-    assert!(!region.request_reviewed_boundary(persona, overflow));
     region.consolidate(persona).await; // All eligible episodes already processed; no new inference.
-    assert!(region.request_reviewed_boundary(persona, overflow));
-    let all = region.review_boundaries.lock().unwrap();
-    assert_eq!(all[&persona].completed.len(), REVIEW_BOUNDARY_CAPACITY);
-    assert_eq!(all[&persona].pending.len(), 1);
+    assert!(!region.request_reviewed_boundary(persona, more[0]), "a finished acceptance replayed asks nothing");
+    let all = region.review_boundaries.lock();
+    assert_eq!((all[&persona].completed.len(), all[&persona].pending.len()), (1 + more.len(), 0), "every accepted boundary finished");
     assert_eq!(calls.load(Ordering::SeqCst), 3);
 }
 
@@ -171,7 +173,7 @@ async fn reviewed_boundary_retries_failed_distillation_with_bounded_receipt_stat
 async fn dream_tick_runs_the_decay_drain() {
     use crate::cognition::recall_metadata::RecallMetadata;
     let persona = measured(Uuid::from_u128(7));
-    // A single episodic so there's a live reflective surface (below min_cluster → the
+    // A single episodic so there's a live reflective surface (alone, no pattern → the
     // consolidation itself sleeps, which is the point: decay runs BEFORE that gate).
     let admission = seeded_admission(&[episodic(Uuid::from_u128(1), "one memory", &["k"])]);
     // An unprotected, decayable engram sitting in the hippocampus (salience 0.8, never
@@ -186,13 +188,13 @@ async fn dream_tick_runs_the_decay_drain() {
             ..Default::default()
         },
     );
-    let region = DreamConsolidationRegion::new(Arc::new(StubReflectionSource {
+    let region = region_of(StubReflectionSource {
         persona_id: persona,
         admission: admission.clone(),
         adapter: Arc::new(HeuristicInferenceAdapter::new()),
         boundary_store: None,
         credit_unavailable: true,
-    }));
+    });
     let retained = Uuid::new_v4();
     assert!(region.request_reviewed_boundary(persona, retained));
     region.tick(&RegionContext::for_persona(0, persona)).await;
@@ -366,10 +368,10 @@ async fn quiet_day_dream_reviews_old_beliefs_then_sleeps() {
 }
 
 // what this catches: a lone episode is not yet a pattern — below
-// min_cluster the dream waits (sleeps, no inference) rather than
+// two sharing a key the dream waits (sleeps, no inference) rather than
 // distilling a singleton into a spurious "fact".
 #[tokio::test]
-async fn dream_waits_below_min_cluster() {
+async fn a_lone_episode_is_no_pattern_so_the_dream_waits() {
     let persona = measured(Uuid::from_u128(7));
     let seeds = vec![episodic(
         Uuid::from_u128(1),

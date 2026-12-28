@@ -327,13 +327,16 @@ impl EndpointTransition {
     /// Save an adopted engine without inventing ownership of its process. The
     /// persisted ledger and the caller's lane record must identify the same live
     /// incarnation. Retirement still requires a fresh identity check by its owner.
+    /// `intent` decides what a terminal refusal leaves: a replacement hands the untouched
+    /// endpoint back to serving, a stop keeps it suspended (CONTINUUM-ENGINE 4.9, I1).
     pub(crate) async fn checkpoint_adopted_before_replacement(
         &mut self,
         client: &reqwest::Client,
         root: &str,
-        incarnation: crate::inference::engine_residency::EngineIncarnation,
+        target: AdoptedCheckpoint,
         current: &(dyn Fn() -> bool + Send + Sync),
     ) -> Result<(), AdoptedCheckpointRefusal> {
+        let AdoptedCheckpoint { incarnation, intent } = target;
         use crate::inference::engine_residency::Liveness;
 
         if !Arc::ptr_eq(&directory().endpoint(root), &self.endpoint) {
@@ -358,7 +361,7 @@ impl EndpointTransition {
                 CheckpointFailure::Admission(detail) => AdoptedCheckpointRefusal::Admission(detail),
                 CheckpointFailure::Save { slot, kind } => AdoptedCheckpointRefusal::Save { slot, kind },
             });
-        if result.is_err() && current() && verify().is_ok() {
+        if intent == AdoptedCheckpointIntent::Replace && result.is_err() && current() && verify().is_ok() {
             // A terminal refusal did not mutate the engine. Only reopen this
             // exact pool; CheckpointSave quarantines cancellation/uncertainty.
             let state = self.endpoint.state.lock();
@@ -607,7 +610,7 @@ impl EndpointTransition {
         // A fresh assignment ledger prevents old Arc holders/pins from affecting
         // the new engine. Copy ONLY saved-page eligibility under an exact contract.
         let pool = Arc::new(KvSlotPool::new(root, contract.slots));
-        self.endpoint.concurrency.retarget(contract.slots as usize);
+        self.endpoint.concurrency.retarget(super::endpoint_concurrency::active_decodes(contract.slots));
         let mut carried = false;
         // Same page format, not the same launch: a relaunch at another window or slot count
         // keeps every page it can restore (the engine refuses, loudly, one that no longer fits).
@@ -693,24 +696,41 @@ impl SlotDirectory {
         }
     }
 
+    /// `root`'s entry if something registered it. Every read below goes through this and never
+    /// inserts: a lookup alone made an `Unprobed` entry the stop then claimed custody of (Codex,
+    /// the M5's phantom :58057). Only discovery, launch and latching register an endpoint.
+    fn existing(&self, root: &str) -> Option<Arc<EndpointSlots>> {
+        self.endpoints.get(root.trim_end_matches('/')).map(|entry| Arc::clone(entry.value()))
+    }
+
     /// The pool at `root` as far as it was probed: `NotAsked` (the caller discovers it, probing
-    /// /props), `Absent` (latched unsupported), or `Known`.
+    /// /props, or nothing registered `root`), `Absent` (latched unsupported), or `Known`.
     pub fn get(&self, root: &str) -> PoolProbe {
-        self.endpoint(root).state.lock().pool().cloned()
+        let Some(endpoint) = self.existing(root) else { return Probed::NotAsked };
+        let state = endpoint.state.lock();
+        state.pool().cloned()
     }
 
     pub(crate) fn page_admission_known(&self, root: &str) -> bool {
         // A refused discovery never authorizes a write. It remains retryable:
         // the existing retained path worker may finish after a bounded wait.
-        matches!(self.endpoint(root).state.lock().page_admission, Some(Ok(_)))
+        let Some(endpoint) = self.existing(root) else { return false };
+        let state = endpoint.state.lock();
+        matches!(state.page_admission, Some(Ok(_)))
     }
 
     pub fn page_discovery_generation(&self, root: &str) -> Option<Uuid> {
-        self.endpoint(root).state.lock().generation().map(|generation| generation.id)
+        let endpoint = self.existing(root)?;
+        let state = endpoint.state.lock();
+        state.generation().map(|generation| generation.id)
     }
 
     pub(crate) fn page_admission_path(&self, root: &str) -> Result<Option<std::path::PathBuf>, String> {
-        match self.endpoint(root).state.lock().page_admission.clone() {
+        let Some(endpoint) = self.existing(root) else {
+            return Err("page-write capability has not been negotiated".into());
+        };
+        let admission = endpoint.state.lock().page_admission.clone();
+        match admission {
             Some(negotiated) => negotiated,
             None => Err("page-write capability has not been negotiated".into()),
         }
@@ -797,7 +817,7 @@ impl SlotDirectory {
         let endpoint = self.endpoint(root);
         let mut state = endpoint.state.lock();
         let pool = installed_pool(&mut state, root, born);
-        endpoint.concurrency.retarget(pool.n_slots() as usize);
+        endpoint.concurrency.retarget(super::endpoint_concurrency::active_decodes(pool.n_slots()));
         pool
     }
 }
@@ -939,4 +959,22 @@ pub fn directory() -> &'static SlotDirectory {
     DIR.get_or_init(|| SlotDirectory {
         endpoints: dashmap::DashMap::new(),
     })
+}
+
+/// The adopted engine a checkpoint saves and why: its live incarnation, verified against the
+/// ledger, and the lifecycle intent that decides what a refusal leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct AdoptedCheckpoint {
+    pub(crate) incarnation: crate::inference::engine_residency::EngineIncarnation,
+    pub(crate) intent: AdoptedCheckpointIntent,
+}
+
+/// Why an adopted engine is checkpointed: its lifecycle decides what a refusal leaves.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AdoptedCheckpointIntent {
+    /// A replacement: a terminal refusal that did not touch the engine hands the endpoint back
+    /// to serving.
+    Replace,
+    /// A stop: the endpoint stays suspended after every outcome; the node is stopping.
+    Stop,
 }

@@ -32,8 +32,6 @@ pub(crate) struct PendingInput {
     uncertain: Vec<(Uuid, Uuid)>,
     /// Uncertain rows a completed turn has answered: the loop closes them.
     answered: Vec<Uuid>,
-    /// When she last passed her initiative turn; engagement forgets it (card d0cf9473).
-    initiative_passed_at_ms: Option<u64>,
 }
 mod recovered;
 struct RetainedInput {
@@ -50,15 +48,20 @@ impl PendingInput {
         Self { persona: Some(persona), ..Self::default() }
     }
     pub(crate) fn stop(&mut self) {
+        let mut stopped = false;
         for input in &mut self.inputs {
             if let Some(refusal) = input.capacity.take() {
-                refusal.note_transition(self.persona, input.message.room_id, "stopped", "stop");
+                stopped |= refusal.note_transition(self.persona, input.message.room_id, "stopped", "stop");
             }
         }
         for (room, refusal) in &mut self.self_refusals {
             if let Some(refusal) = refusal.take() {
-                refusal.note_transition(self.persona, *room, "stopped", "stop");
+                stopped |= refusal.note_transition(self.persona, *room, "stopped", "stop");
             }
+        }
+        // A loop that stops with a refusal parked asks nothing more: never a stall.
+        if let (true, Some(persona)) = (stopped, self.persona) {
+            crate::cognition::resident_service::unpark(persona);
         }
     }
     pub(crate) fn resume_input(&mut self, message: &IncomingMessage) {
@@ -141,7 +144,8 @@ impl PendingInput {
             use crate::cognition::conversation::room_event::RoomWork;
             match work {
                 RoomWork::Reviewed { card_id, .. } | RoomWork::StateChanged { card_id, .. }
-                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. } => Some(*card_id),
+                | RoomWork::Submitted { card_id, .. } | RoomWork::Claimed { card_id, .. }
+                | RoomWork::Opened { card_id, .. } | RoomWork::Merged { card_id, .. } | RoomWork::Released { card_id, .. } => Some(*card_id),
                 RoomWork::Other { .. } => None,
             }
         };
@@ -153,10 +157,8 @@ impl PendingInput {
             if self.work_witnesses[index].1 == *work { return; }
             self.work_witnesses.remove(index);
         }
+        // one witness per room, card and kind (the newest replaced it above): the cards of her rooms bound it
         self.work_witnesses.push_back((message.room_id, work.clone()));
-        if self.work_witnesses.len() > super::perception_region::UNPERCEIVED_CAP {
-            self.work_witnesses.pop_front();
-        }
         self.payload_changed(message);
     }
     pub(crate) fn take_ready_self(&mut self, room: Option<Uuid>) -> bool {
@@ -188,33 +190,6 @@ impl PendingInput {
             None => std::future::pending().await,
         }
     }
-    pub(crate) fn settle_work(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome) {
-        if let Some(room) = work.room {
-            match &work.capacity {
-                Some(refusal) => {
-                    self.park_self(room, refusal);
-                }
-                None => {
-                    self.self_refusals.remove(&room);
-                }
-            }
-        }
-    }
-    /// Her initiative turn's outcome on the self-cycle that began at `cycle_ms`: a pass is
-    /// remembered so the next beat waits for her perception to move
-    /// ([`Initiative::on_beat`](crate::persona::initiative_turn::Initiative::on_beat));
-    /// engagement forgets it. The cycle's start, not its end: a line that arrived while
-    /// she deliberated may not be in what she passed on, so it still moves her.
-    pub(crate) fn note_initiative(&mut self, work: &crate::persona::act_question::WorkQuestionOutcome, cycle_ms: u64) {
-        if work.engaged {
-            self.initiative_passed_at_ms = None;
-        } else if work.drove {
-            self.initiative_passed_at_ms = Some(cycle_ms);
-        }
-    }
-    pub(crate) fn initiative_passed_at_ms(&self) -> Option<u64> {
-        self.initiative_passed_at_ms
-    }
     pub(crate) fn settle_self(
         &mut self,
         room: Uuid,
@@ -229,31 +204,33 @@ impl PendingInput {
             }
         }
     }
-    /// Cancellation never takes an input out of custody. Multiple parked inputs
-    /// wait independently; a small new request does not evict a larger old one.
-    pub(crate) async fn at_next_beat(&self, beat: std::time::Duration) -> Option<IncomingMessage> {
+    /// The first retained input whose capacity owner frees, when it does; pending while none
+    /// waits on capacity. Cancellation never takes an input out of custody, and parked inputs
+    /// wait independently: a small new request does not evict a larger old one.
+    pub(crate) async fn when_capacity_frees(&self) -> IncomingMessage {
         use futures_util::stream::{FuturesUnordered, StreamExt};
-        if self.inputs.is_empty() {
-            if self.self_refusals.is_empty() {
-        tokio::time::sleep(beat).await;
-            } else {
-                std::future::pending::<()>().await;
-    }
-            return None;
-    }
         let mut waits = self
             .inputs
             .iter()
-            .map(|input| async move {
-                match &input.capacity {
-                    Some(refusal) => wait_capacity(refusal).await,
-                    None => tokio::time::sleep(beat).await,
-    }
+            .filter_map(|input| input.capacity.as_ref().map(|refusal| (input, refusal)))
+            .map(|(input, refusal)| async move {
+                wait_capacity(refusal).await;
                 input.message.clone()
             })
             .collect::<FuturesUnordered<_>>();
-        waits.next().await
+        match waits.next().await {
+            Some(message) => message,
+            None => std::future::pending().await,
+        }
     }
+
+    /// A retained input deferred with no capacity owner to wait on: retried at her next wake of
+    /// any kind, never on a clock.
+    pub(crate) fn deferred_without_owner(&self) -> Option<IncomingMessage> {
+        let input = self.inputs.iter().find(|input| input.capacity.is_none())?;
+        Some(input.message.clone())
+    }
+
     pub(crate) fn settle(
         &mut self,
         message: &IncomingMessage,
@@ -309,21 +286,10 @@ async fn wait_capacity(refusal: &crate::cognition::workspace::CapacityRefusal) {
 /// digest) and takes no lane. Measured 2026-09-05: 34 of Joaquin's last 60
 /// turns were message turns on BigMama's and IntelMac's walls in the project
 /// room; her held card had zero edits in eight hours (card ae4bb4fd).
-pub(crate) fn triggers_a_turn(priority: bool, sender_is_citizen: bool, is_receipt: bool) -> bool {
-    priority || (sender_is_citizen && !is_receipt)
-}
-
-/// A RECEIPT is a citizen's own trace — her 💭 thought line or her ⚙ act line — written
-/// for the human and the HUD, not addressed to anyone. It reaches the digest (perception)
-/// and never wakes a turn. Measured 2026-09-13 10:00–14:00Z: every holder in the seed-4
-/// room took a lane every ~4 min on a teammate's receipt (57–86 admitted inputs each,
-/// from_peer = a citizen), re-orienting ("let me take stock") instead of working; the room
-/// read "spinning" to the citizens themselves. A plain citizen line (a question, one line
-/// of help) still wakes; a human's or a mention always does (priority).
-pub(crate) fn is_receipt(text: &str) -> bool {
-    let t = text.trim_start();
-    t.starts_with(crate::cognition::presence_glyph::THOUGHT)
-        || t.starts_with(crate::cognition::presence_glyph::ACT)
+/// A citizen's act receipt never reaches here: it is declared a receipt by its publisher and kept out at
+/// intake (`inbox_capacity::perceptual_from_event`), read from its kind, never its text.
+pub(crate) fn triggers_a_turn(priority: bool, sender_is_citizen: bool) -> bool {
+    priority || sender_is_citizen
 }
 
 /// The trigger for ONE turn over the drained backlog: the newest priority line
@@ -373,7 +339,6 @@ mod tests {
     async fn capacity_custody_is_quiet_and_new_input_cannot_evict_it() {
         use crate::cognition::act_observe::SettleStep;
         use crate::cognition::workspace::PromptCapacityError;
-        use std::time::Duration;
         let original = line(1, 1, "large original");
         let newer = line(2, 2, "small new input");
         let engram = Some(Uuid::new_v4());
@@ -388,23 +353,21 @@ mod tests {
         let mut pending = PendingInput::default();
         pending.settle(&original, engram, TurnAttention::HumanOpportunity, &refusal);
         assert!(!pending.permits_self_tick());
-        assert!(tokio::time::timeout(
-            Duration::from_secs(30),
-            pending.at_next_beat(Duration::from_secs(1))
-        )
-        .await
-        .is_err());
+        assert!(
+            futures_util::FutureExt::now_or_never(pending.when_capacity_frees()).is_none(),
+            "an input refused for capacity waits for its owner, never a beat"
+        );
         pending.settle(
             &newer,
             None,
             TurnAttention::HumanOpportunity,
-            &SettleStep::Passed { reason: None },
+            &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
         );
         assert_eq!(pending.message(), Some(&original));
         assert_eq!(pending.wake_engram_for(&original), engram);
         pending.payload_changed(&newer);
         assert_eq!(
-            pending.at_next_beat(Duration::from_secs(1)).await,
+            pending.deferred_without_owner(),
             Some(original.clone())
         );
         let SettleStep::CapacityRefused { error, .. } = refusal else {
@@ -424,23 +387,15 @@ mod tests {
         let mut elsewhere = newer.clone();
         elsewhere.room_id = Uuid::new_v4();
         pending.payload_changed(&elsewhere);
-        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None });
-        pending.settle_work(&crate::persona::act_question::WorkQuestionOutcome {
-            drove: true,
-            room: Some(elsewhere.room_id),
-            capacity: None,
-            engaged: true,
-        });
+        pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her });
         assert!(
             pending.self_refusals.contains_key(&original.room_id),
-            "unrelated room input and completed work cannot unpark the original continuation"
+            "unrelated room input and a turn elsewhere cannot unpark the original continuation"
         );
-        assert!(tokio::time::timeout(
-            Duration::from_secs(30),
-            pending.at_next_beat(Duration::from_secs(1))
-        )
-        .await
-        .is_err());
+        assert!(
+            futures_util::FutureExt::now_or_never(pending.when_capacity_frees()).is_none(),
+            "an input refused for capacity waits for its owner, never a beat"
+        );
     }
 
     // Regression 2e3f0eab: the actual wake owner waits the existing cadence,
@@ -450,7 +405,6 @@ mod tests {
         use crate::cognition::act_observe::SettleStep;
         use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
         use crate::cognition::conversation::PersonaConversation;
-        use std::time::Duration;
         let original = line(1, 1, "original directed request");
         let newer = line(2, 2, "newer directed request");
         let cause = Some(Uuid::new_v4());
@@ -464,10 +418,10 @@ mod tests {
         let mut conversation =
             ScriptedConversation::new().with_events(vec![Ok(Some(newer.clone()))]);
         conversation.prime().await.unwrap();
-        let beat = Duration::from_secs(3);
-        assert!(tokio::time::timeout(beat / 2, pending.at_next_beat(beat)).await.is_err());
+
+
         assert_eq!(pending.message(), Some(&original), "cancelled wake retains custody");
-        let retry = pending.at_next_beat(beat).await.unwrap();
+        let retry = pending.deferred_without_owner().expect("a deferral with no capacity owner is retried at her next wake");
         assert_eq!(retry, original);
         assert_eq!(pending.wake_engram_for(&original), cause);
         // Presence may disappear while waiting; the admitted human opportunity
@@ -511,10 +465,11 @@ mod tests {
             TurnAttention::HumanOpportunity,
             &SettleStep::Passed {
                 reason: Some("chosen silence".into()),
+                by: crate::cognition::workspace::PassBy::Her,
             },
         );
         assert!(
-            pending.at_next_beat(beat).await.is_none(),
+            pending.deferred_without_owner().is_none(),
             "a genuine Pass is terminal"
         );
         assert!(pending.attention_for(&original).is_none());
@@ -549,23 +504,9 @@ mod tests {
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &deferred);
         assert!(pending.keep_obligation(&original, None), "another refusal is not completion");
         assert_eq!(pending.obligation_for(&original), row, "a refusal never forgets the row");
-        let pass = SettleStep::Passed { reason: Some("chosen silence".into()) };
+        let pass = SettleStep::Passed { reason: Some("chosen silence".into()), by: crate::cognition::workspace::PassBy::Her };
         pending.settle(&original, None, TurnAttention::HumanOpportunity, &pass);
         assert!(!pending.keep_obligation(&original, row), "a terminal settle releases it to close");
-    }
-
-    // what this catches (2026-09-13): a teammate's 💭/⚙ receipt admitting a turn — every
-    // holder in a five-coder room took a lane per teammate trace and re-oriented instead
-    // of working. A citizen's plain line still wakes; a human's line always does.
-    #[test]
-    fn a_teammates_receipt_is_perceived_never_served() {
-        assert!(is_receipt("💭 Let me take stock honestly. I'm Kira…"));
-        assert!(is_receipt("  ⚙ code/read  ✓"));
-        assert!(!is_receipt("Kira, the fix is in sinks.py line 40 — try the mtime path"));
-        assert!(!triggers_a_turn(false, true, true), "a citizen's receipt never wakes a turn");
-        assert!(triggers_a_turn(false, true, false), "a citizen's plain line still wakes");
-        assert!(triggers_a_turn(true, false, true), "a priority line (human, mention) always wakes");
-        assert!(!triggers_a_turn(false, false, false), "an undirected agent line never wakes");
     }
 
     fn line(peer: u8, lamport: u64, text: &str) -> IncomingMessage {
@@ -585,15 +526,15 @@ mod tests {
     #[test]
     fn an_undirected_agent_line_never_triggers_a_turn() {
         assert!(
-            !triggers_a_turn(false, false, false),
+            !triggers_a_turn(false, false),
             "agent wall, no mention: perceived only"
         );
-        assert!(triggers_a_turn(true, false, false), "agent naming her: a turn");
+        assert!(triggers_a_turn(true, false), "agent naming her: a turn");
         assert!(
-            triggers_a_turn(false, true, false),
+            triggers_a_turn(false, true),
             "citizen chatter: conversation, a turn"
         );
-        assert!(triggers_a_turn(true, true, false));
+        assert!(triggers_a_turn(true, true));
     }
 
     // what this catches: a human line without an @mention losing the turn to a
@@ -627,7 +568,8 @@ mod tests {
         use crate::cognition::act_observe::test_support::{admission, body_with_wm, ActThenSpeak, RecordingExecutor};
         use crate::cognition::act_observe::{drive_to_settle_with_input, SettleStep};
         use crate::cognition::working_memory::WorkingMemory;
-        use crate::cognition::workspace::{Burst, SalienceArbiter, TurnAttention, TurnFraming, WorkspaceCycle};
+        use crate::cognition::workspace::{Burst, SalienceArbiter, TurnAttention, TurnFraming};
+        use crate::cognition::workspace_cycle::WorkspaceCycle;
         use std::sync::{Arc, Mutex};
         use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
         use crate::cognition::conversation::{IncomingMessage, PersonaConversation};

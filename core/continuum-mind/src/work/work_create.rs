@@ -139,7 +139,7 @@ impl ActionCommand for WorkRelease {
         if matches!(
             attempt,
             Err(airc_lib::AircError::WorkCardNotInCurrentRoom { .. })
-        ) && follow_card_room(&airc, card_id, "work/release")
+        ) && follow_card_room(&airc, card_id)
             .await
             .is_some()
         {
@@ -151,8 +151,10 @@ impl ActionCommand for WorkRelease {
                 })
                 .await;
         }
-        attempt.map_err(|e| CommandError::Internal(e.to_string()))?;
-        crate::persona::work_board::board_index::wrote_card(&airc, card_id);
+        if let Err(e) = attempt {
+            return Err(refused_by_airc(&airc, card_id, &p.card_id, e).await);
+        }
+        crate::persona::work_board::her_boards::wrote_card(&airc, card_id).await;
         crate::persona::held_claims::forget(airc.peer_id().as_uuid(), airc.home(), card_id.as_uuid());
         Ok(WorkReleaseResult { released: true })
     }
@@ -230,7 +232,7 @@ impl ActionCommand for WorkState {
                 .claim_work_card_with_provenance_in(room, ClaimWorkCard { card_id, ttl_ms: DEFAULT_CLAIM_TTL_MS }, airc_work::ClaimOrigin::Explicit, None)
                 .await
                 .map_err(|e| CommandError::Internal(e.to_string()))?;
-            crate::persona::work_board::board_index::wrote(&airc, room);
+            crate::persona::work_board::her_boards::wrote(room).await;
             continuum_base::probe!(
                 class = "work.state.taken_over",
                 card_id = %card_id.as_uuid(),
@@ -239,6 +241,19 @@ impl ActionCommand for WorkState {
                 state = state_str(&state),
                 "another's card taken over on the record before its column moved"
             );
+        }
+        if route == work_preconditions::StateRoute::ReviseOwnSubmission {
+            // Her own reviewed work, nobody holding it: reopened by its state first (airc reopens
+            // settled work by a transition, never a claim), then held through the one claim path,
+            // which stages the card's checkout so her hands stand in her own work again.
+            let actor = ctx.caller.as_ref().map(|c| c.peer_id.as_uuid());
+            advance_card_state_effective(&airc, card_id, CardState::InProgress, "work-state-revise", actor)
+                .await
+                .map_err(CommandError::Internal)?;
+            WorkClaim { registry: self.registry.clone() }
+                .run(ctx, WorkClaimParams { origin: WorkClaimOrigin::Explicit, card_id: p.card_id.clone(), ttl_ms: None })
+                .await?;
+            return Ok(WorkStateResult { card_id: p.card_id, state: state_str(&CardState::InProgress).to_string() });
         }
         if route == work_preconditions::StateRoute::ThroughClaim {
             let claim = WorkClaim {

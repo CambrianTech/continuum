@@ -78,64 +78,17 @@ packages/cli/bin/debug-*.js
 # never meant to be committed. Each run writes a timestamped JSON.
 persona-verify-*.json
 
-# AI system generated files and directories
-# Runtime data (logs, databases, sessions, temp files)
-**/.continuum/jtag/data/*.sqlite
-**/.continuum/jtag/data/*.sqlite-*
-**/.continuum/jtag/logs/
-**/.continuum/jtag/sessions/
-**/.continuum/jtag/signals/
-**/.continuum/jtag/backups/
-**/.continuum/jtag/performance/
-**/.continuum/jtag/temp/
-**/.continuum/sessions/user/
-**/.continuum/sessions/shared/
-**/.continuum/sessions/cli/
-**/.continuum/media/temp/
+# The checkout's .continuum/ holds one checked-in thing: the seed tree (saved-state seeds), where each machine we run
+# adds its leaf: what it learned, keyed by how minds move, backend, device, model and streams. Everything else a run
+# writes under .continuum/ stays local.
+**/.continuum/*
+!/.continuum/seeds/
 
-# Keep structure but ignore data
-**/.continuum/datasets/prepared/*.sqlite
-**/.continuum/genome/python/envs/
-**/.continuum/genome/python/pkgs/
-**/.continuum/genome/python/micromamba/
-**/.continuum/genome/python/test-output/
-**/.continuum/genome/python/*.log
-**/.continuum/genome/python/test-training-*.json
-
-# Trained adapters (user-specific runtime data)
-**/.continuum/genome/adapters/
-**/.continuum/genome/models/
-
-# Keep these (source code and configs)
-!**/.continuum/genome/python/bootstrap.sh
-!**/.continuum/genome/python/train-wrapper.sh
-!**/.continuum/genome/python/activate.sh
-!**/.continuum/genome/python/environment.yml
-!**/.continuum/genome/python/README.md
-
-# Keep validation directory for historical test artifacts
-!**/.continuum/sessions/validation/
-
-# Legacy paths (can be removed after cleanup)
-**/.continuum/data/
-**/.continuum/generator/
-**/.continuum/test*/
-**/.continuum/shared/
-**/.continuum/directory.json
-**/.continuum/*.log
-**/examples/**/.continuum/
 .claude/
-.claude-pool/
-.claude-messages/
-.continuum-comm/
-.continuum-safe-backup/
-.continuum-system/
-.interactive-comm/
 *ai*.cjs
 *ai-*.cjs
 SYSTEM_ARCHITECTURE.md
 test-continuum-web.cjs
-ai-venv/
 
 # Continuum persistent state
 continuum.log
@@ -166,32 +119,11 @@ claude-code-agent.cjs
 /agent-scripts/bin
 archived/
 
-# Compiled TypeScript files
-src/ui/**/*.js
-src/ui/**/*.js.map
-src/ui/**/*.d.ts
-src/commands/**/*.js
-src/commands/**/*.js.map
-src/commands/**/*.d.ts
-/src/.archive
 .tgz
 
-# Runtime directories (session data, logs, temp files)
-.continuum/
-/src/.airc/
-.continuum-comm/
-.continuum-system/
-.continuum-safe-backup/
-.claude-messages/
-.interactive-comm/
-
-# Genome training artifacts
-.continuum/genome/
 !CLAUDE.md
 !test*output.txt
 _archive/
-src/.continuum/sessions/validation/
-/src/widgets/live/public/live-widget.css
 
 # Downloaded model binaries (Whisper, Piper, Silero VAD, Kokoro, Orpheus,
 # pocket-tts, avatars, etc.) — large artifacts fetched by the start script,

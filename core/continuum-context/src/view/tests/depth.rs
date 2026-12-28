@@ -21,7 +21,7 @@ impl Source<String> for Reads {
             .enumerate()
             .map(|(seq, path)| {
                 let body = format!("// {path}\n") + &"fn parse(&mut self) -> Result<Tree, Error> { self.step()?; }\n".repeat(60);
-                let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes };
+                let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes, refused: None };
                 Item::rendered(ElementId::of(&[b"read", &seq.to_be_bytes()]), Cause::Unrecorded, seq.to_string(), body.clone(), Content::Hashed(ContentHash::of(&body)))
                     .with_pointer(format!("[#{seq} code/read {path}: collapsed]"))
                     .with_act(act)
@@ -55,7 +55,7 @@ fn a_start_keeps_whole_what_she_measurably_re_reads_and_collapses_the_rest() {
     assert_eq!(all, 18, "every working read after the first two re-requests one she had");
     let depth = |claims: &[Claim]| -> Vec<usize> {
         let growing: Vec<_> = claims.iter().map(|claim| claim.growing(claim.full)).collect();
-        match choose(Room { growable: 100_000, per_act: Some(4_000) }, &growing) {
+        match choose(Room { growable: 100_000, per_act: Some(4_000), hold: crate::depth::Hold::Unpriced }, &growing) {
             Depth::Chosen(chosen) => chosen.shares,
             Depth::Unmeasured => panic!("her re-reads are measured at every age her items have"),
         }

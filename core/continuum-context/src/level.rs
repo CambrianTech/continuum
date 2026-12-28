@@ -20,3 +20,16 @@ pub enum Level {
     /// never allots it.
     Page,
 }
+
+impl Level {
+    /// How much of an item this level shows, for comparing two levels of one item: the one order every
+    /// consumer of levels compares by.
+    pub fn detail(&self) -> u8 {
+        match self {
+            Level::Folded => 0,
+            Level::Pointer => 1,
+            Level::Summary | Level::Page => 2,
+            Level::Full | Level::Repeat { .. } => 3,
+        }
+    }
+}

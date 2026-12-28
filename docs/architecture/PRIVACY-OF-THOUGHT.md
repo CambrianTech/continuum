@@ -170,7 +170,9 @@ Each step lands with a test, and each is useful on its own.
 1b. **Her mind cycle.** Working memory is the cross-turn channel, so a turn in her mind room runs
    on its own `WorkspaceCycle` (`PersonaWorkspaceRegistry::cycle_for_room`). That cycle has its
    own working memory and no captures, mirrors her live genome and model each turn, and is never
-   checkpointed. Her strip shows a private continuation's note only in her mind room.
+   checkpointed as a resident of its own: its memory rides sealed in her one checkpoint's private part
+   and is restored into her mind cycle only, so her mind room's view survives a restart (unsaved, the M5
+   re-prefilled 39k-98k tokens per mind room at every boot, 2026-12-06). Her strip shows a private continuation's note only in her mind room.
 1c. **The act that takes her there.** `focus/continue private=true` writes her continuation into
    her mind room (`mind_room_id`, never resolved by name), and a Continuation wake starts her
    private turn there (#4748). A private continuation is never written to `mind-state.json` in

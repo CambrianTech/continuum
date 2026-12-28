@@ -597,6 +597,8 @@ impl crate::ai::adapter::DispatchTermsPolicy for AircRemoteInferenceAdapter {
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
         crate::ai::adapter::refuse_unenforceable_admission(&request, &terms)?;
+        // which peer still holds her stream is not tracked here, and a peer's refusal does not cross typed
+        crate::ai::adapter::refuse_continuation(&terms)?;
         let model = self.default_model.as_deref().or(request.model.as_deref());
         if terms.think.budget().is_some() && !self.seat_takes_think(model) {
             return Err(crate::ai::inference_error::InferenceError::ThinkUnenforceable {

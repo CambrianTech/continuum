@@ -31,9 +31,21 @@ fn missing(slot: &'static str) {
 
 // ─── Her room voice ──────────────────────────────────────────────────────────────────────
 
-/// Publish `text` into `room` as `persona`, through her airc citizen. `None` when she has no
-/// airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed.
-pub type RoomVoice = fn(persona: Uuid, room: Uuid, text: String) -> SlotFuture<Option<Result<(), String>>>;
+/// One line she publishes: who speaks, into which room, what the line is, and its words. One struct so persona and
+/// room cannot swap at a call site without a compile error.
+#[derive(Debug, Clone)]
+pub struct RoomReceipt {
+    pub persona: Uuid,
+    pub room: Uuid,
+    /// Conversation, or the trace of her work that wakes nobody: its publisher says which, every reader obeys it.
+    pub line: continuum_airc_protocol::LineKind,
+    pub text: String,
+}
+
+/// Publish `receipt` into its room as what its `line` says, through her airc citizen. `None` when she
+/// has no airc runtime on this node (nothing to speak through); `Some(Err)` when the publish failed
+/// — typed, so the caller's failure probe fires with the cause.
+pub type RoomVoice = fn(RoomReceipt) -> SlotFuture<Option<Result<(), InRoomError>>>;
 
 static ROOM_VOICE: RwLock<Option<RoomVoice>> = RwLock::new(None);
 
@@ -42,13 +54,30 @@ pub fn install_room_voice(voice: RoomVoice) {
 }
 
 /// Speak into a room as her. Empty slot: probed, and nothing is published (`None`).
-pub async fn publish_in_room(persona: Uuid, room: Uuid, text: String) -> Option<Result<(), String>> {
+pub async fn publish_in_room(receipt: RoomReceipt) -> Option<Result<(), InRoomError>> {
     let Some(voice) = *ROOM_VOICE.read() else {
         missing("room_voice");
         return None;
     };
-    voice(persona, room, text).await
+    voice(receipt).await
 }
+
+/// Errors from publishing into a room.
+#[derive(Debug)]
+pub enum InRoomError {
+    /// The room publish itself failed — the citizen runtime's typed error, carried so the
+    /// caller's failure probe fires and the cause is never lost. A missing slot is not this:
+    /// [`publish_in_room`] returns `None` before any call when none is installed (probed).
+    Publish(airc_lib::AircError),
+}
+
+impl std::fmt::Display for InRoomError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { InRoomError::Publish(e) => write!(f, "room publish failed: {e}") }
+    }
+}
+
+impl std::error::Error for InRoomError {}
 
 // ─── The card carry ──────────────────────────────────────────────────────────────────────
 
@@ -73,8 +102,6 @@ pub fn request_card_carry() {
 
 /// Where cognition's judgments become training credit (persona's training producer).
 pub trait CreditSink: Send + Sync + 'static {
-    /// Stage a gated echo (`marker`: the gate that refused it) as a speech-discipline example.
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str);
     /// Settle the staged credit of every card that worked `instance`.
     fn settle_instance(&self, instance: &str, passed: bool);
     /// Settle one card's staged credit.
@@ -93,13 +120,6 @@ fn credit_sink(slot: &'static str) -> Option<Arc<dyn CreditSink>> {
         missing(slot);
     }
     sink
-}
-
-/// Empty slot: probed, and the echo is not staged.
-pub fn produce_speech_discipline(persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-    if let Some(sink) = credit_sink("credit_sink.speech_discipline") {
-        sink.speech_discipline(persona_id, persona_name, base_model, burst, marker);
-    }
 }
 
 /// Empty slot: probed, and the instance's credit stays staged.

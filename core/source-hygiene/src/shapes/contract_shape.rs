@@ -52,8 +52,18 @@ impl Shape for ContractShape {
         let code = &unit.code;
         let library = unit.text.target == Target::Library;
         let mut out = Vec::new();
+        // One entry per open brace: whether it opens an `extern "abi" { .. }` block. A declaration inside
+        // one states a foreign library's signature, which is not ours to shape.
+        let mut blocks: Vec<bool> = Vec::new();
         for at in 0..code.len() {
-            if code[at].is_ident("fn") && library {
+            if code[at].is('{') {
+                let abi = at.checked_sub(1).and_then(|before| code.get(before)).filter(|t| t.kind == Kind::Literal).map_or(at, |_| at - 1);
+                blocks.push(abi.checked_sub(1).and_then(|before| code.get(before)).is_some_and(|t| t.is_ident("extern")));
+            } else if code[at].is('}') {
+                blocks.pop();
+            } else if blocks.last() == Some(&true) {
+                // a foreign declaration
+            } else if code[at].is_ident("fn") && library {
                 out.extend(signature_sites(code, at));
             } else if cloned_argument(code, at) {
                 out.push(Site { line: code[at].line, what: CLONED_ARGUMENT });
@@ -219,6 +229,8 @@ mod tests {
         assert!(found("fn f(a: u32, b: f64, c: u32) {}").is_empty(), "not one type in a row");
         assert!(found("pub fn read(name: &str, rows: &[Row]) {}").is_empty());
         assert!(found("fn private(name: String) {}").is_empty(), "not pub");
+        assert!(found("extern \"C\" { fn CVCreate(a: usize, b: usize, c: usize, d: u32, e: u32) -> i32; }").is_empty(), "a foreign signature");
+        assert_eq!(found("extern \"C\" { fn c(a: u8); } fn ours(a: u8, b: u8, c: u8) {}"), [SWAPPABLE], "past the block");
         assert!(found("fn g() { let x = Some(v.clone()); let y = v.clone(); }").is_empty(), "a constructor; a binding");
         assert!(found("fn g() { x.clone().into_iter(); }").is_empty(), "a receiver");
         assert!(found_in(Target::Program, "fn main(a: u8, b: u8, c: u8, d: u8, e: u8) {}").is_empty());

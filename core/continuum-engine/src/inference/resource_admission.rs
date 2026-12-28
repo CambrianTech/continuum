@@ -26,5 +26,5 @@ pub(crate) use lane_handoff::take_serving_lane;
 pub use lane_handoff::with_serving_lane;
 pub use lanes::*;
 pub use metrics::*;
-pub use progress::{LaneProgress, LaneWait};
+pub use progress::LaneWait;
 pub use serving_lane_permit::ServingLanePermit;

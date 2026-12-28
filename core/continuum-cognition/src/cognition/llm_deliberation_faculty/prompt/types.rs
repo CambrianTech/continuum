@@ -272,7 +272,6 @@ impl PromptFeedback {
     }
 }
 
-#[derive(Default)]
 /// This act's state of the sources her context view is fed by, besides her working memory
 /// (her actions and thoughts are read from it directly).
 pub(in super::super) struct Streams {
@@ -285,6 +284,33 @@ pub(in super::super) struct Streams {
     /// Her act's tail (`context_streams::tail`): what follows her view, judged by it before the
     /// send and joining it once served. Never one of her view's start sources.
     pub(in super::super) tail: crate::cognition::context_streams::tail::Tail,
+    /// The activity this act is in: the view it reads and extends (`prompt/views.rs`).
+    pub(in super::super) activity: continuum_persona_engine::protocol::ActivityId,
+    /// What she recalls (`context_streams::recall`): the newest frame her hippocampus surfaced
+    /// for this room, `None` before its first.
+    pub(in super::super) recall: Option<continuum_context::collection::Collected<crate::cognition::context_streams::recall::Recall>>,
+}
+
+impl Streams {
+    /// An act's sources with none of its own, in `activity`: what a refit of a served prompt
+    /// carries, its messages already rendered.
+    pub(in super::super) fn none(activity: continuum_persona_engine::protocol::ActivityId) -> Self {
+        Self {
+            conversation: Default::default(),
+            blocks: Vec::new(),
+            held: Default::default(),
+            facts: Default::default(),
+            tail: Default::default(),
+            recall: None,
+            activity,
+        }
+    }
+
+    /// A test act's sources: none, in one activity.
+    #[cfg(test)]
+    pub(in super::super) fn empty() -> Self {
+        Self::none(continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)))
+    }
 }
 
 /// Prompt roles are provider-facing; these slots retain the substrate's meaning
@@ -298,6 +324,9 @@ pub struct PromptMessages {
     /// Source-owned compact alternatives, indexed into history; never inferred from prose.
     pub(in super::super) result_pointers: Vec<(usize, ChatMessage)>,
     pub(in super::super) grounding_at: usize,
+    /// What among her view's leading messages is hers alone, read as her view was rendered into `history`
+    /// (`lay_view`); unread until then.
+    pub(in super::super) hers: super::private_capture::Hers,
     pub(in super::super) stimulus: Option<ChatMessage>,
     /// Atomic required native call/result group (one prose message for legacy receipts).
     pub latest_result: Vec<ChatMessage>,
@@ -385,7 +414,24 @@ impl RecentMove {
     }
 }
 
+/// Whether a native exchange can be continued as native protocol: every call has a nonempty id,
+/// no id repeats, and the results answer exactly those calls in order. The one rule both the
+/// receipt's form (`messages.rs`) reads.
+pub(crate) fn native_ids_correlate(calls: &[&str], results: &[&str]) -> bool {
+    let unique: std::collections::HashSet<_> = calls.iter().copied().collect();
+    calls == results && unique.len() == calls.len() && calls.iter().all(|id| !id.is_empty())
+}
+
 impl PromptMessages {
+    /// Lead `history` with her view as `rendered`, in place of the `replaced` messages an earlier render of it laid
+    /// there. The one way her view's messages enter a prompt: what is hers alone among them arrives with them.
+    pub(in super::super) fn lay_view(&mut self, replaced: usize, rendered: super::epoch::Rendered) {
+        let (messages, hers) = rendered.into_parts();
+        self.grounding_at = messages.len();
+        self.history.splice(0..replaced, messages);
+        self.hers = hers;
+    }
+
     /// Her act's tail as `judged` (by her view, or every item whole before her view is placed), in
     /// its slots: the framing follows her view in the history (the fit's optional tail); the ask, her
     /// statement, her call and her newest result (with its attachments) are the required input. The
@@ -482,30 +528,6 @@ impl PromptMessages {
         }
     }
 
-    /// Native active batches must preserve exact one-to-one correlation. Legacy
-    /// prose has no native calls; it is not reconstructed or silently substituted.
-    pub fn active_protocol_error(&self) -> Option<String> {
-        use crate::ai::types::{ContentPart, MessageContent};
-        let mut calls = Vec::new();
-        let mut results = Vec::new();
-        for message in &self.latest_result {
-            if let MessageContent::Parts(parts) = &message.content {
-                for part in parts {
-                    match part {
-                        ContentPart::ToolUse { id, .. } => calls.push(id.as_str()),
-                        ContentPart::ToolResult { tool_use_id, .. } => {
-                            results.push(tool_use_id.as_str())
-                        }
-                        _ => {}
-                    }
-                }
-            }
-        }
-        let unique: std::collections::HashSet<_> = calls.iter().copied().collect();
-        (calls != results || unique.len() != calls.len() || calls.iter().any(|id| id.is_empty()))
-            .then(|| "active tool receipt has missing, duplicate, or mismatched native call/result IDs; refusing an invalid continuation".to_string())
-    }
-
     pub fn required_tokens(&self) -> usize {
         self.required_parts().total()
     }
@@ -553,6 +575,11 @@ pub struct PromptRefit {
     /// How many leading messages are her view: a refit never drops them (it shrinks only her
     /// fresh tail); her view shrinks only by its own allocation, at a re-render.
     pub(in super::super) view_len: usize,
+    /// What among those `view_len` messages is hers alone, as read when her view was rendered: it travels with them
+    /// through every fit, to the send.
+    pub(in super::super) hers: super::private_capture::Hers,
+    /// How many leading messages are her view's settled front (at most `view_len`): what her next start renders again.
+    pub(in super::super) settled_len: usize,
     pub(in super::super) history_len: usize,
     pub(in super::super) grounding_at: usize,
     pub(in super::super) grounding_len: usize,
@@ -601,13 +628,19 @@ pub use crate::cognition::workspace::PromptCapacityError;
 /// glass box over the RAG/prompt. Print it, capture it, diff it across turns.
 #[derive(Debug, Clone)]
 pub struct DeliberationPromptView {
+    /// The tool head this exact request will publish when generation succeeds.
+    pub pending_tools: Option<super::tools_epoch::HeldHead>,
     // Source-owned boundaries over this exact assembled snapshot, never re-inferred
     // from prose or refreshed from working memory during corrective admission.
     pub refit: PromptRefit,
+    /// The activity this prompt was built in: the view a refit of it belongs to.
+    pub activity: continuum_persona_engine::protocol::ActivityId,
     pub system: String,
     pub input_identity: [u8; 32],
     /// Cached pre-calibration cost, including selected schemas and framing.
     pub estimated_prompt_tokens: usize,
+    /// How many of them are new to the engine: past her view as it holds her and a head her epoch holds.
+    pub fresh_tokens: usize,
     /// How its messages were estimated (`PromptCalibration::estimate`): a refusal's refit prices
     /// with the same owner.
     pub pricing: PromptCalibration,
@@ -621,7 +654,6 @@ pub struct DeliberationPromptView {
     /// The assembled prompt broke the one budget (`prompt/budget.rs`): the act fails and
     /// this prompt is never sent.
     pub budget_fault: Option<String>,
-    pub protocol_error: Option<String>,
     /// The role-attributed conversation thread sent to the model — the persona's
     /// OWN posts as `assistant`, peers' as `user` (PERSONA-COGNITION-PIPELINE §7.5).
     /// Replaces the single flat `user` string that collapsed her own turns into the
@@ -648,7 +680,7 @@ pub struct DeliberationPromptView {
     pub allocation: Option<crate::ai::provenance::AllocationReceipt>,
     /// Her hands as the one allocation bought them (`tools_epoch.rs`): the request sends
     /// exactly this, never a second selection.
-    pub tools: crate::cognition::tool_surface::SelectedSurface<'static>,
+    pub tools: crate::cognition::tool_surface::SelectedSurface,
     /// The raw tokens the allocation granted her hands: a retry on a server that refuses
     /// `tail_tools` re-selects at this grant, without her learned head.
     pub tools_grant: usize,
@@ -685,6 +717,11 @@ impl DeliberationPromptView {
     /// state there and her saved page keeps it (`view_messages`). Her tail joins her view once
     /// served, so the next act resumes past every message her view will hold exactly as sent: her
     /// whole prompt, or up to her newest result when attachments rode it.
+    /// Where her next epoch start is expected to stop matching this prompt: her view's settled front, in messages.
+    pub fn settled_at(&self) -> Option<u32> {
+        u32::try_from(self.refit.settled_len.min(self.refit.view_len)).ok().filter(|len| *len > 0)
+    }
+
     pub fn resumes_at(&self) -> Option<u32> {
         let start = self.refit.grounding_at.min(self.messages.len());
         let held = self.sent_tail().iter().take_while(|(_, exact)| *exact).count();

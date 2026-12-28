@@ -16,6 +16,10 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         let _ = std::io::stdin().read(&mut byte);
         return;
     }
+    // Serialize against the pages migration test, which reads PAGE_DIR_GUARD while this
+    // test holds live retiring children in it. Taken AFTER the CHILD_ENV branch so the
+    // re-executed child never waits on a lock its parent holds.
+    let _page_guard_lock = super::PAGE_GUARD_TEST_LOCK.lock();
     let resources = crate::resources::ResourceDaemon::start(
         vec![Arc::new(crate::resources::MockCapacitySource::new(
             crate::resources::ResourceKind::Vram,
@@ -311,8 +315,10 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         admissions.fetch_add(1, Ordering::SeqCst);
         true
     };
+    let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
+    let operation = gate.try_operation().expect("test: a fresh gate is free");
     assert_eq!(
-        ensure_model_serving_if_current(&control, &drifted, false, &admit).await,
+        ensure_model_serving_if_current(&control, &drifted, false, crate::inference::llama_server::Reconciling { current: &admit, operation: &operation }).await,
         EnsureOutcome::AlreadyServing
     );
     assert_eq!(
@@ -653,6 +659,11 @@ async fn the_reaper_announces_a_retired_childs_exit_after_releasing_its_custody(
         let _ = std::io::stdin().read(&mut byte);
         return;
     }
+    // This fixture keeps a live retiring child in PAGE_DIR_GUARD with reserved_dir=None
+    // (no PageDirReservation is set), which closes the guarded migration's gate for every
+    // reader. Serialize it against the pages migration test and its sibling on ONE lock.
+    // Taken AFTER the CHILD_ENV branch so the re-executed child never waits on it.
+    let _page_guard_lock = super::PAGE_GUARD_TEST_LOCK.lock();
     let resources = crate::resources::ResourceDaemon::start(
         vec![Arc::new(crate::resources::MockCapacitySource::new(
             crate::resources::ResourceKind::Vram,

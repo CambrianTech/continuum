@@ -5,7 +5,7 @@ impl DataState {
     /// Get or create adapter for the given caller handle.
     ///
     /// Two-step resolution:
-    ///   1. `resolve_handle(handle)` → opaque backend connection string
+    ///   1. `resolve_handle(handle)` → this state's pinned binding for the handle (first resolution wins; card 20b8245a)
     ///   2. Route connection string to concrete adapter (SQLite only). Adapters are cached keyed by connection string so two
     ///      handles resolving to the same backend share one pool.
     pub(crate) async fn get_adapter(
@@ -20,6 +20,7 @@ impl DataState {
         &self,
         handle: &str,
     ) -> Result<(String, Arc<dyn StorageAdapter>), String> {
+        // `resolve_handle` returns this state's binding — pinned at first resolution (cards e29b2b80/b52c14ed); the pin lives in the resolver itself so no site can bypass it (card 20b8245a).
         let connection_string = self.resolve_handle(handle)?;
         let adapter = self.adapter_for_backend(handle, connection_string.clone()).await?;
         Ok((connection_string, adapter))
@@ -90,10 +91,16 @@ impl DataState {
 /// probe naming the entity, the index and the error, counted in the store's report,
 /// and the store opens without it (Cormac's review of #5466).
 async fn ensure_declared_indexes(sqlite: &SqliteAdapter, handle: &str) -> Result<(), String> {
+    // A collection the Rust registry owns is declared there and only there (chat_messages, beside its
+    // writer): the TS declaration of it is never read by the core, as data_state's resolve already orders it.
+    let registry = crate::orm::OrmEntityRegistry::global();
     let schemas = crate::entity_schemas::get_entity_schemas()
         .map_err(|e| e.to_string())?
         .values()
-        .map(crate::entity_schemas::to_collection_schema)
+        .map(|entity| match registry.resolve(&entity.collection) {
+            Some(owned) => owned,
+            None => crate::entity_schemas::to_collection_schema(entity),
+        })
         .collect();
     let pass = sqlite.ensure_declared_indexes(schemas).await;
     for failure in &pass.failed {

@@ -3,7 +3,6 @@
 use super::*;
 // The SSE wire types + stream consumer live in `crate::inference::sse_stream` (S3b decompose).
 use crate::inference::sse_stream::warn_if_decode_collapsed;
-use continuum_tool_protocol::UnparsedArguments;
 
 impl OpenAICompatibleAdapter {
     /// Generate `request` under `terms` (`DispatchTerms::default()` = none beyond the lane's own).
@@ -20,10 +19,7 @@ impl OpenAICompatibleAdapter {
 
         let start = Instant::now();
         let endpoints = self.endpoints();
-        let request_id = request
-            .request_id
-            .clone()
-            .unwrap_or_else(|| format!("req-{}", continuum_base::time::EpochMs::now().millis())); // an un-ided request is minted its id here: an identity, never a quantity
+        let request_id = request.request_id;
         let raw_model = request
             .model
             .as_deref()
@@ -431,16 +427,6 @@ impl OpenAICompatibleAdapter {
                 "final provider image payload; URL hashes correlate with retained source bytes without exposing content"
             );
         }
-        clog_info!(
-            "POST {} model={} body_bytes={} has_tools={} stream={}",
-            url,
-            model,
-            body_bytes.len(),
-            body.get("tools")
-                .and_then(|v| v.as_array())
-                .is_some_and(|a| !a.is_empty()),
-            body.get("stream").and_then(|v| v.as_bool()) == Some(true)
-        );
 
         // Concurrency permit. Turn admission above already took it (permit-FIRST,
         // before leasing) on the llamacpp/slot path. Any other provider has no slots
@@ -517,7 +503,7 @@ impl OpenAICompatibleAdapter {
                         dedicated_lane: self.dedicated_lane,
                         caller: request.persona_id.as_deref().unwrap_or("non-persona"), // no persona: label the non-persona caller in a refusal; not a budget default
                         reply: request.max_tokens.unwrap_or(0), // absent max_tokens reserves no explicit output allowance
-                        request_id: &request_id,
+                        request_id,
                     }),
                 admission: dispatch_admission,
             },
@@ -645,89 +631,20 @@ impl OpenAICompatibleAdapter {
         }
 
         // Assemble native tool calls from the streamed fragments.
-        let mut tool_calls: Option<Vec<ToolCall>> = if acc_tools.is_empty() {
-            None
-        } else {
-            let calls: Vec<ToolCall> = acc_tools
-                .into_iter()
-                .filter(|t| !t.name.is_empty())
-                .map(|t| {
-                    // A model's tool arguments that do not parse as JSON are a REAL
-                    // failure of the generation, and this seam is the only place that
-                    // knows it. The old behavior wrapped the unparseable text as
-                    // `{"_raw": …}` and handed it downstream as if it were a valid
-                    // params object — a fallback, and a lossy one: NOTHING in the tree
-                    // reads `_raw` (verified 2026-08-06, zero consumers), so the true
-                    // cause was destroyed here and the failure resurfaced later as a
-                    // misleading typed-deser error ("missing field file_path") against
-                    // params the model never successfully emitted.
-                    //
-                    // Glass-boxed from Asha's capture: Devstral emitted `write_file`
-                    // whose `file_path` ran away into a repeating token block, breaking
-                    // the JSON. The turn showed a confusing downstream error instead of
-                    // "your tool arguments were not valid JSON."
-                    // [[fallbacks-are-illegal-fail-loud]] (#334)
-                    // The fate of a call whose arguments do not parse is decided HERE, the
-                    // one seam that knows why the generation stopped: the output limit cut
-                    // it (never a retry: the same call re-cuts), or she wrote bad JSON (a
-                    // retry). Typed in the call, so no reader infers it from a JSON EOF
-                    // (`continuum_tool_protocol::call_ending`, ONE-ACT 6b).
-                    let arg_len = t.arguments.len();
-                    let input: Value = match UnparsedArguments::parse(t.arguments, finish_reason.generation_end()) {
-                        Ok(v) => v,
-                        Err(unparsed) => {
-                            continuum_base::probe!(
-                                class = "ai.tool_call.unparseable_args",
-                                tool = t.name.as_str(),
-                                cut = matches!(unparsed, UnparsedArguments::Cut { .. }),
-                                arg_len,
-                                // The whole blob rides in the call's input below; the probe names its size.
-                                "model emitted tool arguments that are not valid JSON — the call cannot be honored as written",
-                            );
-                            unparsed.into_input()
-                        }
-                    };
-                    ToolCall {
-                        id: t.id,
-                        name: t.name,
-                        input,
-                    }
-                })
-                .collect();
-            (!calls.is_empty()).then_some(calls)
-        };
-
-        // UNIVERSAL text-format tool-call fallback. When no NATIVE tool_calls came
-        // back, scan the model's TEXT for `{"tool_call": {...}}` envelopes and lift
-        // them into the canonical ToolUse shape — so the agent loop executes them
-        // EXACTLY like native calls. Run REGARDLESS of declared protocol: the base
-        // model picks the surface format (and a "native" gateway sometimes still
-        // emits the call as content), so the adapter stays flexible and never lets a
-        // persona's hands go dead over a formatting mismatch. Robust to malformed
-        // siblings + multiple calls + ``` fences (see json_in_prompt_tools). A LoRA
-        // can tighten the model to native later; this is the floor that always works.
-        if tool_calls.as_ref().map_or(true, |t| t.is_empty()) {
-            let parsed = super::super::json_in_prompt_tools::parse_tool_calls(&text);
-            if !parsed.is_empty() {
-                finish_reason = FinishReason::ToolUse;
-                tool_calls = Some(parsed);
-            }
+        // Glass-boxed from Asha's capture (#334): Devstral emitted `write_file` whose `file_path` ran
+        // away into a repeating token block; the call's fate is decided in the one shared assembler.
+        let native = crate::inference::native_tool_calls::assemble(acc_tools, finish_reason.generation_end());
+        let had_native = native.is_some();
+        let tool_calls = crate::inference::native_tool_calls::settle(native, &text, &request);
+        // the same terminal rule as the in-process engine: a demanded call that never came is a failure
+        crate::inference::native_tool_calls::paid(tool_calls.as_deref(), finish_reason.generation_end(), &request)?;
+        if request.tools_disabled() && matches!(finish_reason, FinishReason::ToolUse) {
+            finish_reason = FinishReason::Stop;
+        } else if tool_calls.is_some() && !had_native {
+            finish_reason = FinishReason::ToolUse;
         }
 
-        // Build content blocks
-        let mut content_blocks = Vec::new();
-        if !text.is_empty() {
-            content_blocks.push(ContentPart::Text { text: text.clone() });
-        }
-        if let Some(ref tcs) = tool_calls {
-            for tc in tcs {
-                content_blocks.push(ContentPart::ToolUse {
-                    id: tc.id.clone(),
-                    name: tc.name.clone(),
-                    input: tc.input.clone(),
-                });
-            }
-        }
+        let content_blocks = crate::inference::native_tool_calls::content_blocks(&text, tool_calls.as_deref());
 
         // Every request asks for `stream_options.include_usage`; a finished stream without
         // its usage frame broke that contract, and zero tokens would be a count the budget trusts.
@@ -840,16 +757,13 @@ impl OpenAICompatibleAdapter {
             usage,
             response_time_ms,
             request_id,
-            content: if content_blocks.is_empty() {
-                None
-            } else {
-                Some(content_blocks)
-            },
+            content: content_blocks,
             tool_calls,
             reasoning,
             routing: None,
             error: None,
             timing,
+            generated: None,
         })
     }
 }

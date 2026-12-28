@@ -200,9 +200,8 @@ fn src_root() -> PathBuf {
 /// `assert!(violations.is_empty(), ...)` and the clause graduates to
 /// fully-enforced.
 ///
-/// Follow-up cleanup targets (the existing 12):
+/// Follow-up cleanup targets (the existing 11):
 ///
-/// - `live/video/capture.rs::instance()` — VideoFrameCapture singleton
 /// - `live/video/bevy_renderer/api.rs::RENDERER_GPU_MANAGER`
 /// - `live/audio/tts/mod.rs::TTS_GPU_MANAGER` + `TTS_REGISTRY`
 /// - `live/audio/vad/silero.rs::SILERO_SESSION` (+ raw variant)

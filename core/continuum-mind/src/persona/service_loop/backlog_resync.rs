@@ -19,7 +19,10 @@ pub(super) struct TurnTrigger<'a> {
 }
 
 /// The inbox item an inbound message becomes when admitted to memory: attributed to the
-/// roster name when known, else the short peer tag.
+/// roster name when known, else the short peer tag. Its id is the line's own event id, so a
+/// memory of it is that line wherever she holds it (`context_streams::recall`); a minted id made
+/// every memory of a line a stranger to the line (Atlas on the M5, 2026-12-02 01:18Z: one line
+/// shown as a memory and as itself).
 pub(super) fn trigger_inbox_message(
     msg: &IncomingMessage,
     turn_room: Uuid,
@@ -27,13 +30,13 @@ pub(super) fn trigger_inbox_message(
     now_ms: u64,
 ) -> crate::cognition::conversation::types::InboxMessage {
     crate::cognition::conversation::types::InboxMessage {
-        id: Uuid::new_v4(),
+        id: msg.event_id,
         room_id: turn_room,
         sender_id: msg.peer_id,
-        sender_name: roster_names
-            .get(&msg.peer_id)
-            .cloned()
-            .unwrap_or_else(|| crate::persona::roster_slot::provisional_sender_name(msg.peer_id)),
+        sender_name: match roster_names.get(&msg.peer_id) {
+            Some(name) => name.clone(),
+            None => crate::persona::roster_slot::provisional_sender_name(msg.peer_id),
+        },
         sender_type: crate::cognition::conversation::types::SenderType::Persona,
         content: msg.render_content(),
         timestamp: now_ms,
@@ -139,7 +142,6 @@ pub(super) async fn resync_to_now(
             crate::persona::wake_backlog::triggers_a_turn(
                 priority_line(m),
                 sender_is_citizen,
-                crate::persona::wake_backlog::is_receipt(&m.text),
             )
         });
         let perceived_only = before - qualifying.len();

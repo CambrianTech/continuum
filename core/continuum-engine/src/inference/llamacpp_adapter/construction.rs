@@ -31,7 +31,7 @@ impl LlamaCppAdapter {
     /// `try_new` so an install with no Qwen seeded reports
     /// `NoLocalModelLoadable` cleanly instead of crash-looping.
     pub fn new() -> Self {
-        Self::try_new().unwrap_or_else(|err| panic!("{err}"))
+        Self::try_new().unwrap_or_else(|err| panic!("{err}")) // unwrap_or_else: `new` is the documented panicking constructor; callers that may fail use `try_new`
     }
 
     /// Result-returning variant of [`Self::new`]. Returns
@@ -55,31 +55,33 @@ impl LlamaCppAdapter {
     where
         I: IntoIterator<Item = &'a crate::model_registry::Model>,
     {
-        let candidates: Vec<&crate::model_registry::Model> = models.into_iter().collect();
+        let candidates: Vec<&crate::model_registry::Model> = models.into_iter().collect(); // cold: once, when the provider is built from the registry
         let with_path: Vec<&crate::model_registry::Model> = candidates
             .iter()
             .copied()
             .filter(|m| m.gguf_local_path.is_some())
-            .collect();
+            .collect(); // cold: once, when the provider is built from the registry
         let model = with_path.first().ok_or_else(|| NoLocalModelLoadable {
-            provider_id: LLAMACPP_PROVIDER_ID.to_string(),
+            provider_id: LLAMACPP_PROVIDER_ID.to_string(), // cold: once, when the provider is built from the registry
             rows_in_registry: candidates.len(),
             rows_with_gguf_local_path: 0,
         })?;
         let model_path = model
             .gguf_local_path
-            .clone()
-            .expect("gguf_local_path present — filtered above");
+            .clone() // cold: once, when the provider is built from the registry
+            .expect("gguf_local_path present — filtered above"); // expect: the filter above kept only models with a local GGUF
         Ok(Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path,
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
-            default_model: model.id.clone(),
+            default_model: model.id.clone(), // cold: once, when the provider is built from the registry
             generation: GenerationSupport::EmbeddingOnly,
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: None,
             n_ubatch_override: None,
             n_gpu_layers_override: None,
+            plan: engine_start::LoadPlan::Registry,
         })
     }
 
@@ -103,6 +105,7 @@ impl LlamaCppAdapter {
     pub fn with_model_id(model_path: PathBuf, model_id: String) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
+            engine: Arc::new(RwLock::new(None)),
             model_path,
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
             default_model: model_id,
@@ -111,6 +114,7 @@ impl LlamaCppAdapter {
             n_seq_max_override: None,
             n_ubatch_override: None,
             n_gpu_layers_override: None,
+            plan: engine_start::LoadPlan::Registry,
         }
     }
 
@@ -127,14 +131,16 @@ impl LlamaCppAdapter {
     pub fn for_launch(launch: &LlamaCppLaunch) -> Self {
         Self {
             backend: Arc::new(RwLock::new(None)),
-            model_path: launch.gguf_path.clone(),
+            engine: Arc::new(RwLock::new(None)),
+            model_path: launch.gguf_path.clone(), // cold: once per engine launch
             last_throughput_tok_s: Arc::new(RwLock::new(0.0)),
-            default_model: launch.model_id.clone(),
-            generation: GenerationSupport::Enabled { context: launch.context_length },
+            default_model: launch.model_id.clone(), // cold: once per engine launch
+            generation: GenerationSupport::Enabled { context: launch.context_length, streams: std::num::NonZeroU32::MIN },
             kv_quant_policy: crate::inference::kv_quant::KvQuantPolicy::default(),
             n_seq_max_override: Some(launch.n_seq_max),
             n_ubatch_override: Some(launch.n_ubatch),
             n_gpu_layers_override: Some(launch.n_gpu_layers),
+            plan: engine_start::LoadPlan::Registry,
         }
     }
 
@@ -144,7 +150,7 @@ impl LlamaCppAdapter {
     /// avoid leaving 24GB processes lingering when llama.cpp's Metal
     /// cleanup SIGABRTs prevent clean exit (see PR #17869).
     pub fn with_context_length(mut self, n: u32) -> Self {
-        self.generation = GenerationSupport::Enabled { context: n };
+        self.generation = GenerationSupport::Enabled { context: n, streams: std::num::NonZeroU32::MIN };
         self
     }
 
@@ -203,8 +209,13 @@ impl LlamaCppAdapter {
         budget: &crate::inference::recipe_budget::RecipeBudget,
     ) -> Self {
         let seed_sum = budget.sum_of_seed_tokens();
-        self.generation = GenerationSupport::Enabled { context: seed_sum };
+        self.generation = GenerationSupport::Enabled { context: seed_sum, streams: std::num::NonZeroU32::MIN };
         self
+    }
+
+    /// The backend serving now, never loading one: learning rides the engine serving her.
+    pub(crate) fn loaded_backend(&self) -> Option<Arc<LlamaCppBackend>> {
+        self.backend.read().clone()
     }
 
     /// Lazy-load the backend on first use. Cheap if already loaded.
@@ -216,7 +227,7 @@ impl LlamaCppAdapter {
 
         // Slow path — load. Take write lock; another thread may have raced
         // here, so check again before constructing.
-        let mut guard = self.backend.write();
+        let guard = self.backend.write();
         if let Some(b) = guard.as_ref() {
             return Ok(b.clone());
         }
@@ -259,6 +270,21 @@ impl LlamaCppAdapter {
             reg.model(&self.default_model)
                 .and_then(crate::model_registry::artifacts::resolve_mmproj_for_model)
         });
+        let config = match &self.plan {
+            engine_start::LoadPlan::Engine(launch) => launch.config(mmproj_path),
+            engine_start::LoadPlan::Registry => self.registry_config(mmproj_path, &active_kv),
+        };
+        let backend = LlamaCppBackend::load(config)
+            .map_err(|e| format!("LlamaCppBackend::load failed: {e}"))?;
+        self.loaded(backend, guard)
+    }
+
+    /// The registry adapters' backend config: the caller's overrides with their documented fallbacks.
+    fn registry_config(
+        &self,
+        mmproj_path: Option<PathBuf>,
+        active_kv: &crate::inference::kv_quant::KvCachePair,
+    ) -> LlamaCppConfig {
         // CONTINUUM_TIER is set by install.sh's hardware probe (commit
         // 7b3b8e086) — when the install detects a Mac Intel + discrete
         // AMD or integrated Intel UHD host, it exports
@@ -277,7 +303,7 @@ impl LlamaCppAdapter {
         // smoke binaries that don't carry a profile yet).
         let n_gpu_layers: i32 = self
             .n_gpu_layers_override
-            .unwrap_or_else(|| match std::env::var("CONTINUUM_TIER").as_deref() {
+            .unwrap_or_else(|| match std::env::var("CONTINUUM_TIER").as_deref() { // unwrap_or_else: no override places by the node tier
                 Ok("mac_intel_discrete") => 0,
                 _ => -1,
             });
@@ -291,7 +317,7 @@ impl LlamaCppAdapter {
         // regardless of what the caller configured. A `tracing::warn!`
         // surfaces the clamp so operators see the safety net firing
         // instead of silent quality loss.
-        let requested_n_seq_max = self.n_seq_max_override.unwrap_or(1);
+        let requested_n_seq_max = self.n_seq_max_override.unwrap_or(1); // unwrap_or: no override is one sequence, one mind decoding at a time
         let effective_n_seq_max = if requested_n_seq_max > 1 {
             match crate::inference::batching_probe::probe_gguf_batching_safety(&self.model_path) {
                 Ok(verdict) => {
@@ -327,8 +353,8 @@ impl LlamaCppAdapter {
             requested_n_seq_max
         };
 
-        let config = LlamaCppConfig {
-            model_path: self.model_path.clone(),
+        LlamaCppConfig {
+            model_path: self.model_path.clone(), // cold: once, at the lazy backend load
             mmproj_path,
             n_gpu_layers,
             // n_seq_max comes from the adapter's override clamped by
@@ -350,17 +376,22 @@ impl LlamaCppAdapter {
             // Future: derive from the Rust catalog (catalog.rs) row per [[orm-everything-
             // not-hand-edited-files]] so each model declares its own
             // realistic batch ceiling.
-            n_ubatch: self.n_ubatch_override.unwrap_or(512),
+            n_ubatch: self.n_ubatch_override.unwrap_or(512), // unwrap_or: the one-off context only; the persona scheduler takes the measured micro-batch
+            // The one-off (multimodal) context only; the persona scheduler's context owns its own
+            // attention kernel (driver.rs), since its copy-out requires it.
             flash_attn: FlashAttn::Disabled,
-            fused_gdn_ar: false,
-            fused_gdn_ch: false,
             type_k: active_kv.k,
             type_v: active_kv.v,
             ..Default::default()
-        };
-        let backend = LlamaCppBackend::load(config)
-            .map_err(|e| format!("LlamaCppBackend::load failed: {e}"))?;
+        }
+    }
 
+    /// Record a loaded backend: its weights' footprint, then the adapter's handle.
+    fn loaded(
+        &self,
+        backend: LlamaCppBackend,
+        mut guard: parking_lot::RwLockWriteGuard<'_, Option<Arc<LlamaCppBackend>>>,
+    ) -> Result<Arc<LlamaCppBackend>, String> {
         // Report model_weights bytes to the global FootprintRegistry so
         // the policy can see the on-disk size charged against this process
         // (mmap'd, so file size ≈ resident bytes for the model itself).
@@ -383,7 +414,7 @@ impl LlamaCppAdapter {
         }
 
         let arc = Arc::new(backend);
-        *guard = Some(arc.clone());
+        *guard = Some(arc.clone()); // cold: once, at the lazy backend load
         Ok(arc)
     }
 

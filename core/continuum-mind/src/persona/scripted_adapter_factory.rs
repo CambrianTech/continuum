@@ -156,19 +156,19 @@ impl ScriptedPersonaAdapterFactory {
 /// "warmup ran N times" leases this same pair.
 #[derive(Debug, Clone)]
 pub struct ObservedCounts {
-    pub warmups: Arc<AtomicUsize>,
+    pub warmups: crate::ai::heuristic_adapter::WarmupNeeds,
     pub generates: Arc<AtomicUsize>,
 }
 
 impl ObservedCounts {
     fn new() -> Self {
         Self {
-            warmups: Arc::new(AtomicUsize::new(0)),
+            warmups: Default::default(),
             generates: Arc::new(AtomicUsize::new(0)),
         }
     }
     pub fn warmups(&self) -> usize {
-        self.warmups.load(Ordering::SeqCst)
+        self.warmups.lock().len()
     }
     pub fn generates(&self) -> usize {
         self.generates.load(Ordering::SeqCst)

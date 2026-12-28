@@ -45,6 +45,7 @@ crate::action_command! {
     pub struct HasEvaluated { state: Arc<CognitionState> }
     name: "cognition/has-evaluated",
     access: Internal,
+    effect: Observes,
     params: HasEvaluatedParams,
     output: HasEvaluatedResult,
     run(this, _ctx, p) => {

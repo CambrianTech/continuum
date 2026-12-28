@@ -22,7 +22,7 @@ Half the brain is structured capture of load-bearing decisions
 |---|---|---|
 | **`WorkspaceCaptureSink` + `WorkspaceTrace`** | `cognition/workspace.rs` | Every phase of a tick: **all** faculty bids (incl. the losers), the `context_broadcast` the decider saw, the final broadcast, the `Decision`. Install via `WorkspaceCycle::with_capture`. The full-tick glass box. |
 | **`DeliberationPromptView` + `prompt_view()`** | `cognition/llm_deliberation_faculty.rs` | The **exact** system+user prompt the LLM is fed this turn. Also emitted every turn via `tracing` (target `cognition::deliberation`) — enable the `cognition` log category per-persona to capture it. "What is the LLM being fed at any point." |
-| **`recorder` + `vdd::turn_replay`** | `persona/recorder.rs`, `vdd/turn_replay.rs` | Record a **live** persona turn (input + output + cognition trace) to disk; replay it. Capture from prod, recreate in a harness. |
+| **`recorder`** | `persona/recorder.rs` | Record a **live** persona turn (input + output + cognition trace) to disk; replay it. Capture from prod, recreate in a harness. (`vdd::turn_replay`, a fixture writer and reader no one called, was deleted 2026-12-10, card 92e2f818.) |
 | **`RagCaptureSink` + `RecordingRagSource`/`ReplayRagSource`** | `persona/rag_capture.rs`, `rag/sources/recording.rs`, `replay.rs` | Capture/replay the RAG deliveries (what context each source fed). |
 | **Replay A/B bench** (`LastTraceCaptureSink` + `diff_traces` + `WorkspaceTraceDiff`) | `persona/replay_bench.rs` *(in flight — PR landing from the bench lane)* | Record → mutate (e.g. `relevance_weight`, embedder swap) → **diff** two traces. `behaviorally_significant()` (decision changed?) + `context_significant()` (assembled context changed?) are the clue: did the mutation propagate to behaviour, or expose a prompt-grounding gap? |
 | **Live glass-box test** `ivar_thinks_with_the_real_model` | `cognition/persona_workspace.rs` (`#[ignore]`) | Runs the **real model** over a real burst and prints every phase. The template for "watch the mind." Run: `cargo test -p continuum-core --features metal,accelerate <test> -- --ignored --nocapture`. |
@@ -57,7 +57,7 @@ Current cognition test surface (canary):
 ## The iteration loop (the cycle for tuning cognition)
 
 1. **Capture** a real turn (`recorder` / install a `WorkspaceCaptureSink`) → a trace.
-2. **Replay** it deterministically (`vdd::turn_replay` / the bench; pinned clock +
+2. **Replay** it deterministically (the bench; pinned clock +
    lexical embedder + heuristic adapter).
 3. **Introspect** every phase: the `WorkspaceTrace` (bids incl. losers, the
    assembled context, the decision) + `prompt_view` (what the LLM saw).

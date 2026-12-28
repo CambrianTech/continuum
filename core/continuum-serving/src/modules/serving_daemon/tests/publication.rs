@@ -174,6 +174,7 @@ async fn publish_plan_drives_the_watch() {
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
     daemon.working_set = crate::cognition::working_set::WorkingSetRegistry::new();
     daemon.set_leased_in_sent_source(Arc::new(Vec::new));
@@ -237,6 +238,7 @@ async fn a_plan_below_one_coding_turn_is_not_published_and_the_previous_stands()
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
     // This test OWNS its demand pool: a private working set and an empty leased-in ring.
     // Both are process globals in production, shared by every test in the binary.
@@ -331,6 +333,7 @@ async fn a_plan_below_one_coding_turn_is_not_published_and_the_previous_stands()
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
     cold.working_set = crate::cognition::working_set::WorkingSetRegistry::new();
     cold.set_leased_in_sent_source(Arc::new(Vec::new));
@@ -373,6 +376,7 @@ async fn legacy_handle_command_fails_loud() {
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
     let err = daemon
         .handle_command("serving/plan", serde_json::json!({}))
@@ -397,6 +401,7 @@ async fn contributes_the_full_serving_surface() {
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
     let mut names: Vec<&str> = daemon.commands().iter().map(|c| c.name()).collect();
     names.sort_unstable();
@@ -505,7 +510,7 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
     let catalog = test_catalog();
     let id = "footprint-probe";
     catalog.register(
-        fake_model(id),
+        Model { weights_bytes: None, ..fake_model(id) }, // not downloaded: no weights stamped on its row
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
@@ -598,6 +603,7 @@ async fn register_as_consumer_wires_serving_into_the_authority() {
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     );
 
     assert!(
@@ -711,10 +717,11 @@ async fn a_pool_step_publishes_the_grants_without_a_tick() {
         test_resource_daemon(),
         test_catalog(),
         test_pin_store(),
+        super::test_serving(),
     ));
     let mut evaluations = daemon.subscribe_evaluations();
     evaluations.borrow_and_update();
-    daemon.publish_grants_when_the_pool_moves(&tokio::runtime::Handle::current());
+    daemon.publish_grants_on_events(&tokio::runtime::Handle::current());
     let engine = EngineIncarnation {
         pid: 4_242,
         started_s: 1_794_000_000,
@@ -732,4 +739,42 @@ async fn a_pool_step_publishes_the_grants_without_a_tick() {
         .await
         .expect("the pool step published an evaluation")
         .expect("the evaluation channel is open");
+}
+
+// what this catches (the M5, 2026-11-15: every ready mind waited up to a 5 s tick for a grant the
+// free cells already held): a ready mind without a grant, or an act's end, reaching the grants only
+// at serving's next tick. `demand_moved` alone publishes a fresh evaluation, with no tick run.
+#[tokio::test]
+async fn a_demand_move_publishes_the_grants_without_a_tick() {
+    let daemon = Arc::new(ServingDaemonModule::new(
+        Arc::new(GpuMemoryManager::simulated("Apple M5 Pro", 53 * GB)),
+        Arc::new(SystemResourceMonitor::new()),
+        test_resource_daemon(),
+        test_catalog(),
+        test_pin_store(),
+        super::test_serving(),
+    ));
+    let mut evaluations = daemon.subscribe_evaluations();
+    evaluations.borrow_and_update();
+    daemon.publish_grants_on_events(&tokio::runtime::Handle::current());
+    crate::capacity::window_grant::demand_moved();
+    // A last-resort bound so a missing wake fails the test instead of hanging it.
+    tokio::time::timeout(std::time::Duration::from_secs(5), evaluations.changed())
+        .await
+        .expect("the demand move published an evaluation")
+        .expect("the evaluation channel is open");
+}
+
+// what this catches (self_sized, the fixed MOE_PLAN_WINDOW_K = 8 it replaced): the pins'
+// recency window is the measured run length of a routed expert, 1/(1 - repeat recall),
+// never a constant; it never claims more tokens than the trace saw; and before two decode
+// tokens are scored it is absent, so the plan omits the key instead of inventing a window.
+#[test]
+fn the_pin_window_is_the_measured_expert_run_length() {
+    assert_eq!(measured_recency_window(None, 500), None, "unmeasured: absent");
+    assert_eq!(measured_recency_window(Some(0), 500), Some(1), "no repeats: one token");
+    assert_eq!(measured_recency_window(Some(50), 500), Some(2), "half repeat: two tokens");
+    assert_eq!(measured_recency_window(Some(90), 500), Some(10), "90% repeat: ten tokens");
+    assert_eq!(measured_recency_window(Some(99), 40), Some(40), "capped at what the trace saw");
+    assert_eq!(measured_recency_window(Some(100), 40), Some(40), "every token repeats: all observed");
 }

@@ -306,17 +306,17 @@ impl GroundingSource {
 }
 
 /// A fork of a citizen (an eval or a solve) acts with ITS OWN hands: the same persona,
-/// gated the same way, in a fresh acting context (`ToolExecutor::in_fresh_hands`). Before
+/// gated the same way, in a fresh acting context (`ToolExecutor::open_hands`). Before
 /// this a fork cloned her live executor, so its root moved her live tools and its restore
 /// moved them home (docs/architecture/HER-HANDS.md).
 ///
 /// Fails closed: hands that can't open a context of their own are never borrowed. The fork
 /// then runs without hands (and without the grounding that describes them), and says so.
-pub(super) fn give_fork_its_own_hands(cfg: &mut PersonaBrainConfig, persona_id: Uuid) {
+pub(super) fn give_fork_its_own_hands(cfg: &mut PersonaBrainConfig, persona_id: Uuid, context: crate::identity::hands_context::HandsContext) {
     let Some(live) = cfg.tool_executor.as_ref() else {
         return;
     };
-    match live.in_fresh_hands(persona_id) {
+    match live.open_hands(persona_id, context) {
         Some(own) => cfg.tool_executor = Some(own),
         None => {
             cfg.tool_executor = None;
@@ -370,7 +370,7 @@ pub(super) fn assemble_workspace_cycle(
     // and the executor (the hands). The body lives on the cycle, not the faculty —
     // executing an `Act` verdict is the organism's job, not the deliberator's.
     let persona_id = cfg.persona_id;
-    let persona_name_for_body = cfg.persona_name.to_string();
+    let persona_name_for_body = cfg.persona_name.to_string(); // cold: once, when her mind is assembled
     // (Memento-fix persistence helpers live at the bottom of this file:
     // volatile_path / save_volatile / load_volatile + PersistedVolatile.)
     let admission_for_body = Arc::clone(&cfg.admission);
@@ -382,7 +382,7 @@ pub(super) fn assemble_workspace_cycle(
     // so a message is embedded ONCE and shared across every persona (never 14× for
     // 14 personas). `None` (harnesses) falls back to the lexical bootstrap, which
     // works on any machine with no model. Relevance > recency either way.
-    let embedder = cfg.embedder.unwrap_or_else(|| {
+    let embedder = cfg.embedder.unwrap_or_else(|| { // JUSTIFIED: a harness supplies no embedder and gets the lexical bootstrap, which runs on any machine (comment above)
         Arc::new(CachingEmbeddingProvider::new(Arc::new(
             LexicalEmbedder::new(),
         )))
@@ -405,6 +405,7 @@ pub(super) fn assemble_workspace_cycle(
     // recall runs inline or deferred. Constructing a fork grants no disk access.
     if let Some(mut persisted) = restored {
         let n = persisted.wm.entries.len();
+        let unread = persisted.wm.unread.len();
         // Results restored from a snapshot written before results were saved (#4963) carry no
         // handle: they predate custody, they are not failed saves. Save them now, so they
         // collapse within the share like any saved result and the "save failed" probe names
@@ -415,7 +416,7 @@ pub(super) fn assemble_workspace_cycle(
         // output, so her view can show it whole again (FOCUS-CONTRACT rule 7).
         let persona = cfg.persona_id;
         persisted.wm.price_evicted_wholes(|handle| {
-            let path = crate::cognition::tool_executor::spill::resolve(persona, handle).ok()?;
+            let path = crate::cognition::result_store::resolve(persona, handle).ok()?;
             std::fs::read_to_string(path).ok().map(|body| body.trim().chars().count())
         });
         // The previous life's handoff re-seeds this one: her ledger and card are known at
@@ -425,33 +426,13 @@ pub(super) fn assemble_workspace_cycle(
         }
         working_memory.restore(persisted.wm);
         drop(restore_pin);
-        let peer = crate::identity::PeerId::from_uuid(cfg.persona_id);
-        match &persisted.own_speech {
-            OwnSpeechPersisted::ByRoom(by_room) => {
-                for (room, utterances) in by_room {
-                    for utterance in utterances {
-                        super::super::deliberation_budget::record_own_speech(peer, *room, utterance);
-                    }
-                }
-            }
-            // Pre-room-scoping file: unattributable, so dropped rather than
-            // mis-filed into a room she may never have spoken in. See
-            // OwnSpeechPersisted — hydrate_speech_rings re-seeds with rooms.
-            OwnSpeechPersisted::Legacy(flat) => {
-                continuum_base::probe!(
-                    class = "persona.volatile.own_speech_legacy_dropped",
-                    persona = %cfg.persona_name,
-                    dropped = flat.len(),
-                    "pre-room-scoping own-speech ring carried no room — dropped, \
-                     durable-transcript hydration re-seeds it"
-                );
-            }
-        }
+        // What she said is not restored from here: her speech part pages each room's transcript,
+        // the one record of what was said, the first time it sees the room.
         continuum_base::probe!(
             class = "persona.volatile.restored",
             persona = %cfg.persona_name,
             entries = n,
-            ring = persisted.own_speech.len(),
+            unread = unread, // kept as written; no reason is said, since one would quote her
             "volatile tier restored — waking mid-work, not blank"
         );
     }
@@ -473,7 +454,11 @@ pub(super) fn assemble_workspace_cycle(
     // The CognitionModule tick checkpoints the registry's current residents.
     // Construction must not spawn a writer: forks share the persona UUID and
     // replaced cycles can remain alive in callers (#3918).
+    // What recall surfaces reaches her view as its recall Collection: the hippocampus
+    // publishes each frame, her deliberation reads the newest (`context_streams::recall`).
+    let (recall_frames, recalled) = crate::cognition::context_streams::recall::frames(cfg.persona_id);
     let recall = RecallFaculty::new(cfg.persona_id, cfg.admission)
+        .with_frames(recall_frames)
         .with_embedder(embedder)
         // Budget recall by the served model's capability: a tight 4B window
         // gets fewer memories (and a closest-match floor drops topically-
@@ -539,11 +524,10 @@ pub(super) fn assemble_workspace_cycle(
     // `Decision::Act`; the organism executes it. Without hands it's speak-only (the
     // safe default), and offering tools would be a lie. The tool SURFACE is the
     // single source of truth (`command_registry × AiSafe`), never hardcoded.
-    // The persona's genome handle — shared between the deliberation faculty (which
-    // reads it on every generation) and the WorkspaceCycle (which pages genes
-    // in/out). One ArcSwap, two holders: a page-in on the cycle is seen by the
-    // faculty's next generation. This is the page-in wire the genome loop measures.
-    let genome = super::super::llm_deliberation_faculty::empty_genome();
+    // The persona's genome slot — shared between the deliberation faculty (which
+    // reads it on every generation and adopts a proposal at her view's start) and the
+    // WorkspaceCycle (which proposes the composer's set and pages genes in for exams).
+    let genome = super::super::genome_slot::empty_genome();
     // The persona's decoding handle — shared (one ArcSwap, two holders) so the eval
     // window's greedy flip on the cycle is seen by the faculty's next generation,
     // exactly like the genome handle. `None` in live cognition (her lived warmth).
@@ -556,7 +540,7 @@ pub(super) fn assemble_workspace_cycle(
     // frequent and on grid demand. `model: None` → the adapter's own default model,
     // matching the boot binding; the re-home sets it explicitly. Initial window is
     // `cfg.context_window` (task #50 — the served window for a Local persona).
-    let experience = cfg.experience.clone();
+    let experience = cfg.experience.clone(); // cold: once, when her mind is assembled
     let adapter = cfg.adapter;
     let model_binding = super::super::llm_deliberation_faculty::model_binding(
         Arc::clone(&adapter),
@@ -583,9 +567,10 @@ pub(super) fn assemble_workspace_cycle(
                 ws.rehydrate(cfg.persona_id);
                 ws
             });
+    let deliberation = deliberation.with_recalled(recalled);
     let mut deliberation = if cfg.forked { deliberation.forked() } else { deliberation };
     // A fork copies the living config but never marks her rooms read: it acts beside her.
-    if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) {
+    if let Some(receipt) = cfg.read_receipt.clone().filter(|_| !cfg.forked) { // cold: once, when her mind is assembled
         deliberation = deliberation.with_read_receipt(receipt);
     }
     if tool_executor.is_some() {
@@ -597,32 +582,22 @@ pub(super) fn assemble_workspace_cycle(
         // Owner-gated ops (data/delete, grid/trust). Widening a tier auto-widens
         // this surface (no second list to keep in sync); offer matches the gate so
         // the persona is never shown a tool it can't actually run.
-        deliberation = deliberation.with_tools(super::super::persona_tools::authorized_tool_specs(
+        deliberation = deliberation.with_tools(super::super::persona_tools::specs_for_hands(
             crate::routing::trust_level::TrustLevel::Trusted,
+            tool_executor.as_ref().and_then(|executor| executor.hands_context()),
         ));
     }
 
-    // Verbatim prompt capture (best-effort): the EXACT system prompt + message
-    // thread + raw response of every deliberation LLM call → a per-persona JSONL
-    // under the same fixtures root as the workspace trace. So "what tokens was she
-    // fed, what did she emit?" is answerable token-for-token. Native hosts use
-    // the recorder's shared home discovery even without a shell HOME variable.
-    // A persona can respawn within one process and restart its cycle counter.
-    // Both capture owners receive the SAME construction session, so session +
-    // persona + CycleId joins every request without a singular workspace call ID.
+    // Verbatim prompt capture: the EXACT request and raw response of every deliberation LLM call,
+    // said as frames to the node's capture writer, which appends them behind the turn (the turn
+    // never waits on the disk). So "what tokens was she fed, what did she emit?" is answerable
+    // token-for-token. A persona can respawn within one process and restart its cycle counter;
+    // both capture owners receive the SAME construction session, so session + persona + CycleId
+    // joins every request without a singular workspace call ID.
     let capture_session = Uuid::new_v4();
     if capture == Capture::Recorded {
-        match super::super::prompt_capture::JsonlPromptCaptureSink::open_for_persona(cfg.persona_id) {
-            Ok(sink) => {
-                deliberation =
-                    deliberation.with_prompt_capture(Arc::new(sink.with_session(capture_session)))
-            }
-            Err(e) => tracing::warn!(
-                persona_id = %cfg.persona_id,
-                error = %e,
-                "prompt capture unavailable; deliberation runs without verbatim capture"
-            ),
-        }
+        let sink = super::super::prompt_capture::FramePromptCaptureSink::new(cfg.persona_id, continuum_capture::capture_writer::Delivery::Node);
+        deliberation = deliberation.with_prompt_capture(Arc::new(sink.with_session(capture_session)));
     }
 
     faculties.push(Arc::new(deliberation));

@@ -148,9 +148,9 @@ fn the_wake_notices_last_two_turns_and_never_ride_a_checkpoint() {
     let pinned = fresh.pinned_facts();
     assert!(pinned.iter().any(|l| l.starts_with("[resumed]")), "{pinned:?}");
     assert!(pinned.iter().any(|l| l.starts_with("[rebuilt]")), "{pinned:?}");
-    fresh.end_of_work_turn();
+    fresh.end_of_turn();
     assert!(fresh.pinned_facts().iter().any(|l| l.starts_with("[resumed]")), "the next turn still reads it");
-    fresh.end_of_work_turn();
+    fresh.end_of_turn();
     assert!(fresh.pinned_facts().is_empty(), "{:?}", fresh.pinned_facts());
     // And a checkpoint taken from the restored mind never carries them.
     let again = fresh.snapshot();

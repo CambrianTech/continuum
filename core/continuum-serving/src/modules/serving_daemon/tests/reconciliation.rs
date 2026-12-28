@@ -56,6 +56,7 @@ async fn an_empty_plan_takes_the_live_lane_down_once() {
         server,
         Arc::new(ModelCatalog::from_registry(&empty)),
         test_pin_store(),
+        super::test_serving(),
     );
     let mut live = ServingSnapshot::empty();
     live.active_model = Some("ornith-ai/Ornith-1.5-35B-A3B-GGUF".to_string());
@@ -129,6 +130,7 @@ fn snapshot_mapping_is_honest() {
         Some(crate::inference::vision_sidecar::SidecarLane {
             base_url: "http://127.0.0.1:58091/v1".to_string(),
             model_id: "vl-7b".to_string(),
+            sight: crate::inference::vision_sidecar::Sight::Sidecar { window: std::num::NonZeroU32::new(5_184).expect("test: nonzero") },
         }),
     );
     assert_eq!(up.active_model.as_deref(), Some("coder-14b"));
@@ -162,6 +164,7 @@ fn snapshot_mapping_is_honest() {
              address can never publish without verified readiness"
     );
     assert_eq!(up.vision_model.as_deref(), Some("vl-7b"));
+    assert_eq!(up.vision_sidecar_window, Some(5_184), "the ledger reads the window the sidecar was spawned at");
 
     let already = snapshot_from_outcome(
         &EnsureOutcome::AlreadyServing,
@@ -480,8 +483,10 @@ async fn reconcile_is_noop_when_already_serving() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     });
     let budget = HostBudget {
         usable_bytes: 45 * GB,
@@ -602,8 +607,10 @@ async fn no_plan_publishes_empty_snapshot() {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     });
     let budget = HostBudget {
         usable_bytes: 45 * GB,
@@ -703,7 +710,7 @@ async fn reconcile_emits_snapshot_on_the_bus() {
 #[test]
 fn an_admitted_lifecycle_transition_condemns_the_engine() {
     let condemned = crate::inference::llama_server::condemnations();
-    let (serving, _) = tokio::sync::watch::channel(ServingSnapshot::empty());
+    let serving = super::test_serving();
     let (verified, _) = tokio::sync::watch::channel(None);
     ServingDaemonModule::publish_lifecycle_admission(&serving, &verified, None, Some("coder-14b"));
     assert!(condemned.has_changed().unwrap(), "an admitted transition condemns the engine"); // unwrap: the sender is a process-lifetime static

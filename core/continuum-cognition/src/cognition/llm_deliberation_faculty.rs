@@ -13,7 +13,7 @@
 //! PERSONA-BRAIN-ARCHITECTURE.md, this faculty does not decide *whether the
 //! persona is allowed* to think. It thinks, and its thought's *result* is the
 //! Decision. Silence (`Pass`) is the model choosing the silence affordance
-//! (`PASS` token, reusing `prompt_assembly::SILENCE_AFFORDANCE_BLOCK` +
+//! (`PASS` token, reusing `prompt_assembly::PRESENCE_BLOCK` +
 //! `looks_like_silence_token` — one silence contract, not a second one) — the
 //! persona's own judgment, never an `@`-trigger or a caste rule.
 //!
@@ -38,10 +38,11 @@ use super::deliberation_budget::turn_message_line_addressed;
 use continuum_base::token_estimate::{estimate_guard_tokens, GUARD_CHARS_PER_TOKEN};
 use super::deliberation_parse::decision_from_response;
 use super::deliberation_prompt;
+use super::genome_slot::{empty_genome, GenomeHandle};
 use super::persona_tools;
 use super::workspace::{Contribution, Decision, Faculty, FacultyId, TurnAttention, TurnVoice, Workspace};
 use crate::ai::adapter::AIProviderAdapter;
-use crate::ai::types::{ActiveAdapterRequest, ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
+use crate::ai::types::{ChatMessage, FinishReason, NativeToolSpec, TextGenerationRequest, TextGenerationResponse};
 
 /// Ambient deliberation yields to measured foreground work. Human opportunity
 /// keeps its existing turn class even when the message did not name the persona.
@@ -54,18 +55,6 @@ fn deliberation_slot_class(
         SlotClass::Turn if !attention.requires_priority() => SlotClass::Background,
         class => class,
     }
-}
-
-/// The persona's paged-in genome: the LoRA layers active for this faculty's next
-/// generation. Shared (the [`WorkspaceCycle`](super::workspace::WorkspaceCycle)
-/// holds the same handle and pages skills in/out); read wait-free on every
-/// generation via [`ArcSwap`] — virtual memory for skill, the page-in wire the
-/// genome loop trains against. Empty (the default) → base model, no gene.
-pub type GenomeHandle = Arc<ArcSwap<Vec<ActiveAdapterRequest>>>;
-
-/// A fresh, empty genome handle (base model, no gene paged in).
-pub fn empty_genome() -> GenomeHandle {
-    Arc::new(ArcSwap::from_pointee(Vec::new()))
 }
 
 /// A shared, wait-free override of the deliberation sampling temperature. `None`
@@ -94,7 +83,6 @@ mod prompt;
 pub use self::prompt::*;
 mod request;
 mod admission;
-pub(crate) mod admission_clock;
 use self::request::*;
 mod reply_claim;
 mod act_room;
@@ -103,7 +91,7 @@ mod read_receipt;
 pub use read_receipt::ReadReceipt;
 use self::reply_claim::*;
 mod verdict;
-mod prefill_during_tool;
+mod generated_turn;
 mod tool_surface;
 use super::tool_surface::{SelectedSurface, ToolSurface};
 
@@ -114,7 +102,7 @@ pub struct ActiveVisualFeedback {
 
 /// A shared, wait-free model binding — the SAME [`ArcSwap`] the faculty reads on
 /// every generation and the owning
-/// [`WorkspaceCycle`](super::workspace::WorkspaceCycle) re-homes when the served
+/// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle) re-homes when the served
 /// model changes. One `ArcSwap`, two holders — exactly like [`GenomeHandle`] and
 /// [`DecodingHandle`]. A re-home stores a fresh [`ModelBinding`]; the faculty's
 /// next generation reads it, and the genome + working memory + admission are
@@ -159,7 +147,7 @@ pub struct LlmDeliberationFaculty {
     /// The live model binding — the served adapter, the requested model, and the
     /// served context window, swapped ATOMICALLY as one unit when the served model
     /// re-homes (`serving/pin` or grid failover). Shared with the owning
-    /// [`WorkspaceCycle`](super::workspace::WorkspaceCycle) — one [`ArcSwap`], two
+    /// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle) — one [`ArcSwap`], two
     /// holders, exactly like `genome`/`decoding`. Read wait-free ONCE per turn (in
     /// [`Self::contribute`]) so an entire generation sees a consistent
     /// {adapter, model, window} triple even if a re-home lands mid-turn. See
@@ -201,7 +189,7 @@ pub struct LlmDeliberationFaculty {
     read_receipt: Option<Arc<dyn read_receipt::ReadReceipt>>,
     /// The persona's paged-in genome — the LoRA layers this faculty injects into
     /// every generation request ([`GenomeHandle`]). Shared with the owning
-    /// [`WorkspaceCycle`](super::workspace::WorkspaceCycle), which pages skills
+    /// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle), which pages skills
     /// in/out; read wait-free here on each generation. Empty → base model. This is
     /// the page-in wire the genome loop measures (`cognition/eval` A/Bs base vs a
     /// paged-in gene through this exact field).
@@ -227,20 +215,25 @@ pub struct LlmDeliberationFaculty {
     /// the ceiling; deliberately NOT a process global, because that value feeds a
     /// decision and a global read inside a decision makes tests order-dependent.
     pub working_set: Option<super::working_set::WorkingSetRegistry>,
-    /// Her context view across acts (`prompt/epoch.rs`): one epoch that only appends, turned
-    /// over when it outgrows her history's grant.
-    context_view: parking_lot::Mutex<
-        Option<continuum_context::view::View<crate::cognition::context_streams::ContextMessage>>,
-    >,
-    /// The tool set her current view epoch chose (`prompt/tools_epoch.rs`).
-    tools_epoch: parking_lot::Mutex<Option<prompt::ToolsEpoch>>,
+    /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
+    /// that only appends, turned over when it outgrows her history's grant.
+    views: prompt::Views,
+    /// The head her epoch holds (`prompt/tools_epoch.rs`): the tool set it chose and the text it was sent with, one
+    /// value under one lock, changed only where her head is.
+    head: parking_lot::Mutex<crate::cognition::working_memory::held_tools::KeptHead>,
+    /// The head her last offered prompt replaced, until the engine answers or refuses it (`prompt/tools_epoch.rs`).
+    replaced_head: parking_lot::Mutex<Option<prompt::Replaced>>,
+    /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
+    hands_seen: parking_lot::Mutex<Option<prompt::surface_receipt::Seen>>,
+    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
+    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
-    /// A measurement fork's (`fork_eval_cycle`): its turns warm their own page, never hers.
-    forked: bool,
-    /// Her prompt, prefilled into her slot while her tool runs (`prefill_during_tool.rs`).
-    prefix_warm: prefill_during_tool::PendingPrefix,
+    /// Whose page her turns warm: hers, or a measurement fork's (`fork_eval_cycle`), which never warms hers.
+    page_owner: PageOwner,
+    /// What her hippocampus surfaced, newest frame per room (`context_streams::recall`).
+    recalled: Option<continuum_flow::dataflow::Reader<crate::cognition::context_streams::recall::RecalledFrame>>,
 }
 
 impl LlmDeliberationFaculty {
@@ -270,12 +263,15 @@ impl LlmDeliberationFaculty {
             genome: empty_genome(),
             decoding: relaxed_decoding(),
             working_set: None,
-            context_view: parking_lot::Mutex::new(None),
-            tools_epoch: parking_lot::Mutex::new(None),
+            views: prompt::Views::default(),
+            head: parking_lot::Mutex::new(Default::default()),
+            replaced_head: parking_lot::Mutex::new(None),
+            hands_seen: parking_lot::Mutex::new(None),
+            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
-            forked: false,
-            prefix_warm: Default::default(),
+            page_owner: PageOwner::Mind,
+            recalled: None,
         }
     }
 
@@ -288,7 +284,7 @@ impl LlmDeliberationFaculty {
     }
 
     /// Share the persona's decoding handle — the same [`ArcSwap`] the owning
-    /// [`WorkspaceCycle`](super::workspace::WorkspaceCycle) flips to greedy for the
+    /// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle) flips to greedy for the
     /// eval window. Every generation reads it wait-free; when the eval guard sets
     /// `Some(0.0)` the next generation samples greedily, restored on guard drop.
     pub fn with_decoding(mut self, decoding: DecodingHandle) -> Self {
@@ -297,7 +293,7 @@ impl LlmDeliberationFaculty {
     }
 
     /// Share the persona's genome handle — the same [`ArcSwap`] the owning
-    /// [`WorkspaceCycle`](super::workspace::WorkspaceCycle) pages skills in/out of.
+    /// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle) pages skills in/out of.
     /// Every generation reads the current genome wait-free; a page-in on the cycle
     /// takes effect on the faculty's next generation (virtual memory for skill).
     pub fn with_genome(mut self, genome: GenomeHandle) -> Self {
@@ -306,7 +302,7 @@ impl LlmDeliberationFaculty {
     }
 
     /// Share the persona's model binding — the same [`ArcSwap`] the owning
-    /// [`WorkspaceCycle`](super::workspace::WorkspaceCycle) re-homes when the
+    /// [`WorkspaceCycle`](super::workspace_cycle::WorkspaceCycle) re-homes when the
     /// served model changes. REPLACES the throwaway handle `new` built, so after
     /// this call a `rebind_model` on the cycle takes effect on the faculty's next
     /// generation — exactly like `with_genome`/`with_decoding`. See
@@ -372,6 +368,20 @@ impl LlmDeliberationFaculty {
         !self.surface.hands().is_empty()
     }
 
+    /// How much her mind needs this turn (object model 5.7, Need): Urgent when someone addressed
+    /// her, Want when she has hands to act, Content otherwise. The Core ranks waiting turns by it,
+    /// and her lane class follows it until lanes go.
+    pub(super) fn urgency_of(&self, ws: &Workspace) -> continuum_sage::component::Urgency {
+        use continuum_sage::component::Urgency;
+        if ws.attention.requires_priority() {
+            Urgency::Urgent
+        } else if self.is_work_turn(ws) {
+            Urgency::Want
+        } else {
+            Urgency::Content
+        }
+    }
+
     /// What kind of turn this is, for its allowance: a work turn is an ACT; anything
     /// else is a PASS.
     pub fn turn_kind(&self, ws: &Workspace) -> TurnKind {
@@ -433,7 +443,7 @@ impl LlmDeliberationFaculty {
     /// after that would be measured against a stale floor. Deriving it means the requirement
     /// tracks reality for free. (#124 — de-hardcode the dynamic system.)
     pub fn framing_floor_tokens(&self) -> u32 {
-        let bare = self.compose_system(&std::collections::BTreeSet::new(), false, false, None);
+        let bare = self.compose_system(&std::collections::BTreeSet::new(), None);
         estimate_guard_tokens(&bare) as u32
     }
 
@@ -460,24 +470,12 @@ impl LlmDeliberationFaculty {
         ws.held.holds_in_progress()
     }
 
-    /// This mind's next call's bound on the lane: prefill of the prompt she did not have
-    /// cached last turn at this box's measured prefill rate, plus her last output at its
-    /// measured decode rate. Read from her LAST turn's shape (`LAST_TURN_SHAPE`) — the
-    /// prompt is rendered after the gate, so the previous turn is the honest predictor.
-    /// `None` when any term is unmeasured: an absence is not a number (the probe says so).
-    fn expected_occupancy(&self) -> Option<std::time::Duration> {
-        expected_occupancy_for(self.persona_id)
-    }
-
-    /// The bound this turn carries on the wire (`TextGenerationRequest::turn_bound`):
-    /// her expected occupancy with headroom (`inference::turn_bound`). Every waiting
-    /// seam — the header wait, the stream's queue budget, the remote deadline — takes
-    /// `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first
-    /// byte) is waited out, never read as dead (card ba82d0a0). `None` until her first
-    /// measured turn on a measured box: the floors govern alone, an absence is not a
-    /// number.
-    fn turn_bound(&self) -> Option<std::time::Duration> {
-        let expected = self.expected_occupancy();
+    /// The bound a turn expected to take `expected` carries on the wire (`TextGenerationRequest::turn_bound`), with
+    /// headroom (`inference::turn_bound`). Every waiting seam — the header wait, the stream's queue budget, the remote
+    /// deadline — takes `max(its floor, this)`, so a 30k prompt on a 25 tok/s box (~1200 s to the first byte) is waited
+    /// out, never read as dead (card ba82d0a0). `None` until her first measured turn on a measured box: the floors
+    /// govern alone, an absence is not a number.
+    fn turn_bound(&self, expected: Option<std::time::Duration>) -> Option<std::time::Duration> {
         let bound = crate::inference::turn_bound::from_expectation(expected);
         if let (Some(expected), Some(bound)) = (expected, bound) {
             continuum_base::probe!(
@@ -606,30 +604,6 @@ impl LlmDeliberationFaculty {
 static LAST_TURN_SHAPE: std::sync::LazyLock<dashmap::DashMap<uuid::Uuid, TurnShape>> =
     std::sync::LazyLock::new(dashmap::DashMap::new);
 
-/// A MIND'S MEASURED TURN, READABLE FROM OUTSIDE HER FACULTY (card ebce2ba0). The same
-/// number [`LlmDeliberationFaculty::expected_occupancy`] serves — her last turn's shape at
-/// this box's measured prefill and decode rates — exposed so the seams ABOVE the faculty
-/// can size their own bounds from it instead of from a constant. The act deadline
-/// (`act_observe::settle`) is the first such caller: it was reaping generations that were
-/// still inside the bound the request itself carried.
-///
-/// `None` when any term is unmeasured (her first turn, an unmeasured box): an absence is
-/// not a number, and the named constant then governs alone.
-///
-/// The rates come through the SAME ladder the fill cap reads (fresh → stale → the box's
-/// most conservative → none), not the fresh-only read: a stale 63 t/s point was good
-/// enough to ADMIT a 1907-token prompt on the IntelMac (card c30a4757) while this
-/// function, asking for fresh only, returned `None` and left the 300 s floor to govern
-/// the wait for the prompt that rate had sized. One rate, one meaning: what sizes the
-/// prompt sizes its wait.
-pub(crate) fn expected_occupancy_for(persona_id: uuid::Uuid) -> Option<std::time::Duration> {
-    let shape = LAST_TURN_SHAPE.get(&persona_id).map(|s| *s)?;
-    let model = crate::inference::llama_server::current_serving().active_model?;
-    let prefill_tps = crate::inference::prefill_rate::measured_rate_for(&model).tps?;
-    let decode_tps = crate::inference::decode_knee::rate_for(&model).tps?;
-    occupancy_of(shape, prefill_tps, decode_tps)
-}
-
 /// PURE: the wall time one turn of `shape` is expected to occupy the lane at this box's
 /// measured rates — the UNCACHED prompt at `prefill_tps` plus the output at `decode_tps`.
 /// `None` unless both rates are positive numbers: an absence (or a NaN) is not a number.
@@ -687,13 +661,14 @@ pub mod test_support {
             provider: "scripted".to_string(),
             usage: UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: "scripted".to_string(),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls,
             reasoning: None,
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         }
     }
 
@@ -710,6 +685,16 @@ pub mod test_support {
         }
     }
 
+    /// Where the scripted engine stands.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Serves {
+        Elsewhere,
+        /// It admits by the engine's exact prompt count (`counts_prompts_exactly`).
+        Counting,
+        /// It is the node's own engine, which counts too and runs her genes (`serves_on_shared_pool`).
+        OnThisNode,
+    }
+
     /// Adapter that replays a canned response sequence and records every
     /// request it received — so a test can assert the agent loop both
     /// re-generated and threaded the tool results back into the re-prompt.
@@ -719,8 +704,7 @@ pub mod test_support {
         pub seen: Mutex<Vec<TextGenerationRequest>>,
         pub rejections: Mutex<VecDeque<crate::ai::inference_error::InferenceError>>,
         pub live_window: Option<u32>,
-        /// The adapter admits by the engine's exact prompt count (`counts_prompts_exactly`).
-        pub counts_exactly: bool,
+        pub serves: Serves,
         /// Where a served prompt stays (`prompt_cache`): `PinnedSlot` makes her act warm her prefix.
         pub prompt_cache: crate::ai::adapter::PromptCache,
         /// The dispatch terms of every request, in order (`generate_admitted`), aligned with `seen`.
@@ -737,7 +721,7 @@ pub mod test_support {
                 seen: Mutex::new(Vec::new()),
                 rejections: Mutex::new(VecDeque::new()),
                 live_window: None,
-                counts_exactly: false,
+                serves: Serves::Elsewhere,
                 prompt_cache: crate::ai::adapter::PromptCache::NotKept,
                 terms_seen: Mutex::new(Vec::new()),
                 window_sequence: Mutex::new(VecDeque::new()),
@@ -782,7 +766,10 @@ pub mod test_support {
             "scripted"
         }
         fn counts_prompts_exactly(&self) -> bool {
-            self.counts_exactly
+            self.serves != Serves::Elsewhere
+        }
+        fn serves_on_shared_pool(&self) -> bool {
+            self.serves == Serves::OnThisNode
         }
         fn prompt_cache(&self) -> crate::ai::adapter::PromptCache {
             self.prompt_cache

@@ -61,24 +61,22 @@
 //!
 //! ## Performance
 //!
-//! Single `Mutex<BufWriter<File>>` per sink. Probes are not on the
-//! hot path of cognition (the LLM call dominates by 4-5 orders of
-//! magnitude); the lock contention from N persona loops writing
-//! one line per turn is dwarfed by the inference cost. If the
-//! substrate ever needs lock-free sink the right shape is per-class
-//! channels + dedicated writer task — same pattern
-//! `ProbeRouterLayer` already uses. Not load-bearing today.
+//! A probe serializes its line and hands it to the ledger's one writer thread (`writer.rs`): no lock, no
+//! syscall and no rotation on the caller's thread, the engine's included.
 
 use std::collections::HashSet;
-use std::fs::OpenOptions;
-use std::io::{BufWriter, Write};
+use std::io::BufWriter;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 use tracing::field::{Field, Visit};
 use tracing::{span::Attributes, Event, Id, Subscriber};
 use tracing_subscriber::{layer::Context, registry::LookupSpan, Layer};
+
+mod writer;
+
+pub use writer::LineWriter;
 
 use super::current_uri_chain;
 use super::probe_router::ProbeEvent;
@@ -87,27 +85,38 @@ use super::probe_span_meta::{
 };
 
 /// Env var carrying a directory path for rolling JSONL probe capture.
-/// Daily rotation, last `DEFAULT_MAX_LOG_FILES` retained, disk usage
+/// Size rotation under `capped_appender`'s one limit, disk usage
 /// bounded by design. The ONLY env-based entry point — per
 /// `[[auto-clean-is-structural-not-operational]]` any substrate writer
 /// that grows incrementally MUST auto-clean structurally.
 ///
-/// Single-file mode is reachable in-code via
-/// [`JsonlProbeFileSink::new`] for tests + explicit forensic capture;
-/// it is deliberately NOT exposed as an env var to keep operators on
-/// the bounded-by-design path.
+/// There is no single-file mode: every sink rolls (the unbounded constructor
+/// had no production caller and is deleted, #6208).
 pub const ENV_PROBE_DIR: &str = "CONTINUUM_PROBE_DIR";
 
 /// Env var carrying the comma-separated class filter. Empty/unset =
 /// all classes pass through.
 pub const ENV_PROBE_CLASSES: &str = "CONTINUUM_PROBE_CLASSES";
 
-/// Default retention for the rolling-file mode — last 7 days. Matches
-/// the fmt-layer rolling retention so operators learn one number.
-pub const DEFAULT_MAX_LOG_FILES: usize = 7;
+/// Generations the rolling sink keeps: the appender's own `KEEP`, the number the broker's
+/// rotation pool budgets against, never a second count (this sink kept 7 against its 8).
+pub use crate::routing::capped_appender::KEEP as DEFAULT_MAX_LOG_FILES;
+
 
 /// The live probe ledger; the rotation pool that governs its generations names it too.
 pub const PROBE_LEDGER_FILE: &str = "continuum-probes.jsonl";
+
+/// The process's probe ledger, once opened.
+static LEDGER: OnceLock<Arc<LineWriter>> = OnceLock::new();
+
+/// Wait until every probe line handed to the process's ledger is written, or counted as failed. `true` when no
+/// ledger is open (nothing is owed). A stop's settle calls it before it reports how many writes failed.
+pub async fn settled() -> bool {
+    match LEDGER.get() {
+        Some(ledger) => ledger.settle().await,
+        None => true,
+    }
+}
 
 /// JSONL-on-disk consumer for `probe!` events.
 ///
@@ -116,16 +125,11 @@ pub const PROBE_LEDGER_FILE: &str = "continuum-probes.jsonl";
 /// in-process, this one persists to disk. Both visit the same
 /// tracing event independently; neither blocks the other.
 pub struct JsonlProbeFileSink {
-    /// On-disk target. In single-file mode this is the file path; in
-    /// rolling mode this is the directory holding dated rotation files.
-    /// Same field surfaces both modes so logging / tests don't need to
-    /// branch on the mode.
+    /// On-disk target: the directory holding the dated rotation files.
     target: PathBuf,
-    /// `Box<dyn Write + Send>` wraps whichever underlying writer the
-    /// constructor chose — `BufWriter<File>` for single-file mode,
-    /// `BufWriter<RollingFileAppender>` for rolling mode. Identical
-    /// hot-path code regardless of mode.
-    writer: Mutex<Box<dyn Write + Send>>,
+    /// The ledger's writer thread: a size-rotated appender in production, any writer in tests (a disk that refuses
+    /// writes).
+    writer: Arc<LineWriter>,
     /// Empty set = no filter (all classes pass). Non-empty = only
     /// classes in this set get persisted.
     allowed_classes: HashSet<String>,
@@ -179,41 +183,10 @@ impl std::error::Error for ProbeFileSinkError {
 }
 
 impl JsonlProbeFileSink {
-    /// Construct a sink writing to a single file at `path`.
-    /// **Single-file / forensic mode** — append-only, no rotation,
-    /// grows unbounded. Use [`new_rolling`](Self::new_rolling) for
-    /// production captures per the
-    /// `[[auto-clean-is-structural-not-operational]]` doctrine.
-    ///
-    /// Empty `allowed_classes` = all classes pass. File is opened in
-    /// append mode (created if missing). Buffer flushes per line via
-    /// `BufWriter::new`'s default + explicit `flush` after each event
-    /// (chosen for `tail -f`-ability — operators expect the line to
-    /// appear immediately, not after the buffer fills).
-    pub fn new<P: AsRef<Path>>(
-        path: P,
-        allowed_classes: HashSet<String>,
-    ) -> Result<Self, ProbeFileSinkError> {
-        let path = path.as_ref().to_path_buf();
-        let file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .map_err(|source| ProbeFileSinkError::OpenFailed {
-                path: path.clone(),
-                source,
-            })?;
-        Ok(Self {
-            target: path,
-            writer: Mutex::new(Box::new(BufWriter::new(file))),
-            allowed_classes,
-        })
-    }
-
     /// Construct a sink writing to a **rotating** JSONL file under
-    /// `dir`. **Rolling / production mode.** Daily rotation, retains
-    /// last `max_log_files` days (default
-    /// [`DEFAULT_MAX_LOG_FILES`] when called via env). Disk usage
+    /// `dir`, rotated at `capped_appender::MAX_LOG_BYTES` and keeping
+    /// `max_log_files` generations (`DEFAULT_MAX_LOG_FILES`, the appender's `KEEP`: the bound the
+    /// `PressureBroker`'s rotation pool budgets against. Disk usage
     /// bounded by design.
     ///
     /// Implements `[[auto-clean-is-structural-not-operational]]`:
@@ -239,29 +212,25 @@ impl JsonlProbeFileSink {
         // Size-rotated, not clock-rotated — see [`crate::routing::capped_appender`]. The
         // probe stream is the HIGHEST-volume writer in the substrate (one JSON line per
         // load-bearing decision across every tokio task), so a clock-based "bound" is even
-        // less of one here than for the fmt log. `max_log_files` keeps its meaning: how many
-        // generations survive. What changes is that a generation now has a size.
-        let appender = crate::routing::capped_appender::CappedAppender::with_limits(
-            &dir,
-            PROBE_LEDGER_FILE,
-            crate::routing::capped_appender::MAX_LOG_BYTES,
-            max_log_files,
-        )
+        // less of one here than for the fmt log. A generation has the appender's size; how many
+        // survive is `max_log_files` (`DEFAULT_MAX_LOG_FILES` is the appender's `KEEP`).
+        let appender = crate::routing::capped_appender::CappedAppender::with_limits(&dir, PROBE_LEDGER_FILE, crate::routing::capped_appender::MAX_LOG_BYTES, max_log_files)
         .map_err(|source| ProbeFileSinkError::OpenFailed {
             path: dir.clone(),
             source,
         })?;
-        Ok(Self {
-            target: dir,
-            writer: Mutex::new(Box::new(BufWriter::new(appender))),
-            allowed_classes,
-        })
+        // A backlog of one generation's bytes: past it the disk is not keeping up, and a line is counted, not waited on.
+        let writer = Arc::new(LineWriter::spawn(Box::new(BufWriter::new(appender)), crate::routing::capped_appender::MAX_LOG_BYTES).map_err(|source| {
+            ProbeFileSinkError::OpenFailed { path: dir.clone(), source }
+        })?);
+        // the first ledger opened is the process's: a stop's settle waits on it (`settled`)
+        let _ = LEDGER.set(Arc::clone(&writer));
+        Ok(Self { target: dir, writer, allowed_classes })
     }
 
     /// Construct from `CONTINUUM_PROBE_DIR` + `CONTINUUM_PROBE_CLASSES`.
     /// The ONLY env-based entry point — rolling mode, structural
-    /// auto-clean, bounded disk usage. Single-file mode is reachable
-    /// only via [`new`](Self::new) in-code for tests + forensic capture.
+    /// auto-clean, bounded disk usage.
     ///
     /// Returns `Err(EnvVarUnset)` if `CONTINUUM_PROBE_DIR` is missing —
     /// callers treat that as "sink intentionally disabled, install no
@@ -277,24 +246,34 @@ impl JsonlProbeFileSink {
                     .filter(|c| !c.is_empty())
                     .collect::<HashSet<_>>()
             })
-            .unwrap_or_default();
+            .unwrap_or_default(); // JUSTIFIED: an unset class filter is documented as "every class passes", not an unknown
         Self::new_rolling(dir, allowed_classes, DEFAULT_MAX_LOG_FILES)
     }
 
-    /// The on-disk target the sink writes to. In single-file mode this
-    /// is the file path; in rolling mode this is the directory holding
-    /// the dated rotation files. Useful for tests + boot logging.
+    /// Its writer, so a test can wait for what it handed over before reading the ledger.
+    #[cfg(test)]
+    pub(crate) fn ledger(&self) -> Arc<LineWriter> {
+        Arc::clone(&self.writer)
+    }
+
+    /// The directory the sink rolls its dated files in. Useful for
+    /// tests + boot logging.
     pub fn target(&self) -> &Path {
         &self.target
     }
 
-    /// Write one ProbeEvent as a JSONL line. Flushes immediately so
-    /// `tail -f` works. Errors are dropped silently — a sink that
-    /// can't write its line to disk SHOULDN'T panic the persona
-    /// service loop. The next event tries again; persistent failures
-    /// surface via the file's apparent staleness, not a substrate
-    /// crash.
+    /// Hand one ProbeEvent to the ledger's writer as a JSONL line; the writer flushes each burst, so `tail -f`
+    /// works. A line it cannot write never fails its caller (a
+    /// probe is telemetry); it is counted in `continuum_base::probe_writes`,
+    /// so a reader that claims records reached the log says how many did not.
     fn write_one(&self, captured_at_ms: u64, ev: &ProbeEvent) {
+        if !self.wrote(captured_at_ms, ev) {
+            continuum_base::probe_writes::count_failure();
+        }
+    }
+
+    /// Whether the line was serialized and handed to the writer (which counts its own failures).
+    fn wrote(&self, captured_at_ms: u64, ev: &ProbeEvent) -> bool {
         #[derive(Serialize)]
         struct OnDiskEnvelope<'a> {
             captured_at_ms: u64,
@@ -313,15 +292,19 @@ impl JsonlProbeFileSink {
             fields: &ev.fields,
         };
 
-        let Ok(line) = serde_json::to_string(&envelope) else {
-            return;
+        let Ok(mut line) = serde_json::to_vec(&envelope) else { // disk format: the JSONL line this sink exists to write
+            return false;
         };
-        let Ok(mut guard) = self.writer.lock() else {
-            return; // poisoned lock — sink is effectively dead; don't crash callers
-        };
-        if writeln!(guard, "{line}").is_ok() {
-            let _ = guard.flush();
-        }
+        line.push(b'\n');
+        self.writer.line(line); // counts its own failures: a backlog past its bound, a refused write
+        true
+    }
+}
+
+/// A sink that goes has written what it was handed: its lines are on disk, or counted as failed, before it is gone.
+impl Drop for JsonlProbeFileSink {
+    fn drop(&mut self) {
+        self.writer.settled();
     }
 }
 

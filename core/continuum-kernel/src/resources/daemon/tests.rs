@@ -1,44 +1,9 @@
 #![cfg(test)]
     use super::*;
     use crate::resources::capacity::MockCapacitySource;
+    use crate::resources::Ask;
     use crate::resources::consumer::{ConsumerFootprint, ReclaimRequest, ReclaimStatus};
     use std::sync::atomic::{AtomicU64, Ordering};
-
-    // what this catches: the drift probe must fire on a MATERIAL CHANGE, not every
-    // tick — a stable untracked residency logged 1/sec is the flood this fixes (live
-    // 2026-07-14: 8976 identical lines). First drift fires; an unchanged/tiny-jitter
-    // drift stays silent; a material move re-fires; a resolved drift resets so the
-    // next residency fires again.
-    #[test]
-    fn drift_probe_reports_on_material_change_not_every_tick() {
-        let gb: u64 = 1024 * 1024 * 1024;
-        let mut last = 0u64;
-        // First untracked residency → fires.
-        assert!(drift_should_report(2 * gb, &mut last), "first drift fires");
-        // Same drift next tick → silent (this is the 1/sec flood we're killing).
-        assert!(
-            !drift_should_report(2 * gb, &mut last),
-            "stable drift stays silent"
-        );
-        // Sub-threshold jitter → still silent.
-        assert!(
-            !drift_should_report(2 * gb + 1024 * 1024, &mut last),
-            "1MiB jitter is not material"
-        );
-        // A material move (a lane spin-up) → re-fires.
-        assert!(
-            drift_should_report(2 * gb + DRIFT_REPORT_DELTA_BYTES, &mut last),
-            "material move re-fires"
-        );
-        // Drift resolves → silent, but state resets…
-        assert!(!drift_should_report(0, &mut last), "resolution is silent");
-        assert_eq!(last, 0, "resolved drift resets the baseline");
-        // …so a returning residency fires again.
-        assert!(
-            drift_should_report(2 * gb, &mut last),
-            "a returning residency re-fires"
-        );
-    }
 
     /// A scriptable consumer: holds bytes, frees per a configurable response so a
     /// scenario can make it Release / tier-down-Partial / Defer / panic on cue.
@@ -129,7 +94,7 @@
         }
     }
 
-    fn req(consumer: &str, bytes: u64, ttl_ms: u64, policy: ReclaimPolicy) -> LeaseRequest {
+    pub(super) fn req(consumer: &str, bytes: u64, ttl_ms: u64, policy: ReclaimPolicy) -> LeaseRequest {
         LeaseRequest {
             consumer_id: consumer.into(),
             kind: ResourceKind::Vram,
@@ -180,6 +145,10 @@
                 .acquire_guarded(&req("eval-lane", 6_000, 60_000, ReclaimPolicy::Pinned))
                 .expect("6GB fits under the 10GB ceiling");
             assert_eq!(guard.bytes(), 6_000, "guard reports the held bytes");
+            let view = guard.view().expect("live lease");
+            let busy = daemon.governor.lock();
+            assert_eq!(view.bytes_at(0), 6_000, "native callback reads without locking the governor");
+            drop(busy);
             // What this catches: a planner must not pair a post-release budget
             // with a pre-release lease and omit the same reservation twice.
             let read = daemon.replacement_budget_snapshot("serving", ResourceKind::Vram);
@@ -683,4 +652,295 @@
             daemon.is_over_budget(),
             "still over budget — nothing was freed"
         );
+    }
+
+    // what this catches (card 9d856843): a component waiting for memory that cannot hear a release
+    // (nothing said on the bus), finds the topic empty when it attaches late, or wakes on boards
+    // that changed nothing it watches. The authority says its kinds at once, says each lease and
+    // release in order, and says nothing for an unchanged board; a second writer is refused.
+    #[tokio::test]
+    async fn what_is_free_is_said_at_attach_and_on_each_change_only() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 10_000));
+        let daemon = ResourceDaemon::start(vec![src], vec![], DaemonConfig::default());
+        let bus = continuum_sage::component::Bus::new();
+        daemon.say_on(&bus).expect("test: the authority is the first writer");
+        assert!(daemon.say_on(&bus).is_err(), "a second writer is refused");
+        let free = |seq: u64| {
+            let said = bus.reader::<Free>(FREE, continuum_sage::component::Key::ONE).latest().expect("test: a value is said");
+            assert_eq!(said.provenance.by.seq, seq, "said {seq} times");
+            said.value.kind(ResourceKind::Vram).expect("test: VRAM is governed").available
+        };
+        assert_eq!(free(1), 10_000, "said at once: a late reader reads a value");
+
+        let guard = daemon.acquire_guarded(&req("held", 4_000, u64::MAX, ReclaimPolicy::Pinned)).expect("test: granted");
+        assert_eq!(free(2), 6_000, "a lease is said");
+        daemon.publish_locked(&daemon.governor.lock());
+        assert_eq!(free(2), 6_000, "an unchanged board says nothing");
+        drop(guard);
+        assert_eq!(free(3), 10_000, "a release is said, with nothing else changing");
+    }
+
+    // what this catches (Codex's contract for the trainer, 2026-11-26): kernel leases take everything, a
+    // seat's ask waits, a kernel release grants it as a lease its owner takes without asking again, and a
+    // ticket dropped while waiting leaves no wait behind.
+    #[tokio::test]
+    async fn an_ask_waits_on_the_authority_and_is_granted_on_release() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 10_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let serving = daemon.acquire_guarded(&req("serving", 10_000, u64::MAX, ReclaimPolicy::Pinned)).expect("test: serving takes everything");
+        let Ok(Ask::Waiting { ticket: mut seat, short }) = daemon.ask(&req("learning:her", 5_000, u64::MAX, ReclaimPolicy::Graceful)) else {
+            panic!("test: the seat waits")
+        };
+        assert_eq!(short, 5_000);
+        assert!(seat.granted().is_none(), "nothing released yet");
+        let Ok(Ask::Waiting { ticket: gone, .. }) = daemon.ask(&req("learning:him", 1_000, u64::MAX, ReclaimPolicy::Graceful)) else {
+            panic!("test: a second seat waits")
+        };
+        drop(gone); // its owner stopped wanting it
+        drop(serving); // a kernel release
+        let lease = seat.granted().expect("test: granted on the release, not asked again");
+        assert_eq!(lease.bytes(), 5_000);
+        assert_eq!(daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Vram).map(|k| k.available_bytes), Some(5_000), "the withdrawn seat holds nothing");
+        drop(lease);
+        assert_eq!(daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Vram).map(|k| k.available_bytes), Some(10_000));
+    }
+
+    // what this catches (Cormac and Codex, the 5090, 2026-11-26): a lesson sized within the whole card
+    // asked for 29.5 GB while the core held 30.7 GB of it, and waited forever. The ceiling is capacity
+    // less what nothing can demote (residents' weights) and what others hold; a residency let go moves its
+    // bytes to external until the physical reading drops, so it never opens room that is not there. The
+    // byte counts are the 5090's board at 15:07Z; the core's weights split is a fixture, not a reading.
+    #[tokio::test(start_paused = true)]
+    async fn the_ceiling_is_capacity_less_fixed_weights_and_what_others_hold() {
+        const CAPACITY: u64 = 34_190_917_632;
+        const USED: u64 = 32_436_649_984;
+        const CORE: u64 = 30_721_118_208;
+        const CORE_WEIGHTS: u64 = 17_000_000_000;
+        const EMBED: u64 = 633_205_120;
+        let source = Arc::new(MockCapacitySource::new(ResourceKind::Vram, CAPACITY));
+        source.set_used(USED);
+        let daemon = ResourceDaemon::start(vec![source as Arc<dyn CapacitySource>], vec![], DaemonConfig::default());
+        let ceiling = |daemon: &ResourceDaemon| Free::of(&daemon.board()).kind(ResourceKind::Vram).map(|kind| kind.ceiling);
+        let _embed = daemon.hold_residency("embed", [ResidentFloor { kind: ResourceKind::Vram, resident: EMBED, headroom: 0, fixed: EMBED }]);
+        let core = daemon.hold_residency("core", [ResidentFloor { kind: ResourceKind::Vram, resident: CORE, headroom: 0, fixed: CORE_WEIGHTS }]);
+        let external = USED - CORE - EMBED;
+        assert_eq!(ceiling(&daemon), Some(CAPACITY - CORE_WEIGHTS - EMBED - external), "the core's KV and workspace count toward the ceiling, its weights never");
+        drop(core);
+        assert_eq!(ceiling(&daemon), Some(CAPACITY - EMBED - (USED - EMBED)), "let go but still resident: external, not room");
+    }
+
+    /// A holder that answers the law as scripted and counts what it was asked.
+    pub(super) struct Answering {
+        pub(super) asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
+        pub(super) answer: ReclaimOutcome,
+    }
+
+    impl crate::resources::Holder for Answering {
+        fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
+            let due = due.clone();
+            self.asked.lock().expect("test: the holder's log").push(due); // expect: the test's own lock
+            self.answer.clone()
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
+        }
+    }
+
+    pub(super) fn vram_free(daemon: &ResourceDaemon) -> Option<u64> {
+        daemon.board().kinds.iter().find(|k| k.kind == ResourceKind::Vram).map(|k| k.available_bytes)
+    }
+
+    // what this catches (step 3 part 6): a learning seat's elastic lease never asked to give back while a
+    // higher wait starves, asked again on every tick, or its deferred answer lost: the law asks once, the
+    // seat finishes, and releasing its lease grants the higher wait.
+    #[tokio::test]
+    async fn the_law_asks_an_elastic_lease_once_and_its_release_grants_the_higher_wait() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let seat = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the seat fits");
+        let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
+        let registered: Arc<dyn crate::resources::Holder> = holder.clone();
+        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, registered).expect("test: the seat is elastic");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200);
+        daemon.deliver_resizes();
+        daemon.deliver_resizes();
+        let asked = holder.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
+        assert_eq!(asked.len(), 1, "asked once, never again for the same target");
+        assert_eq!((asked[0].held, asked[0].to), (600, 300), "asked to give back exactly what the turn lacks");
+        assert!(turn.granted().is_none(), "deferred: nothing is given back yet");
+        drop(seat); // the seat finished: its lease is released, its own fence
+        let lease = turn.granted().expect("test: the release grants the turn");
+        assert_eq!(lease.bytes(), 700);
+        assert_eq!(vram_free(&daemon), Some(300));
+    }
+
+    // what this catches (Fable and Codex on #6287 at 6083030588): a wait that ALREADY outranks a lease when it
+    // turns elastic. Its shrink is said once, so a holder registered after the governor section released could
+    // miss it, and the wait would never get room. The holder now registers in the same section, before the
+    // lease turns elastic, so hold_elastic itself delivers that shrink exactly once. (The gap a daemon tick
+    // could fall into is gone structurally; no test can force a tick into it without a hook in production.)
+    #[tokio::test]
+    async fn a_wait_that_already_outranks_is_asked_of_the_new_holder_once() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let seat = daemon.acquire_guarded(&req("learning:her", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the seat fits");
+        let Ok(Ask::Waiting { ticket: turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200); // the turn outranks before the seat is elastic: nothing to ask yet
+        let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Deferred, detail: None } });
+        let registered: Arc<dyn crate::resources::Holder> = holder.clone();
+        daemon.hold_elastic(&seat, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, registered).expect("test: the seat is elastic");
+        daemon.deliver_resizes();
+        let asked = holder.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
+        assert_eq!(asked.len(), 1, "the waiting turn's shrink reached the new holder, once");
+        assert_eq!((asked[0].held, asked[0].to), (600, 300));
+    }
+
+    // what this catches: bytes a holder gives back at once not credited until some later release.
+    #[tokio::test]
+    async fn bytes_given_back_at_once_shrink_the_lease_and_grant_the_wait() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let window = daemon.acquire_guarded(&req("embed", 600, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
+        let holder = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 300, status: ReclaimStatus::Partial, detail: None } });
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 100, priority: 10 }, holder).expect("test: elastic");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200);
+        daemon.deliver_resizes();
+        assert_eq!(window.bytes(), 300, "given back at once: the lease shrank");
+        assert!(turn.granted().is_some(), "and the turn is granted from it");
+    }
+
+    /// A holder of `held` bytes that takes half of any room offered, and counts the offers.
+    struct TakesHalf {
+        held: u64,
+        offers: std::sync::Mutex<Vec<crate::resources::GrowDue>>,
+    }
+
+    impl crate::resources::Holder for TakesHalf {
+        fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
+            ReclaimOutcome::released(due.held - due.to)
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            self.offers.lock().expect("test: the holder's log").push(due.clone()); // expect: the test's own lock
+            crate::resources::Grown { now: self.held + (due.to - self.held) / 2 }
+        }
+    }
+
+    // what this catches (Joel, 2026-12-07: "Systems that only reduce usually trend to smallest"): a law that only
+    // shrinks. Room no wait needs is offered to an elastic lease toward its want, charged to it first; what its
+    // holder does not take comes back and its want drops to what it took, so it is not offered again; a higher
+    // wait still asks it back.
+    #[tokio::test]
+    async fn room_no_wait_needs_is_offered_and_what_is_not_taken_comes_back() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let window = daemon.acquire_guarded(&req("embed", 300, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the window fits");
+        let free = vram_free(&daemon).expect("test: vram is told");
+        let holder = Arc::new(TakesHalf { held: 300, offers: std::sync::Mutex::new(Vec::new()) });
+        daemon.hold_elastic(&window, crate::resources::Elastic { floor: 100, want: 300 + free, priority: 10 }, Arc::<TakesHalf>::clone(&holder)).expect("test: elastic");
+        daemon.deliver_resizes();
+        let offers = holder.offers.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
+        assert_eq!(offers.iter().map(|offer| offer.to).collect::<Vec<_>>(), vec![300 + free], "offered all the room, once");
+        let took = 300 + free / 2;
+        assert_eq!(window.bytes(), took, "charged what it took, no more");
+        assert_eq!(vram_free(&daemon), Some(free - free / 2), "what it did not take came back");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 1_000 - 100, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200);
+        daemon.deliver_resizes();
+        assert_eq!(window.bytes(), 100, "a higher wait asks it back down to its floor");
+        assert!(turn.granted().is_some());
+    }
+
+    /// A holder that gives back half of what it is asked the first time, then the rest.
+    struct HalfThenRest {
+        asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
+    }
+
+    impl crate::resources::Holder for HalfThenRest {
+        fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
+            let mut asked = self.asked.lock().expect("test: the holder's log"); // expect: the test's own lock
+            let gap = due.held - due.to;
+            let freed = if asked.is_empty() { gap / 2 } else { gap };
+            let due = due.clone();
+            asked.push(due);
+            ReclaimOutcome { freed_bytes: freed, status: ReclaimStatus::Partial, detail: None }
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
+        }
+    }
+
+    // what this catches (Fable on #6287 at 8ffcc4d05c): a Partial answer leaving the rest of its ask unasked,
+    // so the outranking wait strands. Bytes given back go through the lease's own shrink, which returns its
+    // entry to Committed, so the next settle asks again for what is still short: one wait, two elastic leases,
+    // the first gives back half, is asked again for the remainder, and the wait is granted.
+    #[tokio::test]
+    async fn a_partial_answer_is_asked_again_for_the_remainder_until_the_wait_fits() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let first = daemon.acquire_guarded(&req("embed:a", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the first fits");
+        let second = daemon.acquire_guarded(&req("embed:b", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the second fits");
+        let partial = Arc::new(HalfThenRest { asked: std::sync::Mutex::new(Vec::new()) });
+        let whole = Arc::new(GivesItsGap { asked: std::sync::Mutex::new(Vec::new()) });
+        let (partial_holder, whole_holder): (Arc<dyn crate::resources::Holder>, Arc<dyn crate::resources::Holder>) = (partial.clone(), whole.clone());
+        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, partial_holder).expect("test: elastic");
+        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, whole_holder).expect("test: elastic");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 700, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200); // asks each outranked lease at once: the first gives back half
+        assert!(turn.granted().is_none(), "half given back: still short");
+        daemon.deliver_resizes();
+        let asked = partial.asked.lock().expect("test: the holder's log").clone(); // expect: the test's own lock
+        assert_eq!(asked.len(), 2, "asked again for the remainder after a Partial");
+        assert_eq!(asked[1].held, asked[0].held - (asked[0].held - asked[0].to) / 2, "the second ask starts from what it holds now");
+        assert_eq!(whole.asked.lock().expect("test: the holder's log").len(), 1, "the lease that gave its whole gap is asked once"); // expect: the test's own lock
+        assert!(turn.granted().is_some(), "the remainder given back: the wait fits");
+    }
+
+    /// A holder that gives back exactly what it is asked.
+    struct GivesItsGap {
+        asked: std::sync::Mutex<Vec<crate::resources::ShrinkDue>>,
+    }
+
+    impl crate::resources::Holder for GivesItsGap {
+        fn shrink(&self, due: &crate::resources::ShrinkDue) -> ReclaimOutcome {
+            let freed = due.held - due.to;
+            let due = due.clone();
+            self.asked.lock().expect("test: the holder's log").push(due); // expect: the test's own lock
+            ReclaimOutcome { freed_bytes: freed, status: ReclaimStatus::Partial, detail: None }
+        }
+        fn grow(&self, due: &crate::resources::GrowDue) -> crate::resources::Grown {
+            crate::resources::Grown { now: due.to } // shrink-only holders: never offered (their want is their floor)
+        }
+    }
+
+    // what this catches (Fable on #6287 at d8fbe6bc5c): a Refused answer leaving its share of the gap unasked,
+    // so the wait strands until something frees by itself. A refusal declares the lease fixed (it keeps all it
+    // holds) until its holder marks it elastic again, and the law asks the elastic leases left for the whole
+    // gap: two elastic leases, the first refuses, the second gives back everything the wait lacks.
+    #[tokio::test]
+    async fn a_refused_lease_keeps_its_bytes_and_the_rest_of_the_gap_is_asked_of_the_others() {
+        let src = Arc::new(MockCapacitySource::new(ResourceKind::Vram, 1_000));
+        let config = DaemonConfig { tick_interval: Duration::from_secs(3600), min_reclaim_budget: Duration::from_millis(100), governor: GovernorConfig { min_dwell_ms: 0, graceful_grace_ms: 50 } };
+        let daemon = ResourceDaemon::start(vec![src], vec![], config);
+        let first = daemon.acquire_guarded(&req("embed:a", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the first fits");
+        let second = daemon.acquire_guarded(&req("embed:b", 400, u64::MAX, ReclaimPolicy::Graceful)).expect("test: the second fits");
+        let refusing = Arc::new(Answering { asked: std::sync::Mutex::new(Vec::new()), answer: ReclaimOutcome { freed_bytes: 0, status: ReclaimStatus::Refused, detail: None } });
+        let giving = Arc::new(GivesItsGap { asked: std::sync::Mutex::new(Vec::new()) });
+        let (refusing_holder, giving_holder): (Arc<dyn crate::resources::Holder>, Arc<dyn crate::resources::Holder>) = (refusing.clone(), giving.clone());
+        daemon.hold_elastic(&first, crate::resources::Elastic { floor: 0, want: 0, priority: 5 }, refusing_holder).expect("test: elastic");
+        daemon.hold_elastic(&second, crate::resources::Elastic { floor: 0, want: 0, priority: 10 }, giving_holder).expect("test: elastic");
+        let Ok(Ask::Waiting { ticket: mut turn, .. }) = daemon.ask(&req("serving", 500, u64::MAX, ReclaimPolicy::Pinned)) else { panic!("test: the turn waits") };
+        turn.prioritize(200); // the lower-priority first is asked first, and refuses
+        daemon.deliver_resizes(); // the refused share is asked of the second
+        assert_eq!(refusing.asked.lock().expect("test: the holder's log").len(), 1, "a refusing lease is not asked again"); // expect: the test's own lock
+        assert_eq!(first.bytes(), 400, "refused: it keeps everything it holds");
+        assert_eq!(second.bytes(), 100, "the second gave back the whole gap: 500 wanted, 200 free");
+        assert!(turn.granted().is_some(), "and the wait fits");
     }

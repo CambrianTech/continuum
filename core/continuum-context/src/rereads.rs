@@ -290,9 +290,9 @@ mod tests {
     use super::*;
     use crate::cause::{Act, Cause, ContentHash, ElementId, Fingerprint, ToolEffect};
 
-    struct Reads(Vec<Item<String>>);
+    struct Reads<'a>(&'a [Item<String>]);
 
-    impl Source<String> for Reads {
+    impl Source<String> for Reads<'_> {
         fn name(&self) -> &str {
             "actions"
         }
@@ -300,7 +300,7 @@ mod tests {
             5
         }
         fn items(&self) -> Vec<Item<String>> {
-            self.0.clone()
+            self.0.to_vec()
         }
 
         fn fold(&self, _folded: &[Item<String>]) -> Option<String> {
@@ -309,7 +309,7 @@ mod tests {
     }
 
     fn read(seq: u128, path: &str, body: &str) -> Item<String> {
-        let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes };
+        let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes, refused: None };
         Item::rendered(ElementId::from_u128(seq), Cause::Unrecorded, seq.to_string(), body.to_owned(), Content::Hashed(ContentHash::of(body))).with_act(act)
     }
 
@@ -323,11 +323,11 @@ mod tests {
         rereads.start::<String>(&[("actions", &items)]);
         for seq in 2..=4 {
             items.push(read(seq, &format!("{seq}.rs"), "x"));
-            rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| key != "1");
+            rereads.act(&[&Reads(&items) as &dyn Source<String>], |_, key| key != "1");
         }
         // Three acts later she reads a.rs again, unchanged, while it is held collapsed.
         items.push(read(5, "a.rs", "fn a() {}"));
-        rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, key| key != "1");
+        rereads.act(&[&Reads(&items) as &dyn Source<String>], |_, key| key != "1");
         let (any, collapsed) = rereads.curves();
         assert_eq!(any["actions"][bucket(3)].events, 1.0, "re-requested at age 3");
         assert_eq!(collapsed["actions"][bucket(3)].events, 1.0, "and it was held collapsed");
@@ -335,7 +335,7 @@ mod tests {
         assert!(matches!(rereads.hazard(0), Hazard::Measured { .. }), "the newest age is measured although none collapsed");
         // Edited: the same request with a new outcome is a new observation, not a re-read.
         items.push(read(6, "a.rs", "fn a() { edited }"));
-        rereads.act(&[&Reads(items.clone()) as &dyn Source<String>], |_, _| true);
+        rereads.act(&[&Reads(&items) as &dyn Source<String>], |_, _| true);
         assert_eq!(rereads.curves().0["actions"].iter().map(|t| t.events).sum::<f64>(), 1.0);
         // A start halves what was measured.
         rereads.start::<String>(&[("actions", &items)]);
@@ -343,7 +343,7 @@ mod tests {
     }
     fn acts(rereads: &mut Rereads, items: &[Item<String>], n: usize) {
         for _ in 0..n {
-            rereads.act(&[&Reads(items.to_vec()) as &dyn Source<String>], |_, _| true);
+            rereads.act(&[&Reads(items) as &dyn Source<String>], |_, _| true);
         }
     }
 
@@ -375,8 +375,7 @@ mod tests {
         acts(&mut rereads, &items, 1);
         items.push(read(4, "d.rs", "d"));
         acts(&mut rereads, &items, 1);
-        let ages: Vec<u64> = crate::depth::collapsible(&items, &rereads, &crate::cost::Chars).iter().map(|item| item.age).collect();
-        assert_eq!(ages, vec![2, 2, 2]);
+        assert!(crate::depth::collapsible(&items, &rereads, &crate::cost::Chars).iter().map(|item| item.age).eq([2, 2, 2]));
     }
 
     // what this catches: a restart re-deriving births from position (born = acts - newer items),
@@ -411,7 +410,7 @@ mod tests {
     fn asking_again_for_a_read_her_view_dropped_counts_at_its_age() {
         let mut rereads = Rereads::default();
         let first = read(1, "a.rs", "fn a() {}");
-        let mut items = vec![first.clone()];
+        let mut items = vec![first];
         rereads.start::<String>(&[("actions", &items)]);
         for seq in 2..=5 {
             items.push(read(seq, &format!("{seq}.rs"), "x"));

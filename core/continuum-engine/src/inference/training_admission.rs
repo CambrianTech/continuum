@@ -1,7 +1,7 @@
 //! Training leases share the resource authority used by live serving: an engine concern
 //! (the lease and the serving gate it reads under), so the genome's trainers and the forge
 //! both admit through it here.
-use crate::inference::serving_lifecycle::{GateRefusal, LifecycleGate};
+use crate::inference::serving_lifecycle::{Admission, GateRefusal};
 use crate::resources::{
     LeaseError, LeaseGuard, LeaseRequest, ReclaimPolicy, ResourceDaemon, ResourceKind,
 };
@@ -31,7 +31,7 @@ impl std::fmt::Display for TrainingWait {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Serving(refusal) => write!(f, "the serving lifecycle refuses training admission now ({})", refusal.name()),
-            Self::Capacity { kind, needed, available, .. } => write!(f, "{available} of {needed} governed {kind:?} bytes are free"),
+            Self::Capacity { consumer, kind, needed, available } => write!(f, "{consumer}: {available} of {needed} governed {kind:?} bytes are free"),
         }
     }
 }
@@ -40,15 +40,20 @@ impl std::fmt::Display for TrainingWait {
 /// mind's serving resources (her act gate, a lane, a slot) tries here, and on a [`TrainingWait`]
 /// lets them all go and ends its pass; its next pass asks again (#5925). Same authority, same
 /// gate, no capacity made up.
-pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, serving: &LifecycleGate, consumer: &str, kind: ResourceKind, bytes: u64) -> Result<Result<LeaseGuard, TrainingWait>, String> {
+pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, admission: Admission<'_>, consumer: &str, kind: ResourceKind, bytes: u64) -> Result<Result<LeaseGuard, TrainingWait>, String> {
     if bytes == 0 {
         return Err("training memory requirement must be measured before admission".into());
     }
-    let hold = match serving.hold_for_admission() {
+    let decided = match admission {
+        Admission::Free(gate) => gate.hold_for_admission().map(Some),
+        Admission::Within(gate, operation) => gate.admit_within(operation).map(|()| None),
+    };
+    let hold = match decided {
         Ok(hold) => hold,
         Err(refusal) => return Ok(Err(TrainingWait::Serving(refusal))),
     };
-    let attempt = daemon.acquire_guarded(&request(consumer, kind, bytes));
+    // a step runs long on this grant: decide it on physical use measured now, not the last tick's sample
+    let attempt = daemon.acquire_measured_now(&request(consumer, kind, bytes));
     drop(hold);
     match attempt {
         Ok(guard) => Ok(Ok(guard)),
@@ -59,6 +64,40 @@ pub fn try_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, serving: &Li
         }
         Err(error) => Err(format!("training memory admission failed: {error:?}")),
     }
+}
+
+/// Ask the authority for `bytes` of `kind` for `consumer`: granted now, or waiting as a ticket the caller
+/// keeps until a release grants it (never refused for pressure, only past what the memory could ever
+/// hold). The serving gate is not held while waiting; what is granted is spent through [`try_carve`],
+/// which checks it.
+pub fn ask_training_memory(daemon: &std::sync::Arc<ResourceDaemon>, consumer: &str, kind: ResourceKind, bytes: u64) -> Result<crate::resources::Ask, LeaseError> {
+    daemon.ask(&request(consumer, kind, bytes))
+}
+
+/// [`try_training_memory`], spent from `reserve` (a granted ask its owner keeps) instead of asked for:
+/// the bytes move from the reserve to the new lease in one transition. A serving gate that refuses now
+/// leaves the reserve as it was, for the caller to try again or let go.
+pub fn try_carve(daemon: &std::sync::Arc<ResourceDaemon>, admission: Admission<'_>, stage: Carve<'_>) -> Result<Result<LeaseGuard, TrainingWait>, crate::resources::CarveError> {
+    let Carve { reserve, consumer, bytes } = stage;
+    let decided = match admission {
+        Admission::Free(gate) => gate.hold_for_admission().map(Some),
+        Admission::Within(gate, operation) => gate.admit_within(operation).map(|()| None),
+    };
+    let hold = match decided {
+        Ok(hold) => hold,
+        Err(refusal) => return Ok(Err(TrainingWait::Serving(refusal))),
+    };
+    let Some(kind) = reserve.kind() else { return Err(LeaseError::MissingLease { lease_id: reserve.lease_id().to_owned() }.into()) };
+    let carved = daemon.carve(reserve, &request(consumer, kind, bytes));
+    drop(hold);
+    carved.map(Ok)
+}
+
+/// A stage to spend from a reserve: `bytes` of it, as `consumer`'s own lease.
+pub struct Carve<'a> {
+    pub reserve: &'a LeaseGuard,
+    pub consumer: &'a str,
+    pub bytes: u64,
 }
 
 /// The caller retains this guard through child exit/reap. This non-expiring, pinned lease cannot be

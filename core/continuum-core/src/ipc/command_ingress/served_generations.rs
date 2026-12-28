@@ -276,6 +276,7 @@ impl ServedGenerations {
         CancelOutcome::Cancelled
     }
 
+    #[cfg(test)]
     pub(super) fn outstanding(&self) -> usize {
         self.outstanding.lock().len()
     }

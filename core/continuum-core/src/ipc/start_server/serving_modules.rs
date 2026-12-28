@@ -31,12 +31,42 @@ pub(super) fn register_serving_daemon(
             std::io::Error::other(format!("serving pin store needs the continuum home: {e}"))
         })?,
     );
-    let serving_daemon = Arc::new(crate::modules::serving_daemon::ServingDaemonModule::new(
+    // The node's ONE engine, in this process: serving drives it through the same control seam it
+    // drove llama-server through, and publishes it once so every resident (and the re-home
+    // reconciler) binds to this handle. Nothing is launched for residents; the weights load once.
+    // Its lane captures every decision (which mind steps), issue and outcome, through the
+    // node's capture writer into each decision's own log
+    // (under the captures retention), in exact windows of the plan's 15 minutes (SELECTION.md; Codex, 2026-11-29).
+    let lane_capture = crate::inference::backends::persona_scheduler::lane_capture::LaneCapture::to(crate::inference::backends::persona_scheduler::lane_capture::Sinks {
+        // plain data in its own fixed layout (decide::packed): nothing encoded field by field
+        lane: Arc::new(continuum_capture::decision_frames::PackedFrames(continuum_capture::decision_frames::DecisionFrames::new(continuum_capture::capture_writer::Delivery::Node, continuum_capture::decision_frames::LANE_OWNER, continuum_capture::decision_frames::WINDOW))),
+    });
+    // In-work learning is OFF on every node until card e3b4760d lands (2026-12-27). A step that learns adds her shadow on
+    // her labelled prefill rows, and those rows' cells are the ones her stream goes on serving from and saves: her
+    // context then holds cells computed under an adapter nobody has evaluated (read from source by Cormac, Codex and
+    // Fable; the lesson walk already restores her tail for this reason, the in-work step does not). The PR that makes labelled rows learn
+    // on a branch beside her stream is #6656; it is turned back on here, from the learner's one policy owner
+    // (`learn_policy`), in its own change, once that fix reads zero on both backends and a mind whose context held
+    // such cells has turned her view over with it off.
+    let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture, None));
+    if crate::inference::in_process_engine::install(Arc::clone(&engine)).is_err() {
+        return Err(std::io::Error::other("the node's in-process engine was installed twice"));
+    }
+    // The serving state's one writer, on the node's bus: the trainer and every other reader hear
+    // each change there (serving/snapshot). A second writer on the node is a wiring defect.
+    let serving = crate::inference::llama_server::ServingState::on(
+        continuum_sage::component::node(),
+        crate::inference::llama_server::ServingSnapshot::empty(),
+    )
+    .map_err(|taken| std::io::Error::other(format!("the node's serving state was claimed twice ({})", taken.0 .0)))?;
+    let serving_daemon = Arc::new(crate::modules::serving_daemon::ServingDaemonModule::with_control(
         gpu_manager.clone(),
         system_monitor.clone(),
         resource_daemon.clone(),
+        engine,
         model_catalog.clone(),
         pin_store,
+        serving,
     ));
     // Training admission reads governed memory under this gate (aae8af55).
     crate::inference::serving_lifecycle::LifecycleGate::set_global(serving_daemon.lifecycle_gate());

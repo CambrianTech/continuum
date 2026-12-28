@@ -129,7 +129,7 @@ mod tests {
     /// `view` tokens above its 100-token floor.
     fn act(view: u32) -> ActClaims {
         let fixed = || Leveled::one(Rungs::whole(50));
-        ActClaims {
+        ActClaims { reads: None,
             framing: Head::free(fixed()),
             required: fixed(),
             newest: Newest::Absent,
@@ -139,6 +139,7 @@ mod tests {
             history: Span { floor: 0, min: 0, want: 0 },
             reply: claim(id::REPLY, 100, 100, true),
             view: vec![ViewClaim::from(claim("view/chat", 100, view, false))],
+            view_held: 100, // started at its floor
             price: ContextPrice::Unmeasured,
             trained: TrainedContext::Unreported,
         }

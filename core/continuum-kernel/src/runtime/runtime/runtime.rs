@@ -94,6 +94,8 @@ impl Runtime {
         let receipt = ShutdownReceipt {
             modules: futures::future::join_all(futs).await,
             total_ms: started.elapsed().as_millis() as u64,
+            // The settle's custody is the caller's (`ShutdownOperation::begin` runs the settle).
+            custody: Vec::new(),
         };
         info!("{}", receipt.summary());
         receipt
@@ -561,7 +563,6 @@ pub const MODULES: &[ModuleSpec] = &[
     ModuleSpec::new("memory", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new("rag", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new("cognition", ServiceGroup::Cognition, ModuleCategory::Core),
-    ModuleSpec::new("channel", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new(
         "persona_allocator",
         ServiceGroup::Cognition,

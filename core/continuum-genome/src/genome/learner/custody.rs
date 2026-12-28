@@ -31,6 +31,8 @@ struct Entry {
     engine: LearningEngine,
     /// The engine incarnation the residency was registered with: the only one whose receipts count.
     admitted: LedgerEngine,
+    /// Held, never read: each guard's drop is the release of its bytes, so custody keeps them until
+    /// the engine confirms the residency released.
     _leases: Vec<LeaseGuard>,
     orphaned: bool,
 }

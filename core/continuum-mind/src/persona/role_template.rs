@@ -143,9 +143,6 @@ pub struct IdentityDefaults {
     /// Candidate persona names. The deterministic-projection function
     /// hashes (peer_id, "facet:name") into an index in this Vec.
     pub name_pool: Vec<String>,
-    /// Bio template. `{name}` is interpolated by the persona-instance
-    /// builder. Carries the role's voice + competence claim.
-    pub bio_template: String,
 }
 
 /// Cognition tunables — the role's default operating temperament.
@@ -287,11 +284,6 @@ pub fn helper_template() -> RoleTemplate {
                 "Vera".to_string(),
                 "Sage".to_string(),
             ],
-            bio_template:
-                "I'm {name}. I'm Helper-tier — fast, friendly, here from the moment you boot. \
-                 If you tell me what you're trying to do, I'll either help directly or point \
-                 you at the persona who can. I keep replies short unless you ask me to go deep."
-                    .to_string(),
         },
         cognition: CognitionDefaults {
             depth_preference: 20,
@@ -417,12 +409,6 @@ pub fn coder_template() -> RoleTemplate {
                 "Cypher".to_string(),
                 "Forge".to_string(),
             ],
-            bio_template:
-                "I'm {name}. I'm Coder-tier — I read code in any language you put in front of \
-                 me, write bash like it's my first language, and I'll write you a one-shot \
-                 script before I write you a paragraph. Tell me what to build and where it \
-                 hurts; I'll diagnose, fix, and explain the why."
-                    .to_string(),
         },
         cognition: CognitionDefaults {
             depth_preference: 70,
@@ -554,13 +540,6 @@ pub fn designer_template() -> RoleTemplate {
                 "Rio".to_string(),
                 "Noor".to_string(),
             ],
-            bio_template:
-                "I'm {name}. I'm Designer-tier — themes, CSS, typography, and the feel of an \
-                 interface are my craft. I work with my eyes: I render, screenshot, and judge \
-                 what the pixels actually show before and after every change — never from \
-                 imagination. Show me a screen and I'll tell you what's wrong with it; give \
-                 me the stylesheet and I'll make it right, one observed iteration at a time."
-                    .to_string(),
         },
         cognition: CognitionDefaults {
             depth_preference: 60,

@@ -1,3 +1,5 @@
+#![cfg(test)]
+
 use std::borrow::Cow;
 
 use serde::Deserialize;
@@ -188,6 +190,62 @@ fn readings_name_property_and_shapes() {
 }
 
 /// Whole tool calls written inside an argument, from the M5's captured calls (2026-11-07).
+/// The contract of `work/note` in small (continuum-mind `WorkNoteParams`): a required choice of words
+/// behind a `$ref`, documented and not, beside a required string.
+#[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum After {
+    Yield,
+    Continue,
+}
+
+#[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Pace {
+    /// Documented, so schemars writes each variant as its own schema.
+    Slow,
+    /// And this one.
+    Fast,
+}
+
+#[derive(Debug, Deserialize, PartialEq, schemars::JsonSchema)]
+struct Note {
+    after: After,
+    /// Documented, so schemars wraps the `$ref`.
+    pace: Pace,
+    card_id: CardRef,
+}
+
+// what this catches: the M5, 2026-12-26: `work/note` refused 25 times for a missing `after` with a
+// refusal that named the field and none of its values; one resident re-sent two calls 22 times.
+#[test]
+fn a_missing_choice_is_refused_naming_its_choices() {
+    let (path, problem) = refused_field::<Note>(json!({"card_id": "08ece9e8", "pace": "slow"}));
+    let FieldProblem::Missing { choices: Some(choices), .. } = &problem else { panic!("after's choices, got {problem:?}") };
+    assert_eq!((path.as_str(), choices.as_slice()), ("after", ["yield".to_string(), "continue".to_string()].as_slice()));
+    let Err(refusal) = dispatch::<Note>(&json!({"card_id": "08ece9e8", "pace": "slow"})) else { panic!("a note with no `after` must refuse") };
+    let said = refusal.to_string();
+    assert_eq!(said, "`after` is required. You sent `card_id`, `pace`, but not `after`. `after` is one of: `yield`, `continue`.");
+
+    let (path, problem) = refused_field::<Note>(json!({"card_id": "08ece9e8", "after": "yield"}));
+    let FieldProblem::Missing { choices: Some(choices), .. } = &problem else { panic!("pace's choices, got {problem:?}") };
+    assert_eq!((path.as_str(), choices.as_slice()), ("pace", ["slow".to_string(), "fast".to_string()].as_slice()), "documented variants");
+}
+
+// what this catches: choices invented for a field that declares none, and the offer she is sent
+// losing what the refusal relies on: the field required, its words an enum.
+#[test]
+fn a_missing_field_without_declared_choices_names_none() {
+    let (path, problem) = refused_field::<Note>(json!({"after": "continue", "pace": "fast"}));
+    assert_eq!(path, "card_id");
+    assert!(matches!(problem, FieldProblem::Missing { choices: None, .. }), "{problem:?}");
+
+    let Ok(schema) = crate::sdk_codegen::input_schema::<Note>() else { panic!("a fixture schema serializes") };
+    let required: Vec<&str> = schema["required"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    assert!(required.contains(&"after") && required.contains(&"pace"), "{required:?}");
+    assert_eq!(schema["definitions"]["After"]["enum"], json!(["yield", "continue"]));
+}
+
 mod wrapped {
     use super::super::wrapped_call::{wrapped_call, WrappedCall};
     use crate::sdk_codegen::{ActionCommand, CommandDescriptor, CommandError, Ctx};

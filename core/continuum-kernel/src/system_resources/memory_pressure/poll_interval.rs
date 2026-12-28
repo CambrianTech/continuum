@@ -125,8 +125,41 @@ pub(super) static CURRENT_PRESSURE_LEVEL: std::sync::atomic::AtomicU8 = std::syn
 /// a subsystem about to allocate a KNOWN large footprint (e.g. standing up a second
 /// llama-server) must size against these real free bytes, not the level, or it gets
 /// jetsam-SIGKILLed on a memory-tight machine. 0 until the first monitor poll (then
-/// treat as "unknown — don't veto on it"). Lock-free read from anywhere.
-pub(super) static CURRENT_AVAILABLE_BYTES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// `None` until the first poll (then treat as "unknown — don't veto on it"). One frame, so a reader never
+/// pairs one poll's free bytes with another poll's instant or footprint (Codex on #6124: a 2 s cached frame
+/// was redated to whenever the ledger asked; on step 1 part 3: one sample epoch per place).
+static CURRENT_HOST: parking_lot::Mutex<Option<HostFrame>> = parking_lot::const_mutex(None);
+
+/// One poll of host memory: free bytes, what THIS process holds (its footprint, read in the same poll), and
+/// the instant the poll began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostFrame {
+    pub free: u64,
+    pub ours: crate::resources::Reading,
+    pub observed: crate::resources::Observed,
+}
+
+/// The node topic every host memory poll is said on, so a window of them is read (the run's account), never only the
+/// latest.
+pub const HOST_MEMORY: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("system/memory");
+
+/// Publish one poll's frame: kept as the latest, and said on the node's bus.
+pub(super) fn publish_host(frame: HostFrame) {
+    *CURRENT_HOST.lock() = Some(frame);
+    type Said = Result<parking_lot::Mutex<continuum_flow::dataflow::Emitter<continuum_base::time::Stamped<HostFrame>>>, continuum_sage::component::Taken>;
+    static NODE: std::sync::OnceLock<Said> = std::sync::OnceLock::new();
+    match NODE.get_or_init(|| continuum_sage::component::node().emitter::<continuum_base::time::Stamped<HostFrame>>(HOST_MEMORY).map(parking_lot::Mutex::new)) {
+        Ok(emitter) => {
+            emitter.lock().emit(continuum_base::time::Stamped::now(frame));
+        }
+        Err(taken) => continuum_base::probe!(class = "memory.host.unsaid", topic = taken.0 .0, "another writer holds system/memory: the frame is the latest only"),
+    }
+}
+
+/// The monitor's last poll, or `None` before the first.
+pub fn current_host_frame() -> Option<HostFrame> {
+    *CURRENT_HOST.lock()
+}
 
 /// Check if the memory gate is closed (critical pressure sustained).
 /// Subsystems should refuse new allocations when this returns true.
@@ -154,7 +187,7 @@ pub fn is_memory_gate_closed() -> bool {
 /// `used_memory()` both return real values. `SystemMonitor::read_memory` has always
 /// derived `total − used` and consequently reports correctly (10.5 GB available,
 /// 58.2 GB used, live); this monitor called `available_memory()` and therefore
-/// published a permanent 0 into `CURRENT_AVAILABLE_BYTES`.
+/// published a permanent 0 as the host's free bytes.
 ///
 /// The consequence was not local. That atomic is the "how much can I allocate before
 /// the OS kills me" number the doc above promises, and it read as "nothing is free"
@@ -166,11 +199,29 @@ pub fn available_from(sys: &sysinfo::System) -> u64 {
     sys.total_memory().saturating_sub(sys.used_memory())
 }
 
+/// One fresh host memory sample: physical total and available (by [`available_from`]), measured
+/// here, by the monitor that owns host memory, for a reader that needs it before the monitor's
+/// first poll (the resource authority's unified pool at boot).
+pub fn sample_host_memory() -> HostMemorySample {
+    let mut sys = sysinfo::System::new();
+    sys.refresh_memory();
+    HostMemorySample { total: sys.total_memory(), available: available_from(&sys) }
+}
+
+/// A host memory sample: bytes of physical RAM and bytes available.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HostMemorySample {
+    pub total: u64,
+    pub available: u64,
+}
+
 pub fn current_available_bytes() -> Option<u64> {
-    match CURRENT_AVAILABLE_BYTES.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => None,
-        n => Some(n),
-    }
+    current_host_frame().map(|frame| frame.free)
+}
+
+/// The monitor's last free-bytes reading and the instant its poll began; `None` before the first poll.
+pub fn current_available_reading() -> Option<(u64, crate::resources::Observed)> {
+    current_host_frame().map(|frame| (frame.free, frame.observed))
 }
 
 /// Force-close the memory gate (for emergency use).
@@ -594,10 +645,11 @@ pub trait MemoryReporter: Send + Sync {
     }
 
     /// The other half of shedding: the OS reads itself normal with `headroom` bytes it can give
-    /// without re-entering pressure (`HostDeficitReading::headroom`), so a reporter that gave
+    /// without re-entering pressure (`HostDeficitReading::headroom`), so a healthy reporter that gave
     /// memory back may take up to that much again. Returns the bytes it claimed (what it may now
     /// fill), which the monitor takes off the headroom before offering the rest to the next
-    /// reporter. Called every such poll; keep it cheap when there is nothing to take back.
+    /// reporter. Independent of `can_shed`: an empty cache may recover even when it cannot
+    /// currently release anything. Called every such poll; keep it cheap when there is nothing to take back.
     /// Default: nothing taken.
     fn take_again(&self, _headroom: std::num::NonZeroU64) -> u64 {
         0

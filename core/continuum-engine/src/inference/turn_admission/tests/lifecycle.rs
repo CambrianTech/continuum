@@ -100,8 +100,12 @@ pub(super) async fn fake_engine(dir: std::path::PathBuf) -> (String, Slots, Arc<
         .route("/props", axum::routing::get(|| async { Json(json!({"total_slots": 2})) }))
         .route("/slots/{slot}", post(page))
         .with_state((dir, slots.clone(), hold.clone()));
+    // The endpoint directory outlives this server; a recycled TCP port is not
+    // the same fixture engine and must not inherit its retirement state.
+    let namespace = format!("/{}", Uuid::new_v4());
+    let app = Router::new().nest(&namespace, app);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("test: bind");
-    let root = format!("http://{}", listener.local_addr().expect("test: addr"));
+    let root = format!("http://{}{namespace}", listener.local_addr().expect("test: addr"));
     let server = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
@@ -139,7 +143,7 @@ pub(super) async fn boot(root: &str, dir: &std::path::Path) -> (Arc<crate::infer
 }
 
 /// One act of `mind`: admitted (paging as the pool decides), then her slot holds `tokens`.
-pub(super) async fn act(lanes: &Arc<Semaphore>, pool: &Arc<KvSlotPool>, client: &reqwest::Client, root: &str, slots: &Slots, mind: u128, tokens: u64) -> PageIn {
+pub(super) async fn act(lanes: &crate::inference::slots::DecodeBound, pool: &Arc<KvSlotPool>, client: &reqwest::Client, root: &str, slots: &Slots, mind: u128, tokens: u64) -> PageIn {
     let key = PageKey::mind(Uuid::from_u128(mind)).expect("test: non-nil id");
     let mut turn = admit_turn(lanes, crate::inference::slots::SlotClass::Turn, Some(key), Some(pool.clone()), client, root, tokens, std::time::Duration::ZERO)
         .await
@@ -158,7 +162,7 @@ pub(super) async fn act(lanes: &Arc<Semaphore>, pool: &Arc<KvSlotPool>, client: 
 async fn every_mind_resumes_where_she_left_off_across_a_stop_and_a_boot() {
     let dir = tempfile::tempdir().expect("test: page dir");
     let client = reqwest::Client::new();
-    let lanes = Arc::new(Semaphore::new(2));
+    let lanes = crate::inference::slots::DecodeBound::with_permits(2);
 
     // Core A: three minds on two slots, so one is paged out and two stay resident.
     let (root_a, slots_a, _, server_a) = fake_engine(dir.path().to_path_buf()).await;
@@ -168,7 +172,7 @@ async fn every_mind_resumes_where_she_left_off_across_a_stop_and_a_boot() {
     }
     // Mind 3 was paged out at 300; minds 1 and 2 are resident at 150 and 250.
     let stopped = crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {}).await;
-    assert!(matches!(stopped, crate::inference::slots::page_io::StopCheckpoint::Saved), "test: the stop saves every resident: {stopped:?}");
+    assert!(matches!(stopped, crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }), "test: the stop saves every resident: {stopped:?}");
     server_a.abort();
 
     // Core B: a new engine, an empty slot set, the same page directory.
@@ -197,7 +201,7 @@ async fn every_mind_resumes_where_she_left_off_across_a_stop_and_a_boot() {
 async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
     let dir = tempfile::tempdir().expect("test: page dir");
     let client = reqwest::Client::new();
-    let lanes = Arc::new(Semaphore::new(2));
+    let lanes = crate::inference::slots::DecodeBound::with_permits(2);
 
     // Engine A: two residents, neither ever paged out (no page on disk yet).
     let (root_a, slots_a, _, server_a) = fake_engine(dir.path().to_path_buf()).await;
@@ -216,7 +220,7 @@ async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
     drop(turn); // condemned by the stop: no completion
 
     let stopped = crate::inference::slots::page_io::checkpoint_endpoint(&client, &root_a, &endpoint_a, || {}).await;
-    assert!(matches!(stopped, crate::inference::slots::page_io::StopCheckpoint::Saved), "test: the stop saves: {stopped:?}");
+    assert!(matches!(stopped, crate::inference::slots::page_io::OwnedStopCheckpoint::Saved { .. }), "test: the stop saves: {stopped:?}");
     server_a.abort();
 
     // Engine B (another process, as after a fork-pin change; the page format names no build) and a
@@ -239,9 +243,9 @@ async fn a_mind_whose_act_the_stop_cut_is_saved_and_restores_after_the_boot() {
 
 /// Two minds resident on a fresh two-slot engine (no scratch slot), so a transient
 /// borrow must detach and save one: mind 1, the cheaper page at 100 tokens.
-async fn two_residents(dir: &std::path::Path) -> (String, Slots, Arc<SaveHold>, Arc<KvSlotPool>, Arc<Semaphore>, tokio::task::JoinHandle<()>) {
+async fn two_residents(dir: &std::path::Path) -> (String, Slots, Arc<SaveHold>, Arc<KvSlotPool>, crate::inference::slots::DecodeBound, tokio::task::JoinHandle<()>) {
     let client = reqwest::Client::new();
-    let lanes = Arc::new(Semaphore::new(2));
+    let lanes = crate::inference::slots::DecodeBound::with_permits(2);
     let (root, slots, hold, server) = fake_engine(dir.to_path_buf()).await;
     let (_endpoint, pool) = boot(&root, dir).await;
     assert!(pool.scratch_slot().is_none(), "test: two slots reserve no scratch slot");

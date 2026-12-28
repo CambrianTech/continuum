@@ -88,6 +88,7 @@ pub struct CommandsList;
 
 #[async_trait]
 impl ActionCommand for CommandsList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "commands/list";
     const ALIASES: &'static [&'static str] = &["list_commands"];
     const NATIVE: bool = true; // discovery pair — the persona reaches the long tail through this

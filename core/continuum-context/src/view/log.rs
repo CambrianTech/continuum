@@ -41,6 +41,9 @@ pub(super) struct Logged<T> {
     /// A fold block's items: they never arrive on their own while the block stands.
     #[serde(default)]
     pub covers: Vec<SourceId>,
+    /// Who may read it: a fold block is private when any item it covers is.
+    #[serde(default)]
+    pub visibility: crate::perceived::Visibility,
 }
 
 /// Every item her log already renders (its own entries and what its fold blocks cover).
@@ -52,6 +55,39 @@ pub(super) fn logged_ids<T>(log: &[Logged<T>]) -> HashSet<SourceId> {
 /// that folds.
 pub(super) fn fold_id(source: &str, first: &str, last: &str) -> SourceId {
     key(source, &format!("{FOLD_KEY}{first}..{last}"))
+}
+
+/// A cache decision reaches her log: an entry whose item the decision pinned (`level_of`) below the level it is logged
+/// at is written there again at that level, and an item with no text at that level leaves. That entry is the cut the
+/// decision priced. Only a re-lay does this (`View::relay`); a start from grants lays her log down as it stands.
+/// Before this the re-lay skipped every logged item, so a collapse of items logged at their summary freed nothing and
+/// was decided again at her next act (Aris, the M5, 2026-12-19 18:00:38Z and 18:08:34Z: 305 then 284 lowered,
+/// 84,398 tokens predicted freed, her view 434,593 to 343,298 chars, 505 blocks kept from a cut at 5).
+pub(super) fn lower<T: Block>(log: &mut Vec<Logged<T>>, arranged: &mut Arranged<'_, T>, level_of: &dyn Fn(&SourceId) -> Level) {
+    let mut items: HashMap<SourceId, &mut Item<T>> =
+        arranged.sources.iter().zip(arranged.items.iter_mut()).flat_map(|(source, items)| items.iter_mut().map(|item| (key(source.name(), &item.key), item))).collect(); // cold: only at a re-lay her cache decision chose, borrowed items by id
+    log.retain_mut(|entry| {
+        let Some(item) = items.get_mut(&entry.id).filter(|_| entry.covers.is_empty()) else { return true };
+        let level = level_of(&entry.id);
+        if level.detail() >= entry.level.detail() {
+            return true;
+        }
+        // The item's text at that level moves into her log: a logged item renders nowhere else at this start.
+        let text = match level {
+            Level::Summary => item.summary.take(),
+            Level::Pointer => item.pointer.take(),
+            // A fold is its source's block over a run, decided at a start from grants; the rest are not below a logged level.
+            Level::Folded | Level::Full | Level::Repeat { .. } | Level::Page => return true,
+        };
+        match text {
+            Some(text) => {
+                entry.level = level;
+                entry.text = text;
+                true
+            }
+            None => false,
+        }
+    });
 }
 
 /// A start's sources in their measured order, each with its items, its claim (the log's share of it
@@ -110,7 +146,7 @@ pub(super) fn arrange<'a, T: Block>(cost: &dyn Estimate<T>, motion: &Motion, sou
         .zip(&fixed)
         .map(|((source, items), &(_, logged_chars))| Unit {
             name: source.name(),
-            chars: items.iter().map(|item| crate::cost::whole(item, &crate::cost::Chars)).sum(),
+            chars: items.iter().map(|item| item.whole_cost(&crate::cost::Chars)).sum(),
             log: false,
             after_log: logged_chars > 0,
         })
