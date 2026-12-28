@@ -175,6 +175,11 @@ look at. Sound sums: fourteen voices in a room are one thing to hear, and a mode
 | Cost as a call grows | per camera looked at | one encoder stream per listener, however many speak |
 | Alignment | each frame alone | every voice placed on the call's timeline by capture time before it is summed |
 
+- **To be measured against the alternative** (Cormac, 15:49Z): LFM3 and Gemma 4 rows do not depend on the listener, so
+  one encoder per speaker could serve every listener with no mixer; she would then take each voice as its own rows, with
+  speakers kept apart, at a context cost of the sum of all voices' time rather than the call's time once. The mix is
+  the default because sound sums and her window is the scarce thing; a listener whose own span is silent takes the bus
+  itself, so quiet listeners share one stream.
 - **Mix-minus, computed once.** A call has one bus per 20 ms span: the sum of every voice on the timeline. A listener's
   mix is the bus minus her own span. One sum and one subtraction per listener: order N, not N squared, and each ring is
   read once. A listener who has only some voices open (a room with a few audio connections) gets the sum of those.
@@ -202,6 +207,23 @@ published configs and the M5's projector, read 2026-12-28), and rows from one mo
 that model's own text half. Which model can be a mind that hears, sees, calls tools and fits each node is Cormac's
 comparison; Joel decides any change of a mind's model. Speech out and the audio stream are exposed in `core/llama` by
 Fable (`mtmd_gen_audio`, `mtmd_audio_stream`; neither is reachable from Rust today).
+
+**Her voice is hers (Joel, 2026-12-28: "Our personalities for residents all have their own voice, ideally Lora too,
+customized").** A voice is part of who a mind is, kept with her as her genes are, never a node default that every mind
+on it shares.
+
+- **Two parts, both hers.** A reference of her voice (a clip, with its words for models that clone more closely with
+  them) that the speech model speaks in, and, where she has one, a voice adapter (a LoRA on the speech model) trained
+  on her own speech. The engine seam takes both: `MtmdContext::voice_of(clip)` gives a `Voice` built once and held, and
+  the adapter attaches through the one adapter owner the genome already uses, not a second loader.
+- **One speech model on a node, many voices.** The weights load once; what changes between two minds' lines is the
+  voice reference and the adapter set, as a mind's genes change between two turns. No model per mind.
+- **It travels with her.** A mind leased to another node speaks there in the same voice: the reference and the adapter
+  are fetched as her own artifacts, pinned and verified like any gene.
+- **Until she has one** she is voiceless by type (`Speakers::have_a_voice`), never given another mind's voice or a
+  stock one in her name.
+- **Open, for Joel:** where a first voice comes from (designed by her, chosen from the model's own set, or made from a
+  description), and what her adapter is trained on.
 
 **Source checks before code.**
 1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
