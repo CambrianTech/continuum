@@ -248,13 +248,14 @@ impl PersonaAircRuntimeRegistry {
             .map(|entry| entry.runtime.clone())
     }
 
-    /// Mark the roster-changed edge (see [`Self::roster_changes`]). Never blocks; a send
-    /// with no receiver yet is simply unobserved — the reconciler subscribes before any
-    /// registration can matter, and watch semantics collapse missed marks into its next
-    /// `changed()`.
+    /// Mark the roster-changed edge (see [`Self::roster_changes`]). Never blocks; stores
+    /// unconditionally via `send_replace` (Cormac on #6690): a mark with no receiver yet is
+    /// still recorded for watch semantics to collapse into the next `changed()`, and there
+    /// is no dropped Result to explain — the reconciler subscribes before any registration
+    /// can matter.
     fn note_roster_change(&self) {
         let next = self.roster_changes.borrow().wrapping_add(1);
-        let _ = self.roster_changes.send(next);
+        self.roster_changes.send_replace(next);
     }
 
     /// A receiver for the roster-changed edge — every [`Self::register`] and removal bumps

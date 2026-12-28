@@ -311,8 +311,7 @@ impl PersonaSpawnSupervisor {
             provider,
             &self.tier_id,
             self.model_registry,
-            already_hosted,
-            &self.backed_off_seats(),
+            crate::persona::spawner_module::SeatState { already_hosted, backed_off: &self.backed_off_seats() },
         )
         .await
         {
@@ -408,7 +407,7 @@ impl PersonaSpawnSupervisor {
     fn note_slot_failure(&self, persona_id: Uuid, agent_name: &str, reason: &str) {
         let now = EpochMs::now().millis();
         let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
-        let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, agent_name: String::new(), until_ms: 0 });
+        let entry = map.entry(persona_id).or_insert(SlotBackoff { attempts: 0, agent_name: String::new(), until_ms: 0, announced_until_ms: 0 });
         entry.attempts = entry.attempts.saturating_add(1);
         if !agent_name.is_empty() {
             // The name rides the deadline so a due seat can be handed back to the
@@ -458,8 +457,25 @@ impl PersonaSpawnSupervisor {
     /// entry ([`Self::clear_slot_failure`]); one that fails again renews it, doubled.
     pub fn backoff_due_names(&self) -> Vec<String> {
         let now = EpochMs::now().millis();
-        let map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
-        due_return_names_with(now, &map)
+        let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
+        // Announced ONCE per deadline (Cormac on #6690): an entry leaves this map only when its
+        // start succeeds, so without the mark a mind who failed and then rested, was held out, or
+        // found no seat free would be re-admitted AND re-rescanned every pass for good. A new
+        // failure moves until_ms — a different value announces again. The expired+named rule itself
+        // stays in due_return_names_with (one definition of "due"); this is its announcing half.
+        let all_due = due_return_names_with(now, &map);
+        let mut fresh = Vec::new();
+        for entry in map.values_mut() {
+            if !entry.agent_name.is_empty()
+                && entry.until_ms <= now
+                && entry.announced_until_ms != entry.until_ms
+                && all_due.contains(&entry.agent_name)
+            {
+                entry.announced_until_ms = entry.until_ms;
+                fresh.push(entry.agent_name.clone());
+            }
+        }
+        fresh
     }
 
     /// (name, deadline ms) of every seat still INSIDE its backoff — the draw skips these
@@ -717,9 +733,19 @@ impl PersonaSpawnSupervisor {
                         // and the slot is shut down — `persona/instances/list` never shows a
                         // mind who is not here, and the reconciler's wake re-draws her when
                         // the backoff expires.
-                        let name = self.registry.get(pid).map(|rt| rt.agent_name().to_string()).unwrap_or_default();
+                        let name = match self.registry.get(pid) {
+                            Some(rt) => rt.agent_name().to_string(),
+                            None => String::new(), // An unlisted failure carries no name; empty names are never due-by-name nor skip-listed (due_return_names_with and backed_off_seats both filter empties).
+                        };
                         self.note_slot_failure(pid, &name, &format!("{err}"));
-                        let _ = self.registry.shutdown_slot(pid).await;
+                        match self.registry.shutdown_slot(pid).await {
+                            // Some(runtime): she was listed and is now off it — the card's first
+                            // property, delivered. None: no entry remained to remove (an earlier
+                            // pass already took her) — the same end state. Neither branch hides a
+                            // failure; the start failure itself rides the summary below.
+                            Some(_removed_runtime) => {}
+                            None => {}
+                        }
                     }
                     summary.failures.push(BootSlotFailure {
                         slot_index: slot_index.unwrap_or(slot_idx), // Before slot assignment the roster ordinal identifies the failed request.
@@ -795,7 +821,13 @@ impl PersonaSpawnSupervisor {
                 // wake timer fires the pass that draws her. No serving edge needed: the clock
                 // IS the edge.
                 self.note_slot_failure(persona_id, &agent_name, &reason);
-                let _ = self.registry.shutdown_slot(persona_id).await;
+                match self.registry.shutdown_slot(persona_id).await {
+                    // Some(runtime): listed and now off it — the card's first property. None: no
+                    // entry remained to remove — the same end state. Neither branch hides a
+                    // failure; the start failure itself rides the summary below.
+                    Some(_removed_runtime) => {}
+                    None => {}
+                }
                 tracing::error!(
                     slot = slot_idx,
                     persona_id = %persona_id,
@@ -827,7 +859,12 @@ impl PersonaSpawnSupervisor {
                 // Same contract as the prime-failure arm (card 55b808b7): a failed start
                 // leaves no registry entry; the backoff's wake re-draws her seat.
                 self.note_slot_failure(persona_id, &agent_name, reason);
-                let _ = self.registry.shutdown_slot(persona_id).await;
+                match self.registry.shutdown_slot(persona_id).await {
+                    // Same contract as the prime-failure arm: Some — listed and now off it;
+                    // None — no entry remained to remove. Neither branch hides a failure.
+                    Some(_removed_runtime) => {}
+                    None => {}
+                }
                 tracing::error!(
                     slot = slot_idx,
                     persona_id = %persona_id,
@@ -859,6 +896,10 @@ pub(crate) struct SlotBackoff {
     pub attempts: u32,
     pub agent_name: String,
     pub until_ms: u64,
+    /// The deadline value already handed to the provider (Cormac on #6690): a name is
+    /// announced once per deadline, not every pass while its entry stands. A new failure
+    /// moves `until_ms`, and a different value announces again.
+    pub announced_until_ms: u64,
 }
 
 /// Doubling from 2 s, capped at 10 min: a refused seat is tried again soon in case the

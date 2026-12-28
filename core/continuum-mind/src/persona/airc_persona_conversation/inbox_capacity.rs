@@ -6,7 +6,6 @@ use super::*;
 /// core reboot. A daemon between processes (`DaemonReach::Absent`) or busy starting (`Slow`)
 /// is waited on, bounded by this window; past it, prime fails loud as before — and the
 /// supervisor now removes her registry entry and re-draws her seat on its backoff wake.
-const PRIME_DAEMON_PATIENCE: std::time::Duration = std::time::Duration::from_secs(120);
 
 impl AircPersonaConversation {
     pub(super) async fn next_message_inner(
@@ -256,38 +255,19 @@ impl PersonaConversation for AircPersonaConversation {
         if self.initial_watermark.is_some() {
             return Ok(());
         }
-        // "prime waits for a daemon that is starting" (card 55b808b7): the round-trips inside
-        // `prime_once` are daemon RPCs, and a daemon that restarted answers them with a timeout
-        // or a dropped connection. airc-lib types exactly that verdict —
-        // `AircError::daemon_reach`: Absent (between processes) or Slow (busy starting). Those
-        // are waited on, doubling from 1s to an 8s nap inside a bounded window; every wait is
-        // probed, so the incident's silence can never repeat. Any other error — about the
-        // request, not the daemon's reach — fails immediately, as does a daemon that never
-        // answers within [`PRIME_DAEMON_PATIENCE`].
-        let deadline = tokio::time::Instant::now() + PRIME_DAEMON_PATIENCE;
-        let mut attempt = 0u32;
-        loop {
-            match self.prime_once().await {
-                Ok(()) => return Ok(()),
-                Err(error) if error.daemon_reach().is_some() && tokio::time::Instant::now() < deadline => {
-                    attempt += 1;
-                    let nap = std::time::Duration::from_secs(1u64 << attempt.min(3));
-                    let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-                    continuum_base::probe!(
-                        class = "persona.inbound.prime_waiting_for_daemon",
-                        persona = %self.own_peer_id,
-                        attempt,
-                        reach = ?error.daemon_reach(),
-                        error = %error,
-                        nap_ms = nap.min(left).as_millis() as u64,
-                        "the daemon is not answering yet (starting or between processes) — prime waits it out instead of failing the start"
-                    );
-                    tokio::time::sleep(nap.min(left)).await;
-                }
-                Err(error) => {
-                    return Err(format!("conversation.prime() failed: {error}"));
-                }
-            }
+        // "prime waits for a daemon that is starting" (card 55b808b7) is kept by the SEAT's
+        // backoff, not by a timer inside this call (Cormac on #6690): the round-trips in
+        // `prime_once` are daemon RPCs, and a daemon that restarted answers with airc's typed
+        // verdict — `AircError::daemon_reach`: Absent (between processes) or Slow (busy
+        // starting). Such a failure surfaces from here at once; the supervisor records it as a
+        // NAMED backoff on her seat, and the reconciler's wake — an edge of its own loop —
+        // re-draws the seat when the deadline lands. The wait doubles per failed attempt
+        // (2 s, 4 s, …) instead of napping inside one prime: ONE retry mechanism, and the
+        // clock is its edge. A timeout around a future that cannot complete early would be a
+        // sleep under another name — nothing here waits on a clock at all.
+        match self.prime_once().await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(format!("conversation.prime() failed: {error}")),
         }
     }
 
