@@ -158,9 +158,12 @@ for platform in "${platforms[@]}"; do
     # One library compile: the FIRST cargo line names the core and both sidecars
     # together (the self-build is skipped here, so the CLI is off it), and no
     # later line builds the core again on the successful path. The failing path
-    # is allowed exactly one more: the core-alone diagnosis. (A later `--bin
-    # continuum` line is the #296 restore of a swept CLI — the fixture cache
-    # starts empty — not a fourth build.)
+    # is allowed exactly one more: the core-alone diagnosis. An empty cache
+    # must never restore a CLI excluded from this build.
+    if grep -Eq -- '--bin continuum( |$)' "$FIXTURE_TRACE"; then
+      echo "FAIL: skipped CLI rebuilt during cache recovery" >&2
+      exit 1
+    fi
     core_lines="$(grep -c -- '--bin continuum-core-server' "$FIXTURE_TRACE" || true)"
     head -1 "$FIXTURE_TRACE" | grep -q -- '--bin continuum-core-server --bin continuum-mcp --bin forge-custodian --release$'
     if [ "$failure" = 0 ]; then [ "$core_lines" = 1 ]; else [ "$core_lines" = 2 ]; fi
