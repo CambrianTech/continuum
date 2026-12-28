@@ -33,7 +33,7 @@ tracing-subscriber.workspace = true # shadow.rs tests read the throw's log line 
 [features]
 embedding-model-tests = []
 default = []
-metal = []
+metal = ["continuum-pass/metal"] # the fit that writes a camera frame into the projector input runs on the same GPU
 cuda = []
 vulkan = []
 # Intentional CPU-only on macOS. Suppresses the lib.rs compile_error
