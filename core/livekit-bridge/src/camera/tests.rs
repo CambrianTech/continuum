@@ -241,6 +241,28 @@ fn only_the_answer_to_the_want_now_asked_is_taken() -> Checked {
     Ok(())
 }
 
+// what this catches (Fable on #6696): larger files granted and not mapped, and the camera going on for good in the smaller
+// ones the core had closed for them, every frame refused and nothing asked.
+#[test]
+fn a_camera_that_cannot_fill_what_it_was_granted_leaves_the_files_before_it_and_asks_again() -> Checked {
+    let mut call = Call::new((0, 0))?;
+    let (small, large) = (I420Buffer::new(64, 32), I420Buffer::new(256, 128));
+    call.sample(&small, 1, Sample::Full)?;
+    call.frame(&small, 2)?;
+    let stamp = Stamp { seq: CaptureSeq(3), at: 1, rotation: VideoRotation::VideoRotation0 };
+    call.camera.capture(&large, stamp, Sample::Full)?;
+    call.camera.feedback(Feedback::Answered(BlockAnswer::Granted {
+        want: 2,
+        files: GrantedFiles { generation: 9, frames: "/nowhere/frames".into(), len: 1 << 20, luma: "/nowhere/luma".into() },
+    }));
+    assert!(call.camera.files.is_none(), "the core reads the new files, not the old");
+    call.core.hears(&mut call.said)?; // the real answer to want 2 comes after it was taken
+    call.told();
+    assert!(matches!(&call.sample(&small, 4, Sample::Full)?[..], [Heard::Wanted(want)] if want.want == 3 && want.opened.cause == BlockCause::Refused));
+    call.frame(&small, 5)?;
+    Ok(())
+}
+
 // what this catches: an entry whose reduction failed told to the core, or its slot lost.
 #[test]
 fn a_failed_reduction_never_publishes_an_entry() -> Checked {

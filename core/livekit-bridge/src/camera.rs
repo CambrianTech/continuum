@@ -148,10 +148,8 @@ impl Camera {
             // an answer is to the want it names: one to an earlier want is of files this camera no longer asks for
             Feedback::Answered(BlockAnswer::Granted { want, files }) => {
                 let Some(asked) = self.asked.take_if(|asked| asked.want == want) else { return };
-                match self.fill(&asked, files) {
-                    Ok(files) => self.files = Some(files),
-                    Err(e) => warn!(channel = self.channel, want, "camera files not filled: {e}"),
-                }
+                // Granted, the core reads these and no others: what stood before has no reader, filled or not.
+                self.files = self.fill(&asked, files).inspect_err(|e| warn!(channel = self.channel, want, "camera files not filled: {e}")).ok();
             }
             Feedback::Answered(BlockAnswer::Refused { want, short }) => {
                 if self.asked.take_if(|asked| asked.want == want).is_some() {
