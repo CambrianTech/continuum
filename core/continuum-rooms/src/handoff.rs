@@ -1068,7 +1068,7 @@ mod tests {
         authored.submissions = vec![airc_work::WorkSubmission {
             submission_id: airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)),
             card_id: authored_id,
-            claim_id: authored.claim_id,
+            claim_id: authored.claim_id.expect("the fixture card is claimed"),
             instance: "card".into(),
             base_sha: airc_work::GitObjectId::new("a".repeat(40)).expect("base"),
             head: airc_work::SubmissionHead::Unrecorded,
@@ -1093,9 +1093,10 @@ mod tests {
             1,
             "a verdict on a superseded submission never settles the card as it stands"
         );
-        let mut fresh = stale.clone();
+        let mut fresh = verdict.clone();
         fresh.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(93));
         fresh.submission_id = airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)); // the LATEST one
+        fresh.card_id = authored_id;
         note_owned(me, &owned, &[fresh], 5_500);
         let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 6_000).expect("rooted");
         assert!(h.obligations.is_empty(), "a verdict on the latest submission settles it: {:?}", h.obligations);
