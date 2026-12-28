@@ -120,6 +120,52 @@ pub async fn bind_card(
     peer_id: uuid::Uuid,
     focus: &airc_lib::WorkCard,
 ) -> HeldCardTurn {
+    // Staged before the binding resolves the checkout, told AFTER it, from what the turn bound
+    // (Codex on #6699): what a failed staging means for her is whether this turn has hands on the card.
+    let staged = crate::persona::card_checkout::stage_held_checkout(peer_id, focus).await;
+    let turn = bind_hands(cycle, peer_id, focus).await;
+    let said = match (staged.as_ref(), cycle.acting()) {
+        (Some(staged), Some(body)) => tell_staging(&body.working_memory, staged, turn.hands.is_some()),
+        _ => None, // nothing was staged this turn, or no body holds a window to pin it in
+    };
+    if let Some(said) = said {
+        continuum_base::probe!(
+            class = "persona.work.staging_told",
+            peer = %peer_id,
+            card = %focus.card_id.as_uuid(),
+            failed = matches!(said, crate::persona::card_checkout::Said::Unusable(_)),
+            "a staging on her turn left it no hands on the card, or moved her checkout; she is told now"
+        );
+    }
+    turn
+}
+
+/// Pin what a staging on her turn says (card 7aea2a6d), by what the turn then bound. That a failed
+/// staging left the turn no hands on the card is true of THIS turn: pinned for it alone
+/// (`end_of_turn` takes it), so a later turn that binds, after a retry that staged or on another
+/// card, carries no word of it. An arrival is an event named by its branch: kept three turns under
+/// its own key, as her root is.
+fn tell_staging(
+    memory: &crate::cognition::working_memory::WorkingMemory,
+    staged: &crate::persona::card_checkout::Staging,
+    bound: bool,
+) -> Option<crate::persona::card_checkout::Said> {
+    use crate::persona::card_checkout::Said;
+    let said = staged.said(bound)?;
+    match &said {
+        Said::Unusable(line) => memory.pin_fact("staging", line),
+        Said::Arrived(line) => memory.pin_fact_for_turns("arrival", line, 3),
+    }
+    Some(said)
+}
+
+/// The binding itself: resolve the card's checkout, admit the turn to the claim's hands, root them
+/// once and tell her where she stands when that changed.
+async fn bind_hands(
+    cycle: &WorkspaceCycle,
+    peer_id: uuid::Uuid,
+    focus: &airc_lib::WorkCard,
+) -> HeldCardTurn {
     // ── FROM HERE THE CARD IS KNOWN ───────────────────────────────────────────────
     // Everything that can still fail below is a fact about the WORKSPACE — no checkout
     // on this node, no acting body, a rooting error. NONE of them is a fact about which
@@ -150,7 +196,6 @@ pub async fn bind_card(
     // edit (eb5a2606, 2026-09-08) landed in the resident workspace that way. The
     // title was the symptom; asking a benchmark-shaped resolver about an ordinary
     // repo card was the defect.
-    crate::persona::card_checkout::restage_held_linked_checkout(peer_id, focus).await;
     let Some(ws) = crate::persona::card_checkout::checkout_path_for(&peer_id, focus) else {
         // NOT a silent `?`. The ambiguous case has always been probed; the
         // not-found case was the one that said nothing, which is why this went
@@ -508,6 +553,48 @@ mod tests {
         for want in ["/w/worktrees/af4e2cea", "af4e2cea/a-real-product", "docs/x.md", "home workspace is unchanged"] {
             assert!(line.contains(want), "{want}: {line}");
         }
+    }
+
+    // what this catches (Codex on #6699 at 1f40a69c98): the failed staging's line said where her hands stood BEFORE
+    // the turn bound anything and stayed pinned three turns, so a retry that staged, or a turn on another card, read
+    // it beside the checkout it stood in. It is said only by a turn that bound nothing, for that turn alone; an
+    // arrival is an event and outlives its turn.
+    #[test]
+    fn a_failed_staging_is_told_only_by_the_turn_it_left_without_hands() {
+        use crate::cognition::working_memory::WorkingMemory;
+        use crate::persona::card_checkout::{Said, Staging};
+        let memory = WorkingMemory::new(8);
+        let failed = Staging::Failed { stage: "clone", error: String::from("remote unreachable") };
+        let told = |memory: &WorkingMemory| memory.pinned_facts().iter().any(|line| line.contains("remote unreachable"));
+
+        // turn N: the staging failed and the turn bound nothing
+        assert!(matches!(tell_staging(&memory, &failed, false), Some(Said::Unusable(_))));
+        assert!(told(&memory), "she reads it on the turn it holds");
+        memory.end_of_turn();
+        // turn N+1: a routine staging and bound hands, or another card: nothing of the last turn's failure
+        assert!(!told(&memory), "a later turn carries no word of the last one's failure");
+        // a failed staging over a checkout the turn still bound changed nothing she acts on
+        assert_eq!(tell_staging(&memory, &failed, true), None);
+        assert!(!told(&memory));
+        // one that leaves a turn without hands again is said again, for that turn
+        assert!(tell_staging(&memory, &failed, false).is_some());
+        memory.end_of_turn();
+        assert!(memory.pinned_facts().is_empty(), "nothing of a staging outlives the turn it failed in");
+
+        // an arrival that moved her branch is an event: it outlives its turn, under its own key
+        let moved = crate::persona::workspace_transfer::ArrivalOutcome::Realigned {
+            branch: String::from("card/abc"),
+            anchor: String::from("9f8e"),
+            stranded: String::from("refs/stranded/x"),
+            own_commits: 2,
+        };
+        let arrived = Staging::Ready { path: std::path::PathBuf::from("card"), arrival: Some(moved) };
+        assert!(matches!(tell_staging(&memory, &arrived, true), Some(Said::Arrived(_))));
+        assert!(tell_staging(&memory, &failed, false).is_some(), "a failure beside it is its own line");
+        memory.end_of_turn();
+        let after = memory.pinned_facts();
+        assert!(after.iter().any(|line| line.contains("refs/stranded/x")), "an arrival is still hers to read next turn");
+        assert!(!told(&memory), "and the failure beside it is gone");
     }
 
     // what this catches (the 5090, 2026-12-27 04:35Z): a turn she started herself that never asked for her genes. It ran

@@ -36,8 +36,9 @@ impl ServiceModule for GeneExaminerModule {
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         let adapter = ctx.storage("the gene examiner")?.adapter("main").await?;
-        let set_receipts = crate::orm::OrmStore::<SetExamReceipt>::new(Arc::clone(&adapter)).await.map_err(|e| e.to_string())?;
-        let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter).await.map_err(|e| e.to_string())?;
+        let unopened = |why: crate::orm::OrmStoreError| why.to_string();
+        let set_receipts = crate::orm::OrmStore::<SetExamReceipt>::new(Arc::clone(&adapter)).await.map_err(unopened)?;
+        let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter).await.map_err(unopened)?;
         let host: Arc<dyn ExamHost> = Arc::new(crate::cognition::eval::MindExamHost);
         let sitter = SetSitter::new(Arc::clone(&host), set_receipts);
         self.sitter.get_or_init(|| start(sitter, node(), OwnerId(uuid::Uuid::nil()), 0));
@@ -49,10 +50,6 @@ impl ServiceModule for GeneExaminerModule {
             crate::capacity::gossip::this_process_origin(),
         );
         Arc::new(examiner).start();
-        continuum_base::probe!(
-            class = "genome.examiner.started",
-            "the gene examiner is serving: retention re-run now, then a pass per trial opened"
-        );
         Ok(())
     }
 

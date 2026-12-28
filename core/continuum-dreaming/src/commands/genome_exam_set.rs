@@ -266,7 +266,8 @@ mod tests {
         const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         for faults in [false, true] {
             let bus = continuum_sage::component::Bus::new();
-            let running = start(SetSitter::new(Arc::new(TwoTasks { faults }), receipts.clone()), &bus, OwnerId(Uuid::nil()), 0);
+            let kept = receipts.clone();
+            let running = start(SetSitter::new(Arc::new(TwoTasks { faults }), kept), &bus, OwnerId(Uuid::nil()), 0);
             let other = sat(&running.teller(), &receipts, set("00")).await;
             assert!(matches!(other.sitting, SetSitting::Stopped { .. }) && other.sat.is_empty(), "{:?}", other.sitting);
             let kept = sat(&running.teller(), &receipts, set(ABC)).await;

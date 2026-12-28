@@ -536,7 +536,7 @@ impl LlmDeliberationFaculty {
         if let Some(held) = view.pending_tools.take() {
             self.commit_tools(held);
         }
-        self.tools_answered();
+        self.tools_answered(activity);
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         let memory = self.working_memory.as_deref();
         self.views.with_mut(activity, |held| {
@@ -577,7 +577,7 @@ impl LlmDeliberationFaculty {
     /// The engine refused her prompt before holding any of it: her next render judges her tail afresh.
     pub(in super::super) fn view_withdrawn(&self, activity: continuum_persona_engine::protocol::ActivityId) {
         let _whole = self.working_memory.as_deref().map(|memory| memory.together());
-        self.withdraw_tools();
+        self.withdraw_tools(activity);
         self.offer_view(activity, continuum_context::view::View::withdraw_tail);
     }
 

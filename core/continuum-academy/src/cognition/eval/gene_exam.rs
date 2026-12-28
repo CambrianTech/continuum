@@ -64,19 +64,12 @@ impl ExamHost for MindExamHost {
         let (without, with) = two_genomes(&her_genome, &exam.gene);
 
         let seat = ExamSeat::take(exam.persona, &exam.base_model_id).await?;
-        let sit = |genome: Vec<crate::ai::types::ActiveAdapterRequest>, tasks: Vec<EvalTask>| {
-            let seat = &seat;
-            async move {
-                let out = seat.sit(genome, &tasks).await?;
-                Ok(ArmTally { settled: tasks.len() as u32, passed: out.pass })
-            }
-        };
         let arms = async {
-            let unseen_without = sit(without.clone(), unseen.clone()).await?;
-            let unseen_with = sit(with.clone(), unseen.clone()).await?;
-            let unrelated_without = sit(without.clone(), unrelated.clone()).await?;
-            let unrelated_with = sit(with.clone(), unrelated.clone()).await?;
-            Ok::<_, String>((unseen_with, unseen_without, unrelated_with, unrelated_without))
+            let unseen_without = tally(&seat, &without, &unseen).await?;
+            let unseen_with = tally(&seat, &with, &unseen).await?;
+            let unrelated_without = tally(&seat, &without, &unrelated).await?;
+            let unrelated_with = tally(&seat, &with, &unrelated).await?;
+            Ok::<_, LaneFaulted>((unseen_with, unseen_without, unrelated_with, unrelated_without))
         }
         .await;
         seat.leave().await;
@@ -94,6 +87,12 @@ impl ExamHost for MindExamHost {
     async fn sit_set(&self, exam: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal> {
         set_exam::sit(exam, said).await
     }
+}
+
+/// How many of `tasks` she passes wearing `genome`.
+async fn tally(seat: &ExamSeat, genome: &[crate::ai::types::ActiveAdapterRequest], tasks: &[EvalTask]) -> Result<ArmTally, LaneFaulted> {
+    let out = seat.sit(genome, tasks).await?;
+    Ok(ArmTally { settled: tasks.len() as u32, passed: out.pass })
 }
 
 /// A grader-backed set by name, through the one set resolver, every code task graded by her hands.

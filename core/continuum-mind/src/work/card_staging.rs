@@ -33,22 +33,7 @@ use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
 use crate::code::card_branch::card_branch;
-use crate::persona::card_checkout::{checkout_path_for, gym_workspace};
-
-/// What staging produced for this claimer.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Staging {
-    /// Not a recipe card — nothing to stage,
-    /// her hands stay where they are.
-    Ordinary,
-    /// The card's work is ready in her workspace at `path` (workspace-relative
-    /// coordinates are what the card body already speaks). `arrival` is what arriving there
-    /// changed that she must be told ([`ArrivalOutcome::notice`]); `None` when nothing did.
-    Ready { path: PathBuf, arrival: Option<crate::persona::workspace_transfer::ArrivalOutcome> },
-    /// A recipe card whose staging failed at `stage` — the claim stands, the failure
-    /// is reported, and no scored solve fires on an unstaged workspace.
-    Failed { stage: &'static str, error: String },
-}
+use crate::persona::card_checkout::{checkout_path_for, gym_workspace, Staging};
 
 /// The recipe-resolved staging step for one card title.
 enum Step {

@@ -10,6 +10,11 @@ use crate::genome::examiner::ExamRefusal;
 /// were measured under, kept so scores stay comparable across runs.
 const POLICY: ExamPolicy = ExamPolicy { budget: crate::cognition::act_observe::TurnBudget::Steps(32), max_retries: 3 };
 
+/// Her lane faulted and did not come back: none of these tasks was graded.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub(super) struct LaneFaulted(String);
+
 pub(super) struct ExamSeat {
     isolation: EvalIsolation,
     cycle: WorkspaceCycle,
@@ -53,13 +58,12 @@ impl ExamSeat {
         Ok(Self { isolation, cycle, world, root, room: crate::identity::ActivityRoom::mint(), _steady: steady })
     }
 
-    /// Sit `tasks` wearing exactly `genome`, at its scales, from the same memory every time. `Err`: the lane faulted, so
-    /// none of these was graded.
-    pub(super) async fn sit(&self, genome: Vec<ActiveAdapterRequest>, tasks: &[EvalTask]) -> Result<PassOutcome, String> {
-        self.cycle.page_in(genome);
+    /// Sit `tasks` wearing exactly `genome`, at its scales, from the same memory every time.
+    pub(super) async fn sit(&self, genome: &[ActiveAdapterRequest], tasks: &[EvalTask]) -> Result<PassOutcome, LaneFaulted> {
+        self.cycle.page_in(genome.to_vec());
         let out = run_pass(&self.cycle, &self.isolation, tasks, self.room, POLICY.budget, POLICY.max_retries, Some(&self.root), None).await;
         match out.infra_reason {
-            Some(why) => Err(why),
+            Some(why) => Err(LaneFaulted(why)),
             None => Ok(out),
         }
     }
