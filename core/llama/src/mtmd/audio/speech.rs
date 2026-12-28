@@ -23,6 +23,8 @@ pub enum SpeechRefused {
     Format { rate: i32, channels: i32 },
     #[error("this context cannot run the model's speech pipeline")]
     Context,
+    #[error("the context is of another model than this projector was loaded with")]
+    OtherModel,
     #[error("the model has no such voice")]
     Voice,
     #[error("the model refuses this input")]
@@ -112,6 +114,9 @@ impl Drop for Speaker<'_, '_> {
 impl<'c, 'm> Speaker<'c, 'm> {
     /// The context must keep hidden states (`ContextParams::embeddings`): the pipeline reads them for every frame.
     pub fn open(lctx: &'c mut Context<'m>, projector: &'c MtmdContext) -> Result<Self, SpeechRefused> {
+        if unsafe { sys::llama_get_model(lctx.as_ptr()) } != projector.model.as_ptr().cast_const() {
+            return Err(SpeechRefused::OtherModel);
+        }
         let format = projector.speech()?;
         let pipeline = unsafe { sys::mtmd_helper_gen_audio_init(lctx.as_ptr(), projector.ptr.as_ptr()) };
         let pipeline = NonNull::new(pipeline).ok_or(SpeechRefused::Context)?;
@@ -158,15 +163,33 @@ pub enum Read<'s, 'c, 'm> {
     Whole(Speaking<'s, 'c, 'm>),
 }
 
+/// What the context holds for a line's next frame. A pipeline that makes its sound while its prompt is read decodes
+/// nothing through the context, so there is nothing to sample and no state to hand it.
+#[derive(Clone, Copy)]
+enum Drives {
+    /// The context decoded the prompt: a token is sampled from its last row, and the frame is made from this state.
+    Backbone(NonNull<f32>),
+    Prompt,
+}
+
 impl<'s, 'c, 'm> Reading<'s, 'c, 'm> {
     /// One batch of the prompt. `Whole` once the model has read all of it and can make frames.
     pub fn step(self) -> Result<Read<'s, 'c, 'm>, SpeechRefused> {
         let batch = i32::try_from(self.speaker.lctx.n_batch()).map_err(|_| SpeechRefused::Context)?;
         match unsafe { sys::mtmd_helper_gen_audio_step_prompt(self.speaker.pipeline.as_ptr(), batch) } {
             0 => {
-                let state = unsafe { sys::llama_get_embeddings_ith(self.speaker.lctx.as_ptr(), -1) };
-                let state = NonNull::new(state).ok_or(SpeechRefused::NoState)?;
-                Ok(Read::Whole(Speaking { speaker: self.speaker, state }))
+                let lctx = self.speaker.lctx.as_ptr();
+                // the whole-buffer readers answer null where the row readers report an error
+                let (logits, states) = unsafe { (sys::llama_get_logits(lctx), sys::llama_get_embeddings(lctx)) };
+                let drives = match (logits.is_null(), states.is_null()) {
+                    (true, _) => Drives::Prompt,
+                    (false, true) => return Err(SpeechRefused::NoState),
+                    (false, false) => {
+                        let state = unsafe { sys::llama_get_embeddings_ith(lctx, -1) };
+                        Drives::Backbone(NonNull::new(state).ok_or(SpeechRefused::NoState)?)
+                    }
+                };
+                Ok(Read::Whole(Speaking { speaker: self.speaker, drives }))
             }
             left if left > 0 => Ok(Read::More(self)),
             status => Err(SpeechRefused::Status(status)),
@@ -174,66 +197,80 @@ impl<'s, 'c, 'm> Reading<'s, 'c, 'm> {
     }
 }
 
-/// A line being spoken: frames one at a time, samples lent as they are made.
+/// A line being spoken: frames one at a time, samples lent as they are made. A step takes the line and gives it back
+/// only while it goes on, so a line that ended or was refused cannot be stepped again from a state the pipeline has let go.
 pub struct Speaking<'s, 'c, 'm> {
     speaker: &'s mut Speaker<'c, 'm>,
-    /// The hidden state the next frame is made from: the context's after the prompt, then each frame's own.
-    state: NonNull<f32>,
+    drives: Drives,
 }
 
 /// What one step of a line made.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Frame {
-    Made,
-    /// The model ended the line; `Speaking::rest` gives what is still inside the pipeline.
-    Ended,
+pub enum Frame<'s, 'c, 'm> {
+    Made(Speaking<'s, 'c, 'm>),
+    /// The model ended the line; what the pipeline still holds is drained from here.
+    Ended(Spoken<'s, 'c, 'm>),
 }
 
-impl Speaking<'_, '_, '_> {
+/// A line the model ended. It makes no more frames; it lends the samples still inside the pipeline.
+pub struct Spoken<'s, 'c, 'm> {
+    speaker: &'s mut Speaker<'c, 'm>,
+}
+
+impl<'s, 'c, 'm> Speaking<'s, 'c, 'm> {
     /// The most frames a caller with no limit of its own should take; none when the model always ends a line itself.
     pub fn limit(&self) -> Option<NonZeroU32> {
         let frames = unsafe { sys::mtmd_helper_gen_audio_max_frames(self.speaker.pipeline.as_ptr()) };
         u32::try_from(frames).ok().and_then(NonZeroU32::new)
     }
 
-    /// Make the next frame. The token is sampled here from the context's last row, as the pipeline expects.
-    pub fn frame(&mut self, sampler: &mut Sampler) -> Result<Frame, SpeechRefused> {
-        let sampled = sampler.sample(self.speaker.lctx, -1);
-        let (mut next, mut ended) = (std::ptr::null(), false);
-        let status = unsafe {
-            sys::mtmd_helper_gen_audio_step_gen(
-                self.speaker.pipeline.as_ptr(),
-                sampled,
-                self.state.as_ptr(),
-                &mut next,
-                &mut ended,
-            )
+    /// Make the next frame. Where the context decoded the prompt, the token is sampled here from its last row, as the
+    /// pipeline expects; where it did not, nothing is sampled and the sampler is left as it was.
+    pub fn frame(self, sampler: &mut Sampler) -> Result<Frame<'s, 'c, 'm>, SpeechRefused> {
+        let (sampled, state) = match self.drives {
+            Drives::Backbone(state) => (sampler.sample(self.speaker.lctx, -1), state.as_ptr().cast_const()),
+            Drives::Prompt => (sys::LLAMA_TOKEN_NULL, std::ptr::null()),
         };
+        let (mut next, mut ended) = (std::ptr::null(), false);
+        let status = unsafe { sys::mtmd_helper_gen_audio_step_gen(self.speaker.pipeline.as_ptr(), sampled, state, &mut next, &mut ended) };
         if status != 0 {
             return Err(SpeechRefused::Status(status));
         }
-        match NonNull::new(next.cast_mut()) {
-            Some(state) if !ended => {
-                self.state = state;
-                Ok(Frame::Made)
-            }
-            _ => Ok(Frame::Ended),
+        match (NonNull::new(next.cast_mut()), ended, self.drives) {
+            (Some(state), false, Drives::Backbone(_)) => Ok(Frame::Made(Speaking { speaker: self.speaker, drives: Drives::Backbone(state) })),
+            _ => Ok(Frame::Ended(Spoken { speaker: self.speaker })),
         }
     }
 
     /// The samples made since the last call, lent from the pipeline until the next call. Empty while the pipeline is
     /// still gathering a window of frames.
     pub fn samples(&mut self) -> Result<&[f32], SpeechRefused> {
+        self.speaker.samples()
+    }
+
+    /// Stop the line here, at the caller's own limit: what the pipeline holds is still drained.
+    pub fn stop(self) -> Spoken<'s, 'c, 'm> {
+        Spoken { speaker: self.speaker }
+    }
+}
+
+impl Spoken<'_, '_, '_> {
+    /// Push what the pipeline still holds through its decoder; `samples` then lends it.
+    pub fn rest(&mut self) -> Result<(), SpeechRefused> {
+        match unsafe { sys::mtmd_helper_gen_audio_flush(self.speaker.pipeline.as_ptr()) } {
+            0 => Ok(()),
+            status => Err(SpeechRefused::Status(status)),
+        }
+    }
+
+    pub fn samples(&mut self) -> Result<&[f32], SpeechRefused> {
+        self.speaker.samples()
+    }
+}
+
+impl Speaker<'_, '_> {
+    fn samples(&mut self) -> Result<&[f32], SpeechRefused> {
         let (mut rate, mut data, mut bytes) = (0, std::ptr::null(), 0);
-        let status = unsafe {
-            sys::mtmd_helper_gen_audio_get_output(
-                self.speaker.pipeline.as_ptr(),
-                &mut rate,
-                &mut data,
-                &mut bytes,
-                std::ptr::null_mut(),
-            )
-        };
+        let status = unsafe { sys::mtmd_helper_gen_audio_get_output(self.pipeline.as_ptr(), &mut rate, &mut data, &mut bytes, std::ptr::null_mut()) };
         if status != 0 {
             return Err(SpeechRefused::Status(status));
         }
@@ -245,14 +282,6 @@ impl Speaking<'_, '_, '_> {
             return Err(SpeechRefused::Unaligned);
         }
         Ok(unsafe { std::slice::from_raw_parts(floats, bytes / std::mem::size_of::<f32>()) })
-    }
-
-    /// Push what the pipeline still holds through its decoder, once the line has ended; `samples` then lends it.
-    pub fn rest(&mut self) -> Result<(), SpeechRefused> {
-        match unsafe { sys::mtmd_helper_gen_audio_flush(self.speaker.pipeline.as_ptr()) } {
-            0 => Ok(()),
-            status => Err(SpeechRefused::Status(status)),
-        }
     }
 }
 

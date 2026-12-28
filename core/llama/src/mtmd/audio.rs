@@ -5,7 +5,7 @@ mod speech;
 use super::MtmdContext;
 use crate::sys;
 pub use hearing::{AudioStream, Heard, HearingRefused, Pause, Rows as AudioRows};
-pub use speech::{voice_name, Frame as SpeechFrame, Read as SpeechRead, Reading, Saying, Speaker, Speaking, SpeechFormat, SpeechRefused, Voice};
+pub use speech::{voice_name, Frame as SpeechFrame, Read as SpeechRead, Reading, Saying, Speaker, Speaking, Spoken, SpeechFormat, SpeechRefused, Voice};
 
 /// How a projector takes sound in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

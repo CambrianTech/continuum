@@ -11,6 +11,8 @@ use std::ptr::NonNull;
 pub enum HearingRefused {
     #[error("this projector takes no audio as a stream")]
     Deaf,
+    #[error("this projector was loaded with another model")]
+    OtherModel,
     #[error("the model states an audio rate of {0} Hz")]
     Rate(i32),
     #[error("the model states rows {0} wide")]
@@ -55,7 +57,7 @@ pub struct AudioStream<'p> {
     stream: NonNull<sys::mtmd_audio_stream>,
     rate: NonZeroU32,
     width: usize,
-    of: PhantomData<&'p MtmdContext>,
+    of: PhantomData<(&'p MtmdContext, &'p crate::Model)>,
 }
 
 impl Drop for AudioStream<'_> {
@@ -65,14 +67,18 @@ impl Drop for AudioStream<'_> {
 }
 
 impl MtmdContext {
-    /// Open a stream of sound into this model, with the model's own step.
-    pub fn hear(&self) -> Result<AudioStream<'_>, HearingRefused> {
+    /// Open a stream of sound into `model`, the one this projector was loaded with, with the model's own step. The
+    /// stream borrows both: the projector keeps only the model's address, so the borrow is what keeps it loaded.
+    pub fn hear<'p>(&'p self, model: &'p crate::Model) -> Result<AudioStream<'p>, HearingRefused> {
+        if model.as_ptr() != self.model.as_ptr() {
+            return Err(HearingRefused::OtherModel);
+        }
         if !unsafe { sys::mtmd_support_audio_stream(self.ptr.as_ptr()) } {
             return Err(HearingRefused::Deaf);
         }
         let stated = unsafe { sys::mtmd_get_audio_sample_rate(self.ptr.as_ptr()) };
         let rate = u32::try_from(stated).ok().and_then(NonZeroU32::new).ok_or(HearingRefused::Rate(stated))?;
-        let stated = unsafe { sys::llama_model_n_embd_inp(self.model.as_ptr()) };
+        let stated = unsafe { sys::llama_model_n_embd_inp(model.as_ptr()) };
         let width = usize::try_from(stated).ok().filter(|width| *width > 0).ok_or(HearingRefused::Width(stated))?;
         let params = unsafe { sys::mtmd_audio_stream_params_default() };
         let stream = unsafe { sys::mtmd_audio_stream_init(self.ptr.as_ptr(), params) };
