@@ -522,6 +522,10 @@ impl Forwarders {
             speaker_id: participant.identity().to_string(),
             speaker_name: speaker_name.clone(),
             track_sid: sid.to_string(),
+            offered: {
+                let livekit::track::TrackDimension(width, height) = publication.dimension();
+                (width, height)
+            },
         };
         // The channel a forwarded track's frames and its close travel under: an id only a forwarder takes.
         let media = self.media.clone();
@@ -580,6 +584,7 @@ async fn forward_audio_to_core(
         speaker_id,
         speaker_name,
         track_sid,
+        offered: _, // a voice has no picture
     } = track;
     let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
         channel,

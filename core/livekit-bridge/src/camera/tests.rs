@@ -49,6 +49,7 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
     routes.mapped(Form::Full, 7, &rejected);
     camera.feedback(replies.try_recv().unwrap());
     assert!(camera.block.is_none());
+    assert!(matches!(camera.ended, Some((continuum_bridge_protocol::BlockCause::Refused, _))), "the next block says the last was refused");
     receive(&mut rx);
     receive(&mut rx);
     send(&mut camera, &image, 1);
@@ -130,7 +131,8 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
     send(&mut camera, &image, 5);
     let fifth = read(&mut rx, &reader);
     assert_eq!(fifth.plane(0).unwrap()[0], 92);
-    let mut nv = NV12Buffer::new(64, 32);
+    // Only a frame too large for the slots opens another block.
+    let mut nv = NV12Buffer::new(128, 64);
     nv.data_mut().1.fill(38);
     send(&mut camera, &nv, 6);
     let next = open(&mut rx);
@@ -140,7 +142,9 @@ fn camera_preserves_native_planes_until_last_reader_releases() {
     drop(second);
     camera.feedback(replies.try_recv().unwrap());
     assert_eq!(camera.block.as_ref().unwrap().1.counts().stale_releases, 1);
-    send(&mut camera, &image, 7);
+    let mut large = I420Buffer::with_strides(256, 128, 256, 128, 128);
+    large.data_mut().0.fill(92);
+    send(&mut camera, &large, 7);
     drop(camera);
     // The consumer maps the last generation even if the source has already gone.
     let last = open(&mut rx);
@@ -165,11 +169,14 @@ fn fixture(tx: mpsc::UnboundedSender<Outbound>, routes: &Cameras) -> Camera {
             speaker_id: "b".into(),
             speaker_name: "c".into(),
             track_sid: "d".into(),
+            offered: (0, 0),
         },
         tx: crate::publication::Channel::new(7, tx),
         routes: routes.clone(),
+        demand: continuum_frame::LumaDemand::default(),
         luma: None,
         block: None,
+        ended: None,
         probe: FrameProbe::default(),
     }
 }
@@ -199,7 +206,7 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     };
     assert_eq!(
         (channel, ring.width, ring.height, ring.per_second),
-        (7, 45, 80, 5)
+        (7, 180, 320, 5)
     );
     let generation = camera.block.as_ref().unwrap().1.generation();
     assert_eq!(ring.generation, generation.0);
@@ -255,7 +262,7 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     let held = reader.hold(note).unwrap();
     assert_eq!(held.entry(), entry);
     drop(camera);
-    assert_eq!(held.luma(), &[192; 45 * 80]);
+    assert_eq!(held.luma(), &[192; 180 * 320]);
 }
 
 #[test]
@@ -315,7 +322,7 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
         assert_eq!(note.entry.seq, CaptureSeq(n));
         assert_eq!(note.entry.full_frame, sent);
         let hold = reader.as_ref().unwrap().hold(note).unwrap();
-        assert_eq!(hold.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 80 * 45]);
+        assert_eq!(hold.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 320 * 180]);
         assert!(rx.try_recv().is_err());
     }
 }
@@ -357,4 +364,90 @@ fn a_gone_bridges_names_go_with_the_next_to_start_and_a_running_bridges_stay() {
     assert!(!dead.exists(), "the next bridge to start removed it");
     assert_eq!(names(&running), 1, "the bridge that still runs keeps its name");
     drop(theirs);
+}
+
+/// What a camera sent, by what it is: blocks and rings opened, and each frame's and entry's own size.
+#[derive(Debug, Default)]
+struct Sent {
+    blocks: Vec<(continuum_bridge_protocol::BlockCause, u64)>,
+    rings: usize,
+    frames: Vec<(u32, u32)>,
+    entries: Vec<(u16, u16)>,
+}
+
+fn drain(rx: &mut mpsc::UnboundedReceiver<Outbound>) -> Sent {
+    let mut sent = Sent::default();
+    while !rx.is_empty() {
+        let wire = receive(rx);
+        if let Some((kind, channel, payload)) = continuum_bridge_protocol::parse_media_frame(&wire) {
+            match kind {
+                MediaKind::VideoBlock => {
+                    let desc = header::parse_frame(channel, payload).unwrap().desc;
+                    sent.frames.push((desc.size.0.get(), desc.size.1.get()));
+                }
+                MediaKind::VideoLuma => {
+                    let size = header::parse_luma_note(channel, payload).unwrap().size;
+                    sent.entries.push((size.0.get(), size.1.get()));
+                }
+                other => panic!("unexpected {other:?}"),
+            }
+            continue;
+        }
+        match serde_json::from_slice(&wire).unwrap() {
+            BridgeEvent::MediaChannelOpened { block: Some(block), .. } => sent.blocks.push((block.opened.cause, block.slot_len)),
+            BridgeEvent::LumaRingOpened { .. } => sent.rings += 1,
+            other => panic!("unexpected {other:?}"),
+        }
+    }
+    sent
+}
+
+/// The camera of a publisher that says it captures at `offered`, given frames of `sizes` in turn, each released.
+fn sends(offered: (u32, u32), sizes: &[(u32, u32)]) -> Sent {
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let dir = tempfile::tempdir().unwrap();
+    let (routes, _) = Cameras::join(dir.path()).unwrap();
+    let mut camera = fixture(tx, &routes);
+    camera.track.offered = offered;
+    for (n, &(width, height)) in (1..).zip(sizes) {
+        let image = I420Buffer::new(width, height);
+        let stamp = Stamp { seq: CaptureSeq(n), at: 200_000 * n as i64, rotation: VideoRotation::VideoRotation0 };
+        camera.capture(&image, stamp, Sample::Both).unwrap();
+        let (_, writer) = camera.block.as_mut().unwrap();
+        let frame = continuum_frame::FrameId { source: SourceId(7), generation: writer.generation(), seq: CaptureSeq(n) };
+        for slot in 0..3 {
+            writer.release(Release { frame, slot: continuum_frame_block::Slot(slot) });
+        }
+    }
+    drain(&mut rx)
+}
+
+// what this catches (card 092d95f5): a sender's change of resolution taken for another camera. On the 5090, 2026-12-28,
+// four tracks were each rebound at capture 60 and 121, once between a mind's choice of a view and its delivery.
+#[test]
+fn a_camera_whose_sender_changes_resolution_keeps_its_block_and_its_ring() {
+    use continuum_bridge_protocol::BlockCause;
+    let (full, lower, lowest) = ((464, 370), (360, 286), (278, 222));
+    for sizes in [[full, lower, lowest, full], [lowest, lower, full, lowest]] {
+        let sent = sends(full, &sizes);
+        assert!(matches!(sent.blocks[..], [(BlockCause::First, _)]), "{sizes:?}: {sent:?}");
+        assert_eq!((sent.rings, &sent.frames[..]), (1, &sizes[..]), "each frame says its own size");
+        let native = sizes.map(|(w, h)| (w as u16, h as u16));
+        assert_eq!(sent.entries, native, "and each entry, never upscaled");
+    }
+}
+
+// what this catches: a publisher that states no size, whose growth must still be followed; and one whose stated size is
+// absurd, reserving memory in the core on a stranger's word.
+#[test]
+fn a_publishers_word_on_its_size_is_taken_only_as_far_as_its_frames_bear_out() {
+    use continuum_bridge_protocol::BlockCause;
+    let grows = sends((0, 0), &[(278, 222), (464, 370), (278, 222)]);
+    assert!(matches!(grows.blocks[..], [(BlockCause::First, _), (BlockCause::Outgrown, _)]), "{grows:?}");
+    let slot = |offered| sends(offered, &[(64, 64)]).blocks[0].1;
+    let own = slot((0, 0));
+    for absurd in [(u32::MAX, u32::MAX), (1 << 20, 64), (257, 257)] {
+        assert_eq!(slot(absurd), own, "{absurd:?}");
+    }
+    assert!(slot((256, 256)) > own, "a quarter of each edge is LiveKit's smallest layer");
 }

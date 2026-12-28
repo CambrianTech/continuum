@@ -25,7 +25,7 @@ mod surface;
 mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
-pub use luma::{LumaEntry, LumaGeometry, LumaLayout};
+pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};

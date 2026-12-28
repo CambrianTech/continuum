@@ -1,15 +1,16 @@
 //! One producer per subscribed camera. Open, frame headers and close share a
 //! FIFO so that a resize cannot overtake the last header of an older binding.
 mod cadence;
+mod layout;
 mod luma;
 use crate::frame_probe::FrameProbe;
 use continuum_blocks::{Instance, Reclaimed};
-use continuum_bridge_protocol::{BridgeEvent, MappedBlock, MediaKind};
+use continuum_bridge_protocol::{BlockCause, BlockOpening, BridgeEvent, MappedBlock, MediaKind};
 use continuum_frame::{
     CaptureSeq, CaptureTime, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
     Yuv,
 };
-use continuum_frame_block::{header, slot_bytes, NewBlock, Plane, Release, Shot, Skipped, Writer};
+use continuum_frame_block::{header, NewBlock, Plane, Release, Shot, Skipped, Writer};
 use futures_util::StreamExt;
 use livekit::{
     prelude::RemoteVideoTrack,
@@ -34,6 +35,7 @@ use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::publication::Outbound;
+use layout::Layout;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum Form {
     Full,
@@ -126,15 +128,9 @@ pub(crate) struct Track {
     pub speaker_id: String,
     pub speaker_name: String,
     pub track_sid: String,
-}
-
-#[derive(PartialEq)]
-struct Layout {
-    width: u32,
-    height: u32,
-    rotation: Rotation,
-    pixels: Pixels,
-    strides: [u32; 3],
+    /// The width and height its publisher says it captures at. A sender lowers and raises what it sends below this
+    /// mid-call. Its word, not a fact: [`Layout::offered`] says how far it is taken.
+    pub offered: (u32, u32),
 }
 
 /// What one sampled frame is written as: whole into the block, reduced into the luma ring, or both.
@@ -167,8 +163,11 @@ struct Camera {
     track: Track,
     tx: crate::publication::Channel,
     routes: Cameras,
+    demand: continuum_frame::LumaDemand,
     luma: Option<luma::Ring>,
     block: Option<(Layout, Writer)>,
+    /// Why the last block went and what its frames looked like, until the one that takes its place says so.
+    ended: Option<(BlockCause, Layout)>,
     probe: FrameProbe,
 }
 impl Drop for Camera {
@@ -188,7 +187,10 @@ impl Camera {
                 w.release(r);
             }
             Feedback::Refused(g, form) if g == w.generation() => match form {
-                Form::Full => self.retire(),
+                Form::Full => {
+                    self.ended = self.block.as_ref().map(|(layout, _)| (BlockCause::Refused, *layout));
+                    self.retire()
+                }
                 Form::Luma => self.luma = None,
             },
             Feedback::Refused(..) => {}
@@ -197,14 +199,13 @@ impl Camera {
     fn retire(&mut self) {
         self.luma = None;
         if let Some((_, w)) = self.block.take() {
-            tracing::info!(channel=self.channel,counts=?w.counts(),window=?self.probe,"camera block retired");
             drop(w);
         }
     }
     fn send(&self, item: Outbound) -> io::Result<()> {
         self.tx.send(item)
     }
-    fn bind(&mut self, layout: Layout, shot: &Shot<'_>) -> io::Result<()> {
+    fn bind(&mut self, layout: Layout) -> io::Result<()> {
         static LAST: AtomicU32 = AtomicU32::new(0);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -224,12 +225,7 @@ impl Camera {
             source: SourceId(self.channel.into()),
             generation: Generation(generation),
             slots: 3,
-            slot_len: slot_bytes(
-                shot.pixels,
-                shot.size,
-                &layout.strides[..shot.pixels.planes()],
-            )
-            .ok_or_else(|| io::Error::other("camera layout overflow"))?,
+            slot_len: layout.slot_for(self.track.offered)?,
         })?;
         let path = w
             .path()
@@ -237,6 +233,10 @@ impl Camera {
             .ok_or_else(|| io::Error::other("camera path is not UTF-8"))?
             .to_owned();
         let told = w.announced();
+        let (cause, was) = match self.ended {
+            Some((cause, last)) => (cause, Some(last.told())),
+            None => (BlockCause::First, None),
+        };
         let open = BridgeEvent::MediaChannelOpened {
             channel: self.channel,
             kind: MediaKind::VideoBlock,
@@ -250,10 +250,12 @@ impl Camera {
                 slot_len: told.slot_len,
                 slots: told.slots,
                 generation,
+                opened: BlockOpening { cause, layout: layout.told(), was },
             }),
         };
         self.announce(Form::Full, w.generation(), name, open)?;
         self.retire();
+        self.ended = None;
         self.block = Some((layout, w));
         Ok(())
     }
@@ -379,23 +381,9 @@ impl Camera {
     }
 
     fn publish(&mut self, shot: Shot<'_>, sample: Sample, read: Duration) -> io::Result<()> {
-        let mut strides = [0; 3];
-        for (stride, plane) in strides.iter_mut().zip(shot.planes) {
-            *stride = plane.stride;
-        }
-        let layout = Layout {
-            width: shot.size.0.get(),
-            height: shot.size.1.get(),
-            rotation: shot.rotation,
-            pixels: shot.pixels,
-            strides,
-        };
-        if !self
-            .block
-            .as_ref()
-            .is_some_and(|(prior, _)| prior == &layout)
-        {
-            self.bind(layout, &shot)?;
+        let layout = Layout::of(&shot);
+        if !self.keeps(layout)? {
+            self.bind(layout)?;
             if sample.luma() {
                 if let Err(e) = self.open_luma() {
                     if e.kind() == io::ErrorKind::BrokenPipe {
@@ -420,6 +408,27 @@ impl Camera {
             )?;
         }
         Ok(())
+    }
+
+    /// Whether the block and ring that stand take a frame of `layout`, now laid out for it. Every header says its own
+    /// frame's size, rotation, format and strides, so only a frame too large for them needs others: a sender that lowers
+    /// its resolution mid-call keeps its camera, and whoever chose to look at it keeps the choice.
+    fn keeps(&mut self, layout: Layout) -> io::Result<bool> {
+        let Some((prior, writer)) = &mut self.block else { return Ok(false) };
+        if *prior == layout {
+            return Ok(true);
+        }
+        let fits = layout.slot()? <= writer.announced().slot_len
+            && match &mut self.luma {
+                Some(ring) => ring.lay_out(self.demand, layout)?,
+                None => true, // no ring stands, so none is too small
+            };
+        if fits {
+            *prior = layout;
+        } else {
+            self.ended = Some((BlockCause::Outgrown, *prior));
+        }
+        Ok(fits)
     }
 
     fn write_full(&mut self, shot: &Shot<'_>, read: Duration) -> io::Result<bool> {
@@ -475,13 +484,15 @@ pub(crate) async fn forward(
         track,
         tx,
         routes,
+        demand: continuum_frame::LumaDemand::default(),
         luma: None,
         block: None,
+        ended: None,
         probe: FrameProbe::default(),
     };
     let mut video = std::pin::pin!(NativeVideoStream::new(video.rtc_track()));
     let mut full = cadence::Cadence::new(Duration::from_secs(1));
-    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(luma::HZ));
+    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(camera.demand.per_second.get()));
     let mut seq = 0;
     loop {
         tokio::select! {

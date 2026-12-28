@@ -11,7 +11,7 @@ use continuum_frame::{
     CaptureSeq, CaptureTime, Device, FrameId, Generation, LumaEntry, Matrix, Pixels, PlaneSpan, Range, Rotation,
     Siting, SourceId, Stated, SurfaceDesc, Yuv,
 };
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::luma::LumaNote;
 
@@ -261,12 +261,15 @@ pub fn parse_mapped(channel: u16, payload: &[u8]) -> Result<Mapped, BlockError> 
     Ok(Mapped { source: SourceId(u32::from(channel)), generation, mapped })
 }
 
-/// The payload of a luma note: generation, slot, flags, then the capture's sequence and time. 24 bytes.
+/// The payload of a luma note: generation, slot, flags, the entry's width and height, then the capture's sequence and
+/// time. 28 bytes.
 pub fn encode_luma_note_into(buf: &mut Vec<u8>, note: LumaNote) {
     buf.clear();
     buf.extend_from_slice(&note.generation.0.to_le_bytes());
     buf.extend_from_slice(&note.slot.to_le_bytes());
     buf.extend_from_slice(&[u8::from(note.entry.full_frame), 0]);
+    buf.extend_from_slice(&note.size.0.get().to_le_bytes());
+    buf.extend_from_slice(&note.size.1.get().to_le_bytes());
     buf.extend_from_slice(&note.entry.seq.0.to_le_bytes());
     buf.extend_from_slice(&note.entry.captured_at.0.to_le_bytes());
 }
@@ -281,10 +284,12 @@ pub fn parse_luma_note(channel: u16, payload: &[u8]) -> Result<LumaNote, BlockEr
         [1, 0] => true,
         [flags, _] => return Err(BlockError::LumaFlags(flags)),
     };
+    let mut edge = || NonZeroU16::new(u16::from_le_bytes(rest.take()?)).ok_or(BlockError::Empty);
+    let size = (edge()?, edge()?);
     let seq = CaptureSeq(u64::from_le_bytes(rest.take()?));
     let captured_at = CaptureTime(u64::from_le_bytes(rest.take()?));
     rest.end()?;
-    Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, entry: LumaEntry { seq, captured_at, full_frame } })
+    Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, size, entry: LumaEntry { seq, captured_at, full_frame } })
 }
 
 /// The header's remaining bytes, read a field at a time.
@@ -405,11 +410,12 @@ mod tests {
             source: SourceId(9),
             generation: Generation(4),
             slot: 31,
+            size: (NonZeroU16::MAX, NonZeroU16::MIN),
             entry: LumaEntry { seq: CaptureSeq(u64::MAX - 1), captured_at: CaptureTime(1 << 40), full_frame: true },
         };
         let mut buf = Vec::new();
         encode_luma_note_into(&mut buf, note);
-        assert_eq!((buf.len(), parse_luma_note(9, &buf)), (24, Ok(note)));
+        assert_eq!((buf.len(), parse_luma_note(9, &buf)), (28, Ok(note)));
         assert!(matches!(parse_luma_note(9, &buf[..23]), Err(BlockError::Short(_))));
         buf[6] = 2;
         assert_eq!(parse_luma_note(9, &buf), Err(BlockError::LumaFlags(2)));
