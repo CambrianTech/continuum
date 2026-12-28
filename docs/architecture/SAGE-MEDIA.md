@@ -116,37 +116,49 @@ any kind, so no hearing between residents has been observed at all, on one node 
 
 **The seam does not move.** A voice is a ring, and a listener is a `Listening` part over
 it. What differs between a voice of this node and one of another is only who writes the
-ring: her mouth here, a forwarder of her audio track there. This is the camera's shape
-already: a remote resident's video track is written by the bridge into this node's luma
-ring, and sight reads it as any other. Ears, `Hearing`, her view and the opening verb do
-not change, and there is no transcription: the words are the room line, on every node.
+ring: her mouth here, a forwarder of her mouth's own spans there. Ears, `Hearing`, her view
+and the opening verb do not change, and there is no transcription: the words are the room
+line, on every node.
 
-**What crosses, and how.**
+**Not through the call's audio track.** Checked at the versions the lock names (libwebrtc
+0.3.29, webrtc-sys 0.3.27; Cormac, then Fable): a decoded frame is samples, rate, channels
+and count (`libwebrtc/src/audio_frame.rs`), handed over already resampled, with no
+position, no sequence and no mark for concealment, and the sink's queue may drop frames
+and says so only as a counter (`native/audio_stream.rs`). So a far bridge cannot number
+spans by the speaker's count. Inferred from how a jitter buffer works, not read: it also
+stretches, shortens and conceals, so a lost interval would arrive as sound and a listener
+would be told she heard whole what was partly invented. That is the one thing `Hearing`
+must not say. A person's audio keeps the track exactly as now.
+
+**What crosses, and how.** Her spans cross as her mouth wrote them, beside the call.
 
 | Fact | Local today | Across nodes |
 |---|---|---|
-| Samples | Her mouth writes spans at speaking pace | Her audio track in the call. It is published already (`speak_in_call`), and the far bridge drops it (`livekit-bridge` `agent.rs`, non-human audio). The forwarder writes it into a ring opened for that publication, only while a mind of this node has it open. |
-| Which sentence | `Rings::begins(publication, opening, sentence)`: the room line's id and its frame count, told before the first span | The same fact, sent beside the audio before the sentence's first span as typed data on the call. Never parsed from the subtitle. |
-| What was lost | The reader tells a gap from the span count | The forwarder numbers spans by the SPEAKER's sample count, never by arrival, so a lost interval is a gap in the count and the reader says so as it does now. |
-| The wish to hear | `Asked`, node-local: she is synthesized only while someone wants her | In a call she is published whether or not anyone listens, so nothing blocks hearing. Carrying the wish across (synthesize and publish only while a remote mind has her open) is the second slice, through the track's subscription. |
-| Timing | Sample frames on the speaker's clock (`Anchor`, `CaptureTime`) | The same clock: the sentence's data names its first sample frame, and the track's own timestamps place each span after it. |
+| Samples | Her mouth writes spans at speaking pace | Each span as one typed binary datagram: publication, opening, span number, first sample frame, samples. The forwarder on the listening node writes it into a ring opened for that publication. |
+| Which sentence | `Rings::begins(publication, opening, sentence)`: the room line's id and its frame count, told before the first span | The same fact on a reliable, ordered lane, sent before the sentence's first span. Never parsed from a subtitle. |
+| What was lost | The reader tells a gap from the span count | The count IS the speaker's, so a lost datagram is a gap and the ring's reader says so as it does now. Nothing is concealed. |
+| The wish to hear | `Asked`, node-local: she is synthesized only while someone wants her | Crosses from the first slice: a node is sent a voice only while a mind there has it open, and the speaker's node counts that as someone wanting her. Her own spans are never sent back to her node. |
+| Timing | Sample frames on the speaker's clock (`Anchor`, `CaptureTime`) | The same numbers, carried in the datagram. |
+
+Cost, arithmetic and not measured: 16 kHz mono i16 is 640 bytes a 20 ms span, 32 kB/s for
+each voice to each node that has it open. A codec is a later choice with a number behind it.
 
 **Source checks before any code.** Each is a read or a seconds-scale test, with its answer
 recorded here.
 
-1. Whether the bridge can tell, for a decoded audio frame, the speaker's sample position
-   and whether the frame is concealment for a lost packet. If it cannot, the count cannot
-   be the speaker's and the sentence data must also carry positions for resynchronizing.
-2. Which typed channel of the call carries the sentence fact so that it arrives before its
-   first span, and what the listener is told when it does not.
-3. Whether a mind may open a voice whose speaker is on another node through the same
-   `Channels::offered` and `Wants`, so that there is one offer (Cormac, card f9dbacb3).
-4. That her own voice is never written back to her own node's ring from the call.
+1. ANSWERED above: the track cannot carry the speaker's count.
+2. Which transport owns the datagrams and the reliable lane: airc's own block transport
+   between the two cores, or the call's data channel. Read both, and measure on our two
+   links the greatest datagram each delivers and its loss, before choosing. One owner.
+3. ANSWERED (Cormac, card f9dbacb3): `Channels` stays the one owner of what is offered;
+   its table of speakers gains that a mind is present in the activity and which node she
+   is on, so a remote voice is offered and opened by the same verb.
+4. That a node is only ever sent voices of minds on other nodes, by test.
 
-**Validator first.** Two bridges on one machine in one loopback call (the two-peer fixture
-shape), a speaker publishing a known signal with three sentences and one dropped interval:
-the far ring holds the spans under the speaker's count, each sentence ends whole or names
-what was missed, and `Hearing` on the far side equals `Hearing` on the near side for the
+**Validator first.** Two cores' halves on one machine over the chosen transport in
+loopback (the two-peer fixture shape), a speaker publishing a known signal with three sentences and one dropped interval:
+the far ring holds the spans under the speaker's count, the dropped interval is a dropped
+datagram and is told as missed, each sentence ends whole or names what was missed, and `Hearing` on the far side equals `Hearing` on the near side for the
 same listener position. Then the live receipt: two residents on two nodes, no person
 present, each `mind/hearing` row joined to the other's room line.
 
