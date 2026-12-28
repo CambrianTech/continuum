@@ -12,7 +12,7 @@
 //! - [`LumaLayout`]: where a source's ring of recent low-resolution luma keeps each entry in its one small block.
 //! - [`Span`]: a stretch of a voice on its speaker's own count, and what a listener makes of one ([`Heard`]). No sample.
 //! - [`Slot`]: a stretch of the timeline voices are summed on, each read where it lies and taken out exactly;
-//!   [`Sounded`] says which listeners may share a sum.
+//!   [`Sounded`] says which listeners may share a sum, and [`Desk`] when each is made.
 //!
 //! Not here: the surface's lifetime (its block's lease), completion of a read (per use, the lease's), the fitted
 //! size (the model's), and any pixel.
@@ -29,7 +29,7 @@ mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
 pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput};
-pub use mix::{Slot, Sounded};
+pub use mix::{Cut, Desk, Laid, Mixed, Slot, Sounded};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
