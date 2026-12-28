@@ -11,6 +11,8 @@
 //!   it arrived, and its planes as checked spans of one shared block ([`HostPlanes`]). No pixel, no text.
 //! - [`LumaLayout`]: where a source's ring of recent low-resolution luma keeps each entry in its one small block.
 //! - [`Span`]: a stretch of a voice on its speaker's own count, and what a listener makes of one ([`Heard`]). No sample.
+//! - [`Slot`]: a stretch of the timeline voices are summed on, each read where it lies and taken out exactly;
+//!   [`Sounded`] says which listeners may share a sum.
 //!
 //! Not here: the surface's lifetime (its block's lease), completion of a read (per use, the lease's), the fitted
 //! size (the model's), and any pixel.
@@ -18,6 +20,7 @@
 
 mod colour;
 mod luma;
+mod mix;
 mod planes;
 mod region;
 mod slots;
@@ -26,6 +29,7 @@ mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
 pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput};
+pub use mix::{Slot, Sounded};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
