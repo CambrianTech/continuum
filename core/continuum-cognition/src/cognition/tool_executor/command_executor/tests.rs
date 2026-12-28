@@ -317,6 +317,47 @@
         assert_eq!(content.matches("refused").count(), 1, "no client-wrapper prefix leaks to the model: {content}");
     }
 
+    // what this catches: a kept head may still declare a verb her gate now refuses (card 47ed6ba9); the
+    // declaration preserves bytes, the gate decides what runs. Her call must reach the gate AS HER (a local
+    // persona, her own peer id) and be refused there. An executor that dispatched without her identity would
+    // meet the default gate, which allows, and the verb would run.
+    #[tokio::test]
+    async fn a_verb_her_gate_refuses_is_refused_as_her_and_never_runs() {
+        use crate::routing::{CallerSource, ClosurePolicy, ForbiddenReason, Verdict};
+        // It saves through the production store: the class is the test fixture's, never ~/.continuum.
+        crate::cognition::result_store::prepare_store_fixture();
+        let registry = Arc::new(ModuleRegistry::new());
+        registry.register(Arc::new(EchoModule));
+        let persona = Uuid::new_v4();
+        let her = crate::identity::PeerId::from_uuid(persona);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&asked);
+        let policy = ClosurePolicy::new("her echo is withdrawn", move |decision, caller| {
+            let as_her = caller.is_some_and(|id| id.peer_id == her && id.source == CallerSource::LocalPersona);
+            match record.lock() {
+                Ok(mut seen) => seen.push(as_her),
+                Err(poisoned) => panic!("the gate's record: {poisoned}"),
+            }
+            match as_her && decision.path().starts_with("test/") {
+                true => Verdict::Forbidden { reason: ForbiddenReason::NoPermissionForUri(decision.path().to_string()) },
+                false => Verdict::Allowed,
+            }
+        });
+        let executor = Arc::new(CommandExecutor::new(registry).with_policy(Arc::new(policy)));
+        let hands = CommandToolExecutor::for_persona(executor, persona);
+
+        let (is_error, content) = dispatch(&hands, "test/echo", json!({ "path": "deploy.md" })).await;
+
+        assert!(is_error, "a verb her gate refuses is an error result: {content}");
+        assert!(content.contains("forbidden"), "she is told the gate refused it: {content}");
+        assert!(content.starts_with("refused test/echo("), "one refusal line, no result of the module's: {content}");
+        let asked = match asked.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => panic!("the gate's record: {poisoned}"),
+        };
+        assert_eq!(*asked, [true], "the gate was asked once, about her");
+    }
+
     // what this catches: a reported note (a thought cut at the output limit) routed as a command
     // path (the M5, 2026-11-04: every cut note logged `routing.acl.refused` for
     // `tools/<thought cut at the output limit>`). It is decoded typed, once, and answered before

@@ -37,7 +37,12 @@ impl Checkpointed {
     fn of(memory: &WorkingMemory) -> Self {
         let snapshot = memory.snapshot();
         let views = serde_json::to_string(&snapshot.context_views).expect("her views encode");
-        Self { head: KeptHead { tools: snapshot.held_tools, sent: snapshot.sent_head }, views }
+        assert!(snapshot.heads.len() <= 1, "these fixtures run in one activity");
+        let head = match snapshot.heads.into_iter().next() {
+            Some((_, head)) => head,
+            None => KeptHead::default(),
+        };
+        Self { head, views }
     }
 }
 
@@ -151,4 +156,45 @@ fn a_checkpoint_keeps_an_offered_head_with_its_tail_and_a_refused_one_with_neith
     assert_eq!(Checkpointed::of(&sent.memory).head, offered.head, "the head her refused call turned is offered again");
     sent.faculty.view_withdrawn(again.activity);
     assert_eq!(Checkpointed::of(&sent.memory), unsent, "and withdrawn to the one she began with");
+}
+
+// what this catches (card 0ca40589; the M5, 2026-12-28 11:59Z on 55f52d15ce): one head was kept for the whole mind, and
+// each activity of a mind is its own engine stream holding the head text IT was last sent. A head turned by an act in
+// one activity became the head of every activity, so a stream laid under the earlier text was sent other text at its
+// first bytes and the engine re-read it whole (one stream: held 501,246 tokens, shared 2,252, rewrote 498,994, about 23
+// minutes of the Core; 20 other streams reused what they held). Each stream keeps its own head: after one stream's head
+// turns and the core restarts, the other stream is sent the head it holds, byte for byte, and the turned stream its own.
+// Not proven here: the token prefix the engine holds; that receipt is live (`persona.engine.diverged` joined to the
+// `head` of `delib.prompt.seams` per stream).
+#[test]
+fn each_stream_of_a_mind_is_sent_the_head_it_holds_after_another_streams_head_turned() {
+    let here = Workspace::new("what changed on the board?");
+    let mut there = Workspace::new("what changed on the board?");
+    there.activity_room_id = uuid::Uuid::new_v4();
+    let before = Arc::new(WorkingMemory::new(8));
+    let first = asha_with_hands().with_working_memory(Arc::clone(&before));
+    let here_first = served_tools_view(&first, &here, 200_000);
+    let there_first = served_tools_view(&first, &there, 200_000);
+    assert_ne!(here_first.activity, there_first.activity, "fixture: two streams of one mind");
+    let kept = before.snapshot().heads;
+    assert_eq!(kept.len(), 2, "her checkpoint keeps a head for each stream");
+    let Some(held) = kept.into_iter().find(|(activity, _)| *activity == here_first.activity).and_then(|(_, head)| head.tools) else {
+        panic!("her first act here held a head")
+    };
+    // the build changes; her call here meets the change and turns THIS stream's head
+    let memory = restarted(&before);
+    let faculty = Unanswered::rebuilt(&memory, &held);
+    memory.tool_head().refused_for(&Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
+    let here_turned = served_tools_view(&faculty, &here, 200_000);
+    assert_ne!(here_turned.tools.specs, here_first.tools.specs, "her refused call turned this stream's head");
+    // a restart: her record of the refusal is gone with the process, her checkpoint is not
+    let memory = restarted(&memory);
+    let faculty = Unanswered::rebuilt(&memory, &held);
+    assert!(faculty.hands(&there).kept(), "the other stream's head is the one it holds: nothing is selected again");
+    let there_again = faculty.prompt_view_within(&there, 200_000);
+    assert_eq!(there_again.system, there_first.system, "the other stream's system message as it was sent");
+    assert_eq!(wire(&there_again.tools), wire(&there_first.tools), "and its tools as they were sent: the stream reuses what it holds");
+    assert!(faculty.hands(&here).kept());
+    let here_again = faculty.prompt_view_within(&here, 200_000);
+    assert_eq!(wire(&here_again.tools), wire(&here_turned.tools), "the turned stream is sent the head it turned to");
 }

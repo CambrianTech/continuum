@@ -332,7 +332,7 @@ impl LlmDeliberationFaculty {
                 view_len = view.refit.view_len as u64, settled_len = view.refit.settled_len as u64,
                 shown_epoch = ?request.shown.as_ref().map(|shown| shown.epoch), shown_new = ?request.shown.as_ref().map(|shown| shown.new.len()),
                 shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered),
-                hands = ?hands.set, hands_head = hands.head as u64, hands_tail = hands.tail as u64, hands_spelled = ?hands.spelled,
+                hands = ?hands.set, hands_head = hands.head as u64, hands_tail = hands.tail as u64, hands_spelled = ?hands.spelled, head = ?view.pending_tools.as_ref().map(|head| head.how()),
                 activity = %activity.0, first_request = %tried.first, attempt = tried.ordinal, decided = ?request.fresh.as_ref().and_then(|fresh| fresh.decided.as_ref()),
                 attributed = ?request.fresh.as_ref().and_then(|fresh| fresh.attributed.as_ref()).map(continuum_context::view::Attributed::counts),
                 "the seams this act's prompt carries");

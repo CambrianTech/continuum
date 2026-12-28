@@ -419,6 +419,18 @@ pub enum ProvisionModelError {
     Catalog(#[from] CatalogError),
     #[error(transparent)]
     Fetch(#[from] super::FetchError),
+    /// The file would leave its volume at the level where new bulk writes are refused.
+    #[error("{} bytes more would leave the volume of {} critically full", size_bytes, dest.display())]
+    NoDisk { size_bytes: u64, dest: std::path::PathBuf },
+    /// The volume it would land on has not been measured (yet): room is known, never supposed.
+    #[error("the volume of {} is not measured yet", dest.display())]
+    DiskUnmeasured { dest: std::path::PathBuf },
+}
+
+/// Room for `size_bytes` more on a volume holding `used` of `total`, by the monitor's own thresholds.
+fn has_room(used: u64, total: u64, size_bytes: u64) -> bool {
+    use crate::system_resources::DiskPressureLevel;
+    total > 0 && DiskPressureLevel::from_pressure(used.saturating_add(size_bytes) as f64 / total as f64) < DiskPressureLevel::Critical
 }
 
 /// The EXECUTE end of the catalog: plan the hardware-fit download for `repo` at `mode`,
@@ -438,6 +450,14 @@ pub async fn provision_model(
 ) -> Result<std::path::PathBuf, ProvisionModelError> {
     let plan = plan_model_fetch(client, repo, total_memory_bytes, mode).await?;
     let dest = dest_dir.join(&plan.filename);
+    if !dest.exists() {
+        let Some(volume) = crate::system_resources::DiskPressureMonitor::volume_for(dest_dir) else {
+            return Err(ProvisionModelError::DiskUnmeasured { dest });
+        };
+        if !has_room(volume.total_bytes.saturating_sub(volume.available_bytes), volume.total_bytes, plan.size_bytes) {
+            return Err(ProvisionModelError::NoDisk { size_bytes: plan.size_bytes, dest });
+        }
+    }
     let spec = super::ArtifactSpec {
         id: normalize_repo(repo),
         url: plan.url,
@@ -458,6 +478,16 @@ mod tests {
     /// A well-formed sha256 for candidates whose digest the test does not read.
     fn digest() -> Sha256 {
         Sha256::from_bytes([7; 32])
+    }
+
+    // what this catches: a model fetched onto a volume it would leave critically full; and the other way, a node at 94%
+    // (the IntelMac, 2026-12-28) refused a 639 MB file that leaves it at 94%.
+    #[test]
+    fn a_model_is_fetched_only_where_it_leaves_room() {
+        const GB: u64 = 1_000_000_000;
+        assert!(has_room(470 * GB, 500 * GB, 639_150_592), "94% and still 94%");
+        assert!(!has_room(470 * GB, 500 * GB, 5 * GB), "95% is critical");
+        assert!(!has_room(0, 0, 1), "a volume of no size has no room");
     }
 
     // what this catches: quant parsing pulls the tag from real GGUF names (right-most

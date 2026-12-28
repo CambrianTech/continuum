@@ -8,7 +8,7 @@ impl LlmDeliberationFaculty {
     /// reflex (`read_file`) still resolves inbound. [[joel-boundary-design-values]]
     pub(super) fn rebuild_tool_surface(&mut self) {
         self.prompt_feedback.store(None); // New schema bytes invalidate prior prompt observations.
-        *self.head.get_mut() = Default::default(); // a new surface is selected afresh, never rebuilt from the old one's names
+        self.heads.begin_again(); // a new surface is selected afresh, never rebuilt from the old one's names
         if self.tools.is_empty() {
             self.surface = ToolSurface::default();
             return;

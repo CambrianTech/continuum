@@ -48,9 +48,7 @@ pub(crate) fn install_kernel_extensions() {
         crate::ipc::command_ingress::CommandRequestHandler::with_grant_authorizer(airc, executor, grants)
     });
     crate::persona::card_checkout::install_card_stager(|home, peer, card| {
-        Box::pin(async move {
-            crate::modules::card_staging::stage_for_card(&home, peer, &card).await;
-        })
+        Box::pin(async move { crate::modules::card_staging::stage_for_card(&home, peer, &card).await })
     });
     crate::inference::governed_budget::install(|daemon| {
         crate::modules::serving_daemon::governed_host_budget(daemon).usable_bytes

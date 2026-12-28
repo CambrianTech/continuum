@@ -7,6 +7,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-kernel = { workspace = true }
+tempfile = { workspace = true } # the names of a camera's files (media/camera_files.rs)
 continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
 continuum-engine = { workspace = true }
 tokio.workspace = true
@@ -86,7 +87,6 @@ objc = { workspace = true }    # Objective-C runtime — for Metal APIs not wrap
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }
-tempfile = { workspace = true }                   # Temp directories for code module tests
 futures = { workspace = true }
 continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # a real camera block for tests that hold a frame
 continuum-blocks = { workspace = true, features = ["test-fixtures"] } # Pages: a region source for tests that map a block

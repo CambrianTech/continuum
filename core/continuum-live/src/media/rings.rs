@@ -34,6 +34,9 @@ pub trait Kind: 'static {
     type Held;
     /// What the producer says beside its entries, kept with them: a voice's words.
     type Beside: Default + Send;
+    /// How the producer's clock lies on this node's, for a kind whose entries are compared across producers: `()` for one
+    /// whose are not.
+    type Clock: Copy + Send;
     const CHANNEL: ChannelKind;
     /// When the entry the note names was captured, on its producer's clock.
     fn captured(note: &Self::Note) -> CaptureTime;
@@ -54,6 +57,7 @@ pub struct OpenedRing<K: Kind> {
     /// The opening it is of, the producer's one identity. Its notes are the only ones indexed here, and its close
     /// the only one that removes the ring.
     pub opened_by: Opening,
+    pub clock: K::Clock,
 }
 
 /// Why nothing of a publication was handed over.

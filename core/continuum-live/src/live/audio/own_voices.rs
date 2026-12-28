@@ -80,13 +80,13 @@ mod tests {
     // one who closes and opens again before anyone looked cut off from a voice that is wanted throughout.
     #[tokio::test]
     async fn a_voice_closes_as_its_last_listener_does_though_she_says_no_more() {
-        let channels = Channels { voices: Box::leak(Box::<VoiceRings>::default()), cameras: Box::leak(Box::<LumaRings>::default()), asked: Box::leak(Box::<Asked>::default()) };
+        let channels = Channels { speakers: Box::leak(Box::default()), voices: Box::leak(Box::<VoiceRings>::default()), cameras: Box::leak(Box::<LumaRings>::default()), asked: Box::leak(Box::<Asked>::default()) };
         let (room, asha, benchy) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
         [asha, benchy].map(|mind| audience::enters(room, mind));
         let of = Publication { activity: room, channel: "asha".into() };
         let speaks = || Speaks { by: Speaking { call: room.to_string(), user: asha.to_string() }, speaker: asha, of: of.clone() };
         let every = Wanted::Every(ChannelKind::Voice);
-        let mut hers = Wants::default();
+        let mut hers = Wants::of_mind("me".into());
         hers.members(&[room]);
         let mut voices = OwnVoices::new(channels, || Ok(Box::new(Pages(TierKind::Ram))));
         let opening = || channels.voices.channels().into_iter().find(|channel| channel.of == of).map(|channel| channel.opening);

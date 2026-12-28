@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use continuum_flow::dataflow::OwnerId;
-use continuum_frame::{CaptureTime, Generation, SourceId, VoiceGeometry};
+use continuum_frame::{Generation, SourceId, VoiceGeometry};
 use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
 use continuum_frame_block::RingError;
 use continuum_sage::component::{node, start, Running};
@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
 use crate::live::transport::bridge_client::{heard, Speaking, VoiceHeard};
+use crate::media::clock::own_clock;
 use crate::media::frame_block::{open_voice, Node, Opening, Unheld};
 use crate::media::rings::{OpenedRing, Publication};
 use crate::media::voice_ring::VoiceRings;
@@ -67,9 +68,10 @@ impl OwnVoice {
         let reader = open_voice(regions().map_err(Unheld::Node)?.as_ref(), writer.ring())?;
         let opening = reader.opening();
         let publication = of.clone();
-        rings.open(publication, OpenedRing { reader, per_second: SPANS_A_SECOND, opened_by: opening });
         let now = Instant::now();
-        let mouth = Mouth::new(writer, Anchor { at: now, captured: CaptureTime(0) }); // her clock starts as her voice opens
+        let clock = own_clock(now);
+        rings.open(publication, OpenedRing { reader, per_second: SPANS_A_SECOND, opened_by: opening, clock });
+        let mouth = Mouth::new(writer, Anchor { at: now, captured: clock.captured }); // on the node's clock, as every voice here
         let told = {
             let of = of.clone();
             Box::new(move |said: Said| match said {
@@ -114,6 +116,7 @@ mod tests {
     use crate::media::voice_ring::{Heeded, Listened, Listening};
     use continuum_blocks::{fixtures::Pages, TierKind};
     use continuum_bridge_protocol::Utterance;
+    use continuum_frame::CaptureTime;
     use tokio::sync::mpsc::{unbounded_channel, UnboundedReceiver};
 
     /// `ms` of `value` at 16 kHz.

@@ -17,19 +17,8 @@ use tracing::{error, info, warn};
 
 /// Connect to the core that launched this bridge and serve it until it is gone.
 pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
-    // Its place for frame names comes first: a bridge that can name no frame can show no camera, so it does
-    // not connect as if it could.
-    let frames = continuum_base::home::frames_under(&continuum_base::home::continuum_home()?);
-    let (cameras, gone) = crate::camera::Cameras::join(&frames)
-        .map_err(|e| format!("frame names under {}: {e}", frames.display()))?;
     let stream = owner().await.ok_or("a core starts its own bridge and tells it where to connect: nothing told this one")??;
-    info!(
-        "🌉 Connected to the core that started this bridge; server {livekit_url}; frame names under {}: {} gone bridges' removed ({} bytes), {} left for the next start",
-        frames.display(),
-        gone.instances,
-        gone.bytes,
-        gone.skipped
-    );
+    info!("🌉 Connected to the core that started this bridge; server {livekit_url}");
 
     // Event channel — AgentManager sends events here, we forward to core
     let (event_tx, event_rx) = mpsc::unbounded_channel::<EventWithPayload>();
@@ -42,7 +31,7 @@ pub async fn run(livekit_url: &str) -> Result<(), Box<dyn std::error::Error>> {
         livekit_url.to_string(),
         event_tx,
         media_tx,
-        cameras,
+        crate::camera::Cameras::default(),
     ));
 
     let handle = tokio::runtime::Handle::current();
@@ -146,14 +135,8 @@ fn handle_client(
             if let Some((kind, channel, payload)) =
                 continuum_bridge_protocol::parse_media_frame(&pending[4..4 + frame_len])
             {
-                use continuum_bridge_protocol::MediaKind;
-                let mapping = match kind {
-                    MediaKind::VideoBlockMapped => Some(crate::camera::Form::Full),
-                    MediaKind::VideoLumaMapped => Some(crate::camera::Form::Luma),
-                    _ => None,
-                };
-                if let Some(form) = mapping {
-                    manager.cameras.mapped(form, channel, payload);
+                if kind == continuum_bridge_protocol::MediaKind::VideoBlockAnswer {
+                    manager.cameras.answered(channel, payload);
                     pending.drain(..4 + frame_len);
                     continue;
                 }
@@ -181,8 +164,7 @@ fn handle_client(
                         }
                         continuum_bridge_protocol::MediaKind::VideoBlock
                         | continuum_bridge_protocol::MediaKind::VideoLuma
-                        | continuum_bridge_protocol::MediaKind::VideoLumaMapped
-                        | continuum_bridge_protocol::MediaKind::VideoBlockMapped
+                        | continuum_bridge_protocol::MediaKind::VideoBlockAnswer
                         | continuum_bridge_protocol::MediaKind::VideoBlockRelease => {
                             warn!("🌉 VideoBlock is an inbound-only kind — dropped");
                         }

@@ -460,7 +460,7 @@ pub(super) async fn stage_for_owner_on_demand(
     runtime: &std::sync::Arc<crate::persona::PersonaAircRuntime>,
     card: &airc_lib::WorkCard,
 ) -> Result<std::path::PathBuf, CommandError> {
-    use crate::work::card_staging::Staging;
+    use crate::persona::card_checkout::Staging;
     let home = crate::paths::continuum_home()
         .map_err(|e| CommandError::Internal(format!("continuum home: {e}")))?;
     let card_uuid = card.card_id.as_uuid();

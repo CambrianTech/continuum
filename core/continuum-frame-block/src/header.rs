@@ -71,8 +71,6 @@ pub enum BlockError {
     Rotation(u8),
     #[error("a frame has no zero dimension")]
     Empty,
-    #[error("mapped answer {0} is neither yes nor no")]
-    Mapped(u8),
     #[error("luma note flags {0} are not ones this build reads")]
     LumaFlags(u8),
 }
@@ -230,35 +228,6 @@ pub fn parse_release(channel: u16, payload: &[u8]) -> Result<Release, BlockError
         frame: FrameId { source: SourceId(u32::from(channel)), generation, seq },
         slot: Slot(slot),
     })
-}
-
-/// The consumer's answer to a block's announcement: whether it mapped binding `generation` of the channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Mapped {
-    pub source: SourceId,
-    pub generation: Generation,
-    /// False: the consumer could not map the file, and will read no frame of this binding.
-    pub mapped: bool,
-}
-
-/// The payload of a mapped message. The producer keeps the block's file name until it has one.
-pub fn encode_mapped_into(buf: &mut Vec<u8>, mapped: Mapped) {
-    buf.clear();
-    buf.extend_from_slice(&mapped.generation.0.to_le_bytes());
-    buf.push(u8::from(mapped.mapped));
-}
-
-/// The answer a mapped payload on `channel` carries.
-pub fn parse_mapped(channel: u16, payload: &[u8]) -> Result<Mapped, BlockError> {
-    let mut rest = Fields { rest: payload, read: 0 };
-    let generation = Generation(u32::from_le_bytes(rest.take()?));
-    let mapped = match rest.take()? {
-        [0] => false,
-        [1] => true,
-        [other] => return Err(BlockError::Mapped(other)),
-    };
-    rest.end()?;
-    Ok(Mapped { source: SourceId(u32::from(channel)), generation, mapped })
 }
 
 /// The payload of a luma note: generation, slot, flags, the entry's width and height, then the capture's sequence and
@@ -419,19 +388,5 @@ mod tests {
         assert!(matches!(parse_luma_note(9, &buf[..23]), Err(BlockError::Short(_))));
         buf[6] = 2;
         assert_eq!(parse_luma_note(9, &buf), Err(BlockError::LumaFlags(2)));
-    }
-
-    // what this catches: the producer unlinking a block the consumer has not mapped, or keeping one it never
-    // will: the answer names the binding it is for and is exactly yes or no.
-    #[test]
-    fn a_mapped_answer_names_its_binding_and_is_yes_or_no() {
-        let mut buf = Vec::new();
-        for mapped in [true, false] {
-            let answer = Mapped { source: SourceId(9), generation: Generation(4), mapped };
-            encode_mapped_into(&mut buf, answer);
-            assert_eq!(parse_mapped(9, &buf), Ok(answer));
-        }
-        buf[4] = 2;
-        assert_eq!(parse_mapped(9, &buf), Err(BlockError::Mapped(2)));
     }
 }

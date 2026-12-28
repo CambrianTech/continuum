@@ -1,7 +1,8 @@
-//! Where a card's work lives on this node, and the gate that re-stages a held checkout:
-//! the read side of card staging, which a mind asks on every turn she holds a card. The
-//! staging verbs themselves (a clone, a branch cut) belong to `modules::card_staging`,
-//! which installs [`install_card_stager`] at boot; the mind never names that layer.
+//! Where a card's work lives on this node, what staging it came to ([`Staging`]), and the gate
+//! that stages a held card's checkout again on her turn ([`stage_held_checkout`]): the read side
+//! of card staging, which a mind asks on every turn she holds a card. The staging verbs
+//! themselves (a clone, a branch cut) belong to `work::card_staging`, a layer above this one,
+//! which is installed at boot ([`install_card_stager`]); the mind never names that layer.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -11,7 +12,63 @@ use uuid::Uuid;
 
 /// Stage a claimed card's work into a resident's workspace (`home`, resident, card).
 pub type CardStager =
-    fn(PathBuf, Uuid, airc_lib::WorkCard) -> Pin<Box<dyn Future<Output = ()> + Send>>;
+    fn(PathBuf, Uuid, airc_lib::WorkCard) -> Pin<Box<dyn Future<Output = Staging> + Send>>;
+
+/// What staging a card's work produced for the mind who holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Staging {
+    /// Not a recipe card — nothing to stage,
+    /// her hands stay where they are.
+    Ordinary,
+    /// The card's work is ready in her workspace at `path` (workspace-relative
+    /// coordinates are what the card body already speaks). `arrival` is what arriving there
+    /// changed that she must be told ([`ArrivalOutcome::notice`]); `None` when nothing did.
+    ///
+    /// [`ArrivalOutcome::notice`]: crate::persona::workspace_transfer::ArrivalOutcome::notice
+    Ready { path: PathBuf, arrival: Option<crate::persona::workspace_transfer::ArrivalOutcome> },
+    /// A recipe card whose staging failed at `stage` — the claim stands, the failure
+    /// is reported, and no scored solve fires on an unstaged workspace.
+    Failed { stage: &'static str, error: String },
+}
+
+impl Staging {
+    /// What she does about a workspace that could not be staged: one wording for the claim's
+    /// receipt and for her turn.
+    pub fn recovery() -> &'static str {
+        "Your claim is held, but its workspace is unavailable. Report this substrate fault; after it is repaired, call work/claim on this card again to retry provisioning. Do not use code/shell to create or bind the missing workspace."
+    }
+
+    /// What a turn says to her about a staging it ran, by what the turn then BOUND (`bound`: its hands
+    /// reached the card's checkout); `None` when nothing changed for her. A claim returns these facts
+    /// in its receipt (`work::ClaimWorkspace`); a turn has no receipt, so before this a checkout
+    /// staged again under her arrived without its arrival notice, and a failed one left the turn
+    /// with no hands on the card and only a probe (card 7aea2a6d). Where she stands is never said
+    /// from the staging alone: a failed staging over a checkout the turn still bound changed
+    /// nothing she acts on (Codex on #6699).
+    pub fn said(&self, bound: bool) -> Option<Said> {
+        match self {
+            Staging::Ordinary => None,
+            Staging::Ready { arrival, .. } => arrival.as_ref().and_then(|arrival| arrival.notice()).map(Said::Arrived),
+            Staging::Failed { .. } if bound => None,
+            Staging::Failed { stage, error } => Some(Said::Unusable(format!(
+                "[workspace] The checkout of your held card could not be staged on this node ({stage}: {error}), \
+                 and this turn has no hands on the card: code tools refuse on it, so nothing you write lands in \
+                 the card or in your home workspace. {}",
+                Self::recovery()
+            ))),
+        }
+    }
+}
+
+/// What a turn tells her about a staging it ran ([`Staging::said`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// The staging failed and the turn has no hands on the card. True of THAT turn only: it is
+    /// pinned for it alone, and a later turn that binds says nothing of it.
+    Unusable(String),
+    /// The checkout arrived changed (her branch put back, commits set aside): an event, named by its branch.
+    Arrived(String),
+}
 
 static STAGER: parking_lot::RwLock<Option<CardStager>> = parking_lot::RwLock::new(None);
 
@@ -82,57 +139,55 @@ fn checkout_present(path: &Path) -> bool {
             .is_ok_and(|head| !head.trim().is_empty() && head.trim() != "ref: refs/heads/.invalid")
 }
 
+/// Stage a held card's checkout again before her turn roots in it, and say what that came to.
+/// Three trees go to the stager: one that is MISSING (retired under disk pressure, or never
+/// staged on this node: she held the card before she came here), a linked worktree that can
+/// migrate to a card clone, and a clone with no creation anchor. `None` means nothing was tried
+/// this turn; `Some` is the stager's own answer, which the turn tells her ([`Staging::said`]).
+///
 /// Gated so a tree that cannot migrate is not restaged on every turn (Fable on #5132: each
-/// try is a GitHub fetch, a submodule pass and a branch arrival). It is tried only when the
-/// local checks the migration itself needs already pass (clean, on a branch, nothing
-/// unpushed; local git only, no network), and at most once per carry interval per (resident,
-/// card): the carry is what pushes her commits, so that is when an unpushed tree can become
-/// migratable.
-pub async fn restage_held_linked_checkout(peer: Uuid, card: &airc_lib::WorkCard) {
+/// try is a GitHub fetch, a submodule pass and a branch arrival). A linked worktree is tried
+/// only when the local checks the migration itself needs already pass (clean, on a branch,
+/// nothing unpushed; local git only, no network), and any tree at most once per carry interval
+/// per (resident, card): the carry is what pushes her commits, so that is when an unpushed tree
+/// can become migratable.
+pub async fn stage_held_checkout(peer: Uuid, card: &airc_lib::WorkCard) -> Option<Staging> {
     static TRIED: std::sync::LazyLock<dashmap::DashMap<(Uuid, Uuid), std::time::Instant>> =
         std::sync::LazyLock::new(dashmap::DashMap::new);
     if crate::recipe::bench_title::parse_card_title(&card.title).is_some()
         || crate::recipe::bench_title::parse_review_title(&card.title).is_some()
     {
-        return;
+        return None;
     }
-    let Some(existing) = airc_lib::work_worktree::worktree_path_for(card.card_id) else {
-        return;
-    };
+    let existing = airc_lib::work_worktree::worktree_path_for(card.card_id)?;
     if airc_lib::work_worktree::is_linked_worktree(&existing) {
         use crate::persona::workspace_transfer::{current_branch, has_unpushed_work, is_dirty};
         if !matches!(is_dirty(&existing).await, Ok(false))
             || current_branch(&existing).await.is_none()
             || has_unpushed_work(&existing).await
         {
-            return;
+            return None;
         }
     } else if checkout_present(&existing) && creation_anchor(&existing).await.is_some() {
         // An anchored checkout is never restaged on a turn, even one whose HEAD left its anchor:
         // putting it back strands what it holds, and only claim and submit can tell her that
         // (card f76005e8). An anchorless one goes to the stager.
-        return;
+        return None;
     }
     let key = (peer, card.card_id.as_uuid());
     if TRIED
         .get(&key)
         .is_some_and(|at| at.elapsed() < crate::persona::card_carry::CARRY_SWEEP)
     {
-        return;
+        return None;
     }
     TRIED.insert(key, std::time::Instant::now());
-    let Some(stage) = *STAGER.read() else {
-        return; // no staging layer in this process (a test, a tool): nothing can restage
-    };
+    // No staging layer in this process (a test, a tool): nothing can restage.
+    let stage = (*STAGER.read())?;
     match crate::paths::continuum_home() {
-        Ok(home) => stage(home, peer, card.clone()).await,
-        Err(error) => continuum_base::probe!(
-            class = "persona.work.restage_skipped",
-            peer = %peer,
-            card = %card.card_id.as_uuid(),
-            error = %error,
-            "a held checkout could not be restaged: no continuum home"
-        ),
+        Ok(home) => Some(stage(home, peer, card.clone()).await), // cold: one card per staging, once per carry interval
+        // Told like any other failed staging (`persona.work.staging_told` carries it).
+        Err(error) => Some(Staging::Failed { stage: "home", error: error.to_string() }), // cold: a refusal's own text
     }
 }
 
@@ -167,7 +222,42 @@ pub fn gym_workspace(home: &Path, peer: Uuid) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{checkout_present, off_creation_anchor};
+    use super::{checkout_present, off_creation_anchor, Said, Staging};
+    use crate::persona::workspace_transfer::ArrivalOutcome;
+
+    // what this catches (card 7aea2a6d): a checkout staged again on her turn dropped what the
+    // stager said, so a failed staging left her hands at home with no word (only a probe), and an
+    // arrival that moved her branch back to its base was never told; a routine arrival says nothing.
+    #[test]
+    fn a_staging_on_her_turn_tells_her_what_failed_or_moved_and_nothing_when_routine() {
+        let failed = Staging::Failed { stage: "clone", error: "remote unreachable".to_owned() };
+        let Some(Said::Unusable(told)) = failed.said(false) else { panic!("a failed staging that left the turn no hands says nothing") };
+        assert!(told.contains("clone: remote unreachable"), "{told}");
+        assert!(told.contains("code tools refuse"), "{told}");
+        assert!(told.ends_with(Staging::recovery()), "{told}");
+        // Codex on #6699: where she stands comes from what the turn bound, never from the staging alone
+        assert_eq!(failed.said(true), None, "a failed staging over a checkout the turn still bound changed nothing for her");
+
+        let path = std::path::PathBuf::from("card");
+        let branch = || "card/abc".to_owned();
+        let routine = Staging::Ready {
+            path: path.clone(),
+            arrival: Some(ArrivalOutcome::Current { branch: branch(), sha: "1a2b".to_owned() }),
+        };
+        assert_eq!(routine.said(true), None);
+        assert_eq!(Staging::Ready { path: path.clone(), arrival: None }.said(true), None);
+        assert_eq!(Staging::Ordinary.said(false), None);
+
+        let moved = ArrivalOutcome::Realigned {
+            branch: branch(),
+            anchor: "9f8e".to_owned(),
+            stranded: "refs/stranded/x".to_owned(),
+            own_commits: 2,
+        };
+        let told = Staging::Ready { path, arrival: Some(moved.clone()) }.said(true);
+        assert_eq!(told, moved.notice().map(Said::Arrived));
+        assert!(matches!(told, Some(Said::Arrived(told)) if told.contains("refs/stranded/x")));
+    }
 
     // what this catches (card 7f824214, Codex on #5873): a held turn and a submit handed an
     // existing checkout back as-is, so a clone with no creation anchor never reached airc's

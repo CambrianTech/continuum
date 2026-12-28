@@ -265,6 +265,7 @@ fn recall_unjudged(persona_id: Uuid, memories: usize, why: &crate::ai::embedding
         crate::ai::embedding::EmbedUnavailable::Failed(_) => "embedder_failed",
         crate::ai::embedding::EmbedUnavailable::Miscounted { .. } => "embedder_miscounted",
         crate::ai::embedding::EmbedUnavailable::Degenerate => "embedder_degenerate",
+        crate::ai::embedding::EmbedUnavailable::OtherSpace { .. } => "embedder_other_space",
     };
     continuum_base::probe!(
         class = "recall.unjudged",

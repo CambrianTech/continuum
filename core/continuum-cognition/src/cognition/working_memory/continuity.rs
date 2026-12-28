@@ -177,7 +177,6 @@ impl WorkingMemory {
     /// [[persona-mind-persists-across-shutdowns]]).
     pub fn snapshot(&self) -> VolatileSnapshot {
         let _whole = self.together();
-        let head = self.kept_head();
         // ONE lock for both parallel arrays. Two `.lock()` calls inside the same
         // struct literal self-deadlock: literal temporaries (the first guard) live
         // until the whole expression ends, so the second lock waits on ourselves
@@ -233,8 +232,9 @@ impl WorkingMemory {
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
-            held_tools: head.tools,
-            sent_head: head.sent,
+            heads: self.heads.lock().iter().map(|(activity, head)| (*activity, head.again())).collect(), // cold: once per checkpoint write
+            held_tools: None,
+            sent_head: None,
             unread: self.unread.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
@@ -264,17 +264,38 @@ impl WorkingMemory {
         }
     }
 
-    /// Keep her head as an act sends it, for the checkpoint: the tool set it holds and the text it was sent with.
-    /// Returns the head it replaced, so an act the engine refused before holding any of it puts that one back.
-    pub(crate) fn replace_head(&self, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
+    /// Keep `activity`'s head as an act sends it, for the checkpoint: the tool set it holds and the text it was sent
+    /// with. Returns the head it replaced (none before the stream's first), so an act the engine refused before
+    /// holding any of it puts that one back.
+    pub(crate) fn replace_head(&self, activity: continuum_persona_engine::protocol::ActivityId, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
         self.touch();
-        std::mem::replace(&mut *self.head.lock(), head)
+        let mut heads = self.heads.lock();
+        // A head that holds nothing is no entry: a rollback to "none before this stream's first" removes it, so a
+        // checkpoint never writes an empty one.
+        let before = if head.is_empty() { heads.remove(&activity) } else { heads.insert(activity, head) };
+        match before {
+            Some(before) => before,
+            None => Default::default(),
+        }
     }
 
-    /// Her head as last kept (or restored), both parts from one read.
-    pub(crate) fn kept_head(&self) -> super::held_tools::KeptHead {
-        let head = self.head.lock();
-        super::held_tools::KeptHead { tools: head.tools.clone(), sent: head.sent.clone() }
+    /// `activity`'s head as last kept (or restored), both parts from one read; neither before the stream's first.
+    pub(crate) fn kept_head(&self, activity: continuum_persona_engine::protocol::ActivityId) -> super::held_tools::KeptHead {
+        match self.heads.lock().get(&activity) {
+            Some(head) => head.again(),
+            None => Default::default(),
+        }
+    }
+
+    /// A test's one activity: the head of the only stream it ran in.
+    #[cfg(test)]
+    fn only_head(&self) -> super::held_tools::KeptHead {
+        let heads = self.heads.lock();
+        assert!(heads.len() <= 1, "a test reading 'her' head runs in one activity");
+        match heads.values().next() {
+            Some(head) => head.again(),
+            None => Default::default(),
+        }
     }
 
     /// Hold this across a change of parts that belong to one generation of her checkpoint (her head and the tail
@@ -287,7 +308,7 @@ impl WorkingMemory {
     /// The text her held head was sent with, as last kept (or restored).
     #[cfg(test)]
     pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
-        self.head.lock().sent.clone()
+        self.only_head().sent
     }
 
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
@@ -295,7 +316,7 @@ impl WorkingMemory {
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
     #[cfg(test)]
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
-        self.head.lock().tools.clone()
+        self.only_head().tools
     }
 
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
@@ -367,9 +388,11 @@ impl WorkingMemory {
         *self.last_action.lock() = snap.last_action;
         self.active_from_seq.store(snap.active_from_seq, Ordering::Relaxed);
         *self.receipt_children.lock() = snap.receipt_children;
+        let one = super::held_tools::KeptHead { tools: snap.held_tools, sent: snap.sent_head };
+        let kept = snap.heads.into_iter().collect(); // cold: once per restore
+        *self.heads.lock() = super::held_tools::restored(kept, one, snap.context_views.iter().map(|(activity, _)| *activity));
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
-        *self.head.lock() = super::held_tools::KeptHead { tools: snap.held_tools, sent: snap.sent_head };
         let unread = snap.unread.len();
         *self.unread.lock() = snap.unread;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
