@@ -437,6 +437,16 @@ fn a_filed_verdict_moves_the_obligation_out_of_owed() {
     assert!(!line.contains("you owe a review on"), "{line}");
     assert!(line.contains("Passed") && line.contains("waits on merge or closure at most"), "{line}");
 
+    // Fable's point on 59cd70ed: a verdict naming the WORK card but a DIFFERENT review card (an
+    // older submission's) never settles THIS review card — only review_card_id is the rule.
+    let mut foreign = verdict.clone();
+    foreign.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(95));
+    foreign.review_card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(70)); // an OLDER submission's review card
+    note_owned(me, &owned, &[foreign], 2_600);
+    let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 2_700).expect("held");
+    assert_eq!(h.obligations.len(), 1, "a verdict on the work card but another review card leaves THIS review owed: {:?}", h.obligations);
+    assert!(!render_on_wake(&h, "abc", 2_700).contains("you owe nothing more"));
+
     // The symmetric direction: her own card in Review with a verdict on its LATEST submission is
     // settled too, not "awaiting a verdict"; a verdict on an older submission never settles it.
     let authored_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(82));

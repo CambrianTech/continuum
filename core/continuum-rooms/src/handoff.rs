@@ -212,11 +212,11 @@ pub fn note_owned(
             None => obligations.push(card.clone()),
         }
     }
-    // Review cards she holds — owed BY her until a verdict lands on them. A verdict names the
-    // review card it settles and the work card it reviews, so either link finds it.
+    // Review cards she holds — owed BY her until a verdict lands on them. Only THIS review card's
+    // own id settles it: review_card_id names the exact submission's review, while a verdict naming
+    // the work card could belong to an older submission's review card (Fable on 59cd70ed).
     for (_, card) in held.iter().filter(|(_, card)| card.reviews.is_some()) {
-        let Some(parent) = card.reviews else { continue };
-        match newest_verdict(verdicts, |review| review.review_card_id == card.card_id || review.card_id == parent) {
+        match newest_verdict(verdicts, |review| review.review_card_id == card.card_id) {
             Some(review) => settled.push(SettledObligation { card: card.clone(), outcome: review.outcome, at_ms: review.reviewed_at_ms }),
             None => obligations.push(card.clone()),
         }
