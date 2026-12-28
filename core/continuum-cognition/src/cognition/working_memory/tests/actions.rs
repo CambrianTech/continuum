@@ -150,11 +150,11 @@ fn a_result_she_passed_on_is_not_shown_again_even_after_a_restart() -> Result<()
     wm.record_receipt("work/get result\nthe card");
     wm.set_scope(Some("/w/other".into()));
     assert!(wm.pinned_active_result_block().is_none(), "hidden in another workspace");
-    wm.passed_on_what_was_shown();
+    assert!(wm.active_action_full().is_none(), "so no pass there can name it");
     wm.set_scope(Some("/w/card".into()));
-    assert!(wm.pinned_active_result_block().is_some(), "she was not shown it, so it is still hers");
     let trail = wm.recent();
-    wm.passed_on_what_was_shown();
+    let (shown, _) = wm.active_action_full().ok_or("her last act's result")?;
+    wm.passed_on(shown);
     assert!(wm.pinned_active_result_block().is_none(), "shown, and passed on");
     assert_eq!(wm.recent(), trail, "a pass writes nothing in her trail");
     let woken = WorkingMemory::new(8);

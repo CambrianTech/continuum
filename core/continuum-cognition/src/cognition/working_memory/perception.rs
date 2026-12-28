@@ -438,12 +438,12 @@ impl WorkingMemory {
         crate::cognition::result_store::publish_live_handles(self.instance, handles);
     }
 
-    /// She was shown the result of her last act and chose to pass: it has done its "what next" job as an answer in words
-    /// would have, and no later turn, nor a restart, asks her about it again. One her workspace hides was not shown and
-    /// stays hers to answer. Nothing is written in her trail: a pass says nothing.
-    pub fn passed_on_what_was_shown(&self) {
-        let Some((seq, _)) = self.active_action_full() else { return };
-        self.active_from_seq.fetch_max(seq.saturating_add(1), Ordering::Relaxed);
+    /// She chose to pass on a turn that began with act `through` as her last ([`active_action_full`](Self::active_action_full)):
+    /// results through it have done their "what next" job as an answer in words would have, and no later turn, nor a
+    /// restart, asks her about them again. A newer one stays hers to answer. This says nothing of what she read or
+    /// learned, and writes nothing in her trail: a pass says nothing.
+    pub fn passed_on(&self, through: u64) {
+        self.active_from_seq.fetch_max(through.saturating_add(1), Ordering::Relaxed);
         self.touch();
     }
 
