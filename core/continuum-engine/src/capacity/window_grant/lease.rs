@@ -534,7 +534,7 @@ mod tests {
         let restarted = Some(EngineIncarnation { started_s: 1_762_400_000, ..engine(7).expect("an engine") });
         let relaunched = publish(Some(&rev3), atlas, 148_838, restarted).lease_for(atlas).expect("granted");
         assert!(!relaunched.same_identity(&now), "a new engine incarnation re-issues every revision");
-        let foreign = GrantLease { owner: GrantOwner(uuid::Uuid::new_v4()), ..now };
+        let foreign = GrantLease { owner: GrantOwner::test(uuid::Uuid::new_v4()), ..now };
         assert!(matches!(owner.reserve_against(atlas, foreign, 1, || Some(now)), Err(ReserveRefused::Changed { .. })), "another owner's lease is never this one's");
         let held = owner.reserve_against(atlas, now, 141_007, || Some(now)).expect("her lease still stands: reserved");
         held.complete();

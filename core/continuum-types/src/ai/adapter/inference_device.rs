@@ -255,7 +255,7 @@ impl AdapterCapabilities {
 /// Builder for [`AdapterCapabilities`] — see [`AdapterCapabilities::builder`].
 #[derive(Debug, Clone)]
 pub struct AdapterCapabilitiesBuilder {
-    pub(super) inner: AdapterCapabilities,
+    pub(crate) inner: AdapterCapabilities,
 }
 
 impl AdapterCapabilitiesBuilder {
@@ -468,8 +468,8 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     /// `model`, measured from the
     /// engine that request reaches (`llama_server::template_overhead`). Default `Unmeasured`: a
     /// caller prices message text at its density alone and says so.
-    fn template_overhead(&self, _model: &str) -> crate::inference::llama_server::TemplateMeasurement {
-        crate::inference::llama_server::TemplateMeasurement::Unmeasured
+    fn template_overhead(&self, _model: &str) -> crate::ai::template_measurement::TemplateMeasurement {
+        crate::ai::template_measurement::TemplateMeasurement::Unmeasured
     }
 
     /// Get API style.
@@ -490,7 +490,7 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     ///
     /// Default: no-op — cloud adapters and adapters without slot paging have
     /// nothing to warm.
-    fn warm_ahead(&self, _page: crate::inference::slots::PageKey) {}
+    fn warm_ahead(&self, _page: crate::ai::page_key::PageKey) {}
 
     /// Whether a request's prompt stays where the next request that begins with it is served
     /// ([`PromptCache`]). Default `NotKept`: a cloud or in-process adapter keeps no prompt for it.
@@ -667,7 +667,7 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
     async fn create_embedding(
         &self,
         _request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
+    ) -> Result<EmbeddingResponse, crate::ai::embed_unavailable::EmbedUnavailable> {
         Err(format!("{} does not support embeddings", self.name()).into())
     }
 

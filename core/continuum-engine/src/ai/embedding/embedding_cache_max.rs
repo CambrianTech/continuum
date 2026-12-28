@@ -1,39 +1,9 @@
 use super::*;
 use continuum_kernel::system_resources::memory_pressure::{ByteSized, ShedLru};
-
-/// Why a provider gave no vector for a text. Its relevance is UNKNOWN, never zero: a consumer that
-/// scores it as a cosine of 0 calls a memory irrelevant because the embedder had no room (the M5,
-/// 2026-12-22: 2,205 recall embeds refused at 0 governed bytes in 110 minutes, each recall read as
-/// "nothing relevant"), and one that keeps it keeps that verdict after the embedder recovers.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EmbedUnavailable {
-    /// The resource owner declined this batch. A consumer can wait on the same pool.
-    #[error("embedding {pool:?} lease refused: {requested} bytes requested, {available} available")]
-    Refused { pool: crate::resources::ResourceKind, requested: u64, available: u64 },
-    /// The backend refused or failed this text: no room for its context, a degenerate vector, a
-    /// lane that is gone. The backend's own words.
-    #[error("the embedder gave no vector: {0}")]
-    Failed(String),
-    /// A batch answered with a different number of vectors than texts.
-    #[error("asked for {asked} embeddings, got {got}")]
-    Miscounted { asked: usize, got: usize },
-    /// The backend answered a vector with no signal in it: empty, all zero, or not finite. Never
-    /// cached and never scored, where it would read as a cosine of 0.
-    #[error("the embedder answered an empty, zero or non-finite vector")]
-    Degenerate,
-    /// A vector of another length than this space's: another model answered. Never cached under this space's name.
-    #[error("a vector of {got} numbers is not of this space of {declared}: another model answered")]
-    OtherSpace { declared: usize, got: usize },
-}
+pub use continuum_types::ai::embed_unavailable::EmbedUnavailable;
 
 /// One text's embedding, or why there is none.
 pub type Embedded = Result<Vec<f32>, EmbedUnavailable>;
-
-impl From<String> for EmbedUnavailable {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
-    }
-}
 
 /// A backend that turns text into a dense vector. **Async** because real backends
 /// do IO: a neural embedder runs a model forward pass, a grid embedder makes a

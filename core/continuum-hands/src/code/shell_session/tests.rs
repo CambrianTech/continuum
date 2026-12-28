@@ -318,8 +318,8 @@
             };
             let identity = crate::system_resources::process_tree::ProcessIdentity {
                 pid: grandchild,
-                start_time: match crate::inference::engine_residency::probe_process(grandchild) {
-                    crate::inference::engine_residency::ProcessProbe::Present(start) => start,
+                start_time: match continuum_host::process_life::probe_process(grandchild) {
+                    continuum_host::process_life::ProcessProbe::Present(start) => start,
                     other => panic!("the grandchild is running before the kill: {other:?}"),
                 },
             };
