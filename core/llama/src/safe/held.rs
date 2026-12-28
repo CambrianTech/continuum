@@ -33,6 +33,13 @@ impl BufferType {
         (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_str())
     }
 
+    /// Whether the CPU is the device that computes on these bytes.
+    pub fn is_cpu(&self) -> bool {
+        // SAFETY: a buffer type is a process-lifetime singleton; its device, when it has one, is too.
+        let device = unsafe { sys::ggml_backend_buft_get_device(self.0.as_ptr()) };
+        !device.is_null() && unsafe { sys::ggml_backend_dev_type(device) } == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU
+    }
+
     /// Whether these bytes are host memory (RAM), not device memory.
     pub fn is_host(&self) -> bool {
         unsafe { sys::ggml_backend_buft_is_host(self.0.as_ptr()) }
@@ -92,6 +99,14 @@ impl Held {
 }
 
 impl Context<'_> {
+    /// Whether all of the context's memory (KV, recurrent state) is computed on by the CPU: no layer of it is a GPU's.
+    pub fn runs_on_cpu(&self) -> Result<bool, Unaccounted> {
+        let mut held = Held::default();
+        self.held(&mut held)?;
+        let on_cpu = held.buffers().all(|buffer| buffer.context == 0 || buffer.buffer.is_cpu());
+        Ok(on_cpu)
+    }
+
     /// Read every buffer type this context holds bytes in into `held`.
     pub fn held(&self, held: &mut Held) -> Result<(), Unaccounted> {
         loop {

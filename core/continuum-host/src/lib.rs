@@ -21,6 +21,7 @@ pub mod held_rename;
 pub mod host_kind;
 pub mod host_memory;
 pub mod launchd;
+pub mod media_bridge;
 pub mod installing_account;
 pub mod local_stream;
 pub mod login_shell;

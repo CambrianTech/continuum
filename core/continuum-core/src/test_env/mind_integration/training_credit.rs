@@ -25,7 +25,7 @@ mod lived;
 mod refused_submit;
 mod reviewed_credit;
 mod settlement;
-mod staging;
+pub(super) mod staging;
 
 /// A real `DataModule` over a real SQLite adapter, reached through the SAME
 /// dispatch and authorization path production uses — a local persona must

@@ -78,6 +78,41 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
     assert!(matches!(outcome.decision, Decision::Speak { .. }));
 }
 
+// what this catches (card 982806d3, the 5090 2026-12-28): a turn's hands read once, when it began. Kimi's turn
+// began holding nothing, her claim came back 39 s later, and every later step still acted at home. The settle
+// asks its owner before EACH step: here an act and then the step that speaks, so two asks.
+#[tokio::test]
+async fn a_turns_hands_are_asked_before_every_step() {
+    use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
+    use crate::cognition::conversation::PersonaConversation;
+    struct Asked(usize);
+    #[async_trait]
+    impl crate::cognition::act_observe::TurnHands for Asked {
+        async fn for_step(&mut self) -> Option<crate::identity::hands_context::HandsContext> {
+            self.0 += 1;
+            None
+        }
+    }
+    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "4".into() });
+    let wm = Arc::new(WorkingMemory::new(3));
+    let cycle = WorkspaceCycle::new(vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))], Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission(), Arc::clone(&wm)));
+    let mut conversation = ScriptedConversation::new();
+    conversation.prime().await.expect("test: a scripted conversation primes");
+    let mut asked = Asked(0);
+    let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
+        &cycle,
+        "[eval]\npeer: what is 2+2?".into(),
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+        &mut conversation,
+        crate::cognition::act_observe::TurnOwner { credit: None, hands: Some(&mut asked) },
+    )
+    .await;
+    assert_eq!(outcome.acts, 1, "one act, then she spoke");
+    assert_eq!(asked.0, 2, "asked before the act's step and again before the step that spoke");
+}
+
 // Refusal after a real act retains its observed work and cannot replay input.
 #[tokio::test]
 async fn acted_then_capacity_refused_retains_work_without_replay() {

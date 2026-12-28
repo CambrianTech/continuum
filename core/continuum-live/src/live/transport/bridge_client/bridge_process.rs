@@ -39,7 +39,7 @@ pub(super) enum NoBridge {
 
 /// The bridge's program: beside this one, as every install and build places it.
 fn beside(core: &Path) -> Result<PathBuf, NoBridge> {
-    let program = core.with_file_name(format!("livekit-bridge{}", std::env::consts::EXE_SUFFIX));
+    let program = continuum_host::media_bridge::beside(core);
     if program.is_file() { Ok(program) } else { Err(NoBridge::Absent(program)) }
 }
 
