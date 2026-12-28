@@ -32,7 +32,7 @@ impl Core {
 
     fn answer(&mut self, want: &BlockWant) -> Result<BlockAnswer, Box<dyn std::error::Error>> {
         if !self.room {
-            return Ok(BlockAnswer::Refused { want: want.want, short: Some(Short::Drive { bytes: want.slot_len }), why: "no room".into() });
+            return Ok(BlockAnswer::Refused { want: want.want, short: Some(Short::Drive { bytes: want.slot_len }) });
         }
         self.generation += 1;
         let (source, generation) = (SourceId(7), Generation(self.generation));
@@ -51,7 +51,7 @@ impl Core {
         let luma = LumaReader::over(MappedRegion::create_new(&ring.path, ring.len()?)?, &ring)?;
         self.files.push((reader, luma));
         let path = |path: &std::path::Path| path.to_str().map(str::to_owned).ok_or("a UTF-8 path");
-        Ok(BlockAnswer::Granted { want: want.want, generation: generation.0, frames: path(&block.path)?, len: block.len, luma: path(&ring.path)? })
+        Ok(BlockAnswer::Granted { want: want.want, files: GrantedFiles { generation: generation.0, frames: path(&block.path)?, len: block.len, luma: path(&ring.path)? } })
     }
 
     /// Everything the camera said, each want answered as it is read.
@@ -223,10 +223,10 @@ fn only_the_answer_to_the_want_now_asked_is_taken() -> Checked {
     let mut call = Call::new((0, 0))?;
     let image = I420Buffer::new(64, 32);
     let stamp = |seq| Stamp { seq: CaptureSeq(seq), at: 1, rotation: VideoRotation::VideoRotation0 };
-    let missing = |want| Feedback::Answered(BlockAnswer::Granted { want, generation: 9, frames: "/nowhere/frames".into(), len: 1 << 20, luma: "/nowhere/luma".into() });
+    let missing = |want| Feedback::Answered(BlockAnswer::Granted { want, files: GrantedFiles { generation: 9, frames: "/nowhere/frames".into(), len: 1 << 20, luma: "/nowhere/luma".into() } });
     call.camera.capture(&image, stamp(1), Sample::Full)?;
     call.camera.feedback(missing(7));
-    call.camera.feedback(Feedback::Answered(BlockAnswer::Refused { want: 0, short: None, why: "an old one".into() }));
+    call.camera.feedback(Feedback::Answered(BlockAnswer::Refused { want: 0, short: None }));
     assert!(call.camera.files.is_none() && call.camera.asked.is_some(), "it still waits for its own");
     call.camera.feedback(missing(1));
     assert!(call.camera.files.is_none() && call.camera.asked.is_none(), "files it could not map: it asks again");

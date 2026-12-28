@@ -274,7 +274,7 @@ impl Tracks {
                     why = %why,
                     "a camera's files were not made: it goes on in those it has, if any, and asks again with a later frame"
                 );
-                continuum_bridge_protocol::BlockAnswer::Refused { want: want.want, short, why: why.to_string() }
+                continuum_bridge_protocol::BlockAnswer::Refused { want: want.want, short }
             }
         };
         let Ok(payload) = serde_json::to_vec(&answer) else { return }; // wire protocol: the answer's strings and numbers always encode
@@ -308,7 +308,9 @@ impl Tracks {
         let CameraFiles { reader, luma, block, ring, names } = camera_files::make(place, (self.regions)()?.as_ref(), wanted, released)?;
         continuum_base::probe!(
             class = "live.camera.block_opened",
+            call = %call,
             channel = u64::from(channel),
+            track_sid = seen.track_sid.as_str(),
             generation = u64::from(wanted.generation.0),
             cause = ?want.opened.cause,
             layout = ?want.opened.layout,
@@ -319,14 +321,15 @@ impl Tracks {
         );
         let granted = continuum_bridge_protocol::BlockAnswer::Granted {
             want: want.want,
-            generation: wanted.generation.0,
-            frames: block.path.to_string_lossy().into_owned(),
-            len: block.len,
-            luma: ring.path.to_string_lossy().into_owned(),
+            files: continuum_bridge_protocol::GrantedFiles {
+                generation: wanted.generation.0,
+                frames: block.path.to_string_lossy().into_owned(),
+                len: block.len,
+                luma: ring.path.to_string_lossy().into_owned(),
+            },
         };
         let opened_by = reader.opening();
         let track_sid: std::sync::Arc<str> = seen.track_sid.into();
-        clog_info!("🌉 camera in-channel {} bound: '{}' in call {}", channel, seen.speaker_name, continuum_base::shown_text::shown_text(&seen.call_id));
         // the track's last files, if any, close here, before the ring of its new ones opens
         self.bound.insert(
             channel,
@@ -641,7 +644,7 @@ pub(super) fn calculate_rms_weights(samples: &[i16], sample_rate: u32, window_ms
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_bridge_protocol::{BlockAnswer, BlockWant, MediaKind};
+    use continuum_bridge_protocol::{BlockAnswer, BlockWant, GrantedFiles, MediaKind};
 
     /// The reader's state over `connection`: its cameras' files under `root`, claimed from pages of RAM.
     fn reading(connection: Arc<Connection>, root: &std::path::Path) -> std::io::Result<Tracks> {
@@ -684,7 +687,7 @@ mod tests {
         assert!(matches!(ask(&mut tracks, &sent, "not a call", 1, 3), Some(BlockAnswer::Refused { want: 1, short: None, .. })));
         assert!(tracks.bound.is_empty());
 
-        let Some(BlockAnswer::Granted { want: 2, generation, frames, len, luma }) = ask(&mut tracks, &sent, &call, 2, 3) else { return Err("a grant".into()) };
+        let Some(BlockAnswer::Granted { want: 2, files: GrantedFiles { generation, frames, len, luma } }) = ask(&mut tracks, &sent, &call, 2, 3) else { return Err("a grant".into()) };
         assert_eq!((std::fs::metadata(&frames)?.len(), std::path::Path::new(&luma).exists()), (len, true));
         let opening = |tracks: &Tracks| tracks.bound.get(&7).and_then(|track| track.block.as_ref()).map(|block| block.opening());
         let first = opening(&tracks);
@@ -694,7 +697,7 @@ mod tests {
         assert_eq!(opening(&tracks), first, "it goes on in the files it has");
         assert!(std::path::Path::new(&frames).exists());
 
-        let Some(BlockAnswer::Granted { want: 4, generation: next, .. }) = ask(&mut tracks, &sent, &call, 4, 3) else { return Err("a second grant".into()) };
+        let Some(BlockAnswer::Granted { want: 4, files: GrantedFiles { generation: next, .. } }) = ask(&mut tracks, &sent, &call, 4, 3) else { return Err("a second grant".into()) };
         assert!(next != generation && opening(&tracks) != first);
         assert!(!std::path::Path::new(&frames).exists(), "the files before it lost their names with their binding");
 

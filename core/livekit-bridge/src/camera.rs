@@ -4,7 +4,7 @@ mod cadence;
 mod layout;
 mod luma;
 use crate::frame_probe::FrameProbe;
-use continuum_bridge_protocol::{BlockAnswer, BlockCause, BlockOpening, BlockWant, BridgeEvent, LumaRing, MediaKind};
+use continuum_bridge_protocol::{BlockAnswer, BlockCause, BlockOpening, BlockWant, BridgeEvent, GrantedFiles, LumaRing, MediaKind};
 use continuum_frame::{
     CaptureSeq, CaptureTime, Generation, LumaGeometry, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated,
     Yuv,
@@ -24,7 +24,6 @@ use std::{
     collections::HashMap,
     io,
     num::NonZeroU32,
-    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -147,27 +146,26 @@ impl Camera {
                 }
             }
             // an answer is to the want it names: one to an earlier want is of files this camera no longer asks for
-            Feedback::Answered(BlockAnswer::Granted { want, generation, frames, len, luma }) => {
+            Feedback::Answered(BlockAnswer::Granted { want, files }) => {
                 let Some(asked) = self.asked.take_if(|asked| asked.want == want) else { return };
-                let generation = Generation(generation);
-                match self.fill(&asked, generation, frames.into(), len, luma.into()) {
+                match self.fill(&asked, files) {
                     Ok(files) => self.files = Some(files),
-                    Err(e) => warn!(channel = self.channel, generation = generation.0, "camera files not filled: {e}"),
+                    Err(e) => warn!(channel = self.channel, want, "camera files not filled: {e}"),
                 }
             }
-            Feedback::Answered(BlockAnswer::Refused { want, short, why }) => {
+            Feedback::Answered(BlockAnswer::Refused { want, short }) => {
                 if self.asked.take_if(|asked| asked.want == want).is_some() {
-                    warn!(channel = self.channel, want, ?short, "camera files refused: {why}");
+                    warn!(channel = self.channel, want, ?short, "camera files refused");
                 }
             }
         }
     }
 
     /// The files the core made for `asked`, mapped here to be written.
-    fn fill(&self, asked: &Asked, generation: Generation, path: PathBuf, len: u64, luma: PathBuf) -> io::Result<Files> {
-        let source = SourceId(self.channel.into());
-        let writer = Writer::fill(Announced { path, len, slot_len: asked.slot_len, slots: SLOTS, source, generation })?;
-        let ring = luma::Ring::fill(AnnouncedLuma { path: luma, source, generation, geometry: asked.ring }, self.demand, asked.layout)?;
+    fn fill(&self, asked: &Asked, made: GrantedFiles) -> io::Result<Files> {
+        let (source, generation) = (SourceId(self.channel.into()), Generation(made.generation));
+        let writer = Writer::fill(Announced { path: made.frames.into(), len: made.len, slot_len: asked.slot_len, slots: SLOTS, source, generation })?;
+        let ring = luma::Ring::fill(AnnouncedLuma { path: made.luma.into(), source, generation, geometry: asked.ring }, self.demand, asked.layout)?;
         Ok(Files { layout: asked.layout, writer, ring })
     }
 

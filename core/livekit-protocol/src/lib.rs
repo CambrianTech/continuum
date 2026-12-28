@@ -412,11 +412,20 @@ pub struct BlockWant {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BlockAnswer {
-    /// The files are made, their room claimed, for this track alone to fill. `generation` is theirs: every frame, note
-    /// and release carries it. The first of them says the bridge has both mapped, and their names go.
-    Granted { want: u32, generation: u32, frames: String, len: u64, luma: String },
-    /// Nothing was made. `why` is for a log.
-    Refused { want: u32, short: Option<Short>, why: String },
+    /// The files are made, their room claimed, for this track alone to fill.
+    Granted { want: u32, files: GrantedFiles },
+    /// Nothing was made. `short` when that is for want of room; the core's `live.camera.block_refused` says any other why.
+    Refused { want: u32, short: Option<Short> },
+}
+
+/// A block of `len` bytes at `frames` and a ring at `luma`. `generation` is theirs: every frame, note and release carries
+/// it. The first of them says the bridge has both mapped, and their names go.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GrantedFiles {
+    pub generation: u32,
+    pub frames: String,
+    pub len: u64,
+    pub luma: String,
 }
 
 /// What a refused block had no room in, and how many bytes it asked there.

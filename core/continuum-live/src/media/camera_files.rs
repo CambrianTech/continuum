@@ -32,9 +32,7 @@ pub fn next_generation() -> Generation {
 /// This core's own place for camera names. What cores and bridges that are gone left there is removed.
 pub fn place() -> std::io::Result<Instance> {
     let home = continuum_base::home::continuum_home().map_err(std::io::Error::other)?;
-    let (place, gone) = Instance::join(&continuum_base::home::frames_under(&home), &uuid::Uuid::new_v4().simple().to_string())?;
-    continuum_base::probe!(class = "live.camera.place", dir = %place.dir().display(), gone = gone.instances, bytes = gone.bytes, left = gone.skipped,
-        "where this connection's camera files are named");
+    let (place, _gone) = Instance::join(&continuum_base::home::frames_under(&home), &uuid::Uuid::new_v4().simple().to_string())?;
     Ok(place)
 }
 
@@ -87,9 +85,9 @@ impl Names {
 
 impl Drop for Names {
     fn drop(&mut self) {
-        if let Err(why) = std::fs::remove_dir_all(&self.0) {
-            continuum_base::probe!(class = "live.camera.names_left", dir = %self.0.display(), why = %why,
-                "a camera's file names could not be removed: the next core to start removes them with this one's place");
+        match std::fs::remove_dir_all(&self.0) {
+            // names left behind go with this place when the next one is joined, and `frame-blocks` weighs them until then
+            Ok(()) | Err(_) => {}
         }
     }
 }
