@@ -59,6 +59,13 @@ impl LumaWriter {
         Ok(Self { slots, layout, path: new.path, source: new.source, generation: new.generation })
     }
 
+    /// Fill the ring its owner made for this producer alone and `announced` to it. Nothing is created or extended.
+    pub fn fill(announced: AnnouncedLuma) -> Result<Self, RingError> {
+        let layout = LumaLayout::new(announced.geometry, continuum_host::page::size()?)?;
+        let slots = SlotWriter::over(announced.map()?, *layout.slots())?;
+        Ok(Self { slots, layout, path: announced.path, source: announced.source, generation: announced.generation })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -133,6 +140,7 @@ impl LumaOpen<'_> {
 }
 
 /// Where a consumer finds a ring: what the producer announced.
+#[derive(Debug)]
 pub struct AnnouncedLuma {
     pub path: PathBuf,
     pub source: SourceId,
@@ -158,8 +166,12 @@ impl AnnouncedLuma {
     /// Map the announced file, for a consumer that wraps the mapping in its own owner before reading
     /// ([`LumaReader::over`]). Its length is this host's layout of the announced shape.
     pub fn map(&self) -> Result<MappedRegion, RingError> {
-        let layout = LumaLayout::new(self.geometry, continuum_host::page::size()?)?;
-        Ok(MappedRegion::open(&self.path, layout.slots().len())?)
+        Ok(MappedRegion::open(&self.path, self.len()?)?)
+    }
+
+    /// How long its file is: this host's layout of the announced shape.
+    pub fn len(&self) -> Result<usize, RingError> {
+        Ok(LumaLayout::new(self.geometry, continuum_host::page::size()?)?.slots().len())
     }
 }
 
@@ -351,5 +363,25 @@ mod tests {
         assert_eq!(held.luma(), [1u8; 15]);
         drop(held);
         assert_eq!(reader.hold(first).map(|held| held.entry()), Some(entry(1)), "its count was left where it was");
+    }
+
+    // what this catches (eac427a2): a ring its owner made read by the producer as anything but empty, or filled where its
+    // owner does not read.
+    #[test]
+    fn a_producer_fills_the_ring_its_owner_made() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let side = |n: u16| NonZeroU16::new(n).ok_or("a size");
+        let geometry = LumaGeometry { width: side(5)?, height: side(3)?, slots: side(2)? };
+        let granted = || AnnouncedLuma { path: dir.path().join("granted"), source: SourceId(7), generation: Generation(2), geometry };
+        assert!(LumaWriter::fill(granted()).is_err(), "its owner makes it first");
+        let layout = LumaLayout::new(geometry, continuum_host::page::size()?)?;
+        let reader = LumaReader::over(MappedRegion::create_new(&granted().path, layout.slots().len())?, &granted())?;
+        let mut producer = LumaWriter::fill(granted())?;
+        let (first, second) = (push(&mut producer, 1)?, push(&mut producer, 2)?);
+        assert_ne!(first.slot, second.slot, "both slots were free");
+        for (note, seq) in [(first, 1), (second, 2)] {
+            assert_eq!(reader.hold(note).ok_or("held")?.luma(), [seq; 15]);
+        }
+        Ok(())
     }
 }
