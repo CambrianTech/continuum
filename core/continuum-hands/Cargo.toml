@@ -8,7 +8,6 @@ repository = "https://github.com/CambrianTech/continuum"
 [dependencies]
 continuum-process = { workspace = true }
 continuum-kernel = { workspace = true }
-continuum-engine = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -46,4 +45,4 @@ futures = { workspace = true }
 
 [features]
 default = []
-test-fixtures = ["continuum-engine/test-fixtures"]
+test-fixtures = ["continuum-kernel/test-fixtures"]
