@@ -41,17 +41,20 @@ mod tests {
     }
 
     // what this catches: the container name taken from the wrong part of a device, so a volume and its snapshot
-    // (`disk3s1s1`, `disk3s5`) read as different pools, or two containers (`disk1`, `disk13`) as one.
+    // (`disk3s1s1`, `disk3s5`) read as different pools, or two containers (`disk1`, `disk13`) as one; and two
+    // partitions of a filesystem that shares nothing (`disk4s1`, `disk4s2` as exFAT) read as one pool.
     #[cfg(target_os = "macos")]
     #[test]
-    fn a_volume_and_its_snapshot_name_one_container() {
-        let named = |device: &[u8]| os::container(device).map(|name| name.to_vec()); // cold: a test's own comparison
-        assert_eq!(named(b"/dev/disk3s1s1"), Some(b"disk3".to_vec()));
-        assert_eq!(named(b"/dev/disk3s5"), Some(b"disk3".to_vec()));
-        assert_eq!(named(b"/dev/disk13s2"), Some(b"disk13".to_vec()));
-        assert_ne!(named(b"/dev/disk1s1"), named(b"/dev/disk13s1"));
-        assert_eq!(named(b"devfs"), None);
-        assert_eq!(named(b"map auto_home"), None);
-        assert_eq!(named(b"/dev/disk"), None);
+    fn only_apfs_volumes_of_one_container_share_a_pool() {
+        let apfs = |device: &[u8]| os::shared(b"apfs", device).map(|name| name.to_vec()); // cold: a test's own comparison
+        assert_eq!(apfs(b"/dev/disk3s1s1"), Some(b"disk3".to_vec()));
+        assert_eq!(apfs(b"/dev/disk3s5"), Some(b"disk3".to_vec()));
+        assert_eq!(apfs(b"/dev/disk13s2"), Some(b"disk13".to_vec()));
+        assert_ne!(apfs(b"/dev/disk1s1"), apfs(b"/dev/disk13s1"));
+        assert_eq!(apfs(b"/dev/disk"), None);
+        assert_eq!(os::shared(b"exfat", b"/dev/disk4s1"), None);
+        assert_eq!(os::shared(b"hfs", b"/dev/disk4s2"), None);
+        assert_eq!(os::shared(b"devfs", b"devfs"), None);
+        assert_eq!(os::shared(b"autofs", b"map auto_home"), None);
     }
 }
