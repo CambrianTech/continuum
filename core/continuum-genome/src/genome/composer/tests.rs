@@ -67,6 +67,7 @@ fn a_gene_whose_edge_rounds_past_one_stays_off_far_from_it() {
     }
     assert_eq!(depth(1.0 + f32::EPSILON, 1.0), 1.0);
     assert_eq!((depth(0.4, 0.5), depth(0.75, 0.5), depth(1.0, 0.5)), (0.0, 0.5, 1.0), "and the rest is as it was");
+    assert_eq!((depth(f32::NAN, 0.5), depth(0.75, f32::NAN)), (0.0, 0.0), "what is not a number is inside nothing");
 }
 
 // what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
