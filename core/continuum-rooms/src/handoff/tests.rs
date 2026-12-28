@@ -490,5 +490,5 @@ fn a_filed_verdict_moves_the_obligation_out_of_owed() {
     assert!(h.obligations.is_empty(), "{:?}", h.obligations);
     let line = render_on_wake(&h, "abc", 7_000);
     assert!(!line.contains("you owe nothing more"), "{line}");
-    assert!(line.contains("Failed") && line.contains("owes the fix and a resubmission"), "{line}");
+    assert!(line.contains("Failed") && line.contains("you owe the fix and a resubmission"), "{line}");
 }
