@@ -84,29 +84,60 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
         menu: ["code".to_owned()].into_iter().collect(),
         listed: vec!["code/edit".into(), "code/read".into(), "work/list".into()],
     };
-    let before = memory.replace_head(crate::cognition::working_memory::held_tools::KeptHead { tools: Some(held.clone()), sent: None });
-    assert_eq!(before, Default::default(), "nothing was held before her first head");
+    use crate::cognition::working_memory::held_tools::{restored, KeptHead};
+    let kept = || KeptHead { tools: Some(held.clone()), sent: None };
+    let before = memory.replace_head(ACTIVITY, kept());
+    assert_eq!(before, Default::default(), "nothing was held before this stream's first head");
     let encoded = serde_json::to_string(&memory.snapshot()).expect("encode");
     let after = WorkingMemory::new(8);
     after.restore(serde_json::from_str(&encoded).expect("decode"));
-    assert_eq!(after.held_tools(), Some(held.clone()), "her head resumes as she held it");
+    assert_eq!(after.kept_head(ACTIVITY), kept(), "her head resumes as she held it, on the stream that held it");
     // read, never removed: a checkpoint before her first act's keep still carries it
-    assert_eq!(after.snapshot().held_tools, Some(held), "kept until replaced");
-    // a checkpoint written before the head was kept still loads, her head chosen afresh
-    let listed = ",\"listed\":[\"code/edit\",\"code/read\",\"work/list\"]}";
-    let older = encoded.replace(&encoded[encoded.find(",\"held_tools\":").expect("kept")..encoded.find(listed).expect("its end") + listed.len()], "");
-    assert!(!older.contains("held_tools"), "the fixture is the older shape");
+    assert_eq!(after.snapshot().heads, vec![(ACTIVITY, kept())], "kept until replaced");
+    // what this catches (card 0ca40589; the M5, 2026-12-28 11:59Z): one head kept for the whole mind, so a stream laid
+    // under earlier text was sent her newest head at its first bytes and re-read whole (501,438 tokens, shared 2,252).
+    // Another stream of hers holds no head of this one's, and keeps its own beside it.
+    let other = continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(7));
+    assert_eq!(after.kept_head(other), Default::default(), "another stream never resumes this stream's head");
+    let mut turned = held.clone();
+    turned.levels = vec![0, 0];
+    after.replace_head(other, KeptHead { tools: Some(turned.clone()), sent: None });
+    let both = WorkingMemory::new(8);
+    both.restore(serde_json::from_str(&serde_json::to_string(&after.snapshot()).expect("encode")).expect("decode"));
+    assert_eq!(both.kept_head(ACTIVITY), kept(), "each stream resumes the head IT was sent");
+    assert_eq!(both.kept_head(other).tools, Some(turned));
+    // a checkpoint written before any head was kept still loads, her heads chosen afresh
+    let listed = "\"listed\":[\"code/edit\",\"code/read\",\"work/list\"]}";
+    let end = format!("{listed},\"sent\":null}}]]");
+    let start = encoded.find(",\"heads\":").expect("kept");
+    let stop = encoded.find(&end).expect("its end") + end.len();
+    let older = format!("{}{}", &encoded[..start], &encoded[stop..]);
+    assert!(!older.contains("\"heads\""), "the fixture is the older shape");
     let before_head = WorkingMemory::new(8);
     before_head.restore(serde_json::from_str(&older).expect("an older checkpoint never refuses her"));
-    assert_eq!(before_head.held_tools(), None);
+    assert_eq!(before_head.kept_head(ACTIVITY), Default::default());
     // what this catches: a held head written before its menu's verbs were held failing the whole checkpoint (her
-    // views, receipts and private part with it). It is derived: dropped, her head chosen afresh, her memory kept.
-    let unlisted = encoded.replace(listed, "}");
+    // views, receipts and private part with it). It is derived: dropped, her heads chosen afresh, her memory kept.
+    let unlisted = encoded.replace(&format!(",{listed}"), "}");
     assert!(!unlisted.contains("\"listed\""), "the fixture is the head's older shape");
     let before_listed = WorkingMemory::new(8);
-    before_listed.restore(serde_json::from_str(&unlisted).expect("a held head that no longer decodes never refuses her"));
-    assert_eq!(before_listed.held_tools(), None);
-    assert!(before_listed.snapshot().held_tools.is_none());
+    before_listed.restore(serde_json::from_str(&unlisted).expect("heads that no longer decode never refuse her"));
+    assert_eq!(before_listed.kept_head(ACTIVITY), Default::default());
+    assert!(before_listed.snapshot().heads.is_empty());
+    // what this catches (the migration, card 0ca40589): a checkpoint written before heads were kept per stream holds
+    // ONE head for the mind. Dropped, every stream's head is re-chosen at the deploy and every stream of every mind
+    // re-reads whole; seated on each stream whose view the checkpoint kept, a stream holding that text resumes warm.
+    // Heads kept per stream are never overridden by it, and the older key decodes without refusing her.
+    let streams = [ACTIVITY, other];
+    let seated = restored(Default::default(), kept(), streams.iter().copied());
+    assert_eq!(seated.get(&ACTIVITY), Some(&kept()));
+    assert_eq!(seated.get(&other), Some(&kept()), "the one head seats every stream the checkpoint kept a view of");
+    let own = restored([(other, KeptHead { tools: None, sent: None })].into_iter().collect(), kept(), streams.iter().copied());
+    assert_eq!((own.len(), own.get(&ACTIVITY)), (1, None), "heads kept per stream are the record: the one head is not read");
+    let one = format!("{},\"held_tools\":{}{}", &encoded[..start], serde_json::to_string(&held).expect("encode"), &encoded[stop..]);
+    let migrated = WorkingMemory::new(8);
+    migrated.restore(serde_json::from_str(&one).expect("the older shape decodes"));
+    assert!(migrated.snapshot().held_tools.is_none(), "read once and never written again");
 }
 
 // what this catches: the 2026-10-31 M5 outage. #5639 added `level` to the view's events, so every

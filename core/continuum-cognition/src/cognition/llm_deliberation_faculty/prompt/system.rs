@@ -102,8 +102,11 @@ impl LlmDeliberationFaculty {
     /// that the live path rides on the newest turn so it never invalidates the cached
     /// prefix. The whole-string [`compose_system`] is `stable ++ trailing` of
     /// exactly this.
+    ///
+    /// Its menu lists every verb she is authorized for: the head a stream's epoch BEGINS with. A stream that holds a
+    /// head renders its own listing (`compose_head` over `menu_listed`).
     pub fn compose_system_split(&self, expanded: &BTreeSet<String>, now_ms: Option<u64>) -> deliberation_prompt::ComposedSystemPrompt {
-        self.compose_head(&self.menu_listed(), expanded, now_ms)
+        self.compose_head(&self.registry_listed(), expanded, now_ms)
     }
 
     /// The system prompt with its menu listing `listed`: the head an epoch of hers renders.
@@ -117,11 +120,11 @@ impl LlmDeliberationFaculty {
         })
     }
 
-    /// The verbs her menu lists: her head's epoch's while she holds one (a verb registered since joins her menu at
-    /// her head's next epoch), else every verb she is authorized for.
-    pub(in super::super) fn menu_listed(&self) -> Vec<String> {
-        match self.head.lock().tools.as_ref() {
-            Some(held) => held.listed.clone(),
+    /// The verbs `activity`'s menu lists: its head's epoch's while that stream holds one (a verb registered since
+    /// joins her menu at that head's next epoch), else every verb she is authorized for.
+    pub(in super::super) fn menu_listed(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Vec<String> {
+        match self.held_head(activity).tools {
+            Some(held) => held.listed,
             None => self.registry_listed(),
         }
     }

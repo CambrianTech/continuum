@@ -231,7 +231,7 @@ impl LlmDeliberationFaculty {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, contract.name, contract.body)
         }));
         // What this build changed of the head she holds: the head keeps its text, so a change is said once, in her view.
-        all_messages.streams.blocks.extend(self.head_changes().map(|changes| {
+        all_messages.streams.blocks.extend(self.head_changes(crate::cognition::context_streams::activity::of_step(ws)).map(|changes| {
             crate::cognition::context_streams::blocks::Grounding::atomic(self.persona_id, super::tools_epoch::HEAD_CHANGES, changes)
         }));
         // The verbs her held cards need that her head does not list: they ride the tail, callable and unseen unless said.
@@ -294,7 +294,7 @@ impl LlmDeliberationFaculty {
         // Her hands and her framing (the head of her prompt), and her grounding: each a consumer
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.offer_of(hands, &claim);
-        let held_menu = self.head.lock().tools.as_ref().map(|held| held.menu().clone());
+        let held_menu = self.held_head(crate::cognition::context_streams::activity::of_step(ws)).tools.as_ref().map(|held| held.menu().clone());
         let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:

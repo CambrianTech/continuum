@@ -4,6 +4,12 @@
 //! token after the schemas (the 5090, 2026-12-03 #2524 on 6c4b9d162f: Kimi and Sahar both diverged at token 1,445, the
 //! held schemas at summary, the re-chosen at whole; 18,205 and 16,610 tokens prefilled again). A restart now resumes
 //! the head the way it resumes the view: exactly like a swap.
+//!
+//! One head PER STREAM ([`ActivityHeads`], card 0ca40589). Each activity of a mind is its own engine stream, and each
+//! stream's saved state begins with the head text THAT stream was last sent. While one head was kept for the whole
+//! mind, a stream laid under earlier text was sent the mind's newest head at its first bytes and re-read whole (the
+//! M5, 2026-12-28 11:59Z on 55f52d15ce: one stream held 501,246 tokens, shared 2,252, rewrote 498,994, about 23
+//! minutes of the Core, while 20 other streams reused what they held).
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -44,12 +50,46 @@ pub struct SentHead {
     pub(crate) specs: Arc<[NativeToolSpec]>,
 }
 
-/// Her head as her working memory keeps it between acts: the tool set it holds and the text it was sent with. Either
-/// is absent before her first act holds one.
-#[derive(Debug, Default, PartialEq)]
+/// One stream's head as her working memory keeps it between acts: the tool set it holds and the text it was sent
+/// with. Either is absent before the stream's first act holds one.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct KeptHead {
     pub(crate) tools: Option<HeldTools>,
     pub(crate) sent: Option<SentHead>,
+}
+
+/// Her heads, one per activity: the head each of her streams was last sent.
+pub(crate) type ActivityHeads = std::collections::HashMap<continuum_persona_engine::protocol::ActivityId, KeptHead>;
+
+impl KeptHead {
+    /// This head again: its tool set, and its sent text as the same two shared handles, never a copy of the text.
+    pub(crate) fn again(&self) -> Self {
+        let sent = self.sent.as_ref().map(|sent| SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) });
+        Self { tools: self.tools.clone(), sent } // cold: one small name list per act, the text is shared
+    }
+
+    /// The text it was sent with, when an act sends this same head again: these verbs, at these levels, under this menu.
+    pub(crate) fn text_for(&self, names: &[String], levels: &[usize], menu: &BTreeSet<String>) -> Option<SentHead> {
+        let held = self.tools.as_ref()?;
+        if held.names != names || held.levels != levels || held.menu != *menu {
+            return None;
+        }
+        self.again().sent
+    }
+}
+
+/// Her heads as a checkpoint restores them: `kept`, one per stream.
+///
+/// MIGRATION (card 0ca40589), the one read of the older shape: a checkpoint written before her heads were kept per
+/// stream holds ONE head for the whole mind (`one`). It seats every activity whose view that checkpoint kept
+/// (`viewed`), which is what every stream was sent until now: a stream that holds that text resumes warm, and one that
+/// does not re-reads once, as it would have, and keeps its own head from then. Dropping it instead would re-choose
+/// every stream's head at the deploy and re-read every stream of every mind whole (the 2026-12-27 lesson: 700k tokens).
+pub(crate) fn restored(kept: ActivityHeads, one: KeptHead, viewed: impl Iterator<Item = continuum_persona_engine::protocol::ActivityId>) -> ActivityHeads {
+    if !kept.is_empty() || (one.tools.is_none() && one.sent.is_none()) {
+        return kept;
+    }
+    viewed.map(|activity| (activity, one.again())).collect() // cold: once per restore, the migration above
 }
 
 impl serde::Serialize for SentHead {
