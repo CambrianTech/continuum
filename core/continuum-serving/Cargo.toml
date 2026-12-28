@@ -33,7 +33,6 @@ tracing.workspace = true
 ts-rs.workspace = true
 parking_lot.workspace = true
 futures = { workspace = true }
-num_cpus = { workspace = true }
 reqwest = { workspace = true, features = ["json"] }
 tempfile = { workspace = true, optional = true }
 

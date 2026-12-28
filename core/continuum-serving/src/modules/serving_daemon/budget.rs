@@ -158,17 +158,15 @@ pub fn governed_host_budget(resource_daemon: &ResourceDaemon) -> HostBudget {
     })
 }
 
-/// Performance-core proxy for the lane cap. `num_cpus::get_physical()` is the
-/// portable floor; on Apple Silicon it over-counts (efficiency cores), but the
-/// `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes,
-/// so this only matters on tiny machines where physical-core count is a fine
-/// proxy. Refined to true P-core detection in a later slice.
+/// Performance-core proxy for the lane cap: the host's physical cores ([`physical_cores`]). On Apple Silicon it
+/// over-counts (efficiency cores), but the `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes.
 ///
-/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the
-/// ephemeral eval lane sizing its `-c` via [`plan_serving`]) derive the lane cap
-/// from the SAME proxy, never a second constant.
+/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the ephemeral eval lane sizing its `-c` via
+/// [`plan_serving`]) derive the lane cap from the SAME proxy, never a second constant.
+///
+/// [`physical_cores`]: crate::capacity::system_profile::physical_cores
 pub fn perf_cores() -> u32 {
-    num_cpus::get_physical().max(1) as u32
+    crate::capacity::system_profile::physical_cores().get().into()
 }
 
 impl ServingDaemonModule {
