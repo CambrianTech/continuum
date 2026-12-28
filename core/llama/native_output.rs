@@ -36,11 +36,23 @@ fn commit_of(fork: &Path) -> Option<String> {
     if edits.is_empty() { said("git", &["-C", at, "rev-parse", "HEAD"]) } else { None }
 }
 
+/// What the compiler an environment variable names says it is: a name stays the same when what it names is replaced.
+fn named_compiler(variable: &str) -> Option<String> {
+    said(env::var_os(variable)?.to_str()?, &["--version"])
+}
+
+/// Whether the host's own CPU decides the bytes: an x86 build that is not portable is compiled for the CPU it runs on.
+fn for_this_cpu_alone() -> bool {
+    env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86_64") && env::var(super::cpu_target::PORTABLE_ENV).as_deref() != Ok("1")
+}
+
 /// Everything else that decides the bytes. What a line says is compared whole, so a reader can see what differed.
 fn decided_by(toolchain: &str) -> String {
     let mut lines = vec![
         format!("cmake {:?}", said("cmake", &["--version"])),
         format!("cc {:?}", said("cc", &["--version"])),
+        format!("CC {:?}", named_compiler("CC")),
+        format!("CXX {:?}", named_compiler("CXX")),
         format!("sdk {:?}", said("xcrun", &["--show-sdk-version"])),
         format!("nvcc {:?}", said("nvcc", &["--version"])),
         toolchain.to_owned(),
@@ -63,6 +75,10 @@ impl Kept {
         let dir = PathBuf::from(env::var_os(DIR_ENV).filter(|dir| !dir.is_empty())?);
         if env::var_os("GITHUB_ACTIONS").is_none() {
             println!("cargo:warning={DIR_ENV} is not taken: builds that share it would replace the libraries another is linking");
+            return None;
+        }
+        if for_this_cpu_alone() {
+            println!("cargo:warning=the engine is compiled here and not kept: it is for this CPU alone");
             return None;
         }
         let Some(commit) = commit_of(fork) else {
