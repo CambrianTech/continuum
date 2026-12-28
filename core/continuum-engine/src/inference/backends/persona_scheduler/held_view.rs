@@ -42,7 +42,6 @@ fn form_refused(what: &str, refused: &continuum_context::block::FormRefused) -> 
         }
     }
 }
-use crate::ai::RequestId;
 
 /// What her stream held after her last act, kept to encode only what follows it.
 #[derive(Debug)]

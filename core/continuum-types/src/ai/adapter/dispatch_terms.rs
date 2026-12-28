@@ -21,7 +21,7 @@
 
 use super::GenerationChunk;
 use crate::ai::inference_error::InferenceError;
-use crate::ai::types::{DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse, Think};
+use crate::ai::types::{DispatchTerms, PromptAdmission, TextGenerationRequest, TextGenerationResponse};
 
 /// The witness that a generation was dispatched under stated [`DispatchTerms`]. Its field is
 /// private and its one constructor is the engine's, so a caller outside the engine reaches a
@@ -45,7 +45,7 @@ impl Dispatched {
     /// exercised directly. Behind the test-fixtures gate, so a production binary cannot build one.
     #[cfg(any(test, feature = "test-fixtures"))]
     pub fn fixture() -> Self {
-        Self(DispatchTerms::thinking(Think::ModelDefault))
+        Self(DispatchTerms::thinking(crate::ai::types::Think::ModelDefault))
     }
 }
 
@@ -146,7 +146,7 @@ mod tests {
     // estimate) is refused typed before anything is generated.
     #[test]
     fn an_unthinking_adapter_keeps_a_budget_and_refuses_an_admission_it_cannot_enforce() {
-        let think = DispatchTerms::thinking(Think::Budget(ThinkBudget(0)));
+        let think = DispatchTerms::thinking(crate::ai::types::Think::Budget(ThinkBudget(0)));
         assert_eq!(refuse_unenforceable_admission(&request(), &think), Ok(()));
         let counted = DispatchTerms {
             admission: Some(RequestAdmission { window: 4_096, lease: None, priced: PromptAdmission::EngineCounted }),
