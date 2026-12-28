@@ -13,6 +13,16 @@ pub(crate) fn is_cargo_target(dir: &Path) -> bool {
     crate::system_resources::build_output::marked(dir) == Some(crate::system_resources::build_output::Derived::Cargo)
 }
 
+/// Is `dir` a cargo tree directly under `holder`, a directory that holds build trees? Cargo writes its tag only
+/// into a target dir it CREATES. A worktree's target seeded as a clone of the shared one (plan phase 2) is made
+/// by the copy, so cargo builds into it for days and never tags it: on the M5 (2026-12-28) the deploy worktree's
+/// tree was 38 GB of the 50.5 GB `cargo-target-wt` held, relief asked the pool on every pass, and the pool
+/// listed no such tree and gave 0. The pairing still holds (Codex on #4528: a tag beside `.rustc_info.json`):
+/// the tag here is the holder's own, which declares everything under it regenerable.
+pub(crate) fn is_cargo_target_under(holder: &Path, dir: &Path) -> bool {
+    is_cargo_target(dir) || (crate::system_resources::build_output::marked(holder).is_some() && dir.join(".rustc_info.json").is_file())
+}
+
 /// Why a residue tree was kept. Every one of them is a refusal: a tree this pass cannot
 /// prove idle and take whole is never touched (Codex on #4528: fail closed).
 #[derive(Debug)]
