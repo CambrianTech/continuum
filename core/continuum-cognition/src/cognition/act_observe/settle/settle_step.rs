@@ -365,8 +365,14 @@ pub async fn settle_step(
                 SettleStep::Spoke(text)
             }
         }
-        Some(Decision::Pass { reason, by }) => SettleStep::Passed { reason, by },
-        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her },
+        Some(Decision::Pass { reason, by }) => {
+            // Her own choice closes what she was shown; a gate's refusal of her draft, or an empty generation, is none.
+            if let (crate::cognition::workspace::PassBy::Her, Some(body)) = (&by, cycle.acting()) {
+                body.working_memory.passed_on_what_was_shown();
+            }
+            SettleStep::Passed { reason, by }
+        }
+        None => SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Empty },
     };
     reported(cycle, (step, metrics, step_receipts))
 }

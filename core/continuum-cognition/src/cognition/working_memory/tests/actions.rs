@@ -140,6 +140,30 @@ fn a_restart_keeps_what_she_had_settled() -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+// what this catches (card 67ce6224): only words settled a result, so a mind who passed on it was shown it at the end of
+// every later prompt and after every restart (Eitan, IntelMac, 2026-12-28: 12,485 characters in four prompts of three
+// rooms, passed on twice). One her workspace hides was not shown, so a pass there settles nothing.
+#[test]
+fn a_result_she_passed_on_is_not_shown_again_even_after_a_restart() -> Result<(), Box<dyn std::error::Error>> {
+    let wm = WorkingMemory::new(8);
+    wm.set_scope(Some("/w/card".into()));
+    wm.record_receipt("work/get result\nthe card");
+    wm.set_scope(Some("/w/other".into()));
+    assert!(wm.pinned_active_result_block().is_none(), "hidden in another workspace");
+    wm.passed_on_what_was_shown();
+    wm.set_scope(Some("/w/card".into()));
+    assert!(wm.pinned_active_result_block().is_some(), "she was not shown it, so it is still hers");
+    let trail = wm.recent();
+    wm.passed_on_what_was_shown();
+    assert!(wm.pinned_active_result_block().is_none(), "shown, and passed on");
+    assert_eq!(wm.recent(), trail, "a pass writes nothing in her trail");
+    let woken = WorkingMemory::new(8);
+    woken.restore(serde_json::from_str(&serde_json::to_string(&wm.snapshot())?)?);
+    woken.set_scope(Some("/w/card".into()));
+    assert!(woken.pinned_active_result_block().is_none(), "nor after a restart");
+    Ok(())
+}
+
 // what this catches: the ASYNC feedback channel — a dispatched (background) command
 // streams status back by handle CONTINUOUSLY (running → done), updating in place; two
 // concurrent handles don't clobber; the faculty surfaces both so the mind sees what it

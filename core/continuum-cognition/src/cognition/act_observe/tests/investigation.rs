@@ -381,6 +381,39 @@ async fn spoken_narrated_action_records_unfulfilled_promise() {
     );
 }
 
+/// Passes, by her choice or by a gate's.
+struct Passes(crate::cognition::workspace::PassBy);
+#[async_trait]
+impl Faculty for Passes {
+    fn id(&self) -> FacultyId {
+        FacultyId::Deliberation
+    }
+    fn reacts_to_broadcast(&self) -> bool {
+        true
+    }
+    async fn contribute(&self, _ws: &Workspace) -> Option<Contribution> {
+        let by = self.0.to_owned();
+        Some(Contribution::verdict(Decision::Pass { reason: None, by }, 0.9, "passes"))
+    }
+}
+
+// what this catches (card 67ce6224): a mind's own pass leaving the result she passed on as her most recent action for
+// every later turn; and a draft a gate refused taken for her choice, which would hide a result she never answered.
+#[tokio::test]
+async fn only_her_own_pass_settles_the_result_she_was_shown() {
+    use crate::cognition::workspace::{Gate, PassBy};
+    for (by, still_hers) in [(PassBy::Her, false), (PassBy::Empty, true), (PassBy::Gate { gate: Gate::NotSpeech, marker: "test".into() }, true)] {
+        let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
+        let wm = Arc::new(WorkingMemory::new(4));
+        wm.record_receipt("work/get result\nthe card");
+        let passes: Arc<dyn Faculty> = Arc::new(Passes(by));
+        let cycle = WorkspaceCycle::new(vec![passes], Arc::new(SalienceArbiter)).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+        let (step, _, _) = settle_step(&cycle, "[room]\npeer: anything?", true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
+        assert!(matches!(step, SettleStep::Passed { .. }), "{step:?}");
+        assert_eq!(wm.pinned_active_result_block().is_some(), still_hers, "{step:?}");
+    }
+}
+
 // what this catches (2026-09-17, #academy): a settled utterance that near-duplicates
 // a PEER's line from the burst was recorded as an [echo] fact and STILL POSTED —
 // 0d5c1ffa re-spoke cf6b4df6's whole line verbatim minutes apart, and the Intel

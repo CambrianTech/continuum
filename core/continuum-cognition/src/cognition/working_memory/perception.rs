@@ -438,6 +438,15 @@ impl WorkingMemory {
         crate::cognition::result_store::publish_live_handles(self.instance, handles);
     }
 
+    /// She was shown the result of her last act and chose to pass: it has done its "what next" job as an answer in words
+    /// would have, and no later turn, nor a restart, asks her about it again. One her workspace hides was not shown and
+    /// stays hers to answer. Nothing is written in her trail: a pass says nothing.
+    pub fn passed_on_what_was_shown(&self) {
+        let Some((seq, _)) = self.active_action_full() else { return };
+        self.active_from_seq.fetch_max(seq.saturating_add(1), Ordering::Relaxed);
+        self.touch();
+    }
+
     /// Record that the persona SETTLED — produced an utterance and closed the current
     /// concern. Pushes a [`WM_SETTLEMENT_PREFIX`]-marked boundary into the same rolling
     /// buffer (honest proprioception: "I already answered X", perceivable by the mind
