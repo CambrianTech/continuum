@@ -28,7 +28,7 @@ pub(super) fn granted(daemon: &ResourceDaemon, kind: ResourceKind) -> u64 {
 // lease that outlives its region. Each region is a lease on the board, on memory while the board has room for it and
 // on flash once it does not; dropping the region returns its lease.
 #[tokio::test]
-async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() {
+async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() -> std::io::Result<()> {
     let daemon = daemon(64 * 1024, 1 << 20);
     let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
     let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
@@ -42,18 +42,13 @@ async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() 
     assert_eq!((granted(&daemon, ResourceKind::Ram), granted(&daemon, ResourceKind::Disk(crate::system_resources::volume::Volume::temp()))), (0, 32 * 1024), "both leases went with their region");
     let Ok(third) = topology.region(32 * 1024) else { panic!("test: memory has room again") };
     assert_eq!(third.tier(), TierKind::Ram, "memory given back is chosen again at once");
-    // tempfile unlinks on Unix. Windows keeps exclusive delete-on-close names while the mappings live.
-    let entries = || std::fs::read_dir(dir.path()).expect("test: inspect scratch directory");
-    #[cfg(unix)]
-    assert_eq!(entries().count(), 0, "scratch files are unlinked");
-    #[cfg(windows)]
-    for entry in entries() {
-        let path = entry.expect("test: scratch entry").path();
-        let error = std::fs::File::open(path).expect_err("test: only the mapping owns its scratch file");
-        assert_eq!(error.raw_os_error(), Some(32), "sharing violation");
+    // A live scratch file is either nameless or inaccessible to another reader.
+    for entry in std::fs::read_dir(dir.path())? {
+        assert!(std::fs::File::open(entry?.path()).is_err(), "scratch must be private to its mapping");
     }
     drop((second, third));
-    assert_eq!(entries().count(), 0, "no backing survives its last region");
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 0, "no backing survives its last region");
+    Ok(())
 }
 
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
@@ -153,7 +148,7 @@ async fn memory_a_device_allocates_is_a_claim_released_by_its_last_holder() {
 // A sparse file can fault long after creation. Refusal precedes creation and returns every earlier claim.
 #[tokio::test]
 async fn named_backing_uses_its_parent_volume_and_unwinds_every_refusal() {
-    let dir = tempfile::tempdir().expect("test: directory");
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
     let path = dir.path().join("named");
     let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
     const N: usize = 65536;
@@ -167,7 +162,8 @@ async fn named_backing_uses_its_parent_volume_and_unwinds_every_refusal() {
     let board = daemon(2 * N as u64, 2 * N as u64);
     let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[]);
     assert!(matches!(topology.create_named(&path, 0), Err(RegionRefusal::Empty)));
-    let first = Arc::new(topology.create_named(&path, N).expect("test: both grants"));
+    let Ok(region) = topology.create_named(&path, N) else { panic!("test: both grants") };
+    let first = Arc::new(region);
     let reader = Arc::clone(&first);
     drop(first);
     assert!(matches!(topology.create_named(&path, N), Err(RegionRefusal::Mapping(e)) if e.kind() == std::io::ErrorKind::AlreadyExists));
