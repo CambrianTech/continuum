@@ -132,8 +132,6 @@ pub fn order(arms: &[SetArm], nth: usize) -> Vec<SetArm> {
 #[ts(export, export_to = "../../../protocol/typescript/genome/examiner/Novelty.ts")]
 #[serde(rename_all = "camelCase")]
 pub enum Novelty {
-    /// Written after the set was frozen: no gene can have seen it, whatever its record says.
-    AfterFrozen,
     /// Every gene's record names what it was taught, and this is not among it.
     HeldOut,
     /// Not among what any record names, but a gene of the set has no whole record.
@@ -145,6 +143,8 @@ pub enum Novelty {
 #[ts(export, export_to = "../../../protocol/typescript/genome/examiner/TaskSat.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct TaskSat {
+    /// The set it is of: a task's name is its own only within one.
+    pub set: String,
     pub task: String,
     pub novelty: Novelty,
     /// Whether each arm passed it.
@@ -232,8 +232,6 @@ pub struct SetExam {
     pub genes: Vec<FrozenGene>,
     /// Grader-backed sets to draw from, by name.
     pub sets: Vec<String>,
-    /// Sets written after `genes` was frozen.
-    pub sets_after_frozen: Vec<String>,
     /// The most tasks to sit.
     pub at_most: std::num::NonZeroU32,
 }
@@ -311,7 +309,7 @@ mod tests {
     }
 
     fn sat(with: bool, without: bool) -> TaskSat {
-        TaskSat { task: "t".into(), novelty: Novelty::HeldOut, passed: [(SetArm::Base, without), (SetArm::Set, with)].into() }
+        TaskSat { set: "s".into(), task: "t".into(), novelty: Novelty::HeldOut, passed: [(SetArm::Base, without), (SetArm::Set, with)].into() }
     }
 
     fn split(only_with: u32, only_without: u32) -> Paired {

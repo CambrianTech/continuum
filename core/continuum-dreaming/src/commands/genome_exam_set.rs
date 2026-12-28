@@ -32,9 +32,6 @@ pub struct ExamSetParams {
     pub genes: Vec<FrozenGene>,
     /// Grader-backed task sets, by name (`humaneval-rs`, `hard-rs`).
     pub sets: Vec<String>,
-    /// Task sets written after the genes were frozen.
-    #[serde(default)]
-    pub sets_after_frozen: Vec<String>,
     /// The most tasks to sit; each is sat once by every arm.
     pub at_most: NonZeroU32,
 }
@@ -188,9 +185,9 @@ crate::action_command! {
     run(this, _ctx, p) => {
         let stopped = || CommandError::Internal("the gene examiner is not running".into());
         let sitter = this.sitter.get().ok_or_else(stopped)?.teller();
-        let ExamSetParams { persona_id: persona, base_model_id, genes, sets, sets_after_frozen, at_most } = p;
+        let ExamSetParams { persona_id: persona, base_model_id, genes, sets, at_most } = p;
         let (answer, begun) = oneshot::channel();
-        if !sitter.tell(Sits::Sit(SetExam { persona, base_model_id, genes, sets, sets_after_frozen, at_most }, answer)).await {
+        if !sitter.tell(Sits::Sit(SetExam { persona, base_model_id, genes, sets, at_most }, answer)).await {
             return Err(stopped());
         }
         match begun.await {
@@ -224,7 +221,7 @@ mod tests {
             let mut heard = said.hears(SetSaid::Chosen { without_record: 2, excluded: 1 }).await;
             for task in ["a", "b"] {
                 let passed = [(SetArm::Base, true), (SetArm::Set, false)].into();
-                heard &= said.hears(SetSaid::Sat(TaskSat { task: task.into(), novelty: Novelty::NotKnownSeen, passed })).await;
+                heard &= said.hears(SetSaid::Sat(TaskSat { set: "s".into(), task: task.into(), novelty: Novelty::NotKnownSeen, passed })).await;
             }
             match self.faults || !heard {
                 true => Err(ExamRefusal::NotNow("the lane faulted".into())),
@@ -260,7 +257,6 @@ mod tests {
             base_model_id: "base".into(),
             genes: vec![FrozenGene { path: path.clone(), sha256: sha256.into(), scale: 0.5, unplaced: false, trained_from: None }],
             sets: Vec::new(),
-            sets_after_frozen: Vec::new(),
             at_most: NonZeroU32::MIN,
         };
         const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
