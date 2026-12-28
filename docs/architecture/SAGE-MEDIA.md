@@ -96,7 +96,7 @@ which channels had a gap or no observation yet. There is no meeting-wide barrier
 
 | Owner | Reads | Publishes or changes |
 |---|---|---|
-| Activity and channel chooser | Live publications, grants, the mind's choices | Openings per activity. Default to listening and sampling permitted live views on join. A close supersedes that default. |
+| Activity and channel chooser | Live publications, grants, the mind's choices | Openings per activity. Sample permitted live views on join. Each mind chooses which voices to open. Price active listeners and share compatible audio work. A close supersedes prior demand. |
 | Sight and ears | Openings, native frame histories, ordered spans per speaker | Latest accessible views and ordered hearing with gaps. Continue during recall, speech, decoding and learning. |
 | Mind parts on the persona bus | Observations, conversation, predictions, ongoing commitments and outcomes | Proposals to orient, sample, recall, rehearse, speak or act. Each names its evidence and uncertainty. |
 | Persona attention and focus | Proposals, resource quotes and current intentions across activities | Independent choices of where to look, what to bring into thought and what to express. A look need not become public gaze. |
@@ -163,6 +163,29 @@ path in `turn_cycle.rs` skips that step. Both reach the same workspace driver.
    lived turn. A dropped fit, canceled walk or later frame cannot earn that credit.
    Keep learning on the same lane. A consumption receipt alone says nothing about
    comprehension or improvement.
+
+#### What survives a turn
+
+* Read the viewer's current `Openings` when acquiring a picture and again when
+  its form is ready for delivery. Give her the observation's age in words at
+  decision time, including uncertainty when clocks disagree. Never present an old
+  view as the current scene.
+* A newer picture appends a distinct item at the tail. Never rewrite a served
+  slot. With unchanged fit, extend the previous input byte for byte. Under
+  pressure reduce older optional pictures before the newest useful one and
+  preserve the initiating question. Reuse only the genuinely unchanged prefix
+  when a reduction requires rebuilding.
+* A voluntary pass settles the items actually shown, by identity from the fitted
+  request and completed delivery. Persist that settlement through the existing
+  completion owner. Silence alone proves no decision. A gate refusing a draft,
+  a fault, cancellation or a dropped fit settles nothing. Keep physical consumption
+  separate from settlement so a later fault cannot erase the record of exposure.
+* Closing an opening ends new delivery. Prior experience can remain in her memory
+  under its retention policy. Carry activity, provenance and visibility through
+  stream rows, derived forms, prompt captures, journal entries and lesson rows.
+  Sharing a stream never widens the audience. Check permission again on reuse,
+  disclosure and training. Private material requires consent for learning. Apply
+  deletion through the stores that own each retained form.
 
 ### Her body can react before her sentence finishes
 

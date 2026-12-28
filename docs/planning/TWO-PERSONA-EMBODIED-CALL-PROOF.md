@@ -373,6 +373,9 @@ sequences and presentation frames explicitly. No timing sleeps decide a pass.
 | A target changes tile, leaves and is replaced under the same display name | Trace the gaze target through the old layout to the original publication. Presentation never follows the replacement. |
 | Yield during synthesis, then deliver a late chunk and a simultaneous head turn | The old utterance and its mouth cues end at the same playout boundary. The head turn and incoming hearing continue. |
 | A false prediction or a revoked view during projection | No predicted frame masquerades as captured evidence. No late delivery, stale pose or leaked lease. |
+| A deliberate pass, then restart. Repeat with a gate refusal or a fault | Only items actually delivered and passed over stay settled. A refused draft leaves its evidence pending. |
+| Chat, picture, tool result, newer picture | With room to fit, the new request preserves the served prefix byte for byte. Under pressure older optional views yield before the latest view and the question remains. |
+| Close a private view after delivery, switch activities and inspect retention | No new delivery. Existing rows, captures and journal entries keep their visibility. No disclosure to the other audience or training without consent. |
 
 ### Observe a real call
 
