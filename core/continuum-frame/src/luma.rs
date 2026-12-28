@@ -12,7 +12,8 @@ use std::num::NonZeroU16;
 
 use crate::{CaptureSeq, CaptureTime, SlotLayout, SlotsError};
 
-/// The ring's shape: every entry's size and how many the block holds. Stated once, when the ring is announced.
+/// The ring's shape: the most an entry takes and how many the block holds. Stated once, when the ring is announced. An
+/// entry says its own size: a source that lowers its resolution mid-call writes smaller ones, never upscaled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LumaGeometry {
     pub width: NonZeroU16,
@@ -34,6 +35,13 @@ pub struct LumaEntry {
 pub struct LumaLayout {
     geometry: LumaGeometry,
     slots: SlotLayout,
+}
+
+impl LumaGeometry {
+    /// Whether an entry of `size` fits a slot. Rows are tight, so its bytes decide.
+    pub fn holds(&self, (width, height): (NonZeroU16, NonZeroU16)) -> bool {
+        u32::from(width.get()) * u32::from(height.get()) <= u32::from(self.width.get()) * u32::from(self.height.get())
+    }
 }
 
 impl LumaLayout {

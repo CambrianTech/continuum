@@ -284,6 +284,17 @@ impl Tracks {
     ) -> Result<Option<crate::media::frame_block::Reader>, crate::media::frame_block::Unheld> {
         let (source, generation) =
             (continuum_frame::SourceId(u32::from(channel)), continuum_frame::Generation(announced.generation));
+        continuum_base::probe!(
+            class = "live.camera.block_opened",
+            channel = u64::from(channel),
+            generation = u64::from(announced.generation),
+            cause = ?announced.opened.cause,
+            layout = ?announced.opened.layout,
+            was = ?announced.opened.was,
+            slot_len = announced.slot_len,
+            slots = u64::from(announced.slots),
+            "a camera's frames have a new block: its first, one the core refused, or a frame that outgrew the last"
+        );
         let opened = if wanted {
             let owed = Arc::clone(&self.owed);
             crate::media::frame_block::open(
@@ -669,7 +680,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("camera.frames");
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
-        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, slot_len: 4096, slots: 1, generation: 3 };
+        let first = || continuum_bridge_protocol::BlockOpening { cause: continuum_bridge_protocol::BlockCause::First, layout: continuum_bridge_protocol::FrameLayout { width: 8, height: 8, strides: [8, 4, 4] }, was: None };
+        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, slot_len: 4096, slots: 1, generation: 3, opened: first() };
         let call = uuid::Uuid::from_u128(9).to_string();
         let answer = |mapped| {
             vec![continuum_frame_block::Mapped {
