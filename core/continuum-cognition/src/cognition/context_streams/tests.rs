@@ -84,7 +84,7 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
         menu: ["code".to_owned()].into_iter().collect(),
         listed: vec!["code/edit".into(), "code/read".into(), "work/list".into()],
     };
-    use crate::cognition::working_memory::held_tools::{restored, KeptHead};
+    use crate::cognition::working_memory::held_tools::{self, KeptHead};
     let kept = || KeptHead { tools: Some(held.clone()), sent: None };
     let before = memory.replace_head(ACTIVITY, kept());
     assert_eq!(before, Default::default(), "nothing was held before this stream's first head");
@@ -129,10 +129,10 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     // re-reads whole; seated on each stream whose view the checkpoint kept, a stream holding that text resumes warm.
     // Heads kept per stream are never overridden by it, and the older key decodes without refusing her.
     let streams = [ACTIVITY, other];
-    let seated = restored(Default::default(), kept(), streams.iter().copied());
+    let seated = held_tools::restored(Default::default(), kept(), streams.iter().copied());
     assert_eq!(seated.get(&ACTIVITY), Some(&kept()));
     assert_eq!(seated.get(&other), Some(&kept()), "the one head seats every stream the checkpoint kept a view of");
-    let own = restored([(other, KeptHead { tools: None, sent: None })].into_iter().collect(), kept(), streams.iter().copied());
+    let own = held_tools::restored([(other, KeptHead { tools: None, sent: None })].into_iter().collect(), kept(), streams.iter().copied());
     assert_eq!((own.len(), own.get(&ACTIVITY)), (1, None), "heads kept per stream are the record: the one head is not read");
     let one = format!("{},\"held_tools\":{}{}", &encoded[..start], serde_json::to_string(&held).expect("encode"), &encoded[stop..]);
     let migrated = WorkingMemory::new(8);
