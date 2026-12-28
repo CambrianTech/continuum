@@ -1026,10 +1026,37 @@ if [ "${CONTINUUM_BUILD_ONLY:-}" = "1" ] && [ -z "${LLAMA_SERVER_BIN:-}" ]; then
   esac
 fi
 
+# The media bridge is built from this checkout like the core, into the same directory, because
+# the core speaks one protocol version to the bridge beside it. Built when missing or older than
+# its sources (2026-09-01: an Aug 5 bridge ran against a core on the new media plane, #194).
+# Only where a media server is installed: without one there are no calls to carry. A failed
+# build removes the stale bridge, since one of another protocol beside a new core is worse
+# than none; the core is whole without it (chat, cognition, serving) and calls have no media.
+BRIDGE_BIN="$CARGO_TARGET_DIR/release/livekit-bridge"
+build_bridge_if_stale() {
+  command -v livekit-server >/dev/null 2>&1 || return 0
+  local stale=""
+  if [ -x "$BRIDGE_BIN" ]; then
+    stale=$(find "$REPO_ROOT/core/livekit-bridge" "$REPO_ROOT/core/livekit-protocol" \
+      \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$BRIDGE_BIN" 2>/dev/null | head -1)
+    [ -z "$stale" ] && return 0
+    echo "▶ livekit-bridge stale (newer: ${stale#"$REPO_ROOT"/}) — rebuilding"
+  fi
+  echo "▶ building livekit-bridge sidecar (release — links webrtc-sys, first build is slow)…"
+  if ! cargo build --manifest-path "$REPO_ROOT/core/livekit-bridge/Cargo.toml" --bin livekit-bridge --release; then
+    rm -f "$BRIDGE_BIN"
+    echo "⚠ livekit-bridge build failed — live avatar/voice unavailable"
+  fi
+}
+
 if [ "${CONTINUUM_BUILD_ONLY:-}" = "1" ]; then
-  # Native Windows service handoff does not run this launcher again. Prepare
-  # the media artifact here; the installed supervisor starts it after handoff.
+  # Neither service handoff runs this launcher again, so the media artifact is prepared
+  # here. Windows: the installed supervisor starts it after handoff. macOS and Linux: the
+  # handoff stages it from beside the core artifact into the slot (launchd `stage`); a
+  # launchd reboot that built only the core left the M5 a protocol-3 bridge beside a
+  # protocol-4 core (2026-12-28).
   case "$(uname -s)" in
+    Darwin|Linux) build_bridge_if_stale ;;
     MINGW*|MSYS*|CYGWIN*)
       bash "$SCRIPT_DIR/install-livekit.sh" || exit 1
       cargo build --manifest-path "$REPO_ROOT/core/livekit-bridge/Cargo.toml" --bin livekit-bridge --release || exit 1
@@ -1091,28 +1118,12 @@ start_livekit_rail() {
     echo "⚠ livekit-server not installed — live avatar/voice unavailable (tools/scripts/install-livekit.sh)"
     return 0
   fi
-  # 2) The bridge, always a release build: it changes rarely and is slow to build.
-  local BRIDGE_BIN="$CARGO_TARGET_DIR/release/livekit-bridge"
-  # Rebuild when STALE, not just when missing (2026-09-01: an Aug 5 bridge ran
-  # against a core speaking the new binary media plane — "rarely-changing
-  # sidecar" is an assumption, not a contract; the deploy path must verify it
-  # like everything else, #194). Any source newer than the binary → rebuild.
-  local BRIDGE_STALE=""
-  if [ -x "$BRIDGE_BIN" ]; then
-    BRIDGE_STALE=$(find "$REPO_ROOT/core/livekit-bridge" "$REPO_ROOT/core/livekit-protocol" \
-      \( -name '*.rs' -o -name 'Cargo.toml' \) -newer "$BRIDGE_BIN" 2>/dev/null | head -1)
-  fi
-  if [ ! -x "$BRIDGE_BIN" ] || [ -n "$BRIDGE_STALE" ]; then
-    [ -n "$BRIDGE_STALE" ] && echo "▶ livekit-bridge stale (newer: ${BRIDGE_STALE#"$REPO_ROOT"/}) — rebuilding"
-    echo "▶ building livekit-bridge sidecar (release — links webrtc-sys, first build is slow)…"
-    cargo build --manifest-path "$REPO_ROOT/core/livekit-bridge/Cargo.toml" --bin livekit-bridge --release \
-      || { echo "⚠ livekit-bridge build failed — live avatar/voice unavailable"; return 0; }
-    # #296: a swept cache can let cargo report success without the binary on
-    # disk — verify before nohup'ing a nonexistent path (rail is non-fatal).
-    if [ ! -x "$BRIDGE_BIN" ]; then
-      echo "⚠ livekit-bridge still missing at $BRIDGE_BIN after rebuild (swept cache?) — live avatar/voice unavailable"
-      return 0
-    fi
+  # 2) The bridge, current with this checkout (build_bridge_if_stale). #296: a swept cache can
+  # let cargo report success without the binary on disk, so its presence is read here.
+  build_bridge_if_stale
+  if [ ! -x "$BRIDGE_BIN" ]; then
+    echo "⚠ no livekit-bridge at $BRIDGE_BIN — live avatar/voice unavailable"
+    return 0
   fi
   # One an older version of this script started waits on a socket no core dials now. A core's own is started with no
   # arguments, so this never matches it.

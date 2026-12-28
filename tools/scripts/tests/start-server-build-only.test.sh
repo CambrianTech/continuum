@@ -64,6 +64,10 @@ for bin in "${bins[@]}"; do
     echo 'fixture: mapped output Access is denied (os error 5)' >&2
     exit 37
   fi
+  if [ "$bin" = livekit-bridge ] && [ "${FAIL_BRIDGE_BUILD:-0}" = 1 ]; then
+    echo 'fixture: the bridge does not link' >&2
+    exit 38
+  fi
 done
 mkdir -p "$CARGO_TARGET_DIR/release"
 for bin in "${bins[@]}"; do
@@ -80,7 +84,8 @@ echo "FORBIDDEN $0 $*" >> "$FIXTURE_TRACE"
 exit 99
 SH
 chmod +x "$scratch/forbidden"
-for tool in taskkill tasklist pkill pgrep airc llama-server curl powershell.exe; do
+# livekit-server is only looked for (`command -v`) by a build-only pass, never run.
+for tool in taskkill tasklist pkill pgrep airc llama-server curl powershell.exe livekit-server; do
   cp "$scratch/forbidden" "$fixture_home/.cargo/bin/$tool"
 done
 cp "$scratch/forbidden" "$scratch/repo/tools/scripts/track-canary.sh"
@@ -131,6 +136,11 @@ for platform in "${platforms[@]}"; do
         grep -q -- '--bin livekit-bridge --release' "$FIXTURE_TRACE"
         cmp "$scratch/repo/tools/scripts/start-livekit-windows.ps1" "$CARGO_TARGET_DIR/release/start-livekit-windows.ps1"
       fi
+      # The handoff stages the bridge from beside the core artifact and never runs the
+      # launcher again, so a build-only pass leaves this build's bridge there (card 24875ab7).
+      if [ "$platform" != MINGW64_NT-10.0 ]; then
+        [ -x "$CARGO_TARGET_DIR/release/livekit-bridge" ]
+      fi
       grep -q 'build-only pass complete' "$scratch/output"
       artifact="$CARGO_TARGET_DIR/release/continuum-core-server"
       if [ "$platform" = MINGW64_NT-10.0 ]; then
@@ -177,6 +187,30 @@ grep -q 'build-only pass complete' "$scratch/output"
 [ -s "$CONTINUUM_BUILD_RECEIPT" ]
 echo "PASS a failed engine build does not fail the deploy"
 
+# A bridge older than its sources is rebuilt by the build-only pass; when that build fails
+# the stale one is removed, so the handoff cannot stage a bridge of another build beside
+# the new core, and the core still deploys.
+mkdir -p "$scratch/repo/core/livekit-bridge/src"
+bridge="$CARGO_TARGET_DIR/release/livekit-bridge"
+for bridge_fails in 0 1; do
+  printf 'stale\n' > "$bridge"; chmod +x "$bridge"; touch -t 202001010000 "$bridge"
+  printf '// newer than the bridge\n' > "$scratch/repo/core/livekit-bridge/src/main.rs"
+  : > "$FIXTURE_TRACE"; : > "$CONTINUUM_BUILD_RECEIPT"
+  HOME="$fixture_home" FIXTURE_PLATFORM=Darwin FAIL_CORE_BUILD=0 FAIL_BRIDGE_BUILD="$bridge_fails" \
+    bash "$scratch/repo/tools/scripts/start-server.sh" > "$scratch/output" 2>&1
+  if grep -Eq 'FORBIDDEN|LAUNCHED' "$FIXTURE_TRACE"; then cat "$FIXTURE_TRACE" >&2; exit 1; fi
+  grep -q -- '--bin livekit-bridge --release' "$FIXTURE_TRACE"
+  grep -q 'build-only pass complete' "$scratch/output"
+  if [ "$bridge_fails" = 0 ]; then
+    [ -x "$bridge" ]
+    if grep -q '^stale$' "$bridge"; then echo 'the stale bridge was not rebuilt' >&2; exit 1; fi
+  else
+    [ ! -e "$bridge" ]
+    grep -q 'livekit-bridge build failed' "$scratch/output"
+  fi
+done
+echo "PASS a stale bridge is rebuilt by the build-only pass, and removed when its build fails"
+
 # ── A deploy compiles the library once (card 9174fc83) ───────────────────────
 # Static: the launcher spells `cargo build` against the crate manifest ONCE, inside
 # build_core_bins. A second literal is the defect returning — every path (deploy,
@@ -197,7 +231,7 @@ printf '#!/usr/bin/env bash\necho Linux\n' > "$fixture_home/.cargo/bin/uname"
 HOME="$fixture_home" FIXTURE_PLATFORM=Linux FAIL_CORE_BUILD=0 CONTINUUM_SKIP_SELF_BUILD= \
   bash "$launcher" > "$scratch/output" 2>&1
 if grep -Eq 'FORBIDDEN|LAUNCHED' "$FIXTURE_TRACE"; then cat "$FIXTURE_TRACE" >&2; exit 1; fi
-[ "$(grep -c '^cargo build ' "$FIXTURE_TRACE")" = 1 ]
+[ "$(grep '^cargo build ' "$FIXTURE_TRACE" | grep -vc -- '--bin livekit-bridge')" = 1 ]
 grep -q -- '--bin continuum-core-server --bin continuum-mcp --bin forge-custodian --bin continuum --release$' "$FIXTURE_TRACE"
 grep -q 'the library compiles once' "$scratch/output"
 # No profile in config.env: headless, and the build says so rather than guessing.
@@ -216,7 +250,7 @@ unset CUDA_PATH CUDA_COMPUTE_CAP
 HOME="$fixture_home" FIXTURE_PLATFORM=Linux FAIL_CORE_BUILD=0 CONTINUUM_SKIP_SELF_BUILD= \
   bash "$launcher" > "$scratch/output" 2>&1
 if grep -Eq 'FORBIDDEN|LAUNCHED' "$FIXTURE_TRACE"; then cat "$FIXTURE_TRACE" >&2; exit 1; fi
-[ "$(grep -c '^cargo build ' "$FIXTURE_TRACE")" = 2 ]
+[ "$(grep '^cargo build ' "$FIXTURE_TRACE" | grep -vc -- '--bin livekit-bridge')" = 2 ]
 grep -q -- '--bin continuum-core-server --bin continuum-mcp --bin forge-custodian --release --features cuda,load-dynamic-ort$' "$FIXTURE_TRACE"
 grep -q -- '--bin continuum --release$' "$FIXTURE_TRACE"
 echo "PASS a GPU-runtime box separates only the CLI, on exactly one extra line"
