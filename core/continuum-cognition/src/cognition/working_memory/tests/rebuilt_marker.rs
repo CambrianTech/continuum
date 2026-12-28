@@ -26,22 +26,22 @@ fn authored_continuity_survives_checkpoint_without_breaking_rollback_or_root_bou
     let wm = WorkingMemory::new(16);
     wm.record_fact("prior fact");
     wm.record_action_statement("unrooted decision", room);
-    wm.record_settlement("another room finished", Some(Uuid::new_v4()));
-    wm.record_settlement("unknown room finished", None);
+    wm.answers("another room finished", Some(Uuid::new_v4()));
+    wm.answers("unknown room finished", None);
     assert_eq!(wm.action_statement(room).as_deref(), Some("unrooted decision"));
     wm.set_scope(Some("task-a".into()));
     assert_eq!(wm.action_statement(room), None, "a newly inferred root cannot inherit unscoped authorship");
     wm.record_action_statement("task-a decision", room);
-    wm.record_settlement("another room in task-a finished", Some(Uuid::new_v4()));
+    wm.answers("another room in task-a finished", Some(Uuid::new_v4()));
     assert_eq!(wm.action_statement(room).as_deref(), Some("task-a decision"));
     wm.record_receipt("read the declaration");
     wm.set_scope(Some("task-b".into()));
     wm.record_action_statement("task-b decision", room);
-    wm.record_settlement("task-b finished", Some(room));
+    wm.answers("task-b finished", Some(room));
     assert_eq!(wm.action_statement(room), None);
     wm.set_scope(None);
     assert_eq!(wm.action_statement(room).as_deref(), Some("unrooted decision"));
-    wm.record_settlement("conversation finished", Some(room));
+    wm.answers("conversation finished", Some(room));
     wm.set_scope(Some("task-a".into()));
     assert_eq!(wm.action_statement(room).as_deref(), Some("task-a decision"), "other roots and unscoped settlement cannot close task-a");
 
@@ -58,7 +58,7 @@ fn authored_continuity_survives_checkpoint_without_breaking_rollback_or_root_bou
     restored.set_scope(Some("task-a".into()));
     assert_eq!(restored.action_statement(room).as_deref(), Some("task-a decision"));
     assert_eq!(restored.recent_entries().iter().map(|e| (&e.kind, &e.text)).collect::<Vec<_>>(), before.iter().map(|e| (&e.kind, &e.text)).collect::<Vec<_>>(), "authored entries retain their ring position");
-    restored.record_settlement("task-a finished", Some(room));
+    restored.answers("task-a finished", Some(room));
     assert_eq!(restored.action_statement(room), None);
     let settled = WorkingMemory::new(16);
     settled.restore(restored.snapshot());

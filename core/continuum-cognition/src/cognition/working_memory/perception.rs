@@ -438,6 +438,24 @@ impl WorkingMemory {
         crate::cognition::result_store::publish_live_handles(self.instance, handles);
     }
 
+    /// She answered, in words or by choosing to pass, a turn that began with act `through` as her last
+    /// ([`active_action_full`](Self::active_action_full)): results through it have done their "what next" job, and no
+    /// later turn, nor a restart, asks her about them again. A newer one stays hers to answer. This says nothing of what
+    /// she read or learned, and writes nothing in her trail: words write their own, and a pass says nothing.
+    pub fn settles(&self, through: u64) {
+        self.active_from_seq.fetch_max(through.saturating_add(1), Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// Answers in words as a turn does: what she is shown now is settled, then her words are in her trail.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn answers(&self, words: &str, room: Option<Uuid>) {
+        if let Some((shown, _)) = self.active_action_full() {
+            self.settles(shown);
+        }
+        self.record_settlement(words, room);
+    }
+
     /// Record that the persona SETTLED — produced an utterance and closed the current
     /// concern. Pushes a [`WM_SETTLEMENT_PREFIX`]-marked boundary into the same rolling
     /// buffer (honest proprioception: "I already answered X", perceivable by the mind
@@ -474,16 +492,6 @@ impl WorkingMemory {
             room,
         });
         drop(e);
-        // Settling closes over the current act→observe loop: the most recent action's
-        // FULL result has done its "what next" job. Advance the active boundary PAST it
-        // so the full block stops riding along subsequent conversational turns (#139/#165
-        // stale-result-replay). A later act re-activates by minting a higher seq. Nothing
-        // acted yet (last_action None) → nothing to close. `fetch_max` so it never regresses.
-        if let Some((seq, _)) = self.last_action.lock().as_ref() {
-            let next_active = seq.saturating_add(1);
-            self.active_from_seq
-                .fetch_max(next_active, Ordering::Relaxed);
-        }
     }
 
     /// Her acts for `room` since `since_ms` after her latest that changed the world

@@ -62,7 +62,7 @@ The continuous path can produce motion events and low-resolution views without c
 
 One real source, two independently authorized activities, two minds. Subscribe at different cadences, request the same crop twice, then request an exact earlier frame. Delay one consumer. Revoke just the meeting during device work, reopen the track with the same name, and inject speech while a lesson runs. Repeat with the detector as the only stimulus. Compare against a single-viewer run and against the workload without learning.
 
-Pass only with one production of each compatible requested form, no delivery after revocation, no cross-generation substitution, no unreported audio gap, continued independent service, correct frame-dependent answers with unchanged text, intact genomes and eventual reclamation. Record per-stage time, peak simultaneous bytes, physical copies, missed deadlines, quality, abstentions and committed learning in matched 15-minute windows. Use the frozen post-restart arm separately to test transfer.
+Pass only with one production of each compatible requested form, no delivery after revocation, no cross-generation substitution, no unreported audio gap, continued independent service, verified delivery of distinct pictures with unchanged text, intact genomes and eventual reclamation. Record per-stage time, peak simultaneous bytes, physical copies, missed deadlines, quality, abstentions and committed learning in matched 15-minute windows. Test comprehension separately when there is an independently checkable outcome. Silence is valid. Use the frozen post-restart arm separately to test transfer.
 
 ## The call grid is a view
 
@@ -73,3 +73,232 @@ A composite stores the layout revision, tile transforms, z order and the actual 
 Audio spans carry sample ranges and clock mappings. A mix retains track contributions. A mouth pose and its audio share presentation time even when they finish out of order. An animation target or microphone can disappear without invalidating unrelated channels. Synchronization is local to the consumer that needs a pair. The detector, speaker, listener and avatar never wait for every tile to be ready. A predictor may propose a gaze, zoom or warm request. The persona chooses, and SAGE prices the incremental resources once.
 
 Validate a nine-tile call while two people trade positions, one leaves and returns, a detector fires in silence and a second activity uses the same physical camera. Delay one projector, revoke one viewer, and verify the original tile source, continued audio, pose timing, independent authorization and one production per compatible form. Include a silent mind that never speaks.
+
+## A mind in a live conversation
+
+Design for implementation. Follow [SAGE](SAGE.md), the [focus contract](FOCUS-CONTRACT.md)
+and the ownership rules above. The [embodied call proof](../planning/TWO-PERSONA-EMBODIED-CALL-PROOF.md)
+defines the live experiment.
+
+Someone on a call says “that changed” while pointing at a chart. Kimi may turn to the
+speaker, follow the gesture to the shared screen, inspect what changed, then keep
+listening. Another resident may stay focused on the chart. The person pointing might
+be an animated teammate. Her rendered video reaches other minds through the same
+camera path as a human participant. Nobody needs to send a chat message to start
+seeing, and nobody owes a reply.
+
+### What runs together
+
+Use the existing mind bus and component workers. Keep each consumer's cursor and
+history independent. An engine frame orders local decisions. Source times locate
+the observed moment. A decision records the revisions it actually read, including
+which channels had a gap or no observation yet. There is no meeting-wide barrier.
+
+| Owner | Reads | Publishes or changes |
+|---|---|---|
+| Activity and channel chooser | Live publications, grants, the mind's choices | Openings per activity. Sample permitted live views on join. Each mind chooses which voices to open. Price active listeners and share compatible audio work. A close supersedes prior demand. |
+| Sight and ears | Openings, native frame histories, ordered spans per speaker | Latest accessible views and ordered hearing with gaps. Continue during recall, speech, decoding and learning. |
+| Mind parts on the persona bus | Observations, conversation, predictions, ongoing commitments and outcomes | Proposals to orient, sample, recall, rehearse, speak or act. Each names its evidence and uncertainty. |
+| Persona attention and focus | Proposals, resource quotes and current intentions across activities | Independent choices of where to look, what to bring into thought and what to express. A look need not become public gaze. |
+| Workspace and deliberation | A cause and the evidence selected for this activity | One fitted request with her stream, genome, recalled material and available tools. A tool result can prompt another look. |
+| Voice and body consumers | Her selected actions, the current scene and actual playout | Audible samples and presented poses, with completion, interruption or loss linked to the action. |
+| SAGE resource owners | Acceptable forms, urgency, shared residency and measured costs | One placement decision for each physical demand, with actual service and release events. |
+
+### Seeing while thinking
+
+Use three independent rates. Capture follows the source. Each mind asks for a
+sampling cadence and a recent interval per opening. Deliberation consumes selected
+evidence as needed. On joining a call, make the newest full view available immediately
+and continue refreshing a short ordered series even in silence. Do not wait to fill
+the series. A slow reader advances to the newest set, with elapsed time and gaps
+preserved. Never build a growing queue of inference requests.
+
+A fresh frame updates available evidence. Keep the identity of a pending reason to
+look stable as its pictures refresh. A new gesture, speaker change or deliberate
+request can create a distinct reason. Completing an older look cannot erase it.
+A static feed stays visible without starting a new language turn on each refresh.
+A mind can deliberately follow sustained motion or revisit the preceding seconds.
+Keep history as cache-managed forms with bounded lifetimes. Return an explicit gap
+when an exact earlier sample has gone. Never pin the producer's capture pool for replay.
+
+Use the model's native visual input for selected pictures. A luma change, detector
+or JEPA prediction can suggest where to look next. None establishes what was seen.
+An optional predictor reads only prior observations and proposes a target, time
+horizon and confidence. Check it against the next independent observation and
+compare with carrying the last state forward before using it for prefetch.
+
+### One turn can hold words and pictures
+
+In the 5090 integration under review, only the self-directed path in
+`service_loop/self_cycle.rs` asks `Handle::glance` for a picture. The incoming
+path in `turn_cycle.rs` skips that step. Both reach the same workspace driver.
+`workspace/cause.rs` selects one stimulus and the prompt builder protects one
+`Ask`. Simply appending a notice can demote a speaker's question into trimmable history.
+
+1. Move selection and settlement into shared turn assembly for both paths. Remove
+   the self-only binding. The wake source explains why this turn began. It cannot
+   decide which senses are available. Keep attention out of the scheduler and card binding.
+2. Preserve the original cause and speaker through every fit and tool follow-up.
+   Carry selected observations separately with their own identities, not as words
+   attributed to the speaker. In silence an observation can itself be the cause.
+   Bind ordered visual slots by stable identity after fitting, never by matching text.
+3. At each decision, read the latest authorized evidence for that moment. A pronoun
+   like “that” may refer to a point before the utterance ended. Use capture time,
+   the layout at that time and the speaker's span. Keep ambiguous alternatives
+   distinct. Record the actual samples acquired for a live selection. New arrivals
+   cannot mutate a request in flight.
+4. Fit tools, recall, history, sensory evidence and active genes through the same
+   persona contract. Price projection scratch, retained rows and peak overlap with
+   learning. Count a shared compatible physical form once. Each part offers viable
+   reductions. The persona accepts the whole fit. Preserve her identity and the
+   question. If exact evidence is indispensable, the decision remains unresolved
+   until it is available or she chooses another course.
+5. Recheck grants at acquisition and dispatch. Keep the source activity, destination
+   and audience distinct. A private observation can inform where she looks without
+   authorizing disclosure through speech, tools, a shared screen or a visible gesture.
+   A refusal in one activity cannot silence another. Resume on the owner's capacity
+   event. A refreshed frame alone does not retry a refused allocation.
+6. Settle each observation from its own completion. Record acquired, projected and
+   consumed separately. Bind the actual fitted evidence and applied genes to the
+   lived turn. A dropped fit, canceled walk or later frame cannot earn that credit.
+   Keep learning on the same lane. A consumption receipt alone says nothing about
+   comprehension or improvement.
+
+#### What survives a turn
+
+* Read the viewer's current `Openings` when acquiring a picture and again when
+  its form is ready for delivery. Give her the observation's age in words at
+  decision time, including uncertainty when clocks disagree. Never present an old
+  view as the current scene.
+* A newer picture appends a distinct item at the tail. Never rewrite a served
+  slot. With unchanged fit, extend the previous input byte for byte. Under
+  pressure reduce older optional pictures before the newest useful one and
+  preserve the initiating question. Reuse only the genuinely unchanged prefix
+  when a reduction requires rebuilding.
+* A voluntary pass settles the items actually shown, by identity from the fitted
+  request and completed delivery. Persist that settlement through the existing
+  completion owner. Silence alone proves no decision. A gate refusing a draft,
+  a fault, cancellation or a dropped fit settles nothing. Keep physical consumption
+  separate from settlement so a later fault cannot erase the record of exposure.
+* Closing an opening ends new delivery. Prior experience can remain in her memory
+  under its retention policy. Carry activity, provenance and visibility through
+  stream rows, derived forms, prompt captures, journal entries and lesson rows.
+  Sharing a stream never widens the audience. Check permission again on reuse,
+  disclosure and training. Private material requires consent for learning. Apply
+  deletion through the stores that own each retained form.
+
+#### A picture in her view
+
+**Proposed** (Fable, card d81ca3ca). The reductions above are not a second fit. A picture
+is an item of her view, laid out by the one codec ([CONTINUUM-ENGINE section 6](CONTINUUM-ENGINE.md#6-a-minds-context),
+"Media is the same codec"): its source implements `Source` and the view's one allocation
+chooses its level beside her text.
+
+* **Levels.** `Full` is the native rows at the size she asked for. `Summary` is a reduced
+  form of the same field, fewer rows from a shared derivative that already exists, never a
+  crop she did not choose and never a caption. `Pointer` is a handle that names the
+  observation and its capture time and reopens it by a look. That look asks for her grant
+  then, like any look: a camera she has closed since is refused, never reopened from cache.
+  A handle whose sample has left the cache reopens as an explicit gap, never as a newer frame.
+* **Identity.** The item's key is the observation: opening, source generation, capture
+  sequence and the form she was given. Equal pixels at another sequence are another item.
+  Its rows are bound after the fit by that key, so a level change of one picture never
+  renumbers another's slot.
+* **When a level changes.** Only at a start, oldest first, like every other item. A level
+  her priced cache decision lowered does not rise in place at a later start (#6673); she
+  raises it by looking again, which appends a new item at her tail. Her newest picture is
+  kept at the level she asked for unless it alone exceeds what her window leaves it; then it
+  arrives at its reduced form with its handle.
+* **Its age is said once**, where the item is appended, as its capture time. A line that is
+  rewritten every turn changes bytes already served.
+* **Form.** A picture's rows are engine rows, never text and never token ids: the item
+  carries the form (`Projected`, beside `Generated`, `Tokens` and `Text`), and its cost is
+  its rows at each level as the projector reports them, never an estimate from characters.
+
+Validator, before code: a replay of one view with three pictures and a question under
+four grants. With room, the next request extends the last byte for byte. Under pressure
+the oldest picture falls to its reduced form, then its handle, before the newest changes
+and the question never moves. A lowered picture stays lowered through a start with room.
+
+#### A picture in a lesson
+
+**Proposed** (Fable, card d81ca3ca). Today a turn whose prompt carries an image's rows is
+not handed to her journal, and its stream's chain ends there
+([IN-PROCESS-LEARNING](IN-PROCESS-LEARNING.md), "Taken at the turn's end"), so nothing she
+does while looking can be learned from as she lived it. To keep such a turn:
+
+* **Image rows are context, never labels.** They have no vocabulary target. A labelled
+  chunk may have image rows before it and inside it; only her own text rows after them
+  carry labels. Predicting the next view is its own lesson with its own target
+  ([LEARNING-FROM-VISION](LEARNING-FROM-VISION.md)) and does not change this.
+* **The frame of a turn names each projected span**: its row range and positions, the
+  observation's identity, crop and fit, and the encoder, projector and precision it was
+  made with. Equal token ids around it do not make an equal prefix.
+* **What is durable is the projected rows**, sealed under her key in the same chain file as
+  the turn's ids, written before the row is admitted. Not the source frame: a frame would
+  need a second encoder pass at replay, and the projector may have changed by then. That is
+  a reason of cost and exactness only. Projected rows are still a picture of whoever was
+  shown, and are kept under the same permission a frame would need. The bytes are rows by
+  embedding width at the stored precision; that number is measured per model before this is
+  switched on.
+* **The rows are taken at the walk, not at the turn's end** (Codex, 2026-12-28). No turn-end
+  export of projected rows exists: projection moves them into the prompt's visual part and
+  the visual walk owns them until it completes. Her journal's keeper takes an authorized
+  lease from the cache owner before the walk's completion releases them, and seals only the
+  spans the turn consumed, after their fence, with the layout and projector identity they
+  were made under. An aborted walk or a cancelled turn discards the lease and seals
+  nothing. Rows are never rebuilt from the turn-end receipt: a receipt names what ran, it
+  does not hold the rows.
+* **A span whose rows are gone ends the chain there, for every later turn too.** Each later
+  turn was computed over those rows, so its ids alone replay nothing. The chain is let go
+  from that turn on as one: the horizon never drops an image block and keeps the ids after
+  it. A lesson that reaches a missing span reports unavailable, never a measured zero and
+  never a replay with the rows left out.
+* **Being allowed to look is not being allowed to keep or to learn.** An opening is the
+  viewer's: it says she chose to look, and it is live state, gone when the camera closes or
+  the core restarts. The yes to be kept and learned from belongs to whoever is shown, the
+  camera's publisher, and has a durable record of its own: publisher and activity, to keep
+  and to learn. No record means no. It is read before the rows are sealed, since keeping
+  them is already the act that needs it, and read again at the lesson, which may run days
+  later. Withdrawing it deletes the kept rows through her journal and refuses later
+  lessons. It does not undo a gene that already learned from them, and the record says so.
+* **Whose it is goes with the chain.** A picture only she may keep makes the chain private
+  from that turn on, as a private block does.
+* **This is not the next-view lesson's rule.** [LEARNING-FROM-VISION](LEARNING-FROM-VISION.md)
+  keeps no frame and no rows to learn from: its target is a live lease, and an evicted pair
+  is gone. That holds for predicting the next view. The rows kept here are a turn's own
+  context, kept so that her words in that turn can be replayed exactly.
+
+Validator, before code: a recorded turn with one picture and a labelled reply, replayed
+from its chain on the tiny fixture. The child's loss and adapter gradients equal the full
+replay at the same boundary; with the image block removed the lesson is refused as
+unavailable, and so is a later text-only turn of the same chain; with another projector
+revision named it is refused at that span; with no keep record for the publisher nothing
+is sealed, and with the record withdrawn the rows are gone and the lesson is refused.
+
+### Her body can react before her sentence finishes
+
+Let a mind part choose a gaze, expression or gesture without waiting for a language
+turn. Bind a target to the activity, avatar instance, source opening, normalized
+point or scene anchor, decision revision and presentation interval. The body owner
+resolves competing intentions per joint or expression channel. Each activity has
+its own public output. Looking privately at another activity must not move the
+meeting avatar toward private material.
+
+The renderer interpolates her accepted targets within the rig's limits. Reproject
+a tracked target after layout changes only while its original source is still valid.
+Retire an ended target rather than following the next occupant of a tile. Procedural
+eye drift in `bevy_renderer/animation/eye_gaze.rs` is idle motion and cannot establish
+intentional gaze. The renderer publishes the pose actually presented.
+
+Keep the microphone open while speaking. Tag her own playout so it can be distinguished
+from another speaker and from acoustic echo. An interruption can cause her to pause,
+continue or yield. If she yields, supersede unsent audio and matching mouth cues by
+utterance generation at the playout owner. Preserve already audible samples and
+independent gestures. Late synthesis cannot restart an interrupted sentence. Drive
+lip motion from the presentation clock, including actual pauses.
+
+Use the same outcome path for a small policy, a latent predictor or language
+deliberation. Compare intended and delivered actions, subsequent observations and
+voluntary corrections. A predicted movement never counts as a presented pose.
+Responsiveness is a service measure. Talkativeness is not a reward.

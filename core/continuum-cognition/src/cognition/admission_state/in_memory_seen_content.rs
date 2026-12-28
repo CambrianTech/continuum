@@ -108,6 +108,9 @@ pub struct AdmissionState {
     /// per-token), so the cost is nil. See
     /// [[eval-mutates-persona-lift-needs-isolation]].
     pub(super) persistence: RwLock<Arc<dyn crate::cognition::admission_persistence::AdmissionPersistenceSink>>,
+    /// Held by [`redact`](Self::redact) and [`forget_context`](Self::forget_context) from what they read to what they
+    /// change, so one never writes back what another let go of. Only they wait on it.
+    pub(super) letting_go: tokio::sync::Mutex<()>,
     /// The engram edge graph — causal + associative structure over the
     /// engrams this store admits (docs/cognition/CAUSAL-MEMORY-GRAPH.md,
     /// docs/cognition/BELIEF-JUSTIFICATION-GRAPH.md). Edges are FACTS about
