@@ -223,7 +223,7 @@ impl VoiceActivityDetection for SileroVAD {
         // assignment, so any genuine perf trade-off (host↔GPU transfer
         // overhead per frame) is ORT's call to make once it sees the model
         // graph + the GPU device profile.
-        let providers = crate::live::audio::ort_providers::build_ort_gpu_execution_providers()
+        let providers = crate::inference::ort_providers::build_ort_gpu_execution_providers()
             .map_err(|e| {
                 VADError::ModelNotLoaded(format!("ORT GPU EP setup failed (Silero VAD): {e}"))
             })?;

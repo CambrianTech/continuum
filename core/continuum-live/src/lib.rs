@@ -23,5 +23,6 @@ pub use continuum_kernel::{
 extern crate objc;
 
 pub mod consumers;
+mod inference;
 pub mod live;
 pub mod media;

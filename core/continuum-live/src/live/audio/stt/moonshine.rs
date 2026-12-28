@@ -231,7 +231,7 @@ impl MoonshineStt {
         // added — ORT's implicit CPU EP took every op (#964 family).
         // The helper uses the correct `feature = "metal"` gate that
         // matches Cargo.toml.
-        let providers = crate::live::audio::ort_providers::build_ort_gpu_execution_providers()
+        let providers = crate::inference::ort_providers::build_ort_gpu_execution_providers()
             .map_err(|e| {
                 STTError::ModelNotLoaded(format!("ORT GPU EP setup failed (Moonshine STT): {e}"))
             })?;

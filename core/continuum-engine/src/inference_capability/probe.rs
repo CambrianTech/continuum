@@ -41,7 +41,7 @@ const MIN_GPU_INFERENCE_VRAM_BYTES: u64 = 2 * 1024 * 1024 * 1024;
 /// - **candle**: same GPU-required policy as llamacpp.
 /// - **ort-vision / ort-tts / ort-stt / ort-embedding**: GPU-required via
 ///   the ORT GPU execution providers (centralized in
-///   `continuum_live::live::audio::ort_providers`). The host needs some GPU to
+///   `continuum_live::inference::ort_providers`). The host needs some GPU to
 ///   advertise these; the specific kind (Vulkan, CUDA, Metal-via-CoreML)
 ///   is resolved at lease time by the EP selector.
 ///

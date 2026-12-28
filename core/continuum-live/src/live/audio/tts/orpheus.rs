@@ -22,7 +22,7 @@ use super::normalize;
 use super::{SynthesisResult, TTSError, TextToSpeech, VoiceInfo};
 use crate::gpu::memory_manager::{GpuPriority, GpuSubsystem};
 use crate::gpu::tracker::GpuModelTracker;
-use super::vendored::quantized_llama::ModelWeights;
+use crate::inference::vendored::quantized_llama::ModelWeights;
 use crate::live::audio::reloadable::ReloadableModel;
 use crate::{clog_info, clog_warn};
 use async_trait::async_trait;
@@ -258,7 +258,7 @@ impl OrpheusTts {
         // Per architecture, CPU fallback is forbidden — SNAC decoder must
         // run on GPU. Pre-this-PR Orpheus never configured an EP at all,
         // so ORT's implicit CPU EP took every op silently.
-        let providers = crate::live::audio::ort_providers::build_ort_gpu_execution_providers()
+        let providers = crate::inference::ort_providers::build_ort_gpu_execution_providers()
             .map_err(|e| {
                 TTSError::ModelNotLoaded(format!("ORT GPU EP setup failed (Orpheus SNAC): {e}"))
             })?;

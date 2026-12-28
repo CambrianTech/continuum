@@ -27,7 +27,7 @@
 
 const LLAMACPP_BACKEND_SOURCE: &str = include_str!("../../continuum-engine/src/inference/backends/llamacpp/validate_embedding_model.rs");
 
-const ORT_PROVIDERS_SOURCE: &str = include_str!("../../continuum-live/src/live/audio/ort_providers.rs");
+const ORT_PROVIDERS_SOURCE: &str = include_str!("../../continuum-live/src/inference/ort_providers.rs");
 
 const LLAMACPP_ADAPTER_SOURCE: &str = include_str!("../../continuum-engine/src/inference/llamacpp_adapter.rs");
 

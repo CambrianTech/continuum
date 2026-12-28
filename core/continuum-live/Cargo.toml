@@ -99,7 +99,7 @@ avatar-3d = ["dep:bevy", "dep:wgpu", "dep:wgpu-hal"]
 livekit-webrtc = ["dep:livekit"]
 # Device backends: the voices (ONNX Runtime, candle) run on what this node's hardware runs.
 metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "ort/coreml", "continuum-frame-block/metal"] # Apple GPU
-cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda", "ort/cuda"] # NVIDIA
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda", "ort/cuda", "continuum-kernel/cuda"] # NVIDIA
 rocm = ["ort/rocm"]         # AMD on Linux, ONNX Runtime only
 directml = ["ort/directml"] # any DirectX 12 GPU on Windows, ONNX Runtime only
 openvino = ["ort/openvino"] # Intel CPU, GPU and NPU, ONNX Runtime only

@@ -5,7 +5,6 @@ pub mod mixer;
 pub mod model_root;
 pub mod her_voice;
 pub mod mouth;
-pub(crate) mod ort_providers;
 pub mod own_voice;
 pub mod own_voices;
 pub mod reloadable;
