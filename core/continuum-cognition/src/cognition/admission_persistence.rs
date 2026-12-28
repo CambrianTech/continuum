@@ -275,7 +275,11 @@ impl AdmissionPersistenceSink for OrmPersistenceSink {
             return;
         };
         let row_id = *row_id_entry.value();
-        drop(row_id_entry);
+        // The cache guard is held across the send (card 328b8ad8): remove() clears these entries before it drains
+        // in-flight writes, and a clear waits on this shard's readers — so every write a recall can still spawn for
+        // this engram is numbered before that drain's snapshot and lands against its row while the row lives. Had
+        // the guard been dropped there, a send could escape the snapshot, run after the delete commit, find its row
+        // gone and recreate it as an orphan with no engram behind it.
         let metadata_store = Arc::clone(&self.metadata_store);
         self.send(async move {
             let updated_row = EngramRecallMetadataPatch {
@@ -308,17 +312,58 @@ impl AdmissionPersistenceSink for OrmPersistenceSink {
     }
 
     async fn remove(&self, engram_ids: &[Uuid]) -> Result<(), OrmStoreError> {
-        self.landed().await;
-        let metadata = engram_ids.iter().filter_map(|id| self.row_id_by_engram.get(id).map(|row| *row));
-        let writes = metadata
-            .map(|row| self.metadata_store.delete_op(row))
-            .chain(engram_ids.iter().map(|id| self.engram_store.delete_op(*id)))
+        // Read the mappings, then clear them BEFORE draining (card 328b8ad8): a recall that hit the cache before this
+        // clear holds its shard guard through its send, so this clear waits for it; every write such a recall can
+        // spawn is therefore numbered before the drain's snapshot below and completes against the row while the row
+        // still lives. A recall arriving after the clear finds no mapping and issues nothing. The old order — drain,
+        // commit, then clear — let a write spawned during the commit run afterwards against the deleted row, where its
+        // missing-row branch recreated the metadata as an orphan with no engram behind it.
+        let rows: Vec<(Uuid, Uuid)> = engram_ids
+            .iter()
+            .filter_map(|id| self.row_id_by_engram.get(id).map(|row| (*id, *row)))
             .collect();
-        commit(&self.adapter, writes).await?;
         for id in engram_ids {
             self.row_id_by_engram.remove(id);
         }
+        // The guard owns the cleared mappings until this remove commits (Cormac on #6675): its Drop puts them back on
+        // any exit that is not a successful commit — a caller cancelled mid-drain or mid-commit, or a refused commit.
+        // Without it a dropped remove leaves recall writing nothing for memories she still holds, and asking forget
+        // again finds no mappings: the engram goes and its metadata row stays, the orphan again. One path covers all
+        // three exits; the error branch's own restore is gone with them.
+        let mut mappings = RestoreMappings { rows: &rows, cache: &self.row_id_by_engram, committed: false };
+        self.landed().await;
+        let writes = rows
+            .iter()
+            .map(|(_, row)| self.metadata_store.delete_op(*row))
+            .chain(engram_ids.iter().map(|id| self.engram_store.delete_op(*id)))
+            .collect();
+        if let Err(e) = commit(&self.adapter, writes).await {
+            // A refused remove leaves both sides as they were: the guard's Drop puts the mappings back so asking again
+            // asks for the same thing (letting_go.rs's contract), and nothing in memory has moved.
+            return Err(e);
+        }
+        mappings.committed = true; // it committed: the rows are deleted — nothing comes back
         Ok(())
+    }
+}
+
+/// The mappings a `remove` cleared, put back on any exit that is not its successful commit (card 328b8ad8, Cormac
+/// on #6675). Drop runs when the remove future ends refused — or when its caller cancels it mid-drain or mid-commit
+/// and the future is dropped there; both must leave recall's lookups and the next forget's rows intact. On success
+/// the field is set before returning and Drop does nothing.
+struct RestoreMappings<'a> {
+    rows: &'a [(Uuid, Uuid)],
+    cache: &'a DashMap<Uuid, Uuid>,
+    committed: bool,
+}
+
+impl Drop for RestoreMappings<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            for (id, row) in self.rows {
+                self.cache.insert(*id, *row);
+            }
+        }
     }
 }
 
@@ -816,5 +861,114 @@ mod tests {
             }
             tokio::task::yield_now().await;
         }
+    }
+
+    /// What this catches (card 328b8ad8, item 3): a write completing out of order must not let `landed()` report done
+    /// while an EARLIER write is still open — `open` is walked from its smallest number, and here #1 stays gated open
+    /// while #2 completes. A counter of landings, or a set read in insertion order, would return early and let a
+    /// forget commit under a metadata write still in flight.
+    #[tokio::test]
+    async fn landed_waits_for_the_earliest_open_write_when_a_later_one_completes_first() {
+        use crate::orm::adapter::StorageAdapter;
+        use crate::orm::sqlite::SqliteAdapter;
+        use crate::orm::OrmStore;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let adapter: Arc<dyn StorageAdapter> =
+            Arc::new(SqliteAdapter::open(&tmp.path().join("landed.sqlite")).await.expect("adapter open"));
+        let engrams = Arc::new(OrmStore::<Engram>::new(Arc::clone(&adapter)).await.unwrap());
+        let metadata = Arc::new(OrmStore::<EngramRecallMetadata>::new(Arc::clone(&adapter)).await.unwrap());
+        let sink = OrmPersistenceSink::new(Arc::clone(&adapter), engrams, metadata);
+
+        // Two writes, each gated on its own sender; the second is released first. #2's task signals through a third
+        // channel when it has finished, so "released and done" is an event to await — not a guess about scheduling.
+        let (tx1, rx1) = tokio::sync::oneshot::channel();
+        let (tx2, rx2) = tokio::sync::oneshot::channel();
+        let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+        sink.send(async move { let _ = rx1.await; }); // #1 — stays open until tx1 fires
+        sink.send(async move {
+            let _ = rx2.await;
+            let _ = done_tx.send(());
+        });
+
+        tx2.send(()).expect("the second write's receiver is alive");
+        done_rx.await.expect("#2's task signalled its own finish");
+
+        // Decided without a clock (Cormac on #6675): with #1 still open and #2 finished, one poll of the pinned
+        // landed() must find it pending — 100 ms of waiting would have proved nothing on a loaded machine.
+        let landed = sink.landed();
+        tokio::pin!(landed);
+        assert!(futures::poll!(&mut landed).is_pending(), "landed() was ready while write #1 was still open — out-of-order completion ended it early");
+
+        tx1.send(()).expect("the first write's receiver is alive");
+        landed.await; // both writes have landed: the drain ends on the event itself, no clock decides it
+    }
+
+    /// What this catches (card 328b8ad8, item 1's boundary): a metadata row born AFTER its engram was forgotten — the
+    /// orphan Fable found. remove() clears the engram→row cache before it drains in-flight writes, so an update
+    /// observed for a forgotten id finds no mapping and issues nothing; this holds that: after a successful remove, a
+    /// recall hit on the forgotten engram leaves both stores empty. (The race itself — a write spawned before the
+    /// clear and run after the commit — is closed by the ordering in observe_metadata_update/remove, not by this test.)
+    #[tokio::test]
+    async fn a_forgotten_engram_gains_no_metadata_row_from_a_recall_hit_arriving_afterwards() {
+        use crate::orm::adapter::StorageAdapter;
+        use crate::orm::sqlite::SqliteAdapter;
+        use crate::orm::OrmStore;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let adapter: Arc<dyn StorageAdapter> =
+            Arc::new(SqliteAdapter::open(&tmp.path().join("forgotten.sqlite")).await.expect("adapter open"));
+        let engrams = Arc::new(OrmStore::<Engram>::new(Arc::clone(&adapter)).await.unwrap());
+        let metadata = Arc::new(OrmStore::<EngramRecallMetadata>::new(Arc::clone(&adapter)).await.unwrap());
+        let sink = OrmPersistenceSink::new(Arc::clone(&adapter), Arc::clone(&engrams), Arc::clone(&metadata));
+
+        let engram = sample_engram("remember-me-then-forget");
+        sink.observe_admission(&engram, sample_metadata());
+        sink.landed().await; // the admission's writes are on disk
+        assert_eq!(metadata.find_all().await.unwrap().len(), 1, "the admission wrote its metadata row");
+
+        sink.remove(&[engram.id]).await.expect("remove succeeds");
+        sink.observe_metadata_update(engram.id, sample_metadata()); // a recall hit after the forget: no mapping, nothing issued
+        sink.landed().await;
+
+        assert!(metadata.find_all().await.unwrap().is_empty(), "the forgotten engram's metadata row stayed gone");
+        assert!(engrams.find_all().await.unwrap().is_empty(), "and its engram row too");
+    }
+
+    /// What this catches (card 328b8ad8, Cormac on #6675): a remove cancelled before its commit — its future dropped
+    /// while the drain or the commit is still ahead — must put the cleared mappings back. Without that: recall writes
+    /// nothing for memories she still holds, and asking forget again finds no mappings, so the engram goes and its
+    /// metadata row stays behind it — the orphan again. So here: a held write parks remove after its clear; one poll
+    /// then drop stands in for the cancelled caller; release, ask again, and both stores end empty.
+    #[tokio::test]
+    async fn a_remove_dropped_before_its_commit_puts_the_mappings_back() {
+        use crate::orm::adapter::StorageAdapter;
+        use crate::orm::sqlite::SqliteAdapter;
+        use crate::orm::OrmStore;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let adapter: Arc<dyn StorageAdapter> =
+            Arc::new(SqliteAdapter::open(&tmp.path().join("dropped-remove.sqlite")).await.expect("adapter open"));
+        let engrams = Arc::new(OrmStore::<Engram>::new(Arc::clone(&adapter)).await.unwrap());
+        let metadata = Arc::new(OrmStore::<EngramRecallMetadata>::new(Arc::clone(&adapter)).await.unwrap());
+        let sink = OrmPersistenceSink::new(Arc::clone(&adapter), Arc::clone(&engrams), Arc::clone(&metadata));
+
+        let engram = sample_engram("held-then-forgotten");
+        sink.observe_admission(&engram, sample_metadata());
+        sink.landed().await; // the admission's writes are on disk: one engram, one metadata row, one mapping
+
+        // A write held open parks remove after its clear, at the drain — where a cancelled caller's future dies.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        sink.send(async move { let _ = rx.await; });
+        let ids = [engram.id]; // hoisted: the boxed future borrows the slice, so it must outlive the statement
+        let mut removing = sink.remove(&ids); // async_trait already boxes it: drop() drops the future for sure
+        assert!(futures::poll!(&mut removing).is_pending(), "remove parked at the drain with its write still held open");
+        drop(removing); // the caller is cancelled mid-remove: the guard must put the mappings back
+
+        tx.send(()).expect("the held write's receiver is alive");
+        sink.remove(&[engram.id]).await.expect("asking again succeeds — the mappings were restored, so both deletes issue");
+
+        assert!(metadata.find_all().await.unwrap().is_empty(), "the metadata row went with its engram, not behind it");
+        assert!(engrams.find_all().await.unwrap().is_empty(), "and the engram itself");
     }
 }
