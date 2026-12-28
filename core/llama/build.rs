@@ -16,6 +16,7 @@ use std::path::PathBuf;
 mod cargo_cache_custody;
 mod cpu_target;
 mod msvc_cache;
+mod native_output;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -88,6 +89,7 @@ fn main() {
     println!("cargo:rerun-if-changed={}", submodule.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=msvc_cache.rs");
+    println!("cargo:rerun-if-changed=native_output.rs");
     println!("cargo:rerun-if-changed=cpu_target.rs");
     println!("cargo:rerun-if-env-changed={}", cpu_target::PORTABLE_ENV);
 
@@ -275,18 +277,20 @@ fn main() {
     // cmake-rs reads compiler-selection environment without telling Cargo to
     // track it. A CLI built with newer MSVC must not reuse those native objects
     // when the installer selects the older CUDA-compatible toolchain (#4056).
-    let native_identity = if target_env == "msvc" {
-        let identity = msvc_cache::environment_identity();
-        let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
-        msvc_cache::prepare(&out, &identity).expect("cannot prepare MSVC native cache");
-        Some((out, identity))
-    } else {
-        None
+    let toolchain = if target_env == "msvc" { msvc_cache::environment_identity() } else { String::new() };
+    let kept = native_output::Kept::asked(&submodule, &toolchain);
+    let dst = match &kept {
+        Some(kept) => kept
+            .output(|dir| cfg.out_dir(dir).build())
+            .expect("cannot keep the native output"),
+        None if target_env == "msvc" => {
+            msvc_cache::prepare(&producer_out, &toolchain).expect("cannot prepare MSVC native cache");
+            let dst = cfg.build();
+            msvc_cache::record(&producer_out, &toolchain).expect("cannot record MSVC native cache identity");
+            dst
+        }
+        None => cfg.build(),
     };
-    let dst = cfg.build();
-    if let Some((out, identity)) = native_identity {
-        msvc_cache::record(&out, &identity).expect("cannot record MSVC native cache identity");
-    }
 
     // Link the static libraries cmake produced. cmake's MULTI-config generators
     // (Visual Studio / windows-msvc) nest libs under a per-config subdir as
@@ -513,6 +517,9 @@ fn main() {
     // These children supply static link inputs only; Metal's library is embedded
     // above. System runtime libraries remain outside this output. The generation
     // is also recorded in Cargo's captured producer output for legacy rollback.
+    if kept.is_some() {
+        return; // the libraries are not in this output: there is nothing of Cargo's to certify
+    }
     match std::fs::read_to_string(producer_out.join("build/CMakeCache.txt")) {
         Ok(resolved) if msvc_cache::static_inputs_only(&resolved) => {
             match cargo_cache_custody::publish_static_inputs(&producer_out) {
