@@ -55,6 +55,20 @@ fn scale(sel: &Selection, name: &str) -> f64 {
     sel.phenotype.scale_of(&format!("/genes/{name}.gguf"))
 }
 
+// what this catches (the 5090, 2026-12-28 11:14Z, card ae4df23c): a gene signed by one text, its edge rounded just above 1,
+// running at full depth on a turn it has nothing to do with: three of Sahar's ran at similarity 0.216 to 0.309.
+#[test]
+fn a_gene_whose_edge_rounds_past_one_stays_off_far_from_it() {
+    for edge in [1.0, 1.0 + f32::EPSILON] {
+        let one_text = signature([1.0, 0.0, 0.0], Some(edge));
+        let far = pick([0.3, 1.0, 0.0], &[("one-text", Some(&one_text))], &[]);
+        assert!(far.phenotype.genes.is_empty(), "edge {edge}: {:?}", far.considered);
+        assert_eq!((depth(0.309, edge), depth(edge, edge)), (0.0, 0.0));
+    }
+    assert_eq!(depth(1.0 + f32::EPSILON, 1.0), 1.0);
+    assert_eq!((depth(0.4, 0.5), depth(0.75, 0.5), depth(1.0, 0.5)), (0.0, 0.5, 1.0), "and the rest is as it was");
+}
+
 // what this catches (the M5, 2026-11-29 17:39:05, Cormac's ask): the embedder failed (its VRAM
 // lease refused) and returned an empty vector; read as a perception, every gene ran unrouted at
 // 1.0, a new signature, and her whole context re-prefilled. A failed embedding is no perception:
