@@ -104,6 +104,55 @@ which channels had a gap or no observation yet. There is no meeting-wide barrier
 | Voice and body consumers | Her selected actions, the current scene and actual playout | Audible samples and presented poses, with completion, interruption or loss linked to the action. |
 | SAGE resource owners | Acceptable forms, urgency, shared residency and measured costs | One placement decision for each physical demand, with actual service and release events. |
 
+### A voice heard from another node
+
+**Proposed** (Fable, 2026-12-28; Cormac agreed the seam). Not built. Two minds on one
+node hear each other today: her line is a room line first, and while another mind has her
+voice open her mouth writes 20 ms spans into a `VoiceRing` that the listener's ears read
+as `mind/hearing` (`live/audio/own_voice.rs`, `media/voice_ring.rs`,
+`persona/senses/ears.rs`). A ring is one node's mapped memory, so a mind on another node
+cannot open it. Measured 2026-12-28 on the M5 and the Intel Mac: zero `activity/open` of
+any kind, so no hearing between residents has been observed at all, on one node or two.
+
+**The seam does not move.** A voice is a ring, and a listener is a `Listening` part over
+it. What differs between a voice of this node and one of another is only who writes the
+ring: her mouth here, a forwarder of her audio track there. This is the camera's shape
+already: a remote resident's video track is written by the bridge into this node's luma
+ring, and sight reads it as any other. Ears, `Hearing`, her view and the opening verb do
+not change, and there is no transcription: the words are the room line, on every node.
+
+**What crosses, and how.**
+
+| Fact | Local today | Across nodes |
+|---|---|---|
+| Samples | Her mouth writes spans at speaking pace | Her audio track in the call. It is published already (`speak_in_call`), and the far bridge drops it (`livekit-bridge` `agent.rs`, non-human audio). The forwarder writes it into a ring opened for that publication, only while a mind of this node has it open. |
+| Which sentence | `Rings::begins(publication, opening, sentence)`: the room line's id and its frame count, told before the first span | The same fact, sent beside the audio before the sentence's first span as typed data on the call. Never parsed from the subtitle. |
+| What was lost | The reader tells a gap from the span count | The forwarder numbers spans by the SPEAKER's sample count, never by arrival, so a lost interval is a gap in the count and the reader says so as it does now. |
+| The wish to hear | `Asked`, node-local: she is synthesized only while someone wants her | In a call she is published whether or not anyone listens, so nothing blocks hearing. Carrying the wish across (synthesize and publish only while a remote mind has her open) is the second slice, through the track's subscription. |
+| Timing | Sample frames on the speaker's clock (`Anchor`, `CaptureTime`) | The same clock: the sentence's data names its first sample frame, and the track's own timestamps place each span after it. |
+
+**Source checks before any code.** Each is a read or a seconds-scale test, with its answer
+recorded here.
+
+1. Whether the bridge can tell, for a decoded audio frame, the speaker's sample position
+   and whether the frame is concealment for a lost packet. If it cannot, the count cannot
+   be the speaker's and the sentence data must also carry positions for resynchronizing.
+2. Which typed channel of the call carries the sentence fact so that it arrives before its
+   first span, and what the listener is told when it does not.
+3. Whether a mind may open a voice whose speaker is on another node through the same
+   `Channels::offered` and `Wants`, so that there is one offer (Cormac, card f9dbacb3).
+4. That her own voice is never written back to her own node's ring from the call.
+
+**Validator first.** Two bridges on one machine in one loopback call (the two-peer fixture
+shape), a speaker publishing a known signal with three sentences and one dropped interval:
+the far ring holds the spans under the speaker's count, each sentence ends whole or names
+what was missed, and `Hearing` on the far side equals `Hearing` on the near side for the
+same listener position. Then the live receipt: two residents on two nodes, no person
+present, each `mind/hearing` row joined to the other's room line.
+
+**Not in this design.** Recognition of a person's speech (unchanged), who chooses to open
+a voice (hers), and what her view tells her is there to open (card f9dbacb3).
+
 ### Seeing while thinking
 
 Use three independent rates. Capture follows the source. Each mind asks for a
