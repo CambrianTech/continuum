@@ -81,19 +81,20 @@ impl WorkingMemory {
     /// conversational turn AFTER the mind already used it (#139 prefill / #165 stale
     /// replay). `last_action_full` stays the ungated accessor for callers that want the
     /// raw slot regardless of settlement (snapshotting, tests).
-    /// The unsettled last action's sequence, whatever workspace she is rooted in now.
-    fn in_flight_action_seq(&self) -> Option<u64> {
-        self.last_action.lock().as_ref().map(|(seq, _)| *seq).filter(|s| *s >= self.active_from_seq.load(Ordering::Relaxed))
+    pub fn active_action_full(&self) -> Option<(u64, String)> {
+        let active = self.in_flight_action_seq()?;
+        self.last_action.lock().clone().filter(|(seq, _)| *seq == active)
     }
 
-    pub fn active_action_full(&self) -> Option<(u64, String)> {
+    /// The act whose result rides whole as her newest: unsettled, and made where her hands stand now. The one answer to
+    /// where a result is shown. What this names is left out of her history, and everything else is in it, so a result
+    /// she carries into another workspace is there, labelled with its own.
+    fn in_flight_action_seq(&self) -> Option<u64> {
         let actions = self.actions.lock();
-        let action = self.last_action.lock().clone()?;
-        let active_from = self.active_from_seq.load(Ordering::Relaxed);
-        let scope = self.scope.lock().clone();
-        let recorded = actions.get(action.0).and_then(|record| record.scope.as_deref());
-        let visible = scope_visible(recorded, scope.as_deref());
-        (action.0 >= active_from && visible).then_some(action)
+        let seq = self.last_action.lock().as_ref().map(|(seq, _)| *seq)?;
+        let recorded = actions.get(seq).and_then(|record| record.scope.as_deref());
+        let visible = scope_visible(recorded, self.scope.lock().as_deref());
+        (seq >= self.active_from_seq.load(Ordering::Relaxed) && visible).then_some(seq)
     }
 
     /// Typed results for the exact active batch whose text the caller is rendering.
@@ -316,7 +317,7 @@ impl WorkingMemory {
         // tail when the next act replaces it: an append at the frontier, so the prefix
         // ahead of it stays byte-stable.
         // One mind: every result is shown from every workspace, labelled with its own.
-        // The in-flight action is excluded by sequence, never by root: one prefix everywhere.
+        // Only the act shown whole after them is left out, and it is the newest: one prefix everywhere.
         let active = self.in_flight_action_seq();
         let actions = self.actions.lock();
         let eligible = |record: &&action_log::ActionRecord| Some(record.seq) != active;
