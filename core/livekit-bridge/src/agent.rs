@@ -589,7 +589,6 @@ async fn forward_audio_to_core(
     let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
         channel,
         kind: continuum_bridge_protocol::MediaKind::AudioPcm,
-        block: None,
         call_id,
         speaker_id,
         speaker_name: speaker_name.clone(),

@@ -23,6 +23,21 @@ pub struct Wanted {
     pub ring: LumaGeometry,
 }
 
+/// The next generation of files on this node: no two of this process share one, whichever bridge fills them.
+pub fn next_generation() -> Generation {
+    static LAST: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    Generation(LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed).wrapping_add(1))
+}
+
+/// This core's own place for camera names. What cores and bridges that are gone left there is removed.
+pub fn place() -> std::io::Result<Instance> {
+    let home = continuum_base::home::continuum_home().map_err(std::io::Error::other)?;
+    let (place, gone) = Instance::join(&continuum_base::home::frames_under(&home), &uuid::Uuid::new_v4().simple().to_string())?;
+    continuum_base::probe!(class = "live.camera.place", dir = %place.dir().display(), gone = gone.instances, bytes = gone.bytes, left = gone.skipped,
+        "where this connection's camera files are named");
+    Ok(place)
+}
+
 /// Why a camera has no files. Nothing of them is left.
 #[derive(Debug, thiserror::Error)]
 pub enum Unmade {

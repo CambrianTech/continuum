@@ -39,7 +39,7 @@ mod slots;
 pub mod voice;
 mod writer;
 
-pub use header::{BlockError, BlockFrame, Mapped, Release, Slot};
+pub use header::{BlockError, BlockFrame, Release, Slot};
 pub use hold::Unheld;
 pub use opening::{Close, Opening};
 pub use slots::{Held, RingError, SlotBinding};

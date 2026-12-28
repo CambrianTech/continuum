@@ -1,16 +1,16 @@
-//! The camera's frame block as the core holds it: mapped where the bridge wrote it, and its memory claimed on the
-//! node's one board for as long as the reader or any lease keeps it mapped (`Regions::opened`). The luma ring
-//! beside it is held the same way under its own claim.
+//! The camera's frame block as the core holds it: made by `camera_files`, filled by the bridge, and its room claimed on
+//! the node's one board for as long as the reader or any lease keeps it mapped. The luma ring beside it is held the same
+//! way under its own claim.
 //!
 //! New root in this crate, and why: until now the bridge reader mapped the announced file itself
 //! (`continuum_frame_block::Reader::open`), which no ledger counted. The mapping is `continuum_frame_block`'s, the
 //! claim is `continuum_kernel`'s `Topology`; this names the pair once so every holder of a frame says one type.
 
 use continuum_blocks::{Region, RegionRefusal, Regions, TierKind};
+#[cfg(test)]
 use continuum_frame_block::luma::AnnouncedLuma;
 use continuum_frame_block::voice::VoiceRing;
 use continuum_frame_block::RingError;
-use continuum_frame_block::{Announced, Release};
 use continuum_kernel::resources::topology::{NoNode, Topology};
 
 /// A mapped camera block whose memory the node's board counts.
@@ -53,14 +53,8 @@ pub enum Unheld {
     Refused(#[from] RegionRefusal),
 }
 
-/// Map the block a track announced and claim its memory in `regions`. `released` is as in
-/// [`continuum_frame_block::Reader::over`].
-pub fn open(regions: &dyn Regions, announced: Announced, released: impl Fn(Release) + Send + Sync + 'static) -> Result<Reader, Unheld> {
-    let region = regions.opened(announced.map()?)?;
-    Ok(Reader::over(region, &announced, released))
-}
-
-/// Map the luma ring a track announced and claim its memory in `regions`.
+/// A test's luma ring, mapped as a consumer of an announced file maps one.
+#[cfg(test)]
 pub fn open_luma(regions: &dyn Regions, announced: &AnnouncedLuma) -> Result<LumaReader, Unheld> {
     Ok(LumaReader::over(regions.opened(announced.map()?)?, announced)?)
 }
