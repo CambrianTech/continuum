@@ -241,6 +241,14 @@ does while looking can be learned from as she lived it. To keep such a turn:
   shown, and are kept under the same permission a frame would need. The bytes are rows by
   embedding width at the stored precision; that number is measured per model before this is
   switched on.
+* **The rows are taken at the walk, not at the turn's end** (Codex, 2026-12-28). No turn-end
+  export of projected rows exists: projection moves them into the prompt's visual part and
+  the visual walk owns them until it completes. Her journal's keeper takes an authorized
+  lease from the cache owner before the walk's completion releases them, and seals only the
+  spans the turn consumed, after their fence, with the layout and projector identity they
+  were made under. An aborted walk or a cancelled turn discards the lease and seals
+  nothing. Rows are never rebuilt from the turn-end receipt: a receipt names what ran, it
+  does not hold the rows.
 * **A span whose rows are gone ends the chain there, for every later turn too.** Each later
   turn was computed over those rows, so its ids alone replay nothing. The chain is let go
   from that turn on as one: the horizon never drops an image block and keeps the ids after
