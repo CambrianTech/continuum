@@ -28,6 +28,8 @@ pub use persona::{BindRefusal, CheckpointHeader, DeviceMemory, IoFailure, IoStep
 mod decode_refusal;
 mod device_account;
 pub use device_account::DeviceAccount;
+mod host_memory;
+pub use host_memory::HostMemory;
 mod lora_admitted;
 pub use lora_admitted::{AdapterBuffer, LoraLoadRefused};
 mod graph_gpu;
