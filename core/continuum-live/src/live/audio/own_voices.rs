@@ -54,7 +54,7 @@ impl OwnVoices {
         let by = speaks.by.clone();
         if self.held.get(&by).is_none_or(|held| held.voice.rate() != rate) {
             let (key, hers, of) = (by.clone(), by.clone(), speaks.of.clone());
-            let opens = Opens { by: hers, of, rings: self.channels.voices, regions: self.regions };
+            let opens = Opens { by: hers, of, rings: self.channels.voices, regions: self.regions, place: crate::media::voice_ring_file::node_place };
             let voice = OwnVoice::open(opens, rate)?;
             self.held.insert(key, Held { speaks, voice });
         }

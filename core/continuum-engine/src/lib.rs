@@ -9,6 +9,8 @@ pub use continuum_kernel::{
     sdk_codegen, system_resources, ConcurrencyPolicy, TokioConcurrencyPolicy,
 };
 
+pub use continuum_types::dispatch_without_thinking;
+
 pub mod ai;
 pub mod capacity;
 pub mod inference;

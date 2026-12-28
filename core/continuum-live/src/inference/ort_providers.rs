@@ -58,7 +58,7 @@
 //! that fail here are a signal to add the missing EP wiring, not to
 //! relax the no-CPU-fallback constraint.
 
-use ort::execution_providers::ExecutionProviderDispatch;
+use ort::ep::ExecutionProviderDispatch;
 
 /// Build the GPU Execution Provider list for an ORT session on this
 /// platform / build configuration.
@@ -73,44 +73,21 @@ use ort::execution_providers::ExecutionProviderDispatch;
 /// ORT — that would let ORT's implicit CPU EP take every node, the exact
 /// silent-fallback shape this helper exists to prevent (see #964).
 pub fn build_ort_gpu_execution_providers() -> Result<Vec<ExecutionProviderDispatch>, String> {
-    let mut providers: Vec<ExecutionProviderDispatch> = Vec::new();
-
-    #[cfg(all(feature = "metal", target_os = "macos"))]
-    {
-        use ort::execution_providers::CoreMLExecutionProvider;
-        providers.push(CoreMLExecutionProvider::default().build());
-    }
-
-    #[cfg(all(feature = "cuda", not(target_os = "macos")))]
-    {
-        use ort::execution_providers::CUDAExecutionProvider;
-        providers.push(CUDAExecutionProvider::default().build());
-    }
-
-    // ROCm — Linux + AMD GPU. Builds when --features rocm + ROCm runtime
-    // libs are installed. Carl on Linux+AMD picks this path.
-    #[cfg(all(feature = "rocm", target_os = "linux"))]
-    {
-        use ort::execution_providers::ROCmExecutionProvider;
-        providers.push(ROCmExecutionProvider::default().build());
-    }
-
-    // DirectML — Windows native. Works with any DX12-compatible GPU
-    // (Nvidia / AMD / Intel). Carl on Windows-native picks this path.
-    #[cfg(all(feature = "directml", target_os = "windows"))]
-    {
-        use ort::execution_providers::DirectMLExecutionProvider;
-        providers.push(DirectMLExecutionProvider::default().build());
-    }
-
-    // OpenVINO — Intel CPU/GPU/VPU. Linux + Windows. NOT a CPU fallback
-    // (OpenVINO targets Intel's accelerators specifically). Carl on
-    // Intel-Arc Linux or Windows picks this path.
-    #[cfg(feature = "openvino")]
-    {
-        use ort::execution_providers::OpenVINOExecutionProvider;
-        providers.push(OpenVINOExecutionProvider::default().build());
-    }
+    let providers: Vec<ExecutionProviderDispatch> = Vec::from([
+        #[cfg(feature = "metal")]
+        ort::ep::CoreML::default().build(),
+        #[cfg(feature = "cuda")]
+        ort::ep::CUDA::default().build(),
+        // AMD on Linux, with the ROCm runtime libraries installed.
+        #[cfg(feature = "rocm")]
+        ort::ep::ROCm::default().build(),
+        // Any DirectX 12 GPU on Windows.
+        #[cfg(feature = "directml")]
+        ort::ep::DirectML::default().build(),
+        // Intel's accelerators; not a CPU fallback.
+        #[cfg(feature = "openvino")]
+        ort::ep::OpenVINO::default().build(),
+    ]);
 
     if providers.is_empty() {
         return Err(format!(

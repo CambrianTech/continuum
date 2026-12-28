@@ -1,30 +1,8 @@
-//! Memory-side embedding helpers.
-//!
-//! There is exactly ONE embedding trait in the substrate:
-//! [`crate::ai::embedding::EmbeddingProvider`] — async, adapter-routed
-//! (llama-server `/v1/embeddings` via `AIProviderAdapter`), with the
-//! lexical bootstrap and the content-addressed cache behind the same interface
-//! (task #40). The old synchronous fastembed/ONNX providers that used to live
-//! here (`FastEmbedProvider`, `ModuleBackedEmbeddingProvider`) are deleted —
-//! embedding is async and goes through the adapter, never an in-process ONNX
-//! model.
-//!
-//! This module now owns only:
-//! - [`DeterministicEmbeddingProvider`] — a deterministic, word-overlap-sensitive
-//!   test embedder that implements the canonical async trait (so semantic recall
-//!   can be exercised without a model or a network round-trip).
-//!
-//! Re-export the canonical trait so existing `memory::embedding::EmbeddingProvider`
-//! references resolve to the one true trait.
-
-pub use crate::ai::embedding::EmbeddingProvider;
+//! A test's embedder: the same words give the same vector, with no model and no network, so recall can be exercised.
 
 use async_trait::async_trait;
 
-// ─── Vector Math ───────────────────────────────────────────────────────────────
-
-
-// ─── Deterministic Embedding Provider (for testing) ───────────────────────────
+use crate::provider::{Embedded, EmbeddingProvider};
 
 /// Test embedding provider that produces deterministic, word-overlap-sensitive vectors.
 ///
@@ -105,7 +83,7 @@ impl EmbeddingProvider for DeterministicEmbeddingProvider {
     async fn batch_width(&self) -> std::num::NonZeroUsize {
         std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
     }
-    async fn embed(&self, text: &str) -> crate::ai::embedding::Embedded {
+    async fn embed(&self, text: &str) -> Embedded {
         Ok(Self::embed_deterministic(text))
     }
 }
@@ -115,7 +93,7 @@ impl EmbeddingProvider for DeterministicEmbeddingProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ai::embedding::cosine_similarity;
+    use crate::cosine_similarity;
 
     #[test]
     fn test_cosine_similarity_identical() {

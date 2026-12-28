@@ -11,17 +11,18 @@ use std::time::{Duration, Instant};
 
 use continuum_flow::dataflow::{Snapshot, TopicName};
 use continuum_flow::Qos;
-use continuum_frame::{CaptureTime, ClockMap, Cut, Desk, Track, VoiceGeometry};
+use continuum_frame::{CaptureTime, Cut, Desk, Track, VoiceGeometry};
 use continuum_frame_block::voice::VoiceWriter;
 use continuum_sage::component::{Component, Ctx, Key, Source, State, StateReader, Wiring};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
 use super::clock::{node_time, own_clock};
-use super::frame_block::{Node, Opening, Unheld, VoiceHeld, VoiceReader};
+use super::frame_block::{Node, Opening, VoiceHeld, VoiceReader};
 use super::rings::{Mark, Notes, Publication};
-use super::voice_file::{Offers, VoiceFile};
+use super::voice_file::{Offers, Unoffered, VoiceFile};
 use super::voice_ring::{Voice, VoiceRings};
+use super::voice_ring_file::Place;
 
 /// Which mix is hers.
 #[derive(Clone, Debug, Default)]
@@ -31,7 +32,7 @@ pub struct HerMix {
     /// The voices she has open that are not in it, because they are not at the call's rate.
     pub unmixed: Vec<Publication>,
     /// Why there is none, when its ring was refused.
-    pub refused: Option<Arc<Unheld>>,
+    pub refused: Option<Arc<Unoffered>>,
 }
 
 /// A mix's ring. Another one is another history: whoever encodes it begins anew.
@@ -86,6 +87,7 @@ pub struct Mixing {
     voices: &'static VoiceRings,
     mixes: &'static VoiceRings,
     regions: Node,
+    place: Place,
     desk: Desk<Publication, VoiceHeld>,
     followed: BTreeMap<Publication, Followed>,
     ears: BTreeMap<Uuid, Ear>,
@@ -105,6 +107,7 @@ pub struct Mixes {
     pub voices: &'static VoiceRings,
     pub mixes: &'static VoiceRings,
     pub regions: Node,
+    pub place: Place,
 }
 
 const HER_MIX: TopicName = TopicName("live/mix");
@@ -114,12 +117,12 @@ fn frames(rate: NonZeroU32, micros: u64) -> u64 {
 }
 
 impl Mixing {
-    pub fn new(Mixes { activity, shape, waits, remembers, voices, mixes, regions }: Mixes) -> Self {
+    pub fn new(Mixes { activity, shape, waits, remembers, voices, mixes, regions, place }: Mixes) -> Self {
         let within = |time: Duration| frames(shape.rate, time.as_micros() as u64); // 2^64 us is 584,000 years
         let cut = Cut { slot: shape.span, waits: within(waits) };
         let (desk, remembers) = (Desk::new(cut), within(remembers));
         let (followed, ears, made) = Default::default();
-        Self { activity, shape, remembers, voices, mixes, regions, desk, followed, ears, made, nth: 0 }
+        Self { activity, shape, remembers, voices, mixes, regions, place, desk, followed, ears, made, nth: 0 }
     }
 
     fn opens(&mut self, mind: Uuid, takes: BTreeSet<Publication>, answer: oneshot::Sender<StateReader<HerMix>>) {
@@ -140,9 +143,10 @@ impl Mixing {
                 continue;
             }
             let of = ring.of.clone();
+            let newest = ring.notes.lock().back().map(|newest| newest.span.first);
             let voice = self.followed.entry(of).or_insert_with(|| Followed {
                 opening: ring.opening,
-                next: ring.notes.lock().back().map(|newest| newest.span.first),
+                next: newest,
                 track: Track::new(self.shape.rate, ring.clock),
                 reader: ring.reader,
                 notes: ring.notes,
@@ -168,7 +172,7 @@ impl Mixing {
 
     /// Write every slot that is due into each mix, and tell each mind whose mix is now another.
     fn write(&mut self, now: u64) {
-        let Self { activity, shape, remembers, mixes, regions, desk, ears, made, nth, .. } = self;
+        let Self { activity, shape, remembers, mixes, regions, place, desk, ears, made, nth, .. } = self;
         let ears: Vec<&Ear> = ears.values().collect();
         let takes: Vec<BTreeSet<Publication>> = ears.iter().map(|ear| ear.takes.clone()).collect();
         let takes: Vec<_> = takes.iter().map(|takes| move |voice: &Publication| takes.contains(voice)).collect();
@@ -181,7 +185,7 @@ impl Mixing {
             if !made.contains_key(mix.left_out) {
                 *nth += 1;
                 let of = Publication { activity: *activity, channel: format!("mix-{nth}").into() };
-                match VoiceFile::open(Offers { of, rings: *mixes, regions: *regions }, *shape, own_clock(Instant::now())) {
+                match VoiceFile::open(Offers { of, rings: *mixes, regions: *regions, place: *place }, *shape, own_clock(Instant::now())) {
                     Ok((writer, file)) => {
                         let name = mix.left_out.clone();
                         made.insert(name, Mix { writer, file });
@@ -255,6 +259,7 @@ mod tests {
     use crate::media::perception_registry::audience;
     use crate::media::rings::Ask;
     use crate::media::voice_file::cut;
+    use crate::media::voice_ring_file::test_place;
     use continuum_blocks::{fixtures::Pages, TierKind};
     use continuum_bridge_protocol::Utterance;
     use continuum_flow::dataflow::OwnerId;
@@ -273,12 +278,12 @@ mod tests {
         let of = |name: &str| Publication { activity: room, channel: name.into() };
         let opens = |mind: Uuid, name| {
             let by = Speaking { call: room.to_string(), user: mind.to_string() };
-            OwnVoice::open(Opens { by, of: of(name), rings: voices, regions: REGIONS }, 16_000).expect("test: a voice")
+            OwnVoice::open(Opens { by, of: of(name), rings: voices, regions: REGIONS, place: test_place }, 16_000).expect("test: a voice")
         };
         let (ashas, benchys) = (opens(asha, "asha"), opens(benchy, "benchy"));
         let shape = cut(16_000).expect("test: a rate");
         let (waits, remembers) = (Duration::from_millis(40), Duration::from_secs(60));
-        let mixer = start(Mixing::new(Mixes { activity: room, shape, waits, remembers, voices, mixes, regions: REGIONS }), node(), OwnerId(room), 0);
+        let mixer = start(Mixing::new(Mixes { activity: room, shape, waits, remembers, voices, mixes, regions: REGIONS, place: test_place }), node(), OwnerId(room), 0);
         let mut hears = Vec::new();
         for (mind, takes) in [(asha, vec!["benchy"]), (benchy, vec!["asha"]), (delia, vec!["asha", "benchy"]), (eitan, vec!["asha", "benchy"])] {
             let (answer, told) = oneshot::channel();

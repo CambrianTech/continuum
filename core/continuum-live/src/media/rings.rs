@@ -196,9 +196,24 @@ impl<K: Kind> Default for Rings<K> {
 impl<K: Kind> Rings<K> {
     /// A publication's ring was announced and mapped. A ring it had before (an earlier binding) is replaced.
     pub fn open(&self, of: Publication, ring: OpenedRing<K>) {
-        let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
-        self.rings.lock().insert(of, Recent { ring, notes: Arc::new(Mutex::new(notes)), beside: Arc::default(), marks: Marks::new("live-ring") });
+        self.rings.lock().insert(of, Self::recent(ring));
         self.offered.lock().another();
+    }
+
+    /// Open `of`'s ring unless the publication has one: whoever is heard or seen under it stays. The ring is given back
+    /// when it was not opened.
+    pub fn open_free(&self, of: Publication, ring: OpenedRing<K>) -> Result<(), OpenedRing<K>> {
+        match self.rings.lock().entry(of) {
+            std::collections::hash_map::Entry::Occupied(_) => return Err(ring),
+            std::collections::hash_map::Entry::Vacant(free) => free.insert(Self::recent(ring)),
+        };
+        self.offered.lock().another();
+        Ok(())
+    }
+
+    fn recent(ring: OpenedRing<K>) -> Recent<K> {
+        let notes = VecDeque::with_capacity(usize::from(K::ring(&ring.reader).1));
+        Recent { ring, notes: Arc::new(Mutex::new(notes)), beside: Arc::default(), marks: Marks::new("live-ring") }
     }
 
     /// The producer of `opening` closed. Only the ring of that opening is removed: a producer that closes after its

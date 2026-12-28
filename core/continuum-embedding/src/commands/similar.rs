@@ -25,8 +25,8 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::ai::embedding::EmbeddingProvider;
-use crate::ai::embedding::vector_math::top_k_similar;
+use crate::EmbeddingProvider;
+use crate::vector_math::top_k_similar;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 fn default_k() -> usize {
@@ -43,7 +43,7 @@ fn default_k() -> usize {
 /// scores two distinct cards at 0.70 on shared stopwords. A fixed 0.01 spread floor stood beside
 /// the semantic test until 2026-12-22; the measured neural null spreads ≈ 0.09-0.10 (the M5).
 pub fn gate_for(embedder: &dyn EmbeddingProvider) -> (&'static str, Option<(f32, f32)>) {
-    match crate::ai::embedding::Null::measured(embedder.unrelated_null()) {
+    match crate::Null::measured(embedder.unrelated_null()) {
         Some(null) if embedder.is_semantic() => ("z", Some(null.mean_std())),
         _ => ("uncalibrated", None),
     }
@@ -51,7 +51,7 @@ pub fn gate_for(embedder: &dyn EmbeddingProvider) -> (&'static str, Option<(f32,
 
 /// The embedder gave no vector for `what`: the command fails loudly, never scoring an unknown as
 /// a cosine of 0. Shared by `similar` and `groups`.
-pub fn unembedded(embedder: &dyn EmbeddingProvider, what: &str, unavailable: crate::ai::embedding::EmbedUnavailable) -> CommandError {
+pub fn unembedded(embedder: &dyn EmbeddingProvider, what: &str, unavailable: crate::EmbedUnavailable) -> CommandError {
     CommandError::Internal(format!("embedder '{}' gave no vector for {what}: {unavailable}", embedder.id()))
 }
 
@@ -229,7 +229,7 @@ crate::register_command!(EmbeddingSimilar);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_memory::memory::DeterministicEmbeddingProvider;
+    use crate::DeterministicEmbeddingProvider;
 
     fn cands() -> Vec<SimilarCandidate> {
         [
@@ -289,7 +289,7 @@ mod tests {
     #[tokio::test]
     async fn a_degenerate_null_marks_nothing_significant_and_says_so() {
         let e: Arc<dyn EmbeddingProvider> =
-            Arc::new(crate::ai::embedding::LexicalEmbedder::new());
+            Arc::new(crate::LexicalEmbedder::new());
         let out = rank_texts(&e, "expand of TensorProduct is incomplete", &cands(), 3, 0.0, 3.0)
             .await
             .expect("ranks");

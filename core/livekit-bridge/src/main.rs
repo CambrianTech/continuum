@@ -31,6 +31,7 @@ mod room_end;
 mod frame_probe;
 mod server;
 mod voice;
+mod voice_in;
 
 use std::env;
 use tracing::Level;

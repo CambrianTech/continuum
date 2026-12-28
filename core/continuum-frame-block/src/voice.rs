@@ -34,6 +34,11 @@ impl VoiceRing {
         Ok(VoiceLayout::new(self.geometry, continuum_host::page::size()?)?)
     }
 
+    /// The bytes of its file: what its maker claims before a speaker writes.
+    pub fn bytes(&self) -> Result<usize, RingError> {
+        Ok(self.layout()?.slots().len())
+    }
+
     /// Map the announced file, for a listener that wraps the mapping in its own owner before reading
     /// ([`VoiceReader::over`]).
     pub fn map(&self) -> Result<MappedRegion, RingError> {
@@ -72,6 +77,12 @@ impl VoiceWriter {
     /// Make the ring's file and map it; a name that exists is refused.
     pub fn create(ring: VoiceRing) -> Result<Self, RingError> {
         let slots = SlotWriter::create(&ring.path, *ring.layout()?.slots())?;
+        Ok(Self { slots, ring, next: 0 })
+    }
+
+    /// Fill the ring its owner made for this speaker alone and announced to it. Nothing is created or extended.
+    pub fn fill(ring: VoiceRing) -> Result<Self, RingError> {
+        let slots = SlotWriter::over(ring.map()?, *ring.layout()?.slots())?;
         Ok(Self { slots, ring, next: 0 })
     }
 

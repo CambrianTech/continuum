@@ -34,14 +34,14 @@ pub fn place() -> std::io::Result<Instance> {
     Ok(place)
 }
 
-/// Why a camera has no files. Nothing of them is left.
+/// Why a producer (a camera, a voice) has no files. Nothing of them is left.
 #[derive(Debug, thiserror::Error)]
 pub enum Unmade {
-    #[error("a camera's files: {0}")]
+    #[error("a producer's files: {0}")]
     File(#[from] std::io::Error),
     #[error(transparent)]
     Ring(#[from] RingError),
-    #[error("a camera's files have no room: {0}")]
+    #[error("a producer's files have no room: {0}")]
     Refused(#[from] RegionRefusal),
 }
 
@@ -58,11 +58,11 @@ pub struct CameraFiles {
 /// Make both files in `place`, their bytes claimed on the drive and in memory before a producer can write one.
 pub fn make(place: &Instance, regions: &dyn Regions, wanted: Wanted, released: impl Fn(Release) + Send + Sync + 'static) -> Result<CameraFiles, Unmade> {
     let Wanted { source, generation, slot_len, slots, ring: geometry } = wanted;
-    let names = Names(tempfile::tempdir_in(place.dir())?); // dropped by any refusal below, after the regions made in it
-    let new = NewBlock { path: names.0.path().join("frames"), source, generation, slot_len, slots };
+    let names = Names::under(place)?; // dropped by any refusal below, after the regions made in it
+    let new = NewBlock { path: names.named("frames"), source, generation, slot_len, slots };
     let len = new.len()?;
     let block = Announced { path: new.path, len: len as u64, slot_len, slots, source, generation };
-    let ring = AnnouncedLuma { path: names.0.path().join("luma"), source, generation, geometry };
+    let ring = AnnouncedLuma { path: names.named("luma"), source, generation, geometry };
     let reader = Reader::over(regions.create_named(&block.path, len)?, &block, released);
     let luma = LumaReader::over(regions.create_named(&ring.path, ring.len()?)?, &ring)?;
     Ok(CameraFiles { reader, luma, block, ring, names })
@@ -72,6 +72,18 @@ pub fn make(place: &Instance, regions: &dyn Regions, wanted: Wanted, released: i
 /// could not take go with `place` when the next one is joined, and the `frame-blocks` disk row weighs them until then.
 #[derive(Debug)]
 pub struct Names(tempfile::TempDir);
+
+impl Names {
+    /// A new directory of names in `place`, for one producer's files.
+    pub(super) fn under(place: &Instance) -> std::io::Result<Self> {
+        Ok(Self(tempfile::tempdir_in(place.dir())?))
+    }
+
+    /// Where the file called `name` is.
+    pub(super) fn named(&self, name: &str) -> std::path::PathBuf {
+        self.0.path().join(name)
+    }
+}
 
 #[cfg(test)]
 mod tests {

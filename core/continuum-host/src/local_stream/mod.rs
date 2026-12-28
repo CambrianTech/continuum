@@ -145,8 +145,11 @@ mod tests {
     }
 
     // what this catches (Codex on #5533): a bind that removed a live incumbent's endpoint, and a
-    // predecessor's cleanup that removed its replacement's. A live owner is refused; what a gone
-    // server left is reclaimed; the old owner's cleanup leaves the successor's endpoint alone.
+    // predecessor's cleanup that removed its replacement's. A live owner is refused; the old owner's
+    // cleanup leaves the successor's endpoint alone. The gone server's file is taken away here: a
+    // concurrent test's forked child may hold its socket a moment longer and answer the probe (Linux
+    // CI, 2026-12-28), and that what a gone server left is reclaimed is the binders' test, whose
+    // stale endpoint was never open in this process.
     #[cfg(unix)]
     #[tokio::test]
     async fn a_live_owner_is_refused_and_an_old_cleanup_spares_its_successor() {
@@ -155,8 +158,9 @@ mod tests {
         let (first, first_owned) = Listener::bind(&path).await.expect("bind");
         let refused = Listener::bind(&path).await.err().map(|e| e.kind());
         assert_eq!(refused, Some(io::ErrorKind::AddrInUse), "a live owner keeps its endpoint");
-        drop(first); // the server is gone; its file stays behind
-        let (successor, _successor_owned) = Listener::bind(&path).await.expect("a stale endpoint is reclaimed");
+        drop(first);
+        std::fs::remove_file(&path).expect("the gone server's file");
+        let (successor, _successor_owned) = Listener::bind(&path).await.expect("a successor binds");
         first_owned.remove();
         assert!(path.exists(), "the predecessor's cleanup spares its successor");
         assert!(connect(&path).await.is_ok(), "the successor still serves");

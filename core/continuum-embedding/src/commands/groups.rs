@@ -19,8 +19,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::similar::{gate_for, unembedded, SimilarCandidate};
-use crate::ai::embedding::EmbeddingProvider;
-use crate::ai::embedding::vector_math::detect_clusters;
+use crate::EmbeddingProvider;
+use crate::vector_math::detect_clusters;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 fn default_min_z() -> f32 {
@@ -175,7 +175,7 @@ crate::register_command!(EmbeddingGroups);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_memory::memory::DeterministicEmbeddingProvider;
+    use crate::DeterministicEmbeddingProvider;
 
     // what this catches (Cormac, #4140; Benchy's addendum): on a node whose embedder
     // resolved to the lexical fallback (the Intel tier, ~11 h straight), the measured
@@ -184,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn the_lexical_fallback_refuses_to_group_without_an_explicit_floor() {
         let e: Arc<dyn EmbeddingProvider> =
-            Arc::new(crate::ai::embedding::LexicalEmbedder::new());
+            Arc::new(crate::LexicalEmbedder::new());
         let cands: Vec<SimilarCandidate> = [
             ("a", "the serving lane test fails on the card"),
             ("b", "the desktop build test fails on the client"),

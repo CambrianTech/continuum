@@ -13,9 +13,10 @@ use uuid::Uuid;
 use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
 use crate::live::transport::bridge_client::{heard, Speaking, VoiceHeard};
 use crate::media::clock::own_clock;
-use crate::media::frame_block::{Node, Unheld};
+use crate::media::frame_block::Node;
 use crate::media::rings::Publication;
-use crate::media::voice_file::{cut, Offers, VoiceFile};
+use crate::media::voice_file::{cut, Offers, Unoffered, VoiceFile};
+use crate::media::voice_ring_file::Place;
 use crate::media::voice_ring::VoiceRings;
 
 /// Why she has no voice there.
@@ -24,7 +25,7 @@ pub enum Voiceless {
     #[error("a voice of {0} samples a second cannot be cut in spans")]
     Rate(u32),
     #[error(transparent)]
-    Unheld(#[from] Unheld),
+    Unoffered(#[from] Unoffered),
 }
 
 pub struct OwnVoice {
@@ -40,15 +41,16 @@ pub struct Opens {
     pub of: Publication,
     pub rings: &'static VoiceRings,
     pub regions: Node,
+    pub place: Place,
 }
 
 impl OwnVoice {
     /// Open her voice at `rate` samples a second.
-    pub fn open(Opens { by, of, rings, regions }: Opens, rate: u32) -> Result<Self, Voiceless> {
+    pub fn open(Opens { by, of, rings, regions, place }: Opens, rate: u32) -> Result<Self, Voiceless> {
         let shape = cut(rate).ok_or(Voiceless::Rate(rate))?;
         let now = Instant::now();
         let clock = own_clock(now);
-        let (writer, file) = VoiceFile::open(Offers { of: of.clone(), rings, regions }, shape, clock)?;
+        let (writer, file) = VoiceFile::open(Offers { of: of.clone(), rings, regions, place }, shape, clock)?;
         let file = Arc::new(file);
         let mouth = Mouth::new(writer, Anchor { at: now, captured: clock.captured }); // on the node's clock, as every voice here
         let told = {
@@ -99,7 +101,7 @@ mod tests {
     fn voice(rings: &'static VoiceRings, room: Uuid, mind: Uuid, name: &str) -> (OwnVoice, Publication) {
         let of = Publication { activity: room, channel: name.into() };
         let by = Speaking { call: room.to_string(), user: mind.to_string() };
-        let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
+        let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))), place: crate::media::voice_ring_file::test_place };
         (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
     }
 

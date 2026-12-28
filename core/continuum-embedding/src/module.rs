@@ -3,10 +3,10 @@
 //! The `embedding/*` commands (similarity, similarity-matrix, top-k, cluster) are typed
 //! stateless `ActionCommand`s under `commands/embedding/*`; the vector math they call (the
 //! SIMD kernels, top-k, `detect_clusters`) lives with the embedding
-//! owner in `ai::embedding::vector_math`. This module's `handle_command` exists only
+//! owner in [`crate::vector_math`]. This module's `handle_command` exists only
 //! to fail loud if a typed registration is ever missing.
 //!
-//! Vectors are made by the one embedder, [`crate::ai::embedding::resolve_recall_embedder`].
+//! Vectors are made by the one embedder, the engine's `resolve_recall_embedder`.
 //!
 //! Priority: Normal — similarity math is CPU-bound but not time-critical.
 
@@ -22,11 +22,11 @@ pub struct EmbeddingModule {
     /// embedder), handed in at registration. The text-level commands
     /// (`embedding/similar`, `embedding/groups`) score in it; the vector-math
     /// commands stay stateless.
-    embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider>,
+    embedder: Arc<dyn crate::EmbeddingProvider>,
 }
 
 impl EmbeddingModule {
-    pub fn new(embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider>) -> Self {
+    pub fn new(embedder: Arc<dyn crate::EmbeddingProvider>) -> Self {
         Self { embedder }
     }
 }

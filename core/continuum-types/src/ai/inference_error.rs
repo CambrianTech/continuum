@@ -34,26 +34,6 @@
 
 use std::fmt;
 
-/// Operator diagnostics shared by quoting and generation. Never render arbitrary
-/// error Display/source text: it can contain a URL (including credentials/query)
-/// or data from a response. Preserve transport classifications and typed OS cause.
-/// This is diagnostic only; it does not change admission or retry decisions.
-pub(crate) fn transport_diagnostic(error: &reqwest::Error) -> String {
-    let mut source: &dyn std::error::Error = error;
-    let mut io_cause = None;
-    while let Some(cause) = source.source() {
-        if let Some(io) = cause.downcast_ref::<std::io::Error>() {
-            io_cause = Some((io.kind(), io.raw_os_error()));
-        }
-        source = cause;
-    }
-    format!(
-        "kind: timeout={}, connect={}, request={}, body={}, decode={}, builder={}, redirect={}; io_source={io_cause:?}",
-        error.is_timeout(), error.is_connect(), error.is_request(), error.is_body(),
-        error.is_decode(), error.is_builder(), error.is_redirect(),
-    )
-}
-
 /// The memory tier a [`InferenceError::NoPlace`] found no room on: part of the error's type, so its readers need no
 /// dependency of their own.
 pub use continuum_blocks::TierKind;
@@ -124,11 +104,11 @@ pub enum InferenceError {
     /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
     /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
     /// her whole prompt once.
-    ContinuationLost(crate::inference::backends::persona_scheduler::ContinuationLost),
+    ContinuationLost(super::refusals::ContinuationLost),
 
     /// Her turn's sampler refused: the render's grammar or thinking tags could not become a sampler,
     /// or a step its grammar could not accept. PERMANENT for the same render: resending meets it again.
-    Sampler(llama::ChatRefusal),
+    Sampler(super::engine_cause::EngineCause),
 
     /// The node's board had no room for her prompt's forms (`bytes` on `tier`) when her turn was held as blocks:
     /// nothing was sent. The unchanged request succeeds once the board has room, so the caller parks on the
@@ -145,14 +125,14 @@ pub enum InferenceError {
     /// The caller's `tool_choice` demanded a call (required, or a named function) and the turn ended without
     /// the one it asked for. Never answered as a finished turn and never repaired by writing a call for her.
     /// PERMANENT for the unchanged request when its token limit cut it; said to the caller either way.
-    CallOwed(crate::inference::native_tool_calls::CallOwed),
+    CallOwed(super::refusals::CallOwed),
 }
 
 /// Why a gene a request wears cannot be loaded as asked: permanent until the request names another file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GeneRefusal {
     /// The served model's loader refused the file.
-    Load(llama::LoraLoadRefused),
+    Load(super::engine_cause::EngineCause),
     /// Its file could not be read.
     Unread { path: String, kind: std::io::ErrorKind },
 }
@@ -294,15 +274,9 @@ impl fmt::Display for InferenceError {
 
 impl std::error::Error for InferenceError {}
 
-impl From<crate::inference::native_tool_calls::CallOwed> for InferenceError {
-    fn from(owed: crate::inference::native_tool_calls::CallOwed) -> Self {
+impl From<super::refusals::CallOwed> for InferenceError {
+    fn from(owed: super::refusals::CallOwed) -> Self {
         Self::CallOwed(owed)
-    }
-}
-
-impl From<llama::ChatRefusal> for InferenceError {
-    fn from(refused: llama::ChatRefusal) -> Self {
-        Self::Sampler(refused)
     }
 }
 

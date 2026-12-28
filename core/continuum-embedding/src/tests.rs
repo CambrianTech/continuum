@@ -1,0 +1,363 @@
+#![cfg(test)]
+    use std::sync::Arc;
+
+    use async_trait::async_trait;
+    use continuum_types::ai::adapter::AIProviderAdapter;
+
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // what this catches: the persistent snapshot survives a "restart" — vectors
+    // written by snapshot_to load back byte-identical via load_from, so cached
+    // content never re-embeds (nor re-fights the serving lane for VRAM) across a
+    // core restart. A missing file warms as Ok(0), never an error (first boot).
+    #[test]
+    fn embedding_cache_snapshot_round_trips() {
+        let src = EmbeddingCache::new();
+        let ka = EmbeddingCache::key("qwen3-embedding-0.6b", "the deploy went red");
+        let kb = EmbeddingCache::key("qwen3-embedding-0.6b", "a heron in the shallows");
+        let va = vec![0.1f32, -0.2, 0.3, 0.4];
+        let vb = vec![1.0f32, 2.0, 3.0];
+        src.insert(ka, &va);
+        src.insert(kb, &vb);
+
+        let path = std::env::temp_dir().join("continuum-embcache-roundtrip.bin");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(src.snapshot_to(&path).unwrap(), 2);
+
+        // A fresh cache (the "restarted" process) warms from the snapshot.
+        let dst = EmbeddingCache::new();
+        assert_eq!(dst.load_from(&path).unwrap(), 2);
+        assert_eq!(dst.get(ka), Some(va));
+        assert_eq!(dst.get(kb), Some(vb));
+
+        // A file from before the format said so is not read: nothing in it tells whose its vectors are.
+        let bytes = std::fs::read(&path).expect("test: the snapshot reads");
+        std::fs::write(&path, &bytes[8..]).expect("test: the old format writes");
+        let old = EmbeddingCache::new();
+        assert_eq!(old.load_from(&path).expect("test: an old file is no error"), 0);
+        assert!(old.is_empty());
+
+        // Missing file (first boot) → Ok(0), not an error.
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            dst.load_from(&path).unwrap(),
+            0,
+            "missing snapshot warms as Ok(0)"
+        );
+    }
+
+    // what this catches: the cosine of identical text is ~1; orthogonal
+    // (no shared vocabulary) is ~0. The relevance primitive is sane.
+    #[tokio::test]
+    async fn identical_text_is_maximally_similar() {
+        let e = LexicalEmbedder::new();
+        let a = e
+            .embed("the deploy pipeline went red after the migration")
+            .await
+            .expect("test: lexical always embeds");
+        let same = e
+            .embed("the deploy pipeline went red after the migration")
+            .await
+            .expect("test: lexical always embeds");
+        assert!(cosine_similarity(&a, &same) > 0.999);
+    }
+
+    // what this catches: topical relevance — a query about the rollout plan is
+    // MORE similar to the rollout memory than to an unrelated lunch memory, even
+    // though both are equally "old". This is relevance, not recency.
+    #[tokio::test]
+    async fn relevant_text_outscores_unrelated_text() {
+        let e = LexicalEmbedder::new();
+        let query = e
+            .embed("what was our rollout plan for the auth flow?")
+            .await
+            .expect("test: lexical always embeds");
+        let relevant = e
+            .embed("we will ship the auth flow behind a feature flag and ramp the rollout to 10%")
+            .await
+            .expect("test: lexical always embeds");
+        let unrelated = e
+            .embed("lunch is at noon, someone booked the corner table")
+            .await
+            .expect("test: lexical always embeds");
+        let rel = cosine_similarity(&query, &relevant);
+        let unrel = cosine_similarity(&query, &unrelated);
+        assert!(
+            rel > unrel,
+            "relevant memory must score higher: relevant={rel:.3} unrelated={unrel:.3}"
+        );
+        assert!(rel > 0.0);
+    }
+
+    // what this catches: a zero/empty embedding or length mismatch yields 0.0,
+    // never a panic or NaN — recall must degrade to "no signal", not crash.
+    #[test]
+    fn degrades_safely() {
+        assert_eq!(cosine_similarity(&[], &[]), 0.0);
+        assert_eq!(cosine_similarity(&[1.0, 2.0], &[1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[0.0, 0.0], &[1.0, 1.0]), 0.0);
+        // Non-finite components → 0.0 ("no signal"), NEVER NaN — a NaN here
+        // would poison the arbiter sort (every partial_cmp becomes Equal).
+        assert_eq!(cosine_similarity(&[f32::NAN, 1.0], &[1.0, 1.0]), 0.0);
+        assert_eq!(cosine_similarity(&[f32::INFINITY, 1.0], &[1.0, 1.0]), 0.0);
+        assert!(cosine_similarity(&[f32::NAN, 1.0], &[1.0, 1.0]).is_finite());
+    }
+
+    // what this catches: embeddings are REPRODUCIBLE across calls (FNV, not the
+    // randomized DefaultHasher) — required for replay/record-recreate to work.
+    #[tokio::test]
+    async fn embeddings_are_reproducible() {
+        let e = LexicalEmbedder::new();
+        assert_eq!(
+            e.embed("reproducible vectors").await,
+            e.embed("reproducible vectors").await
+        );
+    }
+
+    // what this catches (card d157d382, the 5090 2026-10-10): a gene signature minted text by
+    // text, one embed call (and one lease) per training example, ~75 min of a 113-example
+    // dispatch. A mint embeds its corpus with ONE `embed_many` (genome::signature::mint); through
+    // the cache that is ONE batched inner call, cached texts never reach the inner embedder, and
+    // the result is in order. The mint's own use of `embed_many` is the genome's to test.
+    #[tokio::test]
+    async fn a_corpus_embeds_in_one_batch_through_the_cache() {
+        let inner = Arc::new(CountingEmbedder::new("counting"));
+        let cached = CachingEmbeddingProvider::with_cache(inner.clone(), Arc::new(EmbeddingCache::new()));
+        let warm = cached.embed("already seen").await;
+        let embedder: Arc<dyn EmbeddingProvider> = Arc::new(cached);
+        let texts: Vec<String> = ["already seen", "a", "bb", "ccc"].iter().map(|s| s.to_string()).collect();
+        let first = embedder.embed_many(&texts).await;
+        assert_eq!(first.len(), texts.len(), "one vector per text");
+        assert_eq!(inner.batches.load(Ordering::SeqCst), 1, "the corpus is embedded in one batched call");
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 1, "only the warm-up went one by one");
+        let again = embedder.embed_many(&texts).await;
+        assert_eq!(inner.batches.load(Ordering::SeqCst), 1, "a second pass is all cache hits");
+        assert_eq!(again[0], warm, "in order, the cached vector first");
+        assert_eq!(again[3], Ok(vec![3.0, 4.0, 5.0, 6.0]));
+    }
+
+    // what this catches: THE OPTIMIZATION — the same content is embedded ONCE;
+    // the second call (any persona) is a cache hit, the inner embedder is NOT
+    // re-invoked. This is the compute-once-per-content / 14-personas-reuse-one win.
+    #[tokio::test]
+    async fn cache_computes_once_and_reuses() {
+        let inner = Arc::new(CountingEmbedder::new("counting"));
+        let cache = Arc::new(EmbeddingCache::new());
+        let cached = CachingEmbeddingProvider::with_cache(inner.clone(), cache);
+
+        let a = cached.embed("the deploy went red").await;
+        let b = cached.embed("the deploy went red").await; // any persona, same content
+        assert_eq!(a, b, "cache returns the identical vector");
+        assert_eq!(
+            inner.calls.load(Ordering::SeqCst),
+            1,
+            "inner embedder computed ONCE despite two embed calls"
+        );
+    }
+
+    // what this catches: distinct content is genuinely recomputed (the cache
+    // isn't returning a stale vector for new text).
+    #[tokio::test]
+    async fn cache_recomputes_distinct_content() {
+        let inner = Arc::new(CountingEmbedder::new("counting"));
+        let cache = Arc::new(EmbeddingCache::new());
+        let cached = CachingEmbeddingProvider::with_cache(inner.clone(), cache);
+        let _ = cached.embed("first message").await;
+        let _ = cached.embed("a different message").await;
+        assert_eq!(inner.calls.load(Ordering::SeqCst), 2);
+    }
+
+    /// An embedder that fails the first time then succeeds — to prove a transient failure is
+    /// never cached.
+    struct FlakyEmbedder {
+        calls: AtomicUsize,
+    }
+    #[async_trait]
+    impl EmbeddingProvider for FlakyEmbedder {
+        fn id(&self) -> &str {
+            "flaky"
+        }
+        fn dim(&self) -> usize {
+            4
+        }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MAX // a stand-in holds no lease: the whole set is one batch
+        }
+        async fn embed(&self, _text: &str) -> Embedded {
+            let n = self.calls.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                Err(EmbedUnavailable::Failed("down".into())) // first call: the embedder is down
+            } else {
+                Ok(vec![1.0, 2.0, 3.0, 4.0]) // recovered
+            }
+        }
+    }
+
+    // what this catches: CACHE POISONING. A failed embed must NOT be cached — otherwise a
+    // transient embedder hiccup becomes a permanent verdict for that content across every
+    // persona, never retried. Regression here = one bad embed blinding recall to a memory forever.
+    #[tokio::test]
+    async fn failed_embed_is_not_cached_and_retries() {
+        let inner = Arc::new(FlakyEmbedder {
+            calls: AtomicUsize::new(0),
+        });
+        let cache = Arc::new(EmbeddingCache::new());
+        let cached = CachingEmbeddingProvider::with_cache(inner.clone(), cache);
+
+        let first = cached.embed("the embedder is down right now").await;
+        assert_eq!(first, Err(EmbedUnavailable::Failed("down".into())), "the first embed failed, typed");
+
+        // Same content again: because the failure was NOT cached, the inner embedder
+        // is re-invoked (now recovered).
+        let second = cached.embed("the embedder is down right now").await;
+        assert_eq!(
+            second,
+            Ok(vec![1.0, 2.0, 3.0, 4.0]),
+            "retry recomputed a real vector — the failure was not cached"
+        );
+        assert_eq!(
+            inner.calls.load(Ordering::SeqCst),
+            2,
+            "inner embedder was retried, proving the empty was never cached"
+        );
+    }
+
+    // what this catches: the probe gate — only a non-empty, non-zero, all-finite
+    // vector counts as "neural is live". Empty / all-zero / NaN all mean "no
+    // signal" → fall back to lexical. Regression here = embedding every memory
+    // into a zero vector (recall returns nothing) instead of using lexical.
+    #[test]
+    fn probe_gate_distinguishes_usable_from_no_signal() {
+        assert!(probe_indicates_usable(&[0.0, 0.1, 0.0]));
+        assert!(!probe_indicates_usable(&[]), "empty = no signal");
+        assert!(!probe_indicates_usable(&[0.0, 0.0]), "all-zero = no signal");
+        assert!(!probe_indicates_usable(&[f32::NAN, 1.0]), "NaN = no signal");
+        assert!(
+            !probe_indicates_usable(&[f32::INFINITY, 1.0]),
+            "Inf = no signal"
+        );
+    }
+
+    /// Minimal adapter whose embeddings are configurable, to drive the resolver
+    /// without a network. `embeds` = the vector create_embedding returns (empty
+    /// simulates "model not loaded").
+    struct FakeEmbedAdapter {
+        embeds: Vec<f32>,
+    }
+    continuum_types::dispatch_without_thinking!(FakeEmbedAdapter);
+    #[async_trait]
+    impl AIProviderAdapter for FakeEmbedAdapter {
+        fn provider_id(&self) -> &str {
+            "fake"
+        }
+        fn name(&self) -> &str {
+            "fake"
+        }
+        fn default_model(&self) -> &str {
+            "fake-model"
+        }
+        fn capabilities(&self) -> continuum_types::ai::adapter::AdapterCapabilities {
+            continuum_types::ai::adapter::AdapterCapabilities {
+                capabilities: [continuum_types::model_registry::Capability::Embedding].into(),
+                ..Default::default()
+            }
+        }
+        async fn generate_text(
+            &self,
+            _request: continuum_types::ai::types::TextGenerationRequest, _dispatched: continuum_types::ai::adapter::Dispatched,
+        ) -> Result<continuum_types::ai::types::TextGenerationResponse, String> {
+            Err("not used".into())
+        }
+        async fn create_embedding(
+            &self,
+            _request: continuum_types::ai::types::EmbeddingRequest,
+        ) -> Result<continuum_types::ai::types::EmbeddingResponse, crate::EmbedUnavailable> {
+            Ok(continuum_types::ai::types::EmbeddingResponse {
+                embeddings: vec![self.embeds.clone()],
+                model: "fake-model".into(),
+                provider: "fake".into(),
+                usage: continuum_types::ai::types::UsageMetrics {
+                    input_tokens: 0,
+                    output_tokens: 0,
+                    total_tokens: 0,
+                    estimated_cost: None,
+                },
+                response_time_ms: 0,
+            })
+        }
+    }
+
+    // what this catches (card 7e2fdf7e, the IntelMac 2026-12-28): a chat model's vectors kept under the embedder's name:
+    // 4,207 of 2,560 numbers and 365 of 1,536 in a space of 1,024. Refused one by one and in a batch, and never cached.
+    #[tokio::test]
+    async fn a_vector_of_another_length_is_another_models_and_is_refused() {
+        let from = |length: usize| {
+            let adapter = Arc::new(FakeEmbedAdapter { embeds: vec![0.5; length] });
+            NeuralEmbeddingProvider::new(adapter, CANONICAL_EMBED_MODEL, CANONICAL_EMBED_DIM)
+        };
+        let chat = CachingEmbeddingProvider::with_cache(Arc::new(from(2_560)), Arc::new(EmbeddingCache::new()));
+        let refused = EmbedUnavailable::OtherSpace { declared: CANONICAL_EMBED_DIM, got: 2_560 };
+        assert_eq!(chat.embed("hello").await, Err(refused.clone()));
+        assert_eq!(chat.embed_many(&["hello".to_owned()]).await, vec![Err(refused)]);
+        assert!(chat.cache.is_empty(), "nothing of another space is kept");
+        assert_eq!(from(CANONICAL_EMBED_DIM).embed("hello").await.map(|v| v.len()), Ok(CANONICAL_EMBED_DIM));
+        assert_eq!(from(0).embed("hello").await, Err(EmbedUnavailable::Degenerate));
+    }
+
+    // what this catches: vectors from DIFFERENT embedding spaces (provider ids)
+    // never collide in the cache — keying includes provider_id, so a lexical
+    // vector is never served to a neural query (cosine across spaces is nonsense).
+    #[tokio::test]
+    async fn cache_keys_by_embedding_space() {
+        let cache = Arc::new(EmbeddingCache::new());
+        let lexical = CachingEmbeddingProvider::with_cache(
+            Arc::new(CountingEmbedder::new("space-a")),
+            cache.clone(),
+        );
+        let neural = CachingEmbeddingProvider::with_cache(
+            Arc::new(CountingEmbedder::new("space-b")),
+            cache.clone(),
+        );
+        let _ = lexical.embed("same text").await;
+        let _ = neural.embed("same text").await;
+        assert_eq!(
+            cache.len(),
+            2,
+            "same text in two embedding spaces = two distinct cache entries"
+        );
+    }
+
+    // what this catches: TRANSPORT IS INVISIBLE TO THE CACHE — "identity is the
+    // model, transport is the policy" (IntelMac/BigMama contract). Two DIFFERENT
+    // provider impls (e.g. local NeuralEmbeddingProvider + cross-grid
+    // GridEmbeddingProvider) that serve the SAME model return the SAME
+    // provider_id, so a vector computed by one is reused by the other — same
+    // model, same space, same cache key. The grid round-trip never fires for
+    // content the local path already embedded.
+    #[tokio::test]
+    async fn cache_shared_across_transports_with_same_model_slug() {
+        let cache = Arc::new(EmbeddingCache::new());
+        // Two distinct impls, SAME model slug — stand-ins for Neural (local) and
+        // Grid (cross-grid), both serving qwen3-embedding-0.6b.
+        let local = Arc::new(CountingEmbedder::new("qwen3-embedding-0.6b"));
+        let grid = Arc::new(CountingEmbedder::new("qwen3-embedding-0.6b"));
+        let neural = CachingEmbeddingProvider::with_cache(local.clone(), cache.clone());
+        let grid_provider = CachingEmbeddingProvider::with_cache(grid.clone(), cache.clone());
+
+        let a = neural.embed("the deploy went red").await; // local path computes + caches
+        let b = grid_provider.embed("the deploy went red").await; // grid path hits the SAME entry
+        assert_eq!(a, b, "same model slug → same cache entry across transports");
+        assert_eq!(local.calls.load(Ordering::SeqCst), 1, "local computed once");
+        assert_eq!(
+            grid.calls.load(Ordering::SeqCst),
+            0,
+            "grid round-trip never fired — the local-cached vector was reused"
+        );
+        assert_eq!(
+            cache.len(),
+            1,
+            "one entry: identity is the model, not the transport"
+        );
+    }
+

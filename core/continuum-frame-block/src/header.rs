@@ -9,11 +9,12 @@
 
 use continuum_frame::{
     CaptureSeq, CaptureTime, Device, FrameId, Generation, LumaEntry, Matrix, Pixels, PlaneSpan, Range, Rotation,
-    Siting, SourceId, Stated, SurfaceDesc, Yuv,
+    Siting, SourceId, Span, Stated, SurfaceDesc, Yuv,
 };
 use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::luma::LumaNote;
+use crate::voice::VoiceNote;
 
 /// Which of a block's frame slots holds the planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -73,6 +74,8 @@ pub enum BlockError {
     Empty,
     #[error("luma note flags {0} are not ones this build reads")]
     LumaFlags(u8),
+    #[error("a span has no sample frames")]
+    NoSamples,
 }
 
 const FRAME_HEAD: usize = 4 + 8 + 8 + 4 + 4 + 7;
@@ -261,6 +264,29 @@ pub fn parse_luma_note(channel: u16, payload: &[u8]) -> Result<LumaNote, BlockEr
     Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, size, entry: LumaEntry { seq, captured_at, full_frame } })
 }
 
+/// The payload of a voice note: generation, slot, how many sample frames the span has, then its first one's number and
+/// capture time. 24 bytes, and no sample.
+pub fn encode_voice_note_into(buf: &mut Vec<u8>, note: VoiceNote) {
+    buf.clear();
+    buf.extend_from_slice(&note.generation.0.to_le_bytes());
+    buf.extend_from_slice(&note.slot.to_le_bytes());
+    buf.extend_from_slice(&note.span.frames.get().to_le_bytes());
+    buf.extend_from_slice(&note.span.first.to_le_bytes());
+    buf.extend_from_slice(&note.span.captured_at.0.to_le_bytes());
+}
+
+/// The span a voice note on `channel` names. The slot is checked against the ring where the note is used.
+pub fn parse_voice_note(channel: u16, payload: &[u8]) -> Result<VoiceNote, BlockError> {
+    let mut rest = Fields { rest: payload, read: 0 };
+    let generation = Generation(u32::from_le_bytes(rest.take()?));
+    let slot = u16::from_le_bytes(rest.take()?);
+    let frames = NonZeroU16::new(u16::from_le_bytes(rest.take()?)).ok_or(BlockError::NoSamples)?;
+    let first = u64::from_le_bytes(rest.take()?);
+    let captured_at = CaptureTime(u64::from_le_bytes(rest.take()?));
+    rest.end()?;
+    Ok(VoiceNote { source: SourceId(u32::from(channel)), generation, slot, span: Span { first, frames, captured_at } })
+}
+
 /// The header's remaining bytes, read a field at a time.
 struct Fields<'a> {
     rest: &'a [u8],
@@ -289,6 +315,20 @@ impl Fields<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a voice note read back as another span, and one cut short or with no samples taken for a span.
+    #[test]
+    fn a_voice_note_names_its_span_and_a_short_or_empty_one_is_refused() {
+        let Some(frames) = NonZeroU16::new(160) else { panic!("test: a span") };
+        let span = Span { first: 48_000, frames, captured_at: CaptureTime(3_000_000) };
+        let note = VoiceNote { source: SourceId(7), generation: Generation(2), slot: 5, span };
+        let mut payload = Vec::new();
+        encode_voice_note_into(&mut payload, note);
+        assert_eq!((payload.len(), parse_voice_note(7, &payload)), (24, Ok(note)));
+        assert_eq!(parse_voice_note(7, &payload[..23]), Err(BlockError::Short(23)));
+        payload[6..8].fill(0);
+        assert_eq!(parse_voice_note(7, &payload), Err(BlockError::NoSamples));
+    }
 
     fn frame(pixels: Pixels, planes: &[PlaneSpan]) -> BlockFrame {
         let size = NonZeroU32::new(1280).zip(NonZeroU32::new(720)).expect("non-zero literals");

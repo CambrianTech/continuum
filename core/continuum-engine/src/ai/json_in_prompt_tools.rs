@@ -29,23 +29,15 @@ pub fn without_calls(text: &str) -> String {
     syntax::without_calls(text, crate::ai::tool_dialect::resolve_wire_name)
 }
 
-// The tool-exchange protocol enum is the ONE `model_registry::ToolProtocol`
-// (#69) — it's catalog data a provider declares. The rendering/parsing
-// BEHAVIOR lives here in `ai` (it depends on this module's `NativeToolSpec` /
-// `ToolCall` / parser), hung off that type as an inherent impl. Same crate, so
-// the impl is legal here even though the type is defined in `model_registry`.
 use crate::model_registry::ToolProtocol;
 
-impl ToolProtocol {
-    /// The prompt block to inject when offering `tools`, or `None` when tools are
-    /// offered via the API `tools` param (native) or not at all. Empty `tools`
-    /// → `None`.
-    pub fn tool_prompt(self, tools: &[NativeToolSpec]) -> Option<String> {
-        match self {
-            ToolProtocol::NativeFunctionCalling | ToolProtocol::None => None,
-            ToolProtocol::JsonInPrompt if tools.is_empty() => None,
-            ToolProtocol::JsonInPrompt => Some(render_tool_instructions(tools)),
-        }
+/// The prompt block to inject when offering `tools` under `protocol`, or `None` when tools are
+/// offered via the API `tools` param (native) or not at all. Empty `tools` → `None`.
+pub fn tool_prompt(protocol: ToolProtocol, tools: &[NativeToolSpec]) -> Option<String> {
+    match protocol {
+        ToolProtocol::NativeFunctionCalling | ToolProtocol::None => None,
+        ToolProtocol::JsonInPrompt if tools.is_empty() => None,
+        ToolProtocol::JsonInPrompt => Some(render_tool_instructions(tools)),
     }
 }
 
