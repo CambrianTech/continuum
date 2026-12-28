@@ -7,7 +7,9 @@ use async_trait::async_trait;
 use serde_json::Value;
 use std::sync::{Arc, OnceLock};
 
-use crate::commands::genome_exam_set::{GenomeExamSet, SetExams};
+use crate::commands::genome_exam_set::{GenomeExamSet, SetSitter};
+use continuum_flow::dataflow::OwnerId;
+use continuum_sage::component::{node, start, Running};
 use crate::genome::examiner::set::SetExamReceipt;
 use crate::genome::examiner::{ExamHost, Examiner, GeneExamReceipt};
 use crate::genome::gene_trial::GeneTrials;
@@ -15,7 +17,7 @@ use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority,
 
 #[derive(Default)]
 pub struct GeneExaminerModule {
-    set_exams: Arc<OnceLock<SetExams>>,
+    sitter: Arc<OnceLock<Running<SetSitter>>>,
 }
 
 #[async_trait]
@@ -37,7 +39,8 @@ impl ServiceModule for GeneExaminerModule {
         let set_receipts = crate::orm::OrmStore::<SetExamReceipt>::new(Arc::clone(&adapter)).await.map_err(|e| e.to_string())?;
         let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter).await.map_err(|e| e.to_string())?;
         let host: Arc<dyn ExamHost> = Arc::new(crate::cognition::eval::MindExamHost);
-        self.set_exams.set(SetExams::new(Arc::clone(&host), set_receipts)).map_err(|_| "the gene examiner was started twice".to_string())?;
+        let sitter = SetSitter::new(Arc::clone(&host), set_receipts);
+        self.sitter.get_or_init(|| start(sitter, node(), OwnerId(uuid::Uuid::nil()), 0));
         let trials = GeneTrials::default_store().ok_or_else(|| "gene examiner: no home for the trial file".to_string())?;
         let examiner = Examiner::new(
             trials,
@@ -54,7 +57,7 @@ impl ServiceModule for GeneExaminerModule {
     }
 
     fn commands(&self) -> Vec<Arc<dyn crate::sdk_codegen::DynCommand>> {
-        vec![Arc::new(GenomeExamSet { exams: Arc::clone(&self.set_exams) })]
+        vec![Arc::new(GenomeExamSet { sitter: Arc::clone(&self.sitter) })]
     }
 
     async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {

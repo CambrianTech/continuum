@@ -16,7 +16,7 @@
 use super::*;
 use crate::cognition::eval::EvalTask;
 use crate::genome::examiner::{
-    set::SetExam, ArmTally, ArmsEvidence, CorrectionSummary, ExamHost, ExamRefusal, ExamSitting, GeneExam, NllEvidence, SetSaid,
+    set::SetExam, ArmTally, ArmsEvidence, CorrectionSummary, ExamHost, ExamRefusal, ExamSitting, GeneExam, NllEvidence, SetHears,
 };
 use crate::genome::fine_tuning::types::TrainingExample;
 
@@ -91,7 +91,7 @@ impl ExamHost for MindExamHost {
         })
     }
 
-    async fn sit_set(&self, exam: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal> {
+    async fn sit_set(&self, exam: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal> {
         set_exam::sit(exam, said).await
     }
 }

@@ -275,6 +275,27 @@ pub struct SetExamReceipt {
 }
 
 impl SetExamReceipt {
+    /// Of `exam`, before its first task.
+    pub fn begun(exam: &SetExam, now_ms: u64) -> Self {
+        Self {
+            persona_id: exam.persona,
+            base_model_id: exam.base_model_id.clone(),
+            genes: exam.genes.clone(),
+            without_record: 0,
+            excluded: 0,
+            sat: Vec::new(),
+            sitting: SetSitting::Sitting,
+            began_at_ms: now_ms,
+        }
+    }
+
+    pub fn takes(&mut self, said: super::SetSaid) {
+        match said {
+            super::SetSaid::Chosen { without_record, excluded } => (self.without_record, self.excluded) = (without_record, excluded),
+            super::SetSaid::Sat(task) => self.sat.push(task),
+        }
+    }
+
     /// The pairs of `arm` against her base, over the tasks of `novelty`, or over every one.
     pub fn paired(&self, arm: SetArm, novelty: Option<Novelty>) -> Paired {
         Paired::of(self.sat.iter().filter(|task| novelty.is_none_or(|wanted| task.novelty == wanted)), arm)

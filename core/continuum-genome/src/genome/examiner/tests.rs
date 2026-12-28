@@ -154,7 +154,7 @@ impl ExamHost for FixedHost {
         }
     }
 
-    async fn sit_set(&self, _: &super::set::SetExam, _: &tokio::sync::mpsc::Sender<super::SetSaid>) -> Result<(), ExamRefusal> {
+    async fn sit_set(&self, _: &super::set::SetExam, _: &dyn super::SetHears) -> Result<(), ExamRefusal> {
         Err(ExamRefusal::NotNow("this host sits single genes".into()))
     }
 }

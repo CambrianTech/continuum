@@ -4,17 +4,11 @@
 use super::gene_exam::load_set;
 use super::*;
 use crate::cognition::held_out::{trained, Trained};
-use crate::genome::examiner::set::{order, verify, FrozenGene, Novelty, SetArm, SetExam, TaskSat};
-use crate::genome::examiner::{ExamRefusal, SetSaid};
+use crate::genome::examiner::set::{order, FrozenGene, Novelty, SetArm, SetExam, TaskSat};
+use crate::genome::examiner::{ExamRefusal, SetHears, SetSaid};
 
-pub(super) async fn sit(exam: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal> {
-    let genes = exam.genes.clone();
-    let records = tokio::task::spawn_blocking(move || {
-        verify(&genes).map_err(|refused| ExamRefusal::Unexaminable(refused.to_string()))?;
-        Ok(genes.iter().map(record).collect::<Vec<_>>())
-    })
-    .await
-    .map_err(|lost| ExamRefusal::NotNow(lost.to_string()))??;
+pub(super) async fn sit(exam: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal> {
+    let records: Vec<Option<Trained>> = exam.genes.iter().map(record).collect();
     let load = |names: &[String]| names.iter().map(|set| load_set(set).map(|tasks| (set.clone(), tasks))).collect::<Result<Vec<_>, _>>();
     let chosen = choose(&load(&exam.sets)?, &load(&exam.sets_after_frozen)?, &records, exam.at_most.get() as usize);
     if chosen.tasks.is_empty() {
@@ -27,7 +21,7 @@ pub(super) async fn sit(exam: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid
     sat
 }
 
-async fn every_task(seat: &ExamSeat, exam: &SetExam, tasks: &[(Novelty, EvalTask)], said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal> {
+async fn every_task(seat: &ExamSeat, exam: &SetExam, tasks: &[(Novelty, EvalTask)], said: &dyn SetHears) -> Result<(), ExamRefusal> {
     let arms = SetArm::of(&exam.genes);
     for (nth, (novelty, task)) in tasks.iter().enumerate() {
         let mut passed = std::collections::BTreeMap::new();
@@ -44,21 +38,18 @@ async fn every_task(seat: &ExamSeat, exam: &SetExam, tasks: &[(Novelty, EvalTask
 }
 
 /// Tell whoever keeps the receipt. No one there: the sitting ends, since nothing it finds would be kept.
-async fn say(said: &tokio::sync::mpsc::Sender<SetSaid>, what: SetSaid) -> Result<(), ExamRefusal> {
-    said.send(what).await.map_err(|_| ExamRefusal::NotNow("nobody keeps this sitting's receipt any more".into()))
+async fn say(said: &dyn SetHears, what: SetSaid) -> Result<(), ExamRefusal> {
+    match said.hears(what).await {
+        true => Ok(()),
+        false => Err(ExamRefusal::NotNow("nobody keeps this sitting's receipt any more".into())),
+    }
 }
 
 /// What the training job of `gene` was taught on, when it has one that reads.
 fn record(gene: &FrozenGene) -> Option<Trained> {
-    let request = crate::genome::fine_tuning::job_dir::read_job_request(gene.trained_from.as_deref()?);
-    match request {
-        Ok(request) => Some(trained(&request.dataset.examples)),
-        Err(unread) => {
-            continuum_base::probe!(class = "genome.examiner.set.record_unread", error = %unread,
-                "a gene's training record did not read: no old task is proven new to it");
-            None
-        }
-    }
+    // one that does not read is no record: the receipt counts it among those without
+    let request = crate::genome::fine_tuning::job_dir::read_job_request(gene.trained_from.as_deref()?).ok()?;
+    Some(trained(&request.dataset.examples))
 }
 
 struct Chosen {

@@ -10,9 +10,14 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::genome::examiner::set::{FrozenGene, SetExam, SetExamReceipt, SetSitting};
-use crate::genome::examiner::{ExamHost, ExamRefusal, SetSaid};
-use crate::orm::OrmStore;
+use continuum_base::time::EpochMs;
+use continuum_flow::Qos;
+use continuum_sage::component::{Component, Ctx, Inbox, Panicked, Running, Wiring};
+use tokio::sync::oneshot;
+
+use crate::genome::examiner::set::{verify, FrozenGene, NotFrozen, SetExam, SetExamReceipt, SetSitting};
+use crate::genome::examiner::{ExamHost, ExamRefusal, SetHears, SetSaid};
+use crate::orm::{OrmStore, OrmStoreError};
 use crate::sdk_codegen::CommandError;
 
 #[derive(Debug, Deserialize, TS, JsonSchema)]
@@ -43,52 +48,128 @@ pub struct ExamSetStarted {
     pub receipt_id: Uuid,
 }
 
-/// What a sitting needs of the examiner: who sits it, and where its receipt goes.
-#[derive(Clone)]
-pub struct SetExams {
+/// The part that sits sets, one at a time (two on one lane would each be timed by the other), and keeps each receipt.
+pub struct SetSitter {
     host: Arc<dyn ExamHost>,
     receipts: OrmStore<SetExamReceipt>,
-    /// Two sittings on one lane would each be timed by the other.
-    one_at_a_time: Arc<tokio::sync::Semaphore>,
+    sitting: Option<Sitting>,
 }
 
-impl SetExams {
+struct Sitting {
+    id: Uuid,
+    exam: Arc<SetExam>,
+    receipt: SetExamReceipt,
+}
+
+/// Why a set is not sat.
+#[derive(Debug, thiserror::Error)]
+pub enum NotSat {
+    #[error("a set is being sat on this node: its receipt is {0}")]
+    Busy(Uuid),
+    #[error("its receipt could not be begun: {0}")]
+    NoReceipt(#[from] OrmStoreError),
+}
+
+pub enum Sits {
+    Sit(SetExam, oneshot::Sender<Result<Uuid, NotSat>>),
+    /// Its genes hold the bytes they were frozen with, or not.
+    Verified(Result<(), NotFrozen>),
+    Said(SetSaid),
+    Ended(Result<Result<(), ExamRefusal>, Panicked>),
+}
+
+impl SetSitter {
     pub fn new(host: Arc<dyn ExamHost>, receipts: OrmStore<SetExamReceipt>) -> Self {
-        Self { host, receipts, one_at_a_time: Arc::new(tokio::sync::Semaphore::new(1)) }
+        Self { host, receipts, sitting: None }
     }
 
-    /// Sit `exam`, its receipt written after each task. The receipt stands as it was last written, whatever ends it.
-    async fn sit(self, id: Uuid, exam: SetExam, mut receipt: SetExamReceipt) {
-        let (said, mut hears) = tokio::sync::mpsc::channel(1);
-        let host = Arc::clone(&self.host);
-        let sitting = tokio::spawn(async move { host.sit_set(&exam, &said).await });
-        while let Some(what) = hears.recv().await {
-            match what {
-                SetSaid::Chosen { without_record, excluded } => (receipt.without_record, receipt.excluded) = (without_record, excluded),
-                SetSaid::Sat(task) => receipt.sat.push(task),
-            }
-            self.keep(id, &receipt).await;
+    async fn begin(&mut self, exam: SetExam, ctx: &Ctx<Self>) -> Result<Uuid, NotSat> {
+        if let Some(sitting) = &self.sitting {
+            return Err(NotSat::Busy(sitting.id));
         }
-        receipt.sitting = match sitting.await {
-            Ok(Ok(())) => SetSitting::Finished,
-            Ok(Err(ExamRefusal::NotNow(why) | ExamRefusal::Unexaminable(why))) => SetSitting::Stopped { why },
-            Err(lost) => SetSitting::Stopped { why: lost.to_string() },
-        };
-        self.keep(id, &receipt).await;
+        let (id, receipt) = (Uuid::new_v4(), SetExamReceipt::begun(&exam, EpochMs::now().millis()));
+        self.receipts.save(id, &receipt).await?;
+        let exam = Arc::new(exam);
+        let genes = Arc::clone(&exam);
+        ctx.off(move || verify(&genes.genes), Sits::Verified);
+        self.sitting = Some(Sitting { id, exam, receipt });
+        Ok(id)
     }
 
-    async fn keep(&self, id: Uuid, receipt: &SetExamReceipt) {
-        let kept = self.receipts.update(id, receipt).await;
+    /// Its genes are the frozen ones: the sitting runs apart, and says what it has here as it goes.
+    fn run(&self, exam: &Arc<SetExam>, ctx: &Ctx<Self>) {
+        let (host, exam, inbox) = (Arc::clone(&self.host), Arc::clone(exam), ctx.inbox());
+        ctx.run(async move { host.sit_set(&exam, &Keeper(inbox)).await }, Sits::Ended);
+    }
+
+    /// Write the receipt as it now stands. One that ended is let go.
+    async fn keep(&mut self) {
+        let Some(Sitting { id, receipt, .. }) = &self.sitting else { return };
+        let kept = self.receipts.update(*id, receipt).await;
         continuum_base::probe!(
             class = "genome.examiner.set",
             receipt = %id,
             persona = %receipt.persona_id,
             sat = receipt.sat.len() as u64,
             sitting = ?receipt.sitting,
-            kept = kept.is_ok(),
             error = ?kept.err(),
             "a set's exam wrote its receipt"
         );
+        if receipt.sitting != SetSitting::Sitting {
+            self.sitting = None;
+        }
+    }
+
+    async fn ends(&mut self, how: SetSitting) {
+        if let Some(sitting) = &mut self.sitting {
+            sitting.receipt.sitting = how;
+        }
+        self.keep().await;
+    }
+}
+
+/// The sitter's own ear for a sitting that runs apart from it.
+struct Keeper(Option<Inbox<Sits>>);
+
+#[async_trait::async_trait]
+impl SetHears for Keeper {
+    async fn hears(&self, what: SetSaid) -> bool {
+        match &self.0 {
+            Some(inbox) => inbox.send(Sits::Said(what)).await,
+            None => false,
+        }
+    }
+}
+
+impl Component for SetSitter {
+    type Input = Sits;
+    const NAME: &'static str = "genome.set_sitter";
+    const QOS: Qos = Qos::Background;
+
+    fn wire(&self, _: &mut Wiring<'_, Self>) {}
+
+    async fn handle(&mut self, input: Sits, ctx: &mut Ctx<Self>) {
+        match input {
+            Sits::Sit(exam, answer) => {
+                let begun = self.begin(exam, ctx).await;
+                drop(answer.send(begun)); // whoever asked may have gone: the receipt is there to be read
+            }
+            Sits::Verified(Ok(())) => {
+                if let Some(sitting) = &self.sitting {
+                    self.run(&sitting.exam, ctx);
+                }
+            }
+            Sits::Verified(Err(why)) => self.ends(SetSitting::Stopped { why: why.to_string() }).await,
+            Sits::Said(what) => {
+                if let Some(Sitting { receipt, .. }) = &mut self.sitting {
+                    receipt.takes(what);
+                }
+                self.keep().await;
+            }
+            Sits::Ended(Ok(Ok(()))) => self.ends(SetSitting::Finished).await,
+            Sits::Ended(Ok(Err(ExamRefusal::NotNow(why) | ExamRefusal::Unexaminable(why)))) => self.ends(SetSitting::Stopped { why }).await,
+            Sits::Ended(Err(Panicked)) => self.ends(SetSitting::Stopped { why: "the sitting panicked".into() }).await,
+        }
     }
 }
 
@@ -98,42 +179,25 @@ crate::action_command! {
     /// lane for as long as it sits, and decides nothing about any gene.
     pub struct GenomeExamSet {
         /// Filled when the examiner starts.
-        pub exams: Arc<OnceLock<SetExams>>,
+        pub sitter: Arc<OnceLock<Running<SetSitter>>>,
     }
     name: "genome/exam-set",
     access: Privileged,
     params: ExamSetParams,
     output: ExamSetStarted,
     run(this, _ctx, p) => {
-        let exams = this.exams.get().cloned().ok_or_else(|| CommandError::Internal("the gene examiner has not started".into()))?;
-        let turn = Arc::clone(&exams.one_at_a_time)
-            .try_acquire_owned()
-            .map_err(|_| CommandError::Invalid("a set is being sat on this node: two would share her lane and time each other".into()))?;
-        let receipt = SetExamReceipt {
-            persona_id: p.persona_id,
-            base_model_id: p.base_model_id.clone(),
-            genes: p.genes.clone(),
-            without_record: 0,
-            excluded: 0,
-            sat: Vec::new(),
-            sitting: SetSitting::Sitting,
-            began_at_ms: continuum_base::time::EpochMs::now().millis(),
-        };
-        let exam = SetExam {
-            persona: p.persona_id,
-            base_model_id: p.base_model_id,
-            genes: p.genes,
-            sets: p.sets,
-            sets_after_frozen: p.sets_after_frozen,
-            at_most: p.at_most,
-        };
-        let receipt_id = Uuid::new_v4();
-        exams.receipts.save(receipt_id, &receipt).await.map_err(|unsaved| CommandError::Internal(unsaved.to_string()))?;
-        tokio::spawn(async move {
-            exams.sit(receipt_id, exam, receipt).await;
-            drop(turn);
-        });
-        Ok(ExamSetStarted { receipt_id })
+        let stopped = || CommandError::Internal("the gene examiner is not running".into());
+        let sitter = this.sitter.get().ok_or_else(stopped)?.teller();
+        let ExamSetParams { persona_id: persona, base_model_id, genes, sets, sets_after_frozen, at_most } = p;
+        let (answer, begun) = oneshot::channel();
+        if !sitter.tell(Sits::Sit(SetExam { persona, base_model_id, genes, sets, sets_after_frozen, at_most }, answer)).await {
+            return Err(stopped());
+        }
+        match begun.await {
+            Ok(Ok(receipt_id)) => Ok(ExamSetStarted { receipt_id }),
+            Ok(Err(not_sat)) => Err(CommandError::Invalid(not_sat.to_string())),
+            Err(_) => Err(stopped()),
+        }
     }
 }
 
@@ -142,6 +206,8 @@ mod tests {
     use super::*;
     use crate::genome::examiner::set::{Novelty, SetArm, TaskSat};
     use crate::genome::examiner::{ExamSitting, GeneExam};
+    use continuum_flow::dataflow::OwnerId;
+    use continuum_sage::component::{start, Teller};
 
     /// Sits two tasks, then faults or ends.
     struct TwoTasks {
@@ -154,49 +220,56 @@ mod tests {
             Err(ExamRefusal::NotNow("this host sits sets".into()))
         }
 
-        async fn sit_set(&self, _: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal> {
-            let gone = |_| ExamRefusal::NotNow("no receipt".into());
-            said.send(SetSaid::Chosen { without_record: 2, excluded: 1 }).await.map_err(gone)?;
+        async fn sit_set(&self, _: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal> {
+            let mut heard = said.hears(SetSaid::Chosen { without_record: 2, excluded: 1 }).await;
             for task in ["a", "b"] {
-                let sat = TaskSat { task: task.into(), novelty: Novelty::NotKnownSeen, passed: [(SetArm::Base, true), (SetArm::Set, false)].into() };
-                said.send(SetSaid::Sat(sat)).await.map_err(gone)?;
+                let passed = [(SetArm::Base, true), (SetArm::Set, false)].into();
+                heard &= said.hears(SetSaid::Sat(TaskSat { task: task.into(), novelty: Novelty::NotKnownSeen, passed })).await;
             }
-            match self.faults {
+            match self.faults || !heard {
                 true => Err(ExamRefusal::NotNow("the lane faulted".into())),
                 false => Ok(()),
             }
         }
     }
 
-    // what this catches: a sitting that faults late losing the tasks it had sat, or its receipt left saying it still sits.
+    /// Sit `exam` and wait for its receipt to say it ended.
+    async fn sat(sitter: &Teller<SetSitter>, receipts: &OrmStore<SetExamReceipt>, exam: SetExam) -> SetExamReceipt {
+        let (answer, begun) = oneshot::channel();
+        assert!(sitter.tell(Sits::Sit(exam, answer)).await);
+        let id = begun.await.expect("test: answered").expect("test: begun");
+        loop {
+            let kept = receipts.find_by_id(id).await.expect("test: reads").expect("test: begun before it is answered");
+            if kept.sitting != SetSitting::Sitting {
+                return kept;
+            }
+            tokio::task::yield_now().await;
+        }
+    }
+
+    // what this catches: a sitting that faults late losing the tasks it had sat, or its receipt left saying it still sits;
+    // a set of other bytes sat all the same; and a sitter that sits no other after one that failed.
     #[tokio::test]
     async fn the_receipt_keeps_every_task_sat_and_says_how_it_ended() {
-        let (adapter, _tmp) = crate::orm::store::fresh_adapter().await;
+        let (adapter, tmp) = crate::orm::store::fresh_adapter().await;
         let receipts = OrmStore::<SetExamReceipt>::new(adapter).await.expect("test: a store");
+        let path = tmp.path().join("gene.gguf");
+        std::fs::write(&path, b"abc").expect("test: a file");
+        let set = |sha256: &str| SetExam {
+            persona: Uuid::new_v4(),
+            base_model_id: "base".into(),
+            genes: vec![FrozenGene { path: path.clone(), sha256: sha256.into(), scale: 0.5, unplaced: false, trained_from: None }],
+            sets: Vec::new(),
+            sets_after_frozen: Vec::new(),
+            at_most: NonZeroU32::MIN,
+        };
+        const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
         for faults in [false, true] {
-            let exams = SetExams::new(Arc::new(TwoTasks { faults }), receipts.clone());
-            let (id, persona) = (Uuid::new_v4(), Uuid::new_v4());
-            let exam = SetExam {
-                persona,
-                base_model_id: "base".into(),
-                genes: Vec::new(),
-                sets: Vec::new(),
-                sets_after_frozen: Vec::new(),
-                at_most: NonZeroU32::MIN,
-            };
-            let begun = SetExamReceipt {
-                persona_id: persona,
-                base_model_id: "base".into(),
-                genes: Vec::new(),
-                without_record: 0,
-                excluded: 0,
-                sat: Vec::new(),
-                sitting: SetSitting::Sitting,
-                began_at_ms: 1,
-            };
-            receipts.save(id, &begun).await.expect("test: saved");
-            exams.sit(id, exam, begun).await;
-            let kept = receipts.find_by_id(id).await.expect("test: reads").expect("test: there");
+            let bus = continuum_sage::component::Bus::new();
+            let running = start(SetSitter::new(Arc::new(TwoTasks { faults }), receipts.clone()), &bus, OwnerId(Uuid::nil()), 0);
+            let other = sat(&running.teller(), &receipts, set("00")).await;
+            assert!(matches!(other.sitting, SetSitting::Stopped { .. }) && other.sat.is_empty(), "{:?}", other.sitting);
+            let kept = sat(&running.teller(), &receipts, set(ABC)).await;
             assert_eq!((kept.sat.len(), kept.without_record, kept.excluded), (2, 2, 1));
             assert_eq!(kept.paired(SetArm::Set, None).only_without, 2);
             assert_eq!(kept.sitting == SetSitting::Finished, !faults, "{:?}", kept.sitting);

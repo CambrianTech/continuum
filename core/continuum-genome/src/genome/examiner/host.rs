@@ -30,6 +30,13 @@ pub enum SetSaid {
     Sat(TaskSat),
 }
 
+/// Whoever keeps a set's receipt, told as it is sat.
+#[async_trait]
+pub trait SetHears: Send + Sync {
+    /// False when nobody keeps it any more: the sitting ends, since nothing it finds would be kept.
+    async fn hears(&self, what: SetSaid) -> bool;
+}
+
 /// Why no sitting happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExamRefusal {
@@ -49,5 +56,5 @@ pub trait ExamHost: Send + Sync + 'static {
 
     /// The set she runs against her base alone: the tasks chosen, then each task sat by every arm on one fork of her,
     /// said as it is sat. `Ok` when the last was; a refusal after some were sat leaves those said.
-    async fn sit_set(&self, exam: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal>;
+    async fn sit_set(&self, exam: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal>;
 }
