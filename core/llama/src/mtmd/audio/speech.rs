@@ -165,7 +165,7 @@ impl<'s, 'c, 'm> Reading<'s, 'c, 'm> {
         match unsafe { sys::mtmd_helper_gen_audio_step_prompt(self.speaker.pipeline.as_ptr(), batch) } {
             0 => {
                 let state = unsafe { sys::llama_get_embeddings_ith(self.speaker.lctx.as_ptr(), -1) };
-                let state = NonNull::new(state.cast_mut()).ok_or(SpeechRefused::NoState)?;
+                let state = NonNull::new(state).ok_or(SpeechRefused::NoState)?;
                 Ok(Read::Whole(Speaking { speaker: self.speaker, state }))
             }
             left if left > 0 => Ok(Read::More(self)),
