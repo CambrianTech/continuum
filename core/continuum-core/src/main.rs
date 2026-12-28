@@ -700,7 +700,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
-                        "⚠️  TTS adapter not available: {}. TTS will use fallback (silence).",
+                        "⚠️  No voice here: {}. What is said stays text.",
                         e
                     );
                     tracing::warn!(
