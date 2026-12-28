@@ -194,12 +194,23 @@ look at. Sound sums: fourteen voices in a room are one thing to hear, and a mode
 - **Loss and clocks.** A voice with no span for a slot adds nothing to that slot; the bus never waits for it. Remote
   tracks arrive on the call's timeline already; local rings carry capture time. Two nodes' clocks are reconciled by the
   call's timeline, never by arrival order.
-- **Headroom is the format's job.** The bus sums wider than the samples and the mix is brought back to the ring's format
-  once, at the write; the rule (limit, not wrap) is stated with its measured cost in the validator.
+- **Subtract before saturating.** The bus is an `i32` sum per sample frame; bus minus her own span is exact in `i32`; the
+  result is clamped to the ring's `i16` once, at the write. A bus clipped first would hand a loud speaker a distorted
+  echo of herself.
+- **A mix is keyed by which voice is left out**, not by listener: `(call, minus: Option<Publication>)`, and the encoder
+  on it by `(model, call, opening, minus)`. Everyone who is not speaking hears the same samples, the whole bus. With
+  fourteen in a call and one speaking that is two mixes and two encoders, not fourteen. A mind who starts to speak takes
+  her own from there on; when she may return to the shared one is a fact of the encoder (its state must hold nothing
+  from before she fell silent), read per encoder, and until it is known she keeps her own for the call. Permits stay per
+  viewer, and one who joins takes rows from her joining only.
+- **A late voice.** A span not there when its slot is due is either waited for (delaying everyone) or left out (lost).
+  The bound on lateness comes from the measured spread of arrival times on real calls, stated with that measurement; it
+  is not chosen here.
 
 **Validator for the mixer.** Three tones at different pitches on three rings: each listener's mix holds exactly the other
 two (her own pitch absent to the noise floor); with one voice silent the bus does not stall; a voice arriving 40 ms
-late lands in its capture slot, not the current one; per-span cost counted at 3, 7 and 14 voices.
+late lands in its capture slot, not the current one; per-span cost counted at 3, 7 and 14 voices. A voice at full scale beside two
+quiet ones: the loud speaker's own mix holds the quiet two undistorted. Fourteen voices, one speaking: two mixes written.
 
 **A mind hears only on a model that hears** (Joel, 2026-12-28: "Wire up multimodal models for what they're good at not
 some hack"). No listener model beside her handing her text. The Qwen models our minds run on have no audio half (their
