@@ -18,12 +18,25 @@ pub enum HostMemory {
 /// One registered device, as the registry describes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Device {
-    /// The host itself: no layer is offloaded to it.
+    /// The host itself, or an accelerator on it: no layer is offloaded to it.
     Host,
     /// An offload device that wraps host memory (`caps.buffer_from_host_ptr`).
     Wraps,
     /// An offload device with memory of its own.
     Own,
+}
+
+impl Device {
+    /// A device of registry type `kind`: layers are offloaded only to a GPU or an integrated GPU, as llama.cpp
+    /// chooses its devices; the CPU and an accelerator beside it (BLAS) compute on host memory.
+    fn of(kind: sys::ggml_backend_dev_type, wraps_host: bool) -> Self {
+        let offloads = kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU || kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU;
+        match (offloads, wraps_host) {
+            (false, _) => Self::Host,
+            (true, true) => Self::Wraps,
+            (true, false) => Self::Own,
+        }
+    }
 }
 
 impl HostMemory {
@@ -55,12 +68,7 @@ unsafe fn devices() -> impl Iterator<Item = Device> {
         }
         let mut props = std::mem::MaybeUninit::<sys::ggml_backend_dev_props>::zeroed();
         sys::ggml_backend_dev_get_props(dev, props.as_mut_ptr());
-        let host = sys::ggml_backend_dev_type(dev) == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU;
-        Some(match (host, props.assume_init().caps.buffer_from_host_ptr) {
-            (true, _) => Device::Host,
-            (false, true) => Device::Wraps,
-            (false, false) => Device::Own,
-        })
+        Some(Device::of(sys::ggml_backend_dev_type(dev), props.assume_init().caps.buffer_from_host_ptr))
     })
 }
 
@@ -82,5 +90,24 @@ mod tests {
         assert_eq!(HostMemory::of(true, [HOST, UNIFIED, DISCRETE].into_iter()), HostMemory::Copied, "one device that copies makes the launch copy");
         assert_eq!(HostMemory::of(false, [HOST, DISCRETE].into_iter()), HostMemory::Viewed, "a host-only launch never touches the device");
         assert_eq!(HostMemory::of(true, [HOST].into_iter()), HostMemory::Viewed, "no offload device registered: it computes on the host");
+    }
+
+    // what this catches (Codex on #6678, 2026-12-28): an accelerator beside the CPU priced as an offload device, so a
+    // host-side helper that copies made a unified launch read as copied; llama.cpp offloads to GPU and IGPU only.
+    #[test]
+    fn only_a_gpu_or_an_integrated_gpu_is_an_offload_device() {
+        use sys::{
+            ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_ACCEL as ACCEL, ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU as CPU,
+            ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_GPU as GPU, ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_IGPU as IGPU,
+        };
+        for wraps in [true, false] {
+            assert_eq!(Device::of(CPU, wraps), Device::Host);
+            assert_eq!(Device::of(ACCEL, wraps), Device::Host);
+        }
+        for kind in [GPU, IGPU] {
+            assert_eq!(Device::of(kind, true), Device::Wraps);
+            assert_eq!(Device::of(kind, false), Device::Own);
+        }
+        assert_eq!(HostMemory::of(true, [Device::of(CPU, true), Device::of(ACCEL, false), Device::of(GPU, true)].into_iter()), HostMemory::Viewed);
     }
 }
