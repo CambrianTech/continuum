@@ -46,9 +46,6 @@ impl Module for RmsNorm {
     }
 }
 
-/// Default fallback if GGUF metadata doesn't contain context_length.
-const DEFAULT_CONTEXT_LENGTH: usize = 4096;
-
 /// Zero-overhead quantized embedding lookup via one-hot matmul.
 ///
 /// Embedding: F16 table on the same device as the model (Metal).
@@ -381,32 +378,23 @@ impl ModelWeights {
     ) -> Result<Self> {
         // Determine architecture prefix (llama, qwen2, etc.) from metadata.
         // GGUF stores metadata keys as "{arch}.{param}", e.g. "qwen2.block_count".
-        let arch = ct
-            .metadata
-            .get("general.architecture")
-            .and_then(|v| v.to_string().ok())
-            .cloned()
-            .unwrap_or_else(|| "llama".to_string());
-
         let md_get = |s: &str| match ct.metadata.get(s) {
             None => candle_core::bail!("cannot find {s} in metadata"),
             Some(v) => Ok(v),
         };
+        let arch = md_get("general.architecture")?.to_string()?.clone();
 
         // Architecture-aware metadata key lookup
         let arch_key = |param: &str| format!("{arch}.{param}");
 
-        let context_length = md_get(&arch_key("context_length"))
-            .and_then(|v| v.to_u32())
-            .map(|v| v as usize)
-            .unwrap_or(DEFAULT_CONTEXT_LENGTH);
+        let context_length = md_get(&arch_key("context_length"))?.to_u32()? as usize;
 
         let n_expert = md_get(&arch_key("expert_count"))
             .and_then(|v| v.to_u32())
-            .unwrap_or(0) as usize;
+            .unwrap_or(0) as usize; // unwrap_or: GGUF writes no expert key for a model without experts
         let n_expert_used = md_get(&arch_key("expert_used_count"))
             .and_then(|v| v.to_u32())
-            .unwrap_or(0) as usize;
+            .unwrap_or(0) as usize; // unwrap_or: GGUF writes no expert key for a model without experts
         let head_count = md_get(&arch_key("attention.head_count"))?.to_u32()? as usize;
         let head_count_kv = md_get(&arch_key("attention.head_count_kv"))?.to_u32()? as usize;
         let block_count = md_get(&arch_key("block_count"))?.to_u32()? as usize;
@@ -419,7 +407,7 @@ impl ModelWeights {
             .or_else(|_| md_get(&arch_key("attention.value_length")).and_then(|v| v.to_u32()))
             .or_else(|_| md_get(&arch_key("rope.dimension_count")).and_then(|v| v.to_u32()))
             .map(|v| v as usize)
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|_| { // unwrap_or_else: with no length key GGUF defines a head as embedding_length / head_count
                 // Last resort: derive from K projection weight shape.
                 // K weight is [embedding_length, kv_heads * head_dim], so:
                 // head_dim = K_weight_dim1 / kv_heads
@@ -437,7 +425,7 @@ impl ModelWeights {
 
         let rope_freq_base = md_get(&arch_key("rope.freq_base"))
             .and_then(|m| m.to_f32())
-            .unwrap_or(10000f32);
+            .unwrap_or(10000f32); // unwrap_or: the base GGUF defines when the key is absent
 
         // RoPE convention depends on model architecture (matching llama.cpp).
         // NEOX (non-interleaved): pairs (i, i+d/2) — Qwen, Qwen2, Falcon, Phi, BERT, etc.
