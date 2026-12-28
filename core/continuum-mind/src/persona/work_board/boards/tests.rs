@@ -144,5 +144,7 @@ async fn her_write_is_answered_by_a_read_begun_after_it() {
     assert!(writes.latest().is_none(), "a read that answered no writer is not a write read back");
     log.lands.add_permits(1);
     assert!(read_back.await.is_ok(), "the next one does");
-    assert_eq!(writes.changed().await.map(|said| said.value.room), Ok(room), "and the node says her write was read back");
+    // what this catches (Codex's review of #6722): the writer answered before the node said so, so a
+    // writer resuming on another thread read her holds as unchanged and kept stale hands one more act.
+    assert_eq!(writes.latest().map(|said| said.value.room), Some(room), "and the node has already said her write was read back");
 }

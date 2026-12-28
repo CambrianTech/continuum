@@ -171,8 +171,9 @@ impl Followed {
         }
     }
 
-    /// Whether the read answered a writer: her write is now in the board she reads.
-    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) -> bool {
+    /// The writers this read answers: their writes are now in the board they read. They are answered by
+    /// [`Followed::answer`], after the node has said so.
+    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) -> Vec<oneshot::Sender<()>> {
         let (board, unread) = match ended {
             Ok(Ok(board)) => (Some(board), None),
             Ok(Err(error)) => (None, Some(error.to_string())),
@@ -186,18 +187,25 @@ impl Followed {
         if let Some(says) = says {
             ctx.publish(&mut self.said, says);
         }
+        let mut answers = std::mem::take(&mut self.answers);
         // A read that failed answers no writer: her write was not read back, and she is dropped unanswered.
-        let answered = read && !self.answers.is_empty();
-        for seen in self.answers.drain(..) {
-            if read && seen.send(()).is_err() {
-                continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
-            }
+        if !read {
+            answers.clear();
         }
         // The log may or may not have held what came while it was read.
         if let Some(why) = again {
             self.read(why, ctx);
         }
-        answered
+        answers
+    }
+
+    /// Tell each writer her write was read back.
+    fn answer(&self, answers: Vec<oneshot::Sender<()>>) {
+        for seen in answers {
+            if seen.send(()).is_err() {
+                continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
+            }
+        }
     }
 
     /// Read the room again: now, or right after the read that is running.
@@ -239,9 +247,14 @@ impl Component for Boards {
                 }
             }
             BoardsIn::Read { room, ended } => {
-                let answered = self.rooms.get_mut(&room).is_some_and(|followed| followed.landed(ended, ctx));
-                if answered {
-                    ctx.publish(&mut self.wrote, WriteReadBack { room });
+                if let Some(followed) = self.rooms.get_mut(&room) {
+                    let answers = followed.landed(ended, ctx);
+                    if !answers.is_empty() {
+                        // Said before any writer is answered: a writer resumes on another thread and reads what
+                        // she holds at once, and must find this write unread (Codex's review of #6722).
+                        ctx.publish(&mut self.wrote, WriteReadBack { room });
+                    }
+                    followed.answer(answers);
                 }
             }
         }
