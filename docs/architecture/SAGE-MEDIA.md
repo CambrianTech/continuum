@@ -132,8 +132,10 @@ JSON. But nothing outside tests reads those samples: `Listening` counts frames, 
   protocol, no sentence fact, no samples in any event.
 - A mind's own node never loops her voice back: her local `OwnVoice` ring is the one her neighbours read; the track from
   the SFU is for other nodes.
-- Loss is the stream's own: a span the track did not deliver is a gap in the ring, as a dropped frame is in a camera's.
-  Nothing counts text against it.
+- Loss on the way is not visible in the ring. The call's receiver conceals it: libwebrtc 0.3.29's `AudioFrame` carries
+  data, rate, channels and length and no mark of concealment (`audio_frame.rs:18-23`), so a lost packet arrives as made-up
+  sound and the ring looks whole. A gap in the ring means only that our own reader fell behind. Nothing counts text
+  against either.
 - The words of a line said aloud stay in the room as they are.
 
 **Memory and buffering (Joel, 2026-12-28: "Don't dumb this down especially memory and buffering").** The camera path is
@@ -144,7 +146,7 @@ the model; a person's microphone path today is the one not to copy.
 | Who owns the memory | the core grants the producer its block files (`BlockWant` / `GrantedFiles`); the producer "fills them, and makes none itself" | the bridge allocates a `Vec<u8>` for every 20 ms frame | the core grants the forwarder the voice ring's file, a region of the one block layer, budgeted where every other block is |
 | What crosses the pipe | a frame header; pixels are already in shared memory | every sample, re-encoded byte by byte in a loop, as a payload | a span header (sequence, capture time); samples are already in the ring |
 | Copies per span | the decoder's buffer into the granted plane, once | decoder to `Vec`, `Vec` to pipe, pipe to the core, the core to its consumer | the decoder's 20 ms buffer into the ring's next span, once (320 samples, 640 bytes at 16 kHz); `i16` is the ring's own format, so no per-sample work |
-| Readers | map the same file; inference holds a slot by lease | the core's VAD and STT take their own copies | ears and the audio encoder map the same pages; on unified memory the encoder's input is that pointer, on a discrete GPU one pinned transfer per window |
+| Readers | map the same file; inference holds a slot by lease | the core's VAD and STT take their own copies | ears map the same pages. The audio encoder does not yet: at fork pin e1c3edb05 `mtmd_audio_stream_push` takes `const float *` and appends to its own vector (`mtmd.cpp:5738-5742`), and the ring is `i16` (`continuum-frame-block` `voice.rs:200`), so today that is one conversion and one copy per window on the CPU. Fork work first (Cormac, a sage PR): a push that borrows an `i16` span and converts once, straight into the encoder's own input |
 
 - **One jitter buffer, the call's.** `NativeAudioStream` hands frames already ordered, concealed and resampled by the
   call's own receiver; the forwarder asks it for the ring's rate and channel count so nothing is resampled twice and no
@@ -162,6 +164,13 @@ the model; a person's microphone path today is the one not to copy.
 **Who.** Fable: the remote audio track into the ring, and the node's voice model (PROVISIONING-SYSTEM.md, "A node's voice
 is a provisioned artifact"). Codex: the shared feed and the media-input seam. Cormac: ring to encoder on that seam, and
 the removal of text-line hearing when sound works.
+
+**A mind hears only on a model that hears** (Joel, 2026-12-28: "Wire up multimodal models for what they're good at not
+some hack"). No listener model beside her handing her text. The Qwen models our minds run on have no audio half (their
+published configs and the M5's projector, read 2026-12-28), and rows from one model's audio encoder are readable only by
+that model's own text half. Which model can be a mind that hears, sees, calls tools and fits each node is Cormac's
+comparison; Joel decides any change of a mind's model. Speech out and the audio stream are exposed in `core/llama` by
+Fable (`mtmd_gen_audio`, `mtmd_audio_stream`; neither is reachable from Rust today).
 
 **Source checks before code.**
 1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
