@@ -40,8 +40,14 @@ fn a_step_is_scoped_to_its_root_and_every_result_is_perceived_labelled_with_its_
     assert!(!from_b.contains("scope-a-output"), "shown whole, it carries no reopen call: {from_b}");
     assert!(!from_b.contains("task-b-only"), "the in-flight action renders at the tail, not in the ring");
     results.set_scope(Some("task-a".into()));
-    assert_eq!(results.recent_results_messages().join("\n"), from_b, "the ring is the same from either root");
-    assert!(results.active_action_full().is_none(), "B stays stored but inactive in A");
+    // what this catches (1795b7e3): B's newest result shown nowhere from A, left out of her history as the act in flight
+    // and out of the newest slot as another workspace's.
+    assert!(results.active_action_full().is_none(), "B's result does not ride as A's newest");
+    let from_a = results.recent_results_messages().join("\n");
+    let added = from_a.strip_prefix(&from_b).expect("test: the same prefix from either root");
+    assert!(added.contains("workspace task-b] task-b-only"), "it joins her history at the end, labelled: {added}");
+    let (renderings, in_flight) = results.action_renderings();
+    assert!(!in_flight && renderings.len() == 2, "her view's actions hold both");
     results.set_scope(Some("task-b".into()));
     results.answers("reported", None);
     shed(&results, 0);
