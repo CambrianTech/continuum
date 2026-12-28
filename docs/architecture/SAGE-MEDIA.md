@@ -136,6 +136,29 @@ JSON. But nothing outside tests reads those samples: `Listening` counts frames, 
   Nothing counts text against it.
 - The words of a line said aloud stay in the room as they are.
 
+**Memory and buffering (Joel, 2026-12-28: "Don't dumb this down especially memory and buffering").** The camera path is
+the model; a person's microphone path today is the one not to copy.
+
+| | Camera today (`livekit-bridge/src/camera.rs`) | A person's audio today (`agent.rs:605-630`) | A resident's voice, this design |
+|---|---|---|---|
+| Who owns the memory | the core grants the producer its block files (`BlockWant` / `GrantedFiles`); the producer "fills them, and makes none itself" | the bridge allocates a `Vec<u8>` for every 20 ms frame | the core grants the forwarder the voice ring's file, a region of the one block layer, budgeted where every other block is |
+| What crosses the pipe | a frame header; pixels are already in shared memory | every sample, re-encoded byte by byte in a loop, as a payload | a span header (sequence, capture time); samples are already in the ring |
+| Copies per span | the decoder's buffer into the granted plane, once | decoder to `Vec`, `Vec` to pipe, pipe to the core, the core to its consumer | the decoder's 20 ms buffer into the ring's next span, once (320 samples, 640 bytes at 16 kHz); `i16` is the ring's own format, so no per-sample work |
+| Readers | map the same file; inference holds a slot by lease | the core's VAD and STT take their own copies | ears and the audio encoder map the same pages; on unified memory the encoder's input is that pointer, on a discrete GPU one pinned transfer per window |
+
+- **One jitter buffer, the call's.** `NativeAudioStream` hands frames already ordered, concealed and resampled by the
+  call's own receiver; the forwarder asks it for the ring's rate and channel count so nothing is resampled twice and no
+  second queue sits between the track and the ring.
+- **The ring is the buffer.** It keeps 2 s (100 spans of 20 ms, `own_voice.rs`: `SPANS_A_SECOND`, `KEPT`), which is what a
+  reader may fall behind before it is told it missed some. A slow reader is told and jumps; it never makes the writer
+  wait, and nothing queues behind it.
+- **Nobody waits on a span.** The writer publishes the ring's head as state; a reader wakes on it, takes every span since
+  its cursor in one pass (a window, not span by span), and the encoder is fed windows sized to its own hop, never a
+  per-span call.
+- **Nothing is made for a voice nobody has open.** No opening, no forwarder, no ring: the track is not subscribed.
+- **The same change moves a person's microphone onto the ring**, so the copy-per-frame payload path is deleted rather
+  than left beside the new one; VAD and STT become readers of the ring.
+
 **Who.** Fable: the remote audio track into the ring, and the node's voice model (PROVISIONING-SYSTEM.md, "A node's voice
 is a provisioned artifact"). Codex: the shared feed and the media-input seam. Cormac: ring to encoder on that seam, and
 the removal of text-line hearing when sound works.
@@ -147,7 +170,7 @@ the removal of text-line hearing when sound works.
    once, at the forwarder, on the audio thread.
 3. Which node writes the ring when both minds are on one node and in a call: the local `OwnVoice` only (by test).
 
-**Validator.** Two bridges in loopback on one machine: a PCM tone published as one participant's audio track arrives in
+**Validator.** Counted, not asserted: allocations and bytes copied per span on the forwarder (target: zero allocations, 640 bytes once), and bytes on the pipe per span (a header). Two bridges in loopback on one machine: a PCM tone published as one participant's audio track arrives in
 the other side's `Rings<Voice>` with the same samples and a monotonic capture time; with the publisher's camera stopped
 and restarted mid-tone the voice ring's opening does not change. **Live receipt:** two residents on two nodes, no person
 present; one speaks, the other's ring holds her samples.
