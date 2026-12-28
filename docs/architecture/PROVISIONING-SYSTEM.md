@@ -149,12 +149,22 @@ and is mute all the same.
   Which quantization a node runs is chosen the way a chat model's is (`select_best_fit`): by what the
   node measures, starting from one entry and adding a second only with a real-time-factor receipt
   from two nodes.
-- **When.** At first need, never at boot and never by a script: the first time a voice of this node is
-  asked for (`Asked::wanted` turns true for one of its minds, or a call session opens), the speech
-  owner asks the provisioner for the voice; until it is placed the node's state is the typed
-  "no voice here" of #6703 (`Channels::voiced`), with its cause (absent, fetching N of M bytes,
-  refused: digest or disk), and nobody is offered as hearable. When the file lands the state turns,
-  and the offer appears in each mind's view at her next act. Boot never waits on a download.
+- **When.** A node that hosts a mind needs a voice, as it needs its embedder: the need is true without
+  anyone asking. It must not wait for an ask, because a mind asks only for what her view offers, her
+  view offers only what can be made (#6703), and it can be made only after the fetch: two residents
+  with no person present would never start it, which is the one case this is for (Cormac's review,
+  2026-12-28). So the voice is fetched by the module that already fetches what every node lacks
+  (`modules/floor_fetch.rs`, with the `Missing` kinds #6701 adds for the embedder): off the boot path,
+  one fetch at a time, the host's `Retry-After` honoured, refused when it would leave the volume
+  critically full. Until every entry of the set is placed the node's state is the typed "no voice
+  here" (`Channels::voiced`, #6703) with its cause (absent, fetching N of M bytes, refused: digest or
+  disk), and nobody is offered as hearable; when the set lands the state turns and the offer appears
+  in each mind's view at her next act. Boot never waits on a download, and a line said aloud never
+  starts one.
+- **A voice is a set.** The model alone is not a voice: Kokoro also reads `tokenizer.json` and
+  `voices/<id>.bin` (`kokoro.rs`: `load_vocab`, `find_voices_dir`, `load_voice_embedding`). "Found
+  where it is" is true of the whole set or of nothing; the Intel Mac's lone model file is found, and
+  the two entries it lacks are fetched.
 - **Disk.** The voice is pinned in the `ProvisionPlan` while any mind of this node can be heard, and
   is evictable cache otherwise, under the same budget as every other artifact (section 5).
 - **Silence.** `silence` is a test fixture and is in no order of choice (#6703). A node with no voice
@@ -166,20 +176,26 @@ and is mute all the same.
 models/piper/" advice.
 
 **Source checks before code.**
-1. Who else reads `voice_model_path` (whisper, VAD, the phonemizer): each moves to the source in the
-   same change or the root cannot be deleted. Count them first.
+1. ANSWERED (grep at canary d90e9b6257, Cormac and Fable): `voice_model_path` has 30 call sites in
+   9 files: Kokoro, Piper, Orpheus, Pocket, `tts_service.rs` (a test), Whisper, Moonshine and the
+   Silero VAD. So `model_root.rs` goes only when hearing and the VAD ask the source too: slice 1 is
+   Kokoro through `VoiceSource` with the root function pointed at the catalog's root; slice 2 is
+   hearing and the VAD, and the file is deleted there.
 2. Whether hearing (`ggml-base.en.bin`, present on the M5 under `~/.continuum/models/whisper`) is the
    same change or the next: the same source should carry it, and a file already present must be found
    or moved by an explicit one-time migration, never re-downloaded.
-3. Where the speech owner can hear "a voice of this node is wanted" without polling: `Asked` has a
-   `moved` reader today (`media/channels.rs`).
-4. `kokoro.rs` loads speaker embeddings from `voices/<id>.bin`; the JSON list fetches one `voices.bin`.
-   Which the engine reads decides the catalog's entries.
+3. WITHDRAWN: the fetch no longer waits on an ask.
+4. ANSWERED: Kokoro reads one file per speaker, `voices/<id>.bin`, falling back to `af.bin`
+   (`kokoro.rs:186-203`); the JSON list's single `voices.bin` is read by nothing. The entries are the
+   model, `tokenizer.json`, and each speaker file a mind of this node is given.
+5. The pinned model entry is verified on a real node: the Intel Mac's
+   `kokoro-82m/model_q8f16.onnx` hashes to `04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0`,
+   86,033,585 bytes, the host's oid and size (Cormac, 15:14Z).
 
-**Validator (seconds, any machine).** A `VoiceSource` over a local fixture host: absent, then asked,
-then placed and verified; a wrong digest is refused and the state names it; a second ask during the
-fetch joins the first. **Live receipt:** on each of the three nodes, the boot log shows no engine
-chosen until a voice is wanted, then the fetch, then one resident's sentence heard by another with
+**Validator (seconds, any machine).** A `VoiceSource` over a local fixture host: absent, then the
+node hosts a mind, then placed and verified; a wrong digest is refused and the state names it; a set with one entry missing is still
+"no voice"; no ask of any mind starts or is needed for the fetch. **Live receipt:** on each of the three nodes, the boot log shows "no voice here",
+then the fetch with no person present, then one resident's sentence heard by another with
 `unheard == 0` (card f2252e5e).
 
 ## Invariants
