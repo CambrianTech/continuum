@@ -5,7 +5,9 @@
 //! before the sum is brought into a sample's range, so a sum that was too loud for a sample leaves no echo of her in it.
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
+
+use crate::{ClockMap, Span};
 
 /// One slot of the timeline as a sum. An `i32` holds 65,536 voices at full scale.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -102,6 +104,36 @@ impl<V: Ord + Clone> Sounded<V> {
 /// A held span of a voice: its samples where the speaker wrote them.
 pub trait Laid {
     fn samples(&self) -> &[i16];
+}
+
+/// Where one voice's spans lie on the timeline.
+///
+/// A stamp is whole microseconds and a sample frame is not, so two spans said without a break and placed by their stamps
+/// could overlap or part by a sample frame, which is heard as a click. A span that follows on is placed by the count; a
+/// stamp says where a voice begins again after a pause.
+#[derive(Clone, Copy, Debug)]
+pub struct Track {
+    rate: NonZeroU32,
+    clock: ClockMap,
+    /// The count and the place just after the last span placed.
+    after: Option<(u64, u64)>,
+}
+
+impl Track {
+    pub fn new(rate: NonZeroU32, clock: ClockMap) -> Self {
+        Self { rate, clock, after: None }
+    }
+
+    /// The sample frame of the timeline `span` begins at. Before the timeline's own beginning is its beginning.
+    pub fn place(&mut self, span: Span) -> u64 {
+        let said = i128::from(self.clock.arrived.0) + i128::from(span.captured_at.0) - i128::from(self.clock.captured.0);
+        let stamped = u64::try_from(said * i128::from(self.rate.get()) / 1_000_000).unwrap_or(0); // unwrap_or: said before the timeline began
+        let counted = self.after.and_then(|(count, place)| Some(place + span.first.checked_sub(count)?));
+        // two roundings down, of the stamp and of its place, are less than two sample frames at any rate below a megahertz
+        let at = counted.filter(|counted| counted.abs_diff(stamped) < 2).unwrap_or(stamped); // unwrap_or: it did not follow on
+        self.after = Some((span.end(), at + u64::from(span.frames.get())));
+        at
+    }
 }
 
 /// How a mix is cut and how long it waits, in sample frames.
@@ -209,6 +241,7 @@ impl<V: Ord + Clone, H: Laid> Desk<V, H> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{ArrivalTime, CaptureTime};
 
     const FRAMES: u16 = 320;
 
@@ -282,6 +315,26 @@ mod tests {
         sounded.sounds(&5, 960);
         assert_eq!(sounded.left_out(|voice| *voice == 5, 0), [3].into(), "she opened only the fifth");
         assert_eq!(names(&sounded, 640), [BTreeSet::new(), [5].into()].into(), "the third is forgotten");
+    }
+
+    // what this catches: a click between two spans said without a break, because their stamps were rounded; a voice held to
+    // its count across a pause, so it lands where it was not said; and two producers' clocks taken for one.
+    #[test]
+    fn a_voice_is_placed_by_its_count_and_by_its_stamp_after_a_pause() {
+        let rate = NonZeroU32::new(24_000).expect("test: not zero");
+        let clock = ClockMap { captured: CaptureTime(9_000_000), arrived: ArrivalTime(1_000_000), uncertain: 0 };
+        let frames = NonZeroU16::new(FRAMES).expect("test: not zero");
+        let mut track = Track::new(rate, clock);
+        let mut place = |nth: u64, pause: u64| {
+            let captured_at = CaptureTime(9_000_000 + pause + nth * u64::from(FRAMES) * 1_000_000 / 24_000); // rounded down, 13,333.3
+            track.place(Span { first: nth * u64::from(FRAMES), frames, captured_at })
+        };
+        for nth in 0..1_000 {
+            assert_eq!(place(nth, 0), 24_000 + nth * u64::from(FRAMES), "span {nth}");
+        }
+        let resumed = place(1_000, 500_000);
+        assert!(resumed.abs_diff(24_000 + 1_000 * u64::from(FRAMES) + 12_000) < 2, "half a second later: {resumed}");
+        assert_eq!(place(1_001, 500_000), resumed + u64::from(FRAMES));
     }
 
     impl Laid for Vec<i16> {

@@ -30,8 +30,8 @@ mod tests {
     // long lay between their openings.
     #[test]
     fn two_producers_of_this_process_are_on_one_clock() {
+        node_time(Instant::now()); // the clock has begun, however long this thread is held up from here
         let first = Instant::now();
-        node_time(first); // the clock begins no later than this
         let (first, second) = (first + Duration::from_millis(40), first + Duration::from_millis(290));
         let (one, other) = (own_clock(first), own_clock(second));
         assert_eq!(other.captured.0 - one.captured.0, 250_000);

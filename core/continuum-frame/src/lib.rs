@@ -29,7 +29,7 @@ mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
 pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput};
-pub use mix::{Cut, Desk, Laid, Mixed, Slot, Sounded};
+pub use mix::{Cut, Desk, Laid, Mixed, Slot, Sounded, Track};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
