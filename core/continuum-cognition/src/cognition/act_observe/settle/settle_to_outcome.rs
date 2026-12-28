@@ -8,8 +8,9 @@ pub(super) async fn settle_to_outcome<'c>(
     budget: TurnBudget,
     mut framing: TurnFraming,
     mut conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
-    mut credit: Option<&mut (dyn TurnCredit + 'c)>,
+    owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
+    let TurnOwner { mut credit, mut hands } = owner;
     // The turn's room comes FROM the burst — witnessed non-nil at construction,
     // so the drive can no longer disagree with the rendered header (#425).
     let room_id: Uuid = burst.room.as_uuid();
@@ -325,6 +326,11 @@ pub(super) async fn settle_to_outcome<'c>(
             );
         }
         let may_act = budget.allows(acts + non_act_steps) && discovery_open;
+        // The hands this step acts with: what she holds can move between two steps (a claim she took, a lease
+        // taken again for her), and the step keeps what it is given here.
+        if let Some(following) = hands.as_deref_mut() {
+            burst.hands = following.for_step().await;
+        }
         let act_started = std::time::Instant::now();
         continuum_base::probe!(
             class = "settle.tick.start",

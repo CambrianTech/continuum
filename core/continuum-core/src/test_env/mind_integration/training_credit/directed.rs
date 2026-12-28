@@ -110,7 +110,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         crate::cognition::act_observe::TurnBudget::Steps(8),
         TurnFraming::ambient(),
         &mut conversation,
-        Some(&mut capture),
+        crate::cognition::act_observe::TurnOwner { credit: Some(&mut capture), hands: None },
     ));
     tokio::select! {
         _ = entered.notified() => {},
