@@ -269,7 +269,11 @@ impl WorkingMemory {
     /// holding any of it puts that one back.
     pub(crate) fn replace_head(&self, activity: continuum_persona_engine::protocol::ActivityId, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
         self.touch();
-        match self.heads.lock().insert(activity, head) {
+        let mut heads = self.heads.lock();
+        // A head that holds nothing is no entry: a rollback to "none before this stream's first" removes it, so a
+        // checkpoint never writes an empty one.
+        let before = if head.is_empty() { heads.remove(&activity) } else { heads.insert(activity, head) };
+        match before {
             Some(before) => before,
             None => Default::default(),
         }

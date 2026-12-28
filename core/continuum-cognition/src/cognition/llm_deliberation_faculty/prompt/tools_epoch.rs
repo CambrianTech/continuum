@@ -513,14 +513,15 @@ impl LlmDeliberationFaculty {
     }
 
     /// The head `activity`'s stream holds, from one read: its tool set, and the text it was sent with as two shared
-    /// handles.
+    /// handles. For the act that needs the whole head; a reader of one part uses [`Self::held_tools_of`].
     pub(in super::super) fn held_head(&self, activity: ActivityId) -> KeptHead {
         self.head_of(activity, |head| head.held.again())
     }
 
-    /// The same sent text again: two shared handles, not a copy of the text.
-    fn shared(sent: &SentHead) -> SentHead {
-        SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) }
+    /// Read `activity`'s held tool set in place, under its head's lock: one part of it, never a copy of the head
+    /// (Codex's review of 7ace2cedcb).
+    pub(in super::super) fn held_tools_of<R>(&self, activity: ActivityId, read: impl FnOnce(Option<&ToolsEpoch>) -> R) -> R {
+        self.head_of(activity, |head| read(head.held.tools.as_ref()))
     }
 
     /// The text an act sends for its head.
@@ -572,7 +573,7 @@ impl LlmDeliberationFaculty {
     fn publish(&self, head: HeldHead) -> Replaced {
         let HeldHead { activity, tools, sent, .. } = head;
         self.head_of(activity, |stream| {
-            let kept = self.working_memory.as_deref().map(|memory| memory.replace_head(activity, KeptHead { tools: Some(tools.clone()), sent: Some(Self::shared(&sent)) }));
+            let kept = self.working_memory.as_deref().map(|memory| memory.replace_head(activity, KeptHead { tools: Some(tools.clone()), sent: Some(sent.shared()) }));
             Replaced { held: std::mem::replace(&mut stream.held, KeptHead { tools: Some(tools), sent: Some(sent) }), kept }
         })
     }

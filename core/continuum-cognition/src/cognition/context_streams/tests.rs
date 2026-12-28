@@ -106,6 +106,11 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
     both.restore(serde_json::from_str(&serde_json::to_string(&after.snapshot()).expect("encode")).expect("decode"));
     assert_eq!(both.kept_head(ACTIVITY), kept(), "each stream resumes the head IT was sent");
     assert_eq!(both.kept_head(other).tools, Some(turned));
+    // what this catches (Codex's review of 7ace2cedcb): a refused first act rolling a stream back to "no head" and
+    // leaving an empty entry that every later checkpoint writes. A head that holds nothing is no entry.
+    let rolled = both.replace_head(other, KeptHead::default());
+    assert!(rolled.tools.is_some(), "the rollback returns what the stream held");
+    assert_eq!(both.snapshot().heads, vec![(ACTIVITY, kept())], "the emptied stream is gone from her checkpoint");
     // a checkpoint written before any head was kept still loads, her heads chosen afresh
     let listed = "\"listed\":[\"code/edit\",\"code/read\",\"work/list\"]}";
     let end = format!("{listed},\"sent\":null}}]]");

@@ -58,14 +58,29 @@ pub struct KeptHead {
     pub(crate) sent: Option<SentHead>,
 }
 
-/// Her heads, one per activity: the head each of her streams was last sent.
+impl SentHead {
+    /// The same sent text again: two shared handles, not a copy of the text.
+    pub(crate) fn shared(&self) -> Self {
+        Self { system: Arc::clone(&self.system), specs: Arc::clone(&self.specs) }
+    }
+}
+
+/// Her heads, one per activity: the head each of her streams was last sent. An activity holds an entry from its
+/// stream's first sent head for as long as her working memory keeps that activity's view; nothing retires either
+/// when an activity ends for good (card 19bf3e91 names that owner).
 pub(crate) type ActivityHeads = std::collections::HashMap<continuum_persona_engine::protocol::ActivityId, KeptHead>;
 
 impl KeptHead {
     /// This head again: its tool set, and its sent text as the same two shared handles, never a copy of the text.
+    /// For a reader that needs the whole head (a resume, a checkpoint write, a rollback); a reader of one part reads
+    /// it in place (`LlmDeliberationFaculty::held_tools_of`).
     pub(crate) fn again(&self) -> Self {
-        let sent = self.sent.as_ref().map(|sent| SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) });
-        Self { tools: self.tools.clone(), sent } // cold: one small name list per act, the text is shared
+        Self { tools: self.tools.clone(), sent: self.sent.as_ref().map(SentHead::shared) } // cold: a resume, a checkpoint write or a rollback, never an act's read of one part
+    }
+
+    /// Nothing is held: neither a tool set nor sent text. Such a head is no entry of her heads at all.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.tools.is_none() && self.sent.is_none()
     }
 
     /// The text it was sent with, when an act sends this same head again: these verbs, at these levels, under this menu.
@@ -74,7 +89,7 @@ impl KeptHead {
         if held.names != names || held.levels != levels || held.menu != *menu {
             return None;
         }
-        self.again().sent
+        self.sent.as_ref().map(SentHead::shared)
     }
 }
 
@@ -86,7 +101,7 @@ impl KeptHead {
 /// does not re-reads once, as it would have, and keeps its own head from then. Dropping it instead would re-choose
 /// every stream's head at the deploy and re-read every stream of every mind whole (the 2026-12-27 lesson: 700k tokens).
 pub(crate) fn restored(kept: ActivityHeads, one: KeptHead, viewed: impl Iterator<Item = continuum_persona_engine::protocol::ActivityId>) -> ActivityHeads {
-    if !kept.is_empty() || (one.tools.is_none() && one.sent.is_none()) {
+    if !kept.is_empty() || one.is_empty() {
         return kept;
     }
     viewed.map(|activity| (activity, one.again())).collect() // cold: once per restore, the migration above

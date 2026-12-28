@@ -123,10 +123,10 @@ impl LlmDeliberationFaculty {
     /// The verbs `activity`'s menu lists: its head's epoch's while that stream holds one (a verb registered since
     /// joins her menu at that head's next epoch), else every verb she is authorized for.
     pub(in super::super) fn menu_listed(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Vec<String> {
-        match self.held_head(activity).tools {
-            Some(held) => held.listed,
+        self.held_tools_of(activity, |held| match held {
+            Some(held) => held.listed.clone(),
             None => self.registry_listed(),
-        }
+        })
     }
 
     /// Every verb she is authorized for, the menu a new epoch of her head lists.

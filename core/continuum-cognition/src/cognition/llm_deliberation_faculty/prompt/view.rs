@@ -294,7 +294,7 @@ impl LlmDeliberationFaculty {
         // Her hands and her framing (the head of her prompt), and her grounding: each a consumer
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.offer_of(hands, &claim);
-        let held_menu = self.held_head(crate::cognition::context_streams::activity::of_step(ws)).tools.as_ref().map(|held| held.menu().clone());
+        let held_menu = self.held_tools_of(crate::cognition::context_streams::activity::of_step(ws), |held| held.map(|held| held.menu().clone()));
         let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:
