@@ -44,6 +44,7 @@ pub mod perception_registry;
 pub mod projection;
 pub mod rings;
 pub mod voice_ring;
+pub mod voice_ring_file; // the file a voice's samples live in, made by the core
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{
