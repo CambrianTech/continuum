@@ -247,7 +247,7 @@ frame. They take the same form and the same owner:
 |---|---|---|
 | Form | `Projected`, beside `Generated`, `Tokens` and `Text` | the same form: rows, their span of time, the encoder's identity |
 | Made | once per frame and layout | once per mix and stretch of time, at the pace of the sound |
-| Key | the frame's identity, the layout, the projector | the mix (the voices summed and those left out), the sample range on the node's media clock, the encoder and its stream epoch |
+| Key | the frame's identity, the layout, the projector | the mix (the voices summed and those left out), the sample range on the node's media clock, the encoder, its stream epoch and the size of the pushes it was stepped after (measured on LFM3-Omni-2B, Intel Mac, 2026-12-28: the same samples in 1 s pushes and in 20 ms pushes give rows 0.6 pct apart, cause not established, so one fixed push size per encoder, catching up included) |
 | Shared | every viewer of that frame at that layout takes the same rows | every listener of that mix takes the same rows; the sound is encoded once however many hear it |
 | Hers | her permit, her cursor, her place in her own sequence | the same: permits per listener, a cursor per listener, rows from her joining only |
 | Kept | sealed under her key with her turn; a handle reopens it or says it is gone | the same chain; a stretch that left the cache reopens as an unheard interval, never as later sound |
@@ -264,7 +264,9 @@ frame. They take the same form and the same owner:
   **Open, for Joel:** whether a mind should ever take her own sound, for example to hear how her voice came out.
 - **What is shared and what is not.** Shared: the samples (rings), the mixes, the encoder weights, the rows of a mix.
   Never shared: a cursor, a permit, a sequence, or encoder state across a join or a change of who is left out.
-- **Cost, to be measured first:** rows a second per encoder (so what a minute of talk costs a window), and the cache hit
+- **First numbers** (Cormac, LFM3-Omni-2B on the Intel Mac's CPU, niced beside a serving core, 2026-12-28): 12.7 rows a
+  second of sound, so a minute heard is about 760 rows of a window; 83 to 104 ms of encoding per second of sound.
+- **Cost, still to be measured:** rows a second per encoder on each node's own model (so what a minute of talk costs a window), and the cache hit
   rate of heard rows at 3, 7 and 14 listeners on one call.
 
 **Source checks before code.**
