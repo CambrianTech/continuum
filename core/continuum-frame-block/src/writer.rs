@@ -47,6 +47,22 @@ pub struct NewBlock {
     pub slots: u8,
 }
 
+impl NewBlock {
+    /// How long its file is. The mapping is whole pages: a device that wraps the block with no copy takes whole pages
+    /// only (three tight 1280x720 slots end 2,048 bytes into a 16 KiB page). Only the mapped length is rounded; slots and
+    /// offsets are where they were, and the tail past the last slot is never written or named.
+    pub fn len(&self) -> io::Result<usize> {
+        let refused = |why| io::Error::new(io::ErrorKind::InvalidInput, why);
+        self.slot_len
+            .checked_mul(u64::from(self.slots))
+            .and_then(|len| usize::try_from(len).ok())
+            .filter(|len| *len > 0)
+            .ok_or_else(|| refused("a frame block of no slots or no bytes"))?
+            .checked_next_multiple_of(continuum_host::page::size()?)
+            .ok_or_else(|| refused("a frame block longer than this address space"))
+    }
+}
+
 /// Why a frame was not placed. None of them writes anything.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Skipped {
@@ -98,19 +114,7 @@ impl Writer {
     /// because a file an earlier producer left may still be mapped by a reader holding frames in the slots this
     /// table starts out calling free. It is sparse: a slot costs memory and drive only once written.
     pub fn create(new: NewBlock) -> io::Result<Self> {
-        let len = new
-            .slot_len
-            .checked_mul(u64::from(new.slots))
-            .and_then(|len| usize::try_from(len).ok())
-            .filter(|len| *len > 0)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block of no slots or no bytes"))?;
-        // The mapping is whole pages: a device that wraps the block with no copy takes whole pages only (three
-        // tight 1280x720 slots end 2,048 bytes into a 16 KiB page). Only the mapped length is rounded; slots
-        // and offsets are where they were, and the tail past the last slot is never written or named.
-        let len = len
-            .checked_next_multiple_of(continuum_host::page::size()?)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
-        Ok(Self::empty(MappedRegion::create_new(&new.path, len)?, new))
+        Ok(Self::empty(MappedRegion::create_new(&new.path, new.len()?)?, new))
     }
 
     /// Fill the block its owner made for this producer alone and `announced` to it. Nothing is created or extended, and

@@ -166,8 +166,12 @@ impl AnnouncedLuma {
     /// Map the announced file, for a consumer that wraps the mapping in its own owner before reading
     /// ([`LumaReader::over`]). Its length is this host's layout of the announced shape.
     pub fn map(&self) -> Result<MappedRegion, RingError> {
-        let layout = LumaLayout::new(self.geometry, continuum_host::page::size()?)?;
-        Ok(MappedRegion::open(&self.path, layout.slots().len())?)
+        Ok(MappedRegion::open(&self.path, self.len()?)?)
+    }
+
+    /// How long its file is: this host's layout of the announced shape.
+    pub fn len(&self) -> Result<usize, RingError> {
+        Ok(LumaLayout::new(self.geometry, continuum_host::page::size()?)?.slots().len())
     }
 }
 
