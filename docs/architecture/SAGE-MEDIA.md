@@ -165,6 +165,37 @@ the model; a person's microphone path today is the one not to copy.
 is a provisioned artifact"). Codex: the shared feed and the media-input seam. Cormac: ring to encoder on that seam, and
 the removal of text-line hearing when sound works.
 
+**The mixer (Joel, 2026-12-28: "it's so much like video but has to enter a mixer too. Hard. You don't hear your own
+voice").** This is where sound stops being like a camera. Pictures stay apart: fourteen cameras are fourteen things to
+look at. Sound sums: fourteen voices in a room are one thing to hear, and a model's audio encoder takes one stream.
+
+| | Picture | Sound |
+|---|---|---|
+| What a listener takes | the cameras she chose, each its own frames | one mix of every voice she has open, minus her own |
+| Cost as a call grows | per camera looked at | one encoder stream per listener, however many speak |
+| Alignment | each frame alone | every voice placed on the call's timeline by capture time before it is summed |
+
+- **Mix-minus, computed once.** A call has one bus per 20 ms span: the sum of every voice on the timeline. A listener's
+  mix is the bus minus her own span. One sum and one subtraction per listener: order N, not N squared, and each ring is
+  read once. A listener who has only some voices open (a room with a few audio connections) gets the sum of those.
+- **Her own voice never reaches her ear.** It is subtracted by identity (her own publication), not by level or by
+  guessing. What she said she knows from having said it.
+- **The mixer is a SAGE component per call**, running at the pace of the sound and only while someone is listening. It
+  reads the voice rings by cursor and writes each listener's mix as spans in a ring of the same kind, so the encoder and
+  ears read a mix exactly as they would read one voice. No new buffer type, no queue.
+- **Who is speaking is a fact beside the mix, not in it.** A sum has no speakers. Each span of a mix carries which
+  publications were above their own floor in it (the mouth already meters level per span), so a mind can know who she is
+  hearing without a second model listening.
+- **Loss and clocks.** A voice with no span for a slot adds nothing to that slot; the bus never waits for it. Remote
+  tracks arrive on the call's timeline already; local rings carry capture time. Two nodes' clocks are reconciled by the
+  call's timeline, never by arrival order.
+- **Headroom is the format's job.** The bus sums wider than the samples and the mix is brought back to the ring's format
+  once, at the write; the rule (limit, not wrap) is stated with its measured cost in the validator.
+
+**Validator for the mixer.** Three tones at different pitches on three rings: each listener's mix holds exactly the other
+two (her own pitch absent to the noise floor); with one voice silent the bus does not stall; a voice arriving 40 ms
+late lands in its capture slot, not the current one; per-span cost counted at 3, 7 and 14 voices.
+
 **A mind hears only on a model that hears** (Joel, 2026-12-28: "Wire up multimodal models for what they're good at not
 some hack"). No listener model beside her handing her text. The Qwen models our minds run on have no audio half (their
 published configs and the M5's projector, read 2026-12-28), and rows from one model's audio encoder are readable only by
