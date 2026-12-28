@@ -140,6 +140,11 @@ fn handle_client(
                     pending.drain(..4 + frame_len);
                     continue;
                 }
+                if kind == continuum_bridge_protocol::MediaKind::VoiceAnswer {
+                    manager.voices.answered(channel, payload);
+                    pending.drain(..4 + frame_len);
+                    continue;
+                }
                 if kind == continuum_bridge_protocol::MediaKind::VideoBlockRelease {
                     manager.cameras.release(channel, payload);
                     pending.drain(..4 + frame_len);
@@ -165,6 +170,8 @@ fn handle_client(
                         continuum_bridge_protocol::MediaKind::VideoBlock
                         | continuum_bridge_protocol::MediaKind::VideoLuma
                         | continuum_bridge_protocol::MediaKind::VideoBlockAnswer
+                        | continuum_bridge_protocol::MediaKind::VoiceSpan
+                        | continuum_bridge_protocol::MediaKind::VoiceAnswer
                         | continuum_bridge_protocol::MediaKind::VideoBlockRelease => {
                             warn!("🌉 VideoBlock is an inbound-only kind — dropped");
                         }

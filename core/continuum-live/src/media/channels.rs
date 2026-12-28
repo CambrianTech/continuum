@@ -97,6 +97,16 @@ impl Speakers {
         self.voiced.store(true, Ordering::Relaxed);
     }
 
+    /// Whether `mind` speaks on this node: her voice is made here, never taken from a call.
+    pub fn speaks_here(&self, mind: Uuid) -> bool {
+        self.minds.lock().contains_key(&mind)
+    }
+
+    /// Whether a mind here goes by `name`: no voice from a call is heard under it.
+    pub fn named(&self, name: &str) -> bool {
+        self.minds.lock().values().any(|(_, hers)| hers.as_ref() == name)
+    }
+
     pub fn here(&'static self, mind: Uuid, name: Arc<str>) -> Speaks {
         static STAYS: AtomicU64 = AtomicU64::new(0);
         let stay = STAYS.fetch_add(1, Ordering::Relaxed);

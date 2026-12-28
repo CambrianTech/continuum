@@ -4,13 +4,12 @@
 //! call says when they are heard ([`Line::tells`]) and the ring says nothing twice.
 
 use std::num::{NonZeroU16, NonZeroU32};
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Instant;
 
 use continuum_flow::dataflow::OwnerId;
 use continuum_frame::{Generation, SourceId, VoiceGeometry};
-use continuum_frame_block::voice::{VoiceRing, VoiceWriter};
+use continuum_frame_block::voice::VoiceWriter;
 use continuum_frame_block::RingError;
 use continuum_sage::component::{node, start, Running};
 use uuid::Uuid;
@@ -18,7 +17,9 @@ use uuid::Uuid;
 use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
 use crate::live::transport::bridge_client::{heard, Speaking, VoiceHeard};
 use crate::media::clock::own_clock;
-use crate::media::frame_block::{open_voice, Node, Opening, Unheld};
+use crate::media::camera_files::Unmade;
+use crate::media::frame_block::{Node, Opening, Unheld};
+use crate::media::voice_ring_file::{make, Place, VoiceRingFile, Wanted};
 use crate::media::rings::{OpenedRing, Publication};
 use crate::media::voice_ring::VoiceRings;
 
@@ -36,13 +37,19 @@ pub enum Voiceless {
     Ring(#[from] RingError),
     #[error(transparent)]
     Unheld(#[from] Unheld),
+    #[error(transparent)]
+    Unmade(#[from] Unmade),
+}
+
+/// How many spans a voice ring of `a_second` spans a second keeps: as long as her own does.
+pub(crate) fn kept(a_second: u32) -> Option<NonZeroU16> {
+    u16::try_from(a_second * u32::from(KEPT.get()) / u32::from(SPANS_A_SECOND)).ok().and_then(NonZeroU16::new)
 }
 
 pub struct OwnVoice {
     of: Publication,
     opening: Opening,
     rate: u32,
-    path: PathBuf,
     rings: &'static VoiceRings,
     mouth: Running<Mouthing>,
 }
@@ -53,19 +60,22 @@ pub struct Opens {
     pub of: Publication,
     pub rings: &'static VoiceRings,
     pub regions: Node,
+    pub place: Place,
 }
 
 impl OwnVoice {
     /// Open her voice at `rate` samples a second.
-    pub fn open(Opens { by, of, rings, regions }: Opens, rate: u32) -> Result<Self, Voiceless> {
+    pub fn open(Opens { by, of, rings, regions, place }: Opens, rate: u32) -> Result<Self, Voiceless> {
         static OPENED: AtomicU32 = AtomicU32::new(0);
         let a_second = NonZeroU32::new(rate).ok_or(Voiceless::Rate(rate))?;
         let span = u16::try_from(rate / u32::from(SPANS_A_SECOND)).ok().and_then(NonZeroU16::new).ok_or(Voiceless::Rate(rate))?;
         let geometry = VoiceGeometry { rate: a_second, channels: NonZeroU16::MIN, span, slots: KEPT };
-        let path = std::env::temp_dir().join(format!("continuum-voice-{}", Uuid::new_v4()));
         let source = SourceId(OPENED.fetch_add(1, Ordering::Relaxed)); // names the opening's file only: a listener asks by publication
-        let writer = VoiceWriter::create(VoiceRing { path: path.clone(), source, generation: Generation(1), geometry })?;
-        let reader = open_voice(regions().map_err(Unheld::Node)?.as_ref(), writer.ring())?;
+        let wanted = Wanted { source, generation: Generation(1), geometry };
+        let regions = regions().map_err(Unheld::Node)?;
+        // the name goes as soon as her mouth has the file mapped: readers and mouth keep it without one
+        let VoiceRingFile { reader, ring, names: _names } = make(place().map_err(Unmade::File)?, regions.as_ref(), wanted)?;
+        let writer = VoiceWriter::fill(ring)?;
         let opening = reader.opening();
         let publication = of.clone();
         let now = Instant::now();
@@ -82,7 +92,7 @@ impl OwnVoice {
             })
         };
         let mouth = start(Mouthing { mouth, said: told }, node(), OwnerId(Uuid::nil()), 0);
-        Ok(Self { of, opening, rate, path, rings, mouth })
+        Ok(Self { of, opening, rate, rings, mouth })
     }
 
     /// What her samples must be at to be said here.
@@ -102,7 +112,6 @@ impl Drop for OwnVoice {
     /// Her listeners are told; what one holds of her stays mapped until it lets go.
     fn drop(&mut self) {
         self.rings.close(&self.of, self.opening);
-        drop(std::fs::remove_file(&self.path)); // refused only where a mapped file cannot go: it is the system's temporary file then
     }
 }
 
@@ -128,7 +137,7 @@ mod tests {
     fn voice(rings: &'static VoiceRings, room: Uuid, mind: Uuid, name: &str) -> (OwnVoice, Publication) {
         let of = Publication { activity: room, channel: name.into() };
         let by = Speaking { call: room.to_string(), user: mind.to_string() };
-        let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))) };
+        let opens = Opens { by, of: of.clone(), rings, regions: || Ok(Box::new(Pages(TierKind::Ram))), place: crate::media::voice_ring_file::test_place };
         (OwnVoice::open(opens, 16_000).expect("test: her voice"), of)
     }
 
