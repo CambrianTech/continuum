@@ -113,6 +113,9 @@ impl Cut {
 /// One camera's picture as it usually is. A new opening or generation of the camera is a new scene.
 #[derive(Debug)]
 pub struct Scene {
+    /// The width and height it was learned at. Every later size is held to this one, never to the last: small steps that
+    /// each pass would walk 4:3 into 16:9 (Codex on #6685).
+    shape: (f64, f64),
     across: Cut,
     down: Cut,
     cells: Vec<Usual>,
@@ -141,6 +144,7 @@ impl Scene {
         // Gaussian tail: each cell and the share they have in common judged at every entry of an hour
         let judged = (cells + 1) as f64 * f64::from(per_second.get()) * 3_600.0 / FALSE_PER_HOUR;
         Self {
+            shape: (width.into(), height.into()),
             across,
             down,
             cells: vec![Usual::default(); cells],
@@ -165,7 +169,7 @@ impl Scene {
     /// of the picture, so what is usual for it holds. The same shape is one whose edges fall within half a cell of these.
     pub fn takes(&mut self, width: u16, height: u16) -> bool {
         let (width, height) = (usize::from(width), usize::from(height));
-        let edge = self.down.pixels as f64 * width as f64 / self.across.pixels as f64;
+        let edge = self.shape.1 * width as f64 / self.shape.0;
         let same = width >= self.across.cells && height >= self.down.cells && (edge - height as f64).abs() * self.down.cells as f64 * 2.0 < edge;
         if same {
             (self.across.pixels, self.down.pixels) = (width, height);
@@ -432,6 +436,20 @@ mod tests {
             let Some(Change::Began(Extent::Part(place))) = scene.see(&room.entry_of(last, |x, _| if x >= 56 { 40.0 } else { 0.0 })) else { panic!("test: unnoticed at {last:?}") };
             assert!(place.left > 0.55 && place.right == 1.0, "where they came in: {place:?}");
             assert!(!scene.takes(last.1 as u16, last.0 as u16), "turned on its side it is another picture");
+        }
+    }
+
+    // what this catches (Codex on #6685): a shape walked to another in steps that each pass, 4:3 to 16:9 on one baseline;
+    // and the rounding of many lowerings and raisings adding up until the same picture is refused.
+    #[test]
+    fn a_shape_is_held_to_the_one_it_was_learned_at() {
+        let learned = |(wide, high)| Scene::new(wide, high, NonZeroU8::new(5).expect("test: 5"), 32);
+        let mut scene = learned((640, 480));
+        let taken: Vec<u16> = [460, 440, 420, 400, 380, 360].into_iter().filter(|&high| scene.takes(640, high)).collect();
+        assert_eq!(taken, [460], "within half a cell of 4:3, and no further");
+        assert!(scene.takes(640, 480), "a size refused changes nothing");
+        for _ in 0..100 {
+            assert!([(494, 370), (382, 286), (494, 370), (640, 480)].into_iter().all(|(wide, high)| scene.takes(wide, high)));
         }
     }
 
