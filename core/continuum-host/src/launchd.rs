@@ -580,6 +580,9 @@ pub mod live {
         }
         let same = std::fs::canonicalize(artifact).ok() == std::fs::canonicalize(&job.slot).ok();
         if !same {
+            // the bridge the build made beside the core travels with it (media_bridge): its copy, the
+            // step a full disk refuses, comes before anything in the slot moves
+            let bridge = crate::media_bridge::arrive(artifact, &job.slot).map_err(|refused| format!("{refused}"))?;
             if job.slot.exists() {
                 let prev = job.slot.with_extension("prev");
                 let _ = std::fs::remove_file(&prev);
@@ -593,8 +596,7 @@ pub mod live {
                     job.slot.display()
                 )
             })?;
-            // the bridge the build made beside the core travels with it (media_bridge)
-            crate::media_bridge::carry(artifact, &job.slot).map_err(|refused| format!("{refused}"))?;
+            bridge.place().map_err(|refused| format!("{refused}"))?;
         }
         Ok(job.slot.clone())
     }
