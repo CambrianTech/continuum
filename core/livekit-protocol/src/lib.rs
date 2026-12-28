@@ -460,6 +460,8 @@ pub enum VoiceAnswer {
 pub enum VoiceRefused {
     /// The core speaks this voice itself: the track is its own, come back from the call, and is not forwarded.
     Local,
+    /// Another voice is heard here under this one's name, and stays: this one is not forwarded.
+    Taken,
     /// No room. A later want may be granted.
     Short(Short),
     /// The core's `live.voice.ring_refused` says why.

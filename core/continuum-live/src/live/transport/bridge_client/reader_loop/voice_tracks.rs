@@ -8,7 +8,7 @@ use continuum_bridge_protocol::{BridgeClock, MediaKind, VoiceAnswer, VoiceRefuse
 use continuum_frame::{ArrivalTime, CaptureTime, ClockMap, SourceId, VoiceGeometry};
 use continuum_kernel::resources::topology::NoNode;
 
-use super::{joined, short_of, InMediaBinding, MediaFrame, PublishedTrack, Seen, Tracks};
+use super::{joined, short_of, Connection, InMediaBinding, MediaFrame, PublishedTrack, Seen, Tracks};
 use crate::media::camera_files;
 use crate::media::frame_block::{Opening, VoiceReader};
 use crate::media::rings::{OpenedRing, Publication};
@@ -19,7 +19,7 @@ use crate::media::voice_ring_file::{self, VoiceRingFile, Wanted};
 pub(super) enum Voice {
     /// Made and announced: the bridge has not said it has it mapped, so no listener is offered it.
     Made { want: u32, reader: VoiceReader, per_second: u8, of: Publication },
-    Open { of: Publication, opening: Opening },
+    Open { want: u32, of: Publication, opening: Opening },
 }
 
 /// Why a voice track has no ring.
@@ -29,6 +29,8 @@ enum Unbound {
     Call(#[from] uuid::Error),
     #[error("this node speaks that voice itself")]
     Local,
+    #[error("a mind here goes by that voice's name")]
+    Taken,
     #[error("no ring keeps spans of {span} sample frames, {channels} to a frame, at {rate} a second")]
     Shape { rate: u32, span: u16, channels: u16 },
     #[error("the voice ring's place has a name that is not UTF-8, so the bridge cannot be told it")]
@@ -43,6 +45,7 @@ impl Unbound {
     fn said(&self) -> VoiceRefused {
         match self {
             Self::Local => VoiceRefused::Local,
+            Self::Taken => VoiceRefused::Taken,
             Self::File(files) => match short_of(files) {
                 Some(short) => VoiceRefused::Short(short),
                 None => VoiceRefused::Unmade,
@@ -57,24 +60,9 @@ impl Tracks {
     pub(super) fn grant_voice(&mut self, channel: u16, seen: Seen, want: VoiceWant) {
         let answer = match self.bind_voice(channel, seen, &want) {
             Ok(granted) => granted,
-            Err(why) => {
-                let said = why.said();
-                continuum_base::probe!(
-                    class = "live.voice.ring_refused",
-                    channel = u64::from(channel),
-                    want = u64::from(want.want),
-                    rate = u64::from(want.rate),
-                    span = u64::from(want.span),
-                    said = ?said,
-                    why = %why,
-                    "a voice's ring was not made: it is not heard here until a later want is granted"
-                );
-                VoiceAnswer::Refused { want: want.want, why: said }
-            }
+            Err(why) => return refuse(&self.owed, channel, Refusal { want: want.want, said: why.said(), why: &why }),
         };
-        // A want that cannot be answered would be waited on for good, so the connection ends, which answers all of it.
-        let Ok(payload) = serde_json::to_vec(&answer) else { return self.owed.end() }; // wire protocol: control on the bridge socket is JSON
-        self.owed.queue.owe(MediaFrame::new(MediaKind::VoiceAnswer, channel, None, payload, "voice-answer"));
+        say(&self.owed, channel, &answer);
     }
 
     fn bind_voice(&mut self, channel: u16, seen: Seen, want: &VoiceWant) -> Result<VoiceAnswer, Unbound> {
@@ -82,6 +70,10 @@ impl Tracks {
         // her own voice is made on this node (`OwnVoice`): what the call sends back of it is not a second voice
         if uuid::Uuid::parse_str(&seen.speaker_id).is_ok_and(|mind| crate::media::channels::node().speakers.speaks_here(mind)) {
             return Err(Unbound::Local);
+        }
+        // a voice is asked for by name: one from a call never stands under the name of a mind who speaks here
+        if crate::media::channels::node().speakers.named(&seen.speaker_name) {
+            return Err(Unbound::Taken);
         }
         let shape = || Unbound::Shape { rate: want.rate, span: want.span, channels: want.channels };
         let rate = NonZeroU32::new(want.rate).ok_or_else(shape)?;
@@ -137,7 +129,38 @@ impl Tracks {
             uncertain_us = clock.uncertain,
             "a voice from a call has its ring: listeners may open it"
         );
-        voices().open(of.clone(), OpenedRing { reader, per_second, opened_by: opening, clock }); // cold: once per opened voice
-        (track.voice, track.names) = (Some(Voice::Open { of, opening }), None); // the bridge has it mapped: its name has done its work
+        track.names = None; // the bridge has it mapped: its name has done its work
+        // cold: once per opened voice
+        match voices().open_free(of.clone(), OpenedRing { reader, per_second, opened_by: opening, clock }) {
+            Ok(()) => track.voice = Some(Voice::Open { want, of, opening }),
+            // another voice is heard under this name and stays: the ring made for this one goes with its reader
+            Err(_unopened) => refuse(&self.owed, channel, Refusal { want, said: VoiceRefused::Taken, why: &"another voice has that name's ring open" }),
+        }
     }
+}
+
+/// A voice that is not heard here: which want, what the bridge is told, and why in full.
+pub(super) struct Refusal<'a> {
+    pub(super) want: u32,
+    pub(super) said: VoiceRefused,
+    pub(super) why: &'a dyn std::fmt::Display,
+}
+
+/// Tell the bridge the voice on `channel` is not heard here, so it asks later or stops filling a ring nobody reads.
+pub(super) fn refuse(owed: &Connection, channel: u16, Refusal { want, said, why }: Refusal<'_>) {
+    continuum_base::probe!(
+        class = "live.voice.ring_refused",
+        channel = u64::from(channel),
+        want = u64::from(want),
+        said = ?said,
+        why = %why,
+        "a voice from a call has no ring here: its bridge is told"
+    );
+    say(owed, channel, &VoiceAnswer::Refused { want, why: said });
+}
+
+fn say(owed: &Connection, channel: u16, answer: &VoiceAnswer) {
+    // A want that cannot be answered would be waited on for good, so the connection ends, which answers all of it.
+    let Ok(payload) = serde_json::to_vec(answer) else { return owed.end() }; // wire protocol: control on the bridge socket is JSON
+    owed.queue.owe(MediaFrame::new(MediaKind::VoiceAnswer, channel, None, payload, "voice-answer"));
 }

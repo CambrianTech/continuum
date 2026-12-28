@@ -264,7 +264,6 @@ pub fn parse_luma_note(channel: u16, payload: &[u8]) -> Result<LumaNote, BlockEr
     Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, size, entry: LumaEntry { seq, captured_at, full_frame } })
 }
 
-/// The header's remaining bytes, read a field at a time.
 /// The payload of a voice note: generation, slot, how many sample frames the span has, then its first one's number and
 /// capture time. 24 bytes, and no sample.
 pub fn encode_voice_note_into(buf: &mut Vec<u8>, note: VoiceNote) {
@@ -288,6 +287,7 @@ pub fn parse_voice_note(channel: u16, payload: &[u8]) -> Result<VoiceNote, Block
     Ok(VoiceNote { source: SourceId(u32::from(channel)), generation, slot, span: Span { first, frames, captured_at } })
 }
 
+/// The header's remaining bytes, read a field at a time.
 struct Fields<'a> {
     rest: &'a [u8],
     read: usize,

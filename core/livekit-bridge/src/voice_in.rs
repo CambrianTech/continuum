@@ -54,13 +54,15 @@ struct Spread {
     heard: u64,
     frames: u64,
     worst: u64,
+    /// How many times its place by count was moved to where its frames arrive ([`Anchor`]).
+    moved: u32,
     /// Frames by how far off they were: slot `k` holds those under `2^k` microseconds.
     off: [u64; u64::BITS as usize + 1],
 }
 
 impl Default for Spread {
     fn default() -> Self {
-        Self { began: None, heard: 0, frames: 0, worst: 0, off: [0; u64::BITS as usize + 1] }
+        Self { began: None, heard: 0, frames: 0, worst: 0, moved: 0, off: [0; u64::BITS as usize + 1] }
     }
 }
 
@@ -90,13 +92,52 @@ impl Spread {
     }
 }
 
+/// Where a voice's sample count lies on this clock. The count places every span. Two clocks drift, a dropped frame shifts
+/// everything after it and a paused track resumes late, so when frames have arrived more than a span from their place,
+/// all on one side, for a second of sound, the place is moved by the least of those distances, and the move is counted.
+/// A second is the stretch a refused voice waits before it asks again; the measured spread is to set it.
+struct Anchor {
+    at: u64,
+    run: Option<Run>,
+}
+
+/// Frames in a row that arrived more than a span from their place, on one side of it.
+struct Run {
+    late: bool,
+    least: u64,
+    heard: u32,
+}
+
+impl Anchor {
+    /// When sample frame `next`, the first of `frames` that arrived at `now`, was captured; and whether the place moved.
+    fn place(&mut self, next: u64, (frames, span): (NonZeroU16, NonZeroU16), now: u64) -> (u64, bool) {
+        let along = |frames: u64| frames * 1_000_000 / u64::from(SAMPLE_RATE);
+        let place = self.at + along(next);
+        let (late, off) = if now >= place { (true, now - place) } else { (false, place - now) };
+        if off <= along(span.get().into()) {
+            self.run = None;
+            return (place, false);
+        }
+        let run = match self.run.take() {
+            Some(run) if run.late == late => Run { late, least: run.least.min(off), heard: run.heard.saturating_add(frames.get().into()) },
+            Some(_) | None => Run { late, least: off, heard: frames.get().into() },
+        };
+        if run.heard < SAMPLE_RATE {
+            self.run = Some(run);
+            return (place, false);
+        }
+        self.at = if late { self.at + run.least } else { self.at.saturating_sub(run.least) };
+        (self.at + along(next), true)
+    }
+}
+
 enum State {
     /// Nothing is asked. `heard` sample frames have gone by since the last refusal: a second of them asks again.
     Unasked { heard: u32 },
     /// The core has not answered. `said_at` is this clock's reading when the want went.
     Asked { want: u32, geometry: (NonZeroU32, NonZeroU16), said_at: u64 },
-    /// The ring the core made, mapped. `anchor` is this clock's reading at the first sample written.
-    Filling { writer: VoiceWriter, anchor: Option<u64> },
+    /// The ring the core made for `want`, mapped. `anchor` begins at this clock's reading at the first sample written.
+    Filling { want: u32, writer: VoiceWriter, anchor: Option<Anchor> },
 }
 
 struct Voice {
@@ -134,8 +175,17 @@ impl Voice {
         Ok(())
     }
 
-    /// The core's answer. `Break` when this voice is not one to forward: the node speaks it itself.
+    /// The core's answer. `Break` when this voice is not one to forward: the node speaks it itself, or hears another
+    /// under its name.
     fn answered(&mut self, answer: VoiceAnswer) -> ControlFlow<()> {
+        // the core may refuse a ring it granted: a mind there opened her own voice under this one's name
+        if let (VoiceAnswer::Refused { want, why }, State::Filling { want: filling, .. }) = (&answer, &self.state) {
+            if want == filling {
+                warn!(channel = self.channel, want, ?why, "voice ring taken back");
+                self.state = State::Unasked { heard: 0 };
+                return ControlFlow::Break(());
+            }
+        }
         let State::Asked { want: asked, geometry: (rate, span), said_at } = self.state else { return ControlFlow::Continue(()) };
         match answer {
             VoiceAnswer::Granted { want, generation, ring, slots, at } if want == asked => {
@@ -150,7 +200,7 @@ impl Voice {
                     Ok(writer)
                 });
                 self.state = match filled {
-                    Ok(writer) => State::Filling { writer, anchor: None },
+                    Ok(writer) => State::Filling { want, writer, anchor: None },
                     Err(e) => {
                         warn!(channel = self.channel, want, "voice ring not filled: {e}");
                         State::Unasked { heard: 0 }
@@ -159,7 +209,7 @@ impl Voice {
             }
             VoiceAnswer::Refused { want, why } if want == asked => {
                 self.state = State::Unasked { heard: 0 };
-                if why == VoiceRefused::Local {
+                if matches!(why, VoiceRefused::Local | VoiceRefused::Taken) {
                     return ControlFlow::Break(());
                 }
                 warn!(channel = self.channel, want, ?why, "voice ring refused");
@@ -183,12 +233,15 @@ impl Voice {
                 }
             }
             State::Asked { .. } => {} // nothing takes it yet: the ring's count starts at the first sample written
-            State::Filling { writer, anchor } => {
-                let anchor = *anchor.get_or_insert_with(|| clock(now));
-                let longest = usize::from(writer.ring().geometry.span.get());
-                for chunk in samples.chunks(longest) {
+            State::Filling { writer, anchor, .. } => {
+                let now = clock(now);
+                let anchor = anchor.get_or_insert_with(|| Anchor { at: now, run: None });
+                let span = writer.ring().geometry.span;
+                for chunk in samples.chunks(span.get().into()) {
                     let Some(frames) = u16::try_from(chunk.len()).ok().and_then(NonZeroU16::new) else { continue };
-                    let captured_at = CaptureTime(anchor + writer.next() * 1_000_000 / u64::from(SAMPLE_RATE));
+                    let (captured_at, moved) = anchor.place(writer.next(), (frames, span), now);
+                    self.spread.moved += u32::from(moved);
+                    let captured_at = CaptureTime(captured_at);
                     match writer.open(frames, captured_at) {
                         Ok(mut open) => {
                             open.samples().copy_from_slice(chunk);
@@ -248,6 +301,7 @@ pub(crate) async fn forward(routes: Voices, tx: crate::publication::Channel, aud
         half_under_us = ?spread.under(500),
         most_under_us = ?spread.under(990),
         worst_us = spread.worst,
+        moved = spread.moved,
         "a voice's frames arrived this far from their place by sample count"
     );
 }
@@ -255,6 +309,22 @@ pub(crate) async fn forward(routes: Voices, tx: crate::publication::Channel, aud
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a place by count kept for ever, so that drift, a dropped frame or a pause leaves every later span
+    // stamped in the past and the mixer gives the voice to nobody (Cormac on #6710); and one moved by a single late frame.
+    #[test]
+    fn a_place_moves_after_a_second_of_frames_off_one_way_and_never_for_a_late_one() {
+        let Some(frame) = NonZeroU16::new(160) else { panic!("test: a frame") };
+        let mut anchor = Anchor { at: 1_000_000, run: None };
+        let arrives = |anchor: &mut Anchor, n: u64, shift: u64| anchor.place(n * 160, (frame, frame), 1_000_000 + n * 10_000 + shift);
+        for n in 0..50 {
+            assert_eq!(arrives(&mut anchor, n, if n == 20 { 45_000 } else { 0 }), (1_000_000 + n * 10_000, false));
+        }
+        // the track paused for 300 ms: its frames keep their count and now arrive that much after their place
+        let moved: Vec<bool> = (50..160).map(|n| arrives(&mut anchor, n, 300_000).1).collect(); // cold: a test's frames
+        assert_eq!((moved.iter().filter(|moved| **moved).count(), moved.iter().position(|moved| *moved)), (1, Some(99)));
+        assert_eq!(arrives(&mut anchor, 160, 300_000), (1_300_000 + 160 * 10_000, false));
+    }
 
     // what this catches: a spread that reports the first frame's own arrival as lateness, or a bound that is not one.
     #[test]

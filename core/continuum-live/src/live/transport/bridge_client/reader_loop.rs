@@ -151,10 +151,22 @@ pub(super) fn reader_loop(
                         // The note names a span already in the voice's ring: indexed, never read or copied here.
                         continuum_bridge_protocol::MediaKind::VoiceSpan => {
                             let noted = continuum_frame_block::header::parse_voice_note(channel, payload).map(|note| match voice {
-                                Some(voice_tracks::Voice::Open { of, opening }) => crate::media::voice_ring::voices().note(of, *opening, note),
+                                Some(voice_tracks::Voice::Open { of, opening, .. }) => crate::media::voice_ring::voices().note(of, *opening, note),
                                 Some(voice_tracks::Voice::Made { .. }) | None => false,
                             });
                             if !matches!(noted, Ok(true)) {
+                                // an open ring that takes no note is no longer this voice's: a mind here opened her own under the name
+                                let lost = match (&noted, voice.take()) {
+                                    (Ok(false), Some(voice_tracks::Voice::Open { want, .. })) => Some(want),
+                                    (_, kept) => {
+                                        *voice = kept;
+                                        None
+                                    }
+                                };
+                                if let Some(want) = lost {
+                                    let said = continuum_bridge_protocol::VoiceRefused::Taken;
+                                    voice_tracks::refuse(&tracks.owed, channel, voice_tracks::Refusal { want, said, why: &"a mind here opened her own voice under that name" });
+                                }
                                 continuum_base::probe!(
                                     class = "live.voice_ring.note_dropped",
                                     channel = u64::from(channel),
@@ -412,7 +424,7 @@ impl Drop for PublishedTrack {
     /// perception, handed what it did to the ring, is the one that says so. A track that mapped no block
     /// showed nothing and opened no ring: it has nothing to close.
     fn drop(&mut self) {
-        if let Some(voice_tracks::Voice::Open { of, opening }) = &self.voice {
+        if let Some(voice_tracks::Voice::Open { of, opening, .. }) = &self.voice {
             crate::media::voice_ring::voices().close(of, *opening); // her listeners are told; a ring never opened has none
         }
         let Some(block) = &self.block else { return };
@@ -619,6 +631,48 @@ mod tests {
         let answers: Vec<_> = sent.drain().into_iter().filter(|frame| frame.header[5] == MediaKind::VideoBlockAnswer as u8).collect();
         assert!(answers.len() <= 1, "one answer to one want");
         answers.first().and_then(|frame| serde_json::from_slice(&frame.payload).ok())
+    }
+
+    /// What the bridge is answered about the voice on `channel`, since the last time this was asked.
+    fn voice_answer(sent: &Queued, channel: u16) -> Option<continuum_bridge_protocol::VoiceAnswer> {
+        let answers: Vec<_> = sent.drain().into_iter().filter(|frame| frame.header[5] == MediaKind::VoiceAnswer as u8 && frame.header[6..8] == channel.to_le_bytes()).collect(); // cold: a test's few frames
+        answers.last().and_then(|frame| serde_json::from_slice(&frame.payload).ok())
+    }
+
+    // what this catches: a voice from a call opened under the name of a mind who speaks here, or over the ring another
+    // speaker of that name has (Cormac on #6710): her listeners would be told she closed and be offered a stranger.
+    #[test]
+    fn a_voice_from_a_call_never_takes_a_name_that_is_heard_here() -> Result<(), Box<dyn std::error::Error>> {
+        use continuum_bridge_protocol::{BridgeClock, VoiceAnswer, VoiceRefused, VoiceWant};
+        let root = tempfile::tempdir()?;
+        let (connection, sent) = Connection::unconnected();
+        let mut tracks = reading(connection, root.path())?;
+        let call = uuid::Uuid::new_v4().to_string();
+        // the tables of who speaks and which rings are open are the node's: these names are this test's alone
+        let (asha, kimi) = (format!("asha-{}", uuid::Uuid::new_v4().simple()), format!("kimi-{}", uuid::Uuid::new_v4().simple()));
+        let wants = |tracks: &mut Tracks, channel: u16, name: &str| {
+            let voice = VoiceWant { want: 1, rate: 16_000, channels: 1, span: 160 };
+            let (speaker_id, track_sid) = (uuid::Uuid::new_v4().to_string(), format!("TR_{channel}"));
+            handle_bridge_event(BridgeEvent::VoiceWanted { channel, call_id: call.clone(), speaker_id, speaker_name: name.into(), track_sid, voice }, tracks);
+            voice_answer(&sent, channel)
+        };
+        let filled = |tracks: &mut Tracks, channel: u16| {
+            let clock = BridgeClock { captured: 0, arrived: 0, uncertain: 0 };
+            handle_bridge_event(BridgeEvent::VoiceFilled { channel, want: 1, clock }, tracks);
+            voice_answer(&sent, channel)
+        };
+        let open = |tracks: &Tracks, channel: u16| matches!(tracks.bound.get(&channel).and_then(|track| track.voice.as_ref()), Some(voice_tracks::Voice::Open { .. }));
+
+        let here = crate::media::channels::node().speakers.here(uuid::Uuid::new_v4(), asha.as_str().into());
+        assert_eq!(wants(&mut tracks, 8, &asha), Some(VoiceAnswer::Refused { want: 1, why: VoiceRefused::Taken }));
+        drop(here);
+
+        assert!(matches!(wants(&mut tracks, 8, &kimi), Some(VoiceAnswer::Granted { want: 1, slots: 200, .. })));
+        assert_eq!((filled(&mut tracks, 8), open(&tracks, 8)), (None, true));
+        assert!(matches!(wants(&mut tracks, 9, &kimi), Some(VoiceAnswer::Granted { .. })));
+        assert_eq!(filled(&mut tracks, 9), Some(VoiceAnswer::Refused { want: 1, why: VoiceRefused::Taken }));
+        assert_eq!((open(&tracks, 8), open(&tracks, 9)), (true, false), "the first of that name is the one still heard");
+        Ok(())
     }
 
     // what this catches: a want nobody answered (the bridge would wait on it for good); a refusal that takes away the files
