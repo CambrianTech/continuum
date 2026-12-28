@@ -113,17 +113,18 @@ impl ServiceModule for PersonaInstanceManagerService {
             let mut renewed = 0usize;
             let now_ms = EpochMs::now().millis();
             for rt in &runtimes {
-                // ONE walk of the boards she stands in: everything she OWNS, whole. The seam
-                // renewal takes the live holds from it; the handoff record takes the rest
-                // (her cards in Review, the reviews she owes) — card 49b5e806, Kimi's #4.
-                let owned =
-                    match crate::persona::work_board::her_boards::scoped_board_owned_by(rt.airc().as_ref())
-                        .await
-                    {
-                        Ok(owned) => owned,
-                        Err(_) => continue,
-                    };
-                crate::cognition::handoff::note_owned(rt.airc().peer_id().as_uuid(), &owned, now_ms);
+                // ONE walk of the boards she stands in: everything she OWNS, whole, plus every accepted
+                // verdict on those boards from the SAME read. The seam renewal takes the live holds from it;
+                // the handoff record takes the rest (her cards in Review, the reviews she owes) and the
+                // verdicts that DECIDE them — a filed verdict never changes a card, so open state alone
+                // would list a review as owed forever after her own verdict landed (card ded4bd84).
+                // Card 49b5e806, Kimi's #4.
+                let Ok((owned, verdicts)) =
+                    crate::persona::work_board::her_boards::scoped_board_owned_with_verdicts(rt.airc().as_ref()).await
+                else {
+                    continue;
+                };
+                crate::cognition::handoff::note_owned(rt.airc().peer_id().as_uuid(), &owned, &verdicts, now_ms);
                 let held = crate::cognition::card_holder::held_of_owned(owned, now_ms);
                 for (room, card) in held {
                     let Some(claim_id) = card.claim_id else {
