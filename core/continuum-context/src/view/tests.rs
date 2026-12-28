@@ -893,6 +893,7 @@ mod depth;
 mod shed;
 /// Her work in hand stays whole through a start; the rest collapses oldest first.
 mod in_hand;
+mod pictures;
 mod returns;
 mod shown;
 mod decided;
