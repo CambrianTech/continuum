@@ -27,6 +27,7 @@
 pub mod artifact;
 pub mod camera_files; // the files a camera's producer fills, made by the core
 pub mod channels;
+pub mod clock; // the one clock what is seen and heard here is compared on
 pub mod frame;
 pub mod frame_block; // the camera's block, mapped and claimed
 pub mod hearing;

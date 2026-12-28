@@ -97,7 +97,7 @@ pub(super) fn reader_loop(
                                     let frame = continuum_frame_block::header::parse_frame(channel, payload)
                                         .map_err(|refused| refused.to_string())?;
                                     reader
-                                        .admit(frame, arrival(received))
+                                        .admit(frame, crate::media::clock::node_time(received))
                                         .map_err(|refused| refused.to_string())
                                 });
                             match admitted {
@@ -353,17 +353,10 @@ impl Tracks {
         );
         crate::media::luma_ring::rings().open(
             crate::media::rings::Publication { activity: call, channel: track_sid },
-            crate::media::rings::OpenedRing { reader: luma, per_second: want.ring.per_second, opened_by },
+            crate::media::rings::OpenedRing { reader: luma, per_second: want.ring.per_second, opened_by, clock: () },
         );
         Ok(granted)
     }
-}
-
-/// When a frame reached this node, on this process's monotonic clock.
-fn arrival(received: std::time::Instant) -> continuum_frame::ArrivalTime {
-    static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
-    let since = received.saturating_duration_since(*START.get_or_init(std::time::Instant::now));
-    continuum_frame::ArrivalTime(since.as_micros() as u64) // 2^64 us is 584,000 years of uptime
 }
 
 // Loss of the transport tears down every binding through this same path.
