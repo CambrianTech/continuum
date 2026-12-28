@@ -15,7 +15,7 @@
 #[cfg(test)]
 mod tests {
     use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
-    use crate::live::audio::vad::test_audio::{NoiseType, TestAudioGenerator, Vowel};
+    use crate::live::audio::vad::test_audio::{NoiseType, TestAudioGenerator};
 
     /// Helper: generate a test image (colored rectangles) as RGBA bytes.
     fn generate_test_frame(width: u32, height: u32) -> Vec<u8> {
