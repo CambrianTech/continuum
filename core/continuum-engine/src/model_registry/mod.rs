@@ -24,7 +24,6 @@ pub mod hydrate;
 pub mod live;
 pub mod registry;
 pub mod singleton;
-pub mod types;
 
 pub use arch_config::ModelArchConfig;
 pub use artifacts::{
@@ -34,4 +33,4 @@ pub use artifacts::{
 pub use catalog::{models as catalog_models, providers as catalog_providers};
 pub use registry::{Registry, RegistryError};
 pub use singleton::{global, init_global, try_global};
-pub use types::{Arch, AuthKind, Capability, Model, Provider, ProviderKind, ToolProtocol};
+pub use continuum_types::model_registry::{types, Arch, AuthKind, Capability, Model, Provider, ProviderKind, ToolProtocol};

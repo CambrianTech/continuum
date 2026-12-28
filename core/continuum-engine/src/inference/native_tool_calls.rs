@@ -4,6 +4,7 @@
 //! engine served her turn.
 
 use continuum_tool_protocol::{GenerationEnd, ToolCall, UnparsedArguments};
+pub use continuum_types::ai::refusals::CallOwed;
 use serde_json::Value;
 
 use crate::ai::types::{ContentPart, TextGenerationRequest};
@@ -25,16 +26,6 @@ pub(crate) fn settle(native: Option<Vec<ToolCall>>, text: &str, request: &TextGe
             (!written.is_empty()).then_some(written)
         }
     }
-}
-
-/// A turn whose caller was owed a tool call and that ended without the one it asked for. Never answered as a
-/// finished turn, and never repaired by writing a call for her.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum CallOwed {
-    #[error("tool_choice required a tool call and the turn ended ({end:?}) with none; a larger max_tokens leaves room for one after her reasoning")]
-    NoCall { end: GenerationEnd },
-    #[error("tool_choice named one function and the turn called another ({other} of its {calls} calls)")]
-    OtherTool { other: usize, calls: usize },
 }
 
 /// Whether her settled turn gave the caller the call its `tool_choice` demanded: any call under a required
