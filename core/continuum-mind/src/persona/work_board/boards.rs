@@ -73,7 +73,8 @@ static NODE: OnceLock<Teller<Boards>> = OnceLock::new();
 
 /// Start the node's boards as one of its parts, at boot.
 pub fn start_on(parts: &mut Owner) {
-    if NODE.set(parts.start(Boards::on(node()))).is_err() {
+    let started = Boards::on(node()).map(|boards| NODE.set(parts.start(boards)));
+    if !matches!(started, Some(Ok(()))) {
         continuum_base::probe!(class = "boards.started_twice", "the node's boards already run: readers keep the first");
     }
 }
@@ -118,20 +119,15 @@ pub struct Boards {
     bus: &'static Bus,
     rooms: HashMap<RoomId, Followed>,
     slack: Slack,
-    /// Where this part says a write was read back. Absent when another writer already says it on this bus.
-    wrote: Option<Publisher<WriteReadBack>>,
+    /// Where this part says a write was read back.
+    wrote: Publisher<WriteReadBack>,
 }
 
 impl Boards {
-    pub fn on(bus: &'static Bus) -> Self {
-        let wrote = match bus.publisher(WRITE_READ_BACK, Key::ONE) {
-            Ok(wrote) => Some(wrote),
-            Err(taken) => {
-                continuum_base::probe!(class = "boards.writes_taken", topic = taken.0 .0, "another writer says this bus's board writes: a turn here follows its holds by that one");
-                None
-            }
-        };
-        Boards { bus, rooms: HashMap::new(), slack: Slack::default(), wrote }
+    /// The boards of `bus`. `None` when boards already run on it: one part says its writes.
+    pub fn on(bus: &'static Bus) -> Option<Self> {
+        let wrote = bus.publisher(WRITE_READ_BACK, Key::ONE).ok()?; // a taken topic is the one refusal: boards already run here
+        Some(Boards { bus, rooms: HashMap::new(), slack: Slack::default(), wrote })
     }
 
     fn follow(&mut self, room: Room, log: Arc<dyn BoardLog>, ctx: &Ctx<Self>) {
@@ -244,8 +240,8 @@ impl Component for Boards {
             }
             BoardsIn::Read { room, ended } => {
                 let answered = self.rooms.get_mut(&room).is_some_and(|followed| followed.landed(ended, ctx));
-                if let (true, Some(wrote)) = (answered, self.wrote.as_mut()) {
-                    ctx.publish(wrote, WriteReadBack { room });
+                if answered {
+                    ctx.publish(&mut self.wrote, WriteReadBack { room });
                 }
             }
         }

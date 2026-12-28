@@ -405,8 +405,8 @@ impl Holds {
     pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self(std::sync::Mutex::new(Vec::new()), std::sync::atomic::AtomicBool::new(false)))
     }
-    pub(crate) fn set(&self, held: Vec<airc_work::WorkCard>) {
-        *self.0.lock().expect("holds lock") = held;
+    pub(crate) fn set(&self, held: &[airc_work::WorkCard]) {
+        *self.0.lock().expect("holds lock") = held.to_vec();
     }
     pub(crate) fn unreadable(&self, refuse: bool) {
         self.1.store(refuse, std::sync::atomic::Ordering::SeqCst);
@@ -492,7 +492,7 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let mut turn = ClaimFollowingCapture::new(None, Some(Arc::clone(&holds)), opener(executor.clone()));
     let mut acts = vec![act("code/read")];
     assert!(!turn.record(&acts, &receipts(&["before-claim"]), None, false).await, "nothing held: nothing staged");
-    holds.set(vec![card.clone()]);
+    holds.set(std::slice::from_ref(&card));
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["before-claim", "claimed"]), None, false).await;
     acts.push(act("work/submit"));
@@ -515,7 +515,7 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let mut turn = ClaimFollowingCapture::new(Some(&first), Some(Arc::clone(&holds)), opener(executor.clone()));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["old-claim"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["old-claim", "reclaimed"]), None, false).await;
     acts.push(act("work/submit"));
@@ -575,13 +575,13 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     reclaimed.claim_id = Some(airc_work::ClaimId::new());
     let first = CapturedCredit::from_selected_card(&card);
     let holds = Holds::new();
-    holds.set(vec![card.clone()]);
+    holds.set(std::slice::from_ref(&card));
 
     // The claim's read fails, the next act's read fails too, the third answers.
     let mut turn = ClaimFollowingCapture::new(Some(&first), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["before"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     assert!(!turn.record(&acts, &receipts(&["before", "claiming"]), None, false).await);
@@ -605,16 +605,16 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     newest.claim_id = Some(airc_work::ClaimId::new());
     let mut skipped = reclaimed.clone();
     skipped.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let on = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&on), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["third-before"]), None, false).await;
-    holds.set(vec![skipped.clone()]);
+    holds.set(std::slice::from_ref(&skipped));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["third-before", "unread-claim"]), None, false).await;
-    holds.set(vec![newest.clone()]);
+    holds.set(std::slice::from_ref(&newest));
     holds.unreadable(false);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["third-before", "unread-claim", "answered-claim"]), None, false).await;
@@ -628,16 +628,16 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     // acts proves nothing, so A stops at the unread claim and resumes after the answering act.
     let mut b = reclaimed.clone();
     b.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let a = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&a), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["a-before"]), None, false).await;
-    holds.set(vec![b.clone()]);
+    holds.set(std::slice::from_ref(&b));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["a-before", "b-claim"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     holds.unreadable(false);
     acts.push(act("work/release"));
     turn.record(&acts, &receipts(&["a-before", "b-claim", "b-release"]), None, false).await;
@@ -655,12 +655,12 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     // Still unread when the turn ends: what came before is staged, the rest credited to no one.
     let mut again = reclaimed.clone();
     again.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let start = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&start), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["second-before"]), None, false).await;
-    holds.set(vec![again.clone()]);
+    holds.set(std::slice::from_ref(&again));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["second-before", "never-read"]), None, false).await;

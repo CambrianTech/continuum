@@ -59,8 +59,12 @@ pub(crate) async fn bind_held_card(
     let Some(citizen) = citizen else {
         return Bound::Turn(HeldCardTurn::unheld());
     };
-    let Ok(held) = citizen.active_claims().await else {
-        return Bound::Unread;
+    let held = match citizen.active_claims().await {
+        Ok(held) => held,
+        Err(error) => {
+            continuum_base::probe!(class = "persona.work.holds_unread", peer = %peer_id, error = %error, "what she holds could not be read: the turn keeps the hands it has and reads again at its next step");
+            return Bound::Unread;
+        }
     };
     // THE BOARD ANSWERS WHAT HER CHECKPOINT BELIEVED (card c8303c32, Kimi 2026-09-21): her hands
     // were rooted at a card when the snapshot was written; if the board no longer lists it among
@@ -415,11 +419,6 @@ pub(crate) async fn end_card_turn(card: &CardHands, acts: usize) {
     // ended without reaching the model and the carry still ran git on each one, 374 ms
     // a time, 33 times per resident per 5 min, committed=false pushed=false throughout.
     if acts == 0 {
-        continuum_base::probe!(
-            class = "workspace.push.skipped_no_act",
-            persona = %hands.persona_name,
-            "turn took no act: the card's checkout is as it was, nothing to carry"
-        );
         return;
     }
     if let (Some(root), Some(card_id)) = (acting_root_in(hands.persona_id, hands.context), acting_card_in(hands.persona_id, hands.context)) {

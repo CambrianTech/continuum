@@ -172,12 +172,7 @@ impl<R: AircWorkReader + ?Sized> ClaimFollowingCapture<R> {
         };
         self.close_before(acts, receipts, end).await;
         if start.act > end.act {
-            continuum_base::probe!(
-                class = "training.credit.claim_uncertain_dropped",
-                from_act = end.act as u64,
-                to_act = start.act as u64,
-                "acts between two unread board acts are credited to no claim: which one they were taken under is unknown"
-            );
+            uncertain_dropped(end.act, start.act, Uncertain::BetweenUnreadActs);
         }
         continuum_base::probe!(
             class = "training.credit.claim_followed",
@@ -225,12 +220,7 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
             }
             // The turn ended with the hold still unread: what came before it is the claim's;
             // what came after is credited to no claim rather than guessed.
-            continuum_base::probe!(
-                class = "training.credit.claim_uncertain_dropped",
-                from_act = unread.first.act as u64,
-                to_act = acts.len() as u64,
-                "the turn ended before her holds could be read again: its acts from the unread board act on are credited to no claim"
-            );
+            uncertain_dropped(unread.first.act, acts.len(), Uncertain::TurnEndedUnread);
             return self.close_before(acts, receipts, unread.first).await;
         }
         let Some(segment) = self.current.as_mut() else { return false };
@@ -238,6 +228,26 @@ impl<R: AircWorkReader + ?Sized + 'static> crate::cognition::act_observe::TurnCr
         let receipts_of = receipts.get(segment.from_receipt..).unwrap_or_default(); // unwrap_or_default: as above
         segment.capture.record(acts_of, receipts_of, report, final_snapshot).await
     }
+}
+
+/// Why a run of acts is credited to no claim.
+#[derive(Debug, Clone, Copy)]
+enum Uncertain {
+    /// They lie between two board acts after which her holds could not be read.
+    BetweenUnreadActs,
+    /// The turn ended before her holds could be read again.
+    TurnEndedUnread,
+}
+
+/// Acts `from..to` are credited to no claim: which one they were taken under is unknown, and it is never guessed.
+fn uncertain_dropped(from: usize, to: usize, why: Uncertain) {
+    continuum_base::probe!(
+        class = "training.credit.claim_uncertain_dropped",
+        from_act = from as u64,
+        to_act = to as u64,
+        why = ?why,
+        "acts are credited to no claim: which one they were taken under is unknown"
+    );
 }
 
 #[cfg(test)]

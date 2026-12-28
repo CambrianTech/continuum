@@ -49,10 +49,8 @@ impl<'t> FollowingHands<'t> {
     pub async fn begin(cycle: &'t WorkspaceCycle, peer: Uuid, citizen: Option<Arc<dyn AircWorkReader>>, since: HoldsWatch) -> Self {
         let (turn, holds) = match bind_held_card(cycle, peer, citizen.as_deref()).await {
             Bound::Turn(turn) => (turn, Holds::Read),
-            Bound::Unread => {
-                continuum_base::probe!(class = "persona.work.holds_unread", peer = %peer, at = "turn_start", "her holds could not be read as the turn began: it acts at home and reads them again at each step until the board answers");
-                (HeldCardTurn::unheld(), Holds::Unread)
-            }
+            // the read that failed said so (persona.work.holds_unread): she acts at home and reads again at each step
+            Bound::Unread => (HeldCardTurn::unheld(), Holds::Unread),
         };
         stand_in(cycle, peer, &turn);
         Self { cycle, peer, citizen, since, holds, turn, left: Vec::new() }
@@ -107,10 +105,8 @@ impl TurnHands for FollowingHands<'_> {
                     self.holds = Holds::Read;
                     self.stand(now);
                 }
-                Bound::Unread => {
-                    self.holds = Holds::Unread;
-                    continuum_base::probe!(class = "persona.work.holds_unread", peer = %self.peer, at = "step", "her holds could not be read after a board write: the turn keeps its hands and reads again at its next step");
-                }
+                // the turn keeps its hands and reads again at its next step
+                Bound::Unread => self.holds = Holds::Unread,
             }
         }
         self.turn.turn_hands()

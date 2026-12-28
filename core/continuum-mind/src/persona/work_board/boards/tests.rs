@@ -57,7 +57,8 @@ impl Node {
     fn start() -> Self {
         let bus: &'static Bus = Box::leak(Box::new(Bus::new()));
         let work = bus.emitter::<Worked>(WORK).expect("the bus is this test's own"); // JUSTIFIED: a fresh bus
-        let part = start(Boards::on(bus), bus, OwnerId(Uuid::from_u128(1)), 1);
+        let boards = Boards::on(bus).expect("no boards run on a fresh bus"); // JUSTIFIED: a fresh bus
+        let part = start(boards, bus, OwnerId(Uuid::from_u128(1)), 1);
         Node { bus, part, work }
     }
 

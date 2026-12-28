@@ -325,28 +325,29 @@ async fn a_turns_hands_follow_what_she_holds_between_its_steps() {
     assert_eq!(hands.for_step().await, None, "she holds nothing as the turn begins: her default hands");
 
     // her claim lands after the turn began and before her first tool
-    holds.set(vec![card.clone()]);
+    let mut reclaimed = card.clone();
+    reclaimed.claim_id = Some(airc_work::ClaimId::from_uuid(second_claim));
+    let card_id = card.card_id.as_uuid();
+    holds.set(std::slice::from_ref(&card));
     assert_eq!(hands.for_step().await, None, "no write was read back, so her holds are not read again");
     said.say(wrote);
-    let first = HandsContext::for_claim(persona, card.card_id.as_uuid(), first_claim);
+    let first = HandsContext::for_claim(persona, card_id, first_claim);
     assert_eq!(hands.for_step().await, Some(first), "the step after the write stands in the claim's hands");
     assert_eq!(acting_root_in(persona, Some(first)).as_deref(), Some(workspace.as_path()), "rooted at the card's checkout");
     assert_eq!(focus_of(persona), Some(first), "her perception follows the hands the step acts with");
 
     // the board is unreachable when the next write lands: nothing moves, and it is read again unasked
-    let mut reclaimed = card.clone();
-    reclaimed.claim_id = Some(airc_work::ClaimId::from_uuid(second_claim));
-    holds.set(vec![reclaimed]);
+    holds.set(std::slice::from_ref(&reclaimed));
     holds.unreadable(true);
     said.say(wrote);
     assert_eq!(hands.for_step().await, Some(first), "an unreadable board is never 'she holds nothing'");
     holds.unreadable(false);
-    let second = HandsContext::for_claim(persona, card.card_id.as_uuid(), second_claim);
+    let second = HandsContext::for_claim(persona, card_id, second_claim);
     assert_ne!(second, first);
     assert_eq!(hands.for_step().await, Some(second), "the unread write was never marked read; the same card under a new claim is new hands");
 
     // she lets the card go
-    holds.set(Vec::new());
+    holds.set(&[]);
     said.say(wrote);
     assert_eq!(hands.for_step().await, None, "holding nothing, the next step acts in her default hands");
     assert_eq!(focus_of(persona), None, "and her perception is home with them");
