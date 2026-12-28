@@ -474,7 +474,7 @@ fn a_filed_verdict_moves_the_obligation_out_of_owed() {
     fresh.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(93));
     fresh.submission_id = airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)); // the LATEST one
     fresh.card_id = authored_id;
-    note_owned(me, &owned, &[fresh], 5_500);
+    note_owned(me, &owned, &[fresh.clone()], 5_500);
     let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 6_000).expect("rooted");
     assert!(h.obligations.is_empty(), "a verdict on the latest submission settles it: {:?}", h.obligations);
     assert_eq!(h.settled_obligations.len(), 1);
