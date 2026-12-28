@@ -10,7 +10,7 @@ use std::sync::Arc;
 
 use airc_lib::{Airc, AircError, Room, WorkCard, WorkCardId};
 use airc_core::PeerId;
-use airc_work::BoardSnapshot;
+use airc_work::{BoardSnapshot, WorkSubmissionReview};
 use continuum_base::time::EpochMs;
 use continuum_sage::component::{node, Teller};
 use tokio::sync::oneshot;
@@ -91,27 +91,45 @@ pub async fn wrote_card(airc: &Airc, card: WorkCardId) {
 /// rooms her FOLLOWED claims landed in (card ed2c9417: a claim that followed its card to a room she does not
 /// subscribe to is still hers; one owned set feeds the work gate and the renewal, so they cannot disagree).
 pub async fn scoped_board_owned_by(airc: &Airc) -> Result<Vec<(Room, WorkCard)>, AircError> {
+    Ok(scoped_board_owned_with_verdicts(airc).await?.0)
+}
+
+/// ONE seam walk feeding both the renewal and the handoff (card ded4bd84): everything she OWNS plus every accepted
+/// verdict on those boards, from the SAME read. A filed verdict never changes a card — it only joins the projection's
+/// own review list — so obligations partitioned from open state alone would say "you owe" forever after her own
+/// verdict landed; telling owed from decided needs both halves of one read.
+pub async fn scoped_board_owned_with_verdicts(
+    airc: &Airc,
+) -> Result<(Vec<(Room, WorkCard)>, Vec<WorkSubmissionReview>), AircError> {
     let me = airc.peer_id();
     let boards = her_boards(airc).await?;
     let hers = |(room, board): &(Room, Arc<BoardSnapshot>)| {
         board.cards.iter().filter(|card| card.owner == Some(me)).map(|card| (room.clone(), card.clone())).collect::<Vec<_>>()
     };
     let mut owned: Vec<(Room, WorkCard)> = boards.iter().flat_map(hers).collect();
+    // One read per room feeds both halves: the cards and the verdicts on them.
+    let mut verdicts: Vec<WorkSubmissionReview> = boards
+        .iter()
+        .flat_map(|(_, board)| board.submission_reviews.iter().cloned())
+        .collect();
     let walked_rooms: Vec<uuid::Uuid> = boards.iter().map(|(room, _)| room.channel.as_uuid()).collect();
     let walked_cards: Vec<uuid::Uuid> = owned.iter().map(|(_, card)| card.card_id.as_uuid()).collect();
     for claim in followed_beyond_rooms(&walked_rooms, &walked_cards, &crate::persona::held_claims::held(me.as_uuid())) {
         // not a room she stands in, so nobody keeps it for her: its one board is read from the log
         match airc.board(&claim.room).await {
-            Ok(board) => owned.extend(
-                board.card(WorkCardId::from_uuid(claim.card_id)).filter(|card| card.owner == Some(me)).map(|card| (claim.room.clone(), card.clone())),
-            ),
+            Ok(board) => {
+                owned.extend(
+                    board.card(WorkCardId::from_uuid(claim.card_id)).filter(|card| card.owner == Some(me)).map(|card| (claim.room.clone(), card.clone())),
+                );
+                verdicts.extend(board.snapshot().submission_reviews.iter().cloned());
+            }
             Err(error) => continuum_base::probe!(
                 class = "persona.claim.board_room_unreadable", room = %claim.room.channel, error = %error,
                 "the board a followed claim landed in did not read; her holds elsewhere still count"
             ),
         }
     }
-    Ok(owned)
+    Ok((owned, verdicts))
 }
 
 /// The cards she HOLDS right now (owner = her, lease live, not settled), with the room whose board carries each:

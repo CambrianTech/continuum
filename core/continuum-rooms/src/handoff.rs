@@ -602,6 +602,17 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             out.push_str(&format!("\n   - {who} {id8} ({})", card.title.trim()));
         }
     }
+    if !h.settled_obligations.is_empty() {
+        out.push_str("\n  Obligations already decided at the seam — nothing owed, do not re-act on them:");
+        for settled in &h.settled_obligations {
+            let id8 = airc_core::shown_id::shown_form(settled.card.card_id.as_uuid());
+            if settled.card.reviews.is_some() {
+                out.push_str(&format!("\n   - review card {id8} ({}): a {:?} verdict landed {} — it waits on merge or closure at most; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
+            } else {
+                out.push_str(&format!("\n   - your card {id8} ({}): a {:?} verdict landed {} — what follows (merge or resubmission) is the board's to say; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
+            }
+        }
+    }
     out.push_str(
         "\n  Before ANY resumption act: work/list and check your claim — this record is your \
          state at stop, and the board moved while you were dark.",
@@ -730,7 +741,7 @@ mod tests {
             (room.clone(), in_progress.clone()),
         ];
         note_held(me, None, &in_progress, 1_400);
-        note_owned(me, &owned, 1_500);
+        note_owned(me, &owned, &[], 1_500);
         let h = compose(me, TornBy::Periodic, None, None, 9_000).expect("held");
         assert_eq!(h.room, Some(Uuid::from_u128(55)));
         assert_eq!(
@@ -759,7 +770,7 @@ mod tests {
         note_held(me, None, &current, 1_200);
         current.claim_expires_at_ms = Some(3_000);
         let mut owned = vec![(room.clone(), older), (room, current.clone())];
-        note_owned(me, &owned, 1_500);
+        note_owned(me, &owned, &[], 1_500);
         let root = std::path::Path::new("current-checkout");
         let h = compose(me, TornBy::Periodic, Some(root), None, 1_600).expect("bound");
         assert_eq!(h.card, Some(current.clone()));
@@ -770,7 +781,7 @@ mod tests {
         );
         assert!(render_on_wake(&h, "abc", 1_600).contains("(not the bound card)"));
         owned[1].1.claim_id = Some(airc_work::ClaimId::from_uuid(Uuid::from_u128(100)));
-        note_owned(me, &owned, 1_700);
+        note_owned(me, &owned, &[], 1_700);
         let h = compose(me, TornBy::Periodic, Some(root), None, 1_800).expect("staged");
         assert!(
             h.card.is_none(),
@@ -812,7 +823,7 @@ mod tests {
             .expect("held")
             .card
             .is_some());
-        note_owned(me, &[], 2_000);
+        note_owned(me, &[], &[], 2_000);
         note_ledger(me, &ledger(1_500));
         let h = compose(me, TornBy::Stop, None, None, 3_000).expect("a ledger still hands off");
         assert!(h.card.is_none(), "the walk is the freshest truth");
@@ -964,6 +975,7 @@ mod tests {
             acts_after_ledger: false,
             staged: None,
             obligations: vec![],
+            settled_obligations: vec![],
         };
         let landed = render_on_wake(&h, "abcdef123", 60_000 + 5 * 60_000);
         assert!(landed.contains("LANDED"), "{landed}");
@@ -986,5 +998,107 @@ mod tests {
         let staged = staged_state(&dir, std::time::Instant::now() + STAGED_READ_BOUND);
         assert!(matches!(staged, Staged::Unmeasured { .. }), "{staged:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // what this catches (card ded4bd84, M5 2026-12-28): a filed verdict never changes the review card —
+    // WorkSubmissionReviewed only joins the projection's own review list and the card stays open until its PR
+    // merges — so partitioning obligations from open state alone said "you owe a review" forever after her own
+    // verdict was filed (verdict 12:04Z, seam handoffs at 12:42Z/13:16Z still owed). A held review card with a
+    // landed verdict settles as decided, never owed; without one it stays owed. Her own card in Review behaves
+    // the same against a verdict on its LATEST submission.
+    #[test]
+    fn a_filed_verdict_moves_the_obligation_out_of_owed() {
+        let me = Uuid::from_u128(107);
+        let room = airc_lib::Room {
+            version: 1,
+            name: "r".into(),
+            wire: std::path::PathBuf::new(),
+            channel: airc_core::RoomId::from_uuid(Uuid::from_u128(57)),
+            joined_at_ms: 0,
+        };
+        let mut review_held = card(airc_work::model::CardState::Claimed, true);
+        review_held.card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(81));
+        review_held.claim_expires_at_ms = Some(10_000); // held across both walks below
+        let parent = Uuid::from_u128(80);
+        review_held.reviews = Some(airc_lib::WorkCardId::from_uuid(parent));
+        let owned = vec![(room.clone(), review_held.clone())];
+
+        // No verdict yet: owed, exactly as before.
+        note_owned(me, &owned, &[], 1_000);
+        let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 2_000).expect("held");
+        assert_eq!(h.obligations.len(), 1, "without a verdict the review is owed");
+        assert!(render_on_wake(&h, "abc", 2_000).contains("you owe a review on"));
+
+        // Her verdict filed at 1_500: the card itself is UNCHANGED (a verdict never edits one), but the
+        // projection carries it — the obligation settles and renders as decided, never owed.
+        let verdict = airc_work::WorkSubmissionReview {
+            review_id: airc_work::WorkReviewId::from_uuid(Uuid::from_u128(91)),
+            card_id: airc_lib::WorkCardId::from_uuid(parent),
+            submission_id: airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)),
+            artifact: airc_blobs::MediaRef {
+                hash: airc_blobs::ContentHash::from_bytes(b"verdict"),
+                size_bytes: 7,
+                mime: Some("text/x-patch".into()),
+            },
+            review_card_id: airc_lib::WorkCardId::from_uuid(Uuid::from_u128(81)),
+            review_claim_id: airc_work::ClaimId::from_uuid(Uuid::from_u128(9)),
+            reviewer: PeerId::from_u128(107),
+            outcome: airc_work::WorkReviewOutcome::Passed,
+            evidence: airc_blobs::MediaRef {
+                hash: airc_blobs::ContentHash::from_bytes(b"evidence"),
+                size_bytes: 8,
+                mime: Some("text/x-patch".into()),
+            },
+            evidence_text: None,
+            reviewed_at_ms: 1_500,
+        };
+        note_owned(me, &owned, &[verdict], 2_500);
+        let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 3_000).expect("held");
+        assert!(h.obligations.is_empty(), "a filed verdict leaves nothing owed: {:?}", h.obligations);
+        assert_eq!(h.settled_obligations.len(), 1);
+        let line = render_on_wake(&h, "abc", 3_000);
+        assert!(!line.contains("you owe a review on"), "{line}");
+        assert!(line.contains("Passed") && line.contains("waits on merge or closure at most"), "{line}");
+
+        // The symmetric direction: her own card in Review with a verdict on its LATEST submission is
+        // settled too, not "awaiting a verdict"; a verdict on an older submission never settles it.
+        let authored_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(82));
+        let mut authored = card(airc_work::model::CardState::Review, false);
+        authored.card_id = authored_id;
+        authored.submissions = vec![airc_work::WorkSubmission {
+            submission_id: airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)),
+            card_id: authored_id,
+            claim_id: authored.claim_id,
+            instance: "card".into(),
+            base_sha: airc_work::GitObjectId::new("a".repeat(40)).expect("base"),
+            head: airc_work::SubmissionHead::Unrecorded,
+            artifact: airc_blobs::MediaRef {
+                hash: airc_blobs::ContentHash::from_bytes(b"patch"),
+                size_bytes: 5,
+                mime: Some("text/x-patch".into()),
+            },
+            publisher: authored.owner.expect("owner"),
+            submitted_at_ms: 800,
+        }];
+        let owned = vec![(room.clone(), authored.clone())];
+        note_owned(me, &owned, &[], 3_500);
+        assert_eq!(compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 4_000).expect("the walk rooted her").obligations.len(), 1);
+        let mut stale = verdict.clone();
+        stale.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(92));
+        stale.submission_id = airc_work::SubmissionId::from_uuid(Uuid::from_u128(89)); // an OLDER submission
+        stale.card_id = authored_id;
+        note_owned(me, &owned, &[stale], 4_500);
+        assert_eq!(
+            compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 5_000).expect("rooted").obligations.len(),
+            1,
+            "a verdict on a superseded submission never settles the card as it stands"
+        );
+        let mut fresh = stale.clone();
+        fresh.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(93));
+        fresh.submission_id = airc_work::SubmissionId::from_uuid(Uuid::from_u128(90)); // the LATEST one
+        note_owned(me, &owned, &[fresh], 5_500);
+        let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 6_000).expect("rooted");
+        assert!(h.obligations.is_empty(), "a verdict on the latest submission settles it: {:?}", h.obligations);
+        assert_eq!(h.settled_obligations.len(), 1);
     }
 }
