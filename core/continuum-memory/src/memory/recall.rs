@@ -123,11 +123,7 @@ impl RecallLayer for SemanticRecallLayer {
             .collect();
 
         // Sort by similarity descending and take top N
-        scored.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
         scored.truncate(query.max_results_per_layer);
         scored
     }
@@ -146,10 +142,7 @@ impl RecallLayer for TemporalRecallLayer {
 
     fn recall(&self, corpus: &MemoryCorpus, query: &RecallQuery) -> Vec<ScoredMemory> {
         // Look back 2 hours
-        let since = chrono::Utc::now()
-            .checked_sub_signed(chrono::Duration::hours(2))
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_default();
+        let since = (chrono::Utc::now() - chrono::Duration::hours(2)).to_rfc3339();
 
         let recent = corpus.recent_memories(&since, query.max_results_per_layer * 2);
 
@@ -165,8 +158,7 @@ impl RecallLayer for TemporalRecallLayer {
                     .context
                     .get("roomId")
                     .and_then(|v| v.as_str())
-                    .map(|r| r == query.room_id)
-                    .unwrap_or(false)
+                    .is_some_and(|r| r == query.room_id)
                 {
                     0.2
                 } else {
@@ -266,11 +258,7 @@ impl RecallLayer for AssociativeRecallLayer {
             })
             .collect();
 
-        scored.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
         scored.truncate(query.max_results_per_layer);
 
         // Follow relatedTo links (1 hop) for top results
@@ -334,11 +322,7 @@ impl RecallLayer for DecayResurfaceLayer {
             })
             .collect();
 
-        scored.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        scored.sort_by(|a, b| b.score.total_cmp(&a.score));
         scored.truncate(query.max_results_per_layer);
         scored
     }
@@ -357,10 +341,7 @@ impl RecallLayer for CrossContextLayer {
 
     fn recall(&self, corpus: &MemoryCorpus, query: &RecallQuery) -> Vec<ScoredMemory> {
         // Look back 24 hours for cross-context events
-        let since = chrono::Utc::now()
-            .checked_sub_signed(chrono::Duration::hours(24))
-            .map(|t| t.to_rfc3339())
-            .unwrap_or_default();
+        let since = (chrono::Utc::now() - chrono::Duration::hours(24)).to_rfc3339();
 
         // Semantic cross-context search uses the pre-computed query embedding
         // (adapter-routed, async; supplied by the caller). Absent → fall through
@@ -387,11 +368,7 @@ impl RecallLayer for CrossContextLayer {
                     })
                     .collect();
 
-                scored.sort_by(|a, b| {
-                    b.score
-                        .partial_cmp(&a.score)
-                        .unwrap_or(std::cmp::Ordering::Equal)
-                });
+                scored.sort_by(|a, b| b.score.total_cmp(&a.score));
                 scored.truncate(query.max_results_per_layer);
                 return scored;
             }
@@ -558,14 +535,10 @@ impl MultiLayerRecall {
 
         // Sort by final score descending, then importance as tiebreaker
         final_results.sort_by(|a, b| {
-            b.score
-                .partial_cmp(&a.score)
-                .unwrap_or(std::cmp::Ordering::Equal)
+            b.score.total_cmp(&a.score)
                 .then_with(|| {
                     b.memory
-                        .importance
-                        .partial_cmp(&a.memory.importance)
-                        .unwrap_or(std::cmp::Ordering::Equal)
+                        .importance.total_cmp(&a.memory.importance)
                 })
         });
         final_results.truncate(max_results);
