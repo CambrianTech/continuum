@@ -364,7 +364,7 @@ impl KeptSlabs {
         };
         let live = dir.join(live_name(self.mind, id));
         let mut file = takeover.open(kept, &live)?;
-        let region = Region::mapped(TierKind::Unified, file.path(), len)?;
+        let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
         let slab = Slab::new(KeptKey { mind: self.mind, slab: id }, region);
         let mut taken = Vec::new();
         for at in hers {
