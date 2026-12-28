@@ -102,8 +102,6 @@ pub fn request_card_carry() {
 
 /// Where cognition's judgments become training credit (persona's training producer).
 pub trait CreditSink: Send + Sync + 'static {
-    /// Stage a gated echo (`marker`: the gate that refused it) as a speech-discipline example.
-    fn speech_discipline(&self, persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str);
     /// Settle the staged credit of every card that worked `instance`.
     fn settle_instance(&self, instance: &str, passed: bool);
     /// Settle one card's staged credit.
@@ -122,13 +120,6 @@ fn credit_sink(slot: &'static str) -> Option<Arc<dyn CreditSink>> {
         missing(slot);
     }
     sink
-}
-
-/// Empty slot: probed, and the echo is not staged.
-pub fn produce_speech_discipline(persona_id: Uuid, persona_name: String, base_model: String, burst: String, marker: &'static str) {
-    if let Some(sink) = credit_sink("credit_sink.speech_discipline") {
-        sink.speech_discipline(persona_id, persona_name, base_model, burst, marker);
-    }
 }
 
 /// Empty slot: probed, and the instance's credit stays staged.

@@ -44,6 +44,14 @@ pub struct SentHead {
     pub(crate) specs: Arc<[NativeToolSpec]>,
 }
 
+/// Her head as her working memory keeps it between acts: the tool set it holds and the text it was sent with. Either
+/// is absent before her first act holds one.
+#[derive(Debug, Default, PartialEq)]
+pub struct KeptHead {
+    pub(crate) tools: Option<HeldTools>,
+    pub(crate) sent: Option<SentHead>,
+}
+
 impl serde::Serialize for SentHead {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         (&*self.system, &*self.specs).serialize(serializer)

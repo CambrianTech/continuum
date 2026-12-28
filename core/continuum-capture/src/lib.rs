@@ -8,6 +8,8 @@
 /// Where captures land: the one fixture-directory policy shared by every live capture
 /// (persona turns, prompt and workspace captures) and their readers.
 pub mod capture;
+/// One run of that bulk, handed over by reference: bytes, or token ids as they lie in memory.
+pub mod bulk;
 /// The capture's binary frame: a typed header as a MessagePack array and the bulk as raw byte runs.
 pub mod frame;
 /// The capture's binary log: frames appended per generation through the owner's disk class, a binary index beside them.
@@ -29,4 +31,5 @@ pub mod call_index;
 pub mod call_playback;
 /// Whose a captured call is: the node's own minds or an outside agent, and the wires an agent calls on.
 pub mod origin;
+pub mod lived;
 pub mod prompt_capture;

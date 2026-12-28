@@ -198,16 +198,150 @@ between a walk's units her turn would decode into rows the reply still owned, so
 yield to a waiting turn and keep what they decoded on that stream. Her history is never cut for a lesson, so the
 refusal `WouldCutHerContext` (#6286; 7 of every 8 seated corrections on the M5, 2026-12-11) is deleted. Open: the
 stream prefills its whole context once, because her prefix is not forked into it (a hybrid needs a recurrent
-checkpoint at the fork point and the pool has no prefix-copy verb of ours), and it is not preserved across a stop.
+checkpoint at the fork point, and the fork's share verb works only inside a pool while production runs streams: see
+"A lesson borrows her head" below), and it is not preserved across a stop.
 The fork's first customer is a hybrid mind's lesson of an older act: she holds its whole context and it still
 prefills on the stream. A stream resumes a yielded prefill only under the same genes and the same tokens.
 Measured on the M5 (91a4205922, 2026-12-11 03:57Z): the corrections refused before share 1 to 32 tokens with her
-cache and their contexts are 7.6k to 69k tokens, so for them a fork saves nothing; and seated lessons ran only in the
+cache and their contexts are 7.6k to 69k tokens (a measure of the re-rendered lesson, not of her cache: below); and seated lessons ran only in the
 first 32 s after boot (38 jobs, then none for 3 minutes with jobs waiting): the driver gives a job the Core only
 with no turn in flight or when the lane owes the background class between generations (`lane_core.rs` `decide`:
 owed only when the queue's room holds one job). Over the ten hours before, that was 3 to 41 owed steps and 17 to 63
 lesson jobs an hour, a job one 2,048-token batch: about 77 batches for those seven contexts.
 `learning.lesson.own_stream` records each lesson's shared, context and held tokens: the sizes the fork is built from.
+
+**A lesson borrows her head** (design, Fable with Codex and Cormac, 2026-12-26; nothing below is built except where
+marked). The law's first property is not met today: a lesson prefills its whole context on its stream. Measured on the
+M5 (1b091ba315, 16:50 to 17:30Z): Aiko's lesson, 11,520 context tokens for 915 reply rows, and Benchy's, 198,313 for
+8,237, prefilled at about 5 tokens a second between turns' steps, visits of 61 to 77 rows taking 3.3 to 3.8 s; the
+second would take about nine hours to reach its first trained row. On the 5090 the same prefill moved 2.19 TB of K/V
+and recurrent copies in fifteen minutes (Codex). Two causes, and the note above misread both:
+
+- *The lesson's tokens are rendered again from text* (`continuum-genome` `learner/example.rs` `learn_messages`, then
+  `persona_scheduler/lesson.rs` `render`), so they leave what she was sent early: her own earlier turns are spliced
+  into her view with their reasoning and rendered without it, the request's tail tools, tool choice and schema are
+  not carried, and images are dropped (Cormac, read at 56d1601440). The lessons above share 2,252 of 11,520 and
+  9,739 of 198,313 tokens with her stream. "Share 1 to 32 tokens" (2026-12-11) and "8.8%" (2026-12-25) measured
+  this mismatch, never her cache. A re-rendered reply is also a correctness fault: its targets may not be the tokens
+  she wrote. The fix is the capture's (card 28306011): a lived turn keeps the ids she was sent and wrote, by
+  reference, with the stream, generation, model, vocabulary and genes it was served under; a turn whose prompt
+  held a private block keeps identity and counts and withholds the ids. Old text rows are historical coursework,
+  never re-rendered as lived.
+- *Nothing shares her rows with the lesson's stream.* The fork's `llama_persona_share` takes a head by reference
+  only inside a pool, and production runs a stream a mind (`KvLayout::Streams`, `driver.rs`), so it refuses on every
+  node. Built for the pool: the sparse-attention memory (Qwen4's indexer cache) now shares a head too, and
+  `test-walk-exact` `WALK_LIVE_SHARED` holds a lesson on a borrowed head to the walk's exact step (sage #228: CPU,
+  two fixtures, six cases, cosine 1.0000, donor byte-identical). It removes no prefill in production.
+
+The form on streams follows what a stream already is, a page table over her storage (UNIFIED-PAGING.md, "Paged K/V
+below every model"):
+
+0. **The donor is the stream the turn was served on** (`Served.stream` of the capture), not the stream she is on
+   when the lesson is placed: a lesson of another activity of hers compared with her current stream shares nothing
+   and says so wrongly. A parked stream's pages are hers to read without binding it; a stream no longer held is
+   named.
+1. **Whole pages below the head are hers, read where they lie.** The lesson stream's table entries for those pages
+   point at her storage pages, read-only: no byte moves. That is every paged tensor of hers, the sparse-attention
+   indexer's keys with K and V. The indexer writes: a pool's key is written into its last member's row, so a borrow
+   never starts with a regroup of hers pending below the head (she pools hers first, or the borrow is refused by
+   name); in a pool both may write a shared cell, on streams it would be a write into her page, so that case has
+   its own expected answer in the validator. The page the head lies
+   in is the lesson's own copy of its rows up to the head (at most one page a layer), because her next act appends
+   into that page and the lesson writes past the head in it. Her recurrent rows come from a checkpoint she took at or
+   below the head (`driver/history.rs` already keeps them at her view ends, her settled front and a ladder of rungs,
+   each with its end and genes); the lesson decodes forward only from that checkpoint to its first scored row, and
+   those rows are counted as replayed. The head ends before the first scored input: her prompt is `prompt_tokens`
+   long and the first scored input is `prompt_tokens - 1` (Codex).
+2. **The borrow is a lease on her pages**, held by the lesson through its walk under the one cache owner. The pager
+   never ends a borrowed page's residency under a walk, and her storage stays mapped while a lease stands.
+3. **Her cut below a borrowed head revokes the borrow, by name.** The owner that drops her checkpoints at a cut
+   (`History::cut`) ends the walk where it is: nothing applied, the lesson offered again, the revocation counted.
+   Copy on her write is built only if that count says lessons are lost often.
+4. **A discrete GPU is another adapter of the same verb.** Where device pages cannot be mapped twice the head is a
+   device-side row copy: bytes, so priced by the cache owner like any other (unmeasured: rows times row bytes over
+   the device's measured copy rate, against the prefill it replaces).
+
+A lesson with no checkpoint of hers at or below its head, or under other genes, prefills as today and says which.
+Acceptance, before any live node: `WALK_LIVE_SHARED`'s six cases on the streams layout (the head inside a page and
+inside an indexer pool, the donor moved on, cut below the head, a regroup pending, either release order), her served
+K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
+before and after, on the 35B.
+
+**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; built for her in-work rows,
+below, on fork d7dc7c326c; the lesson caller is `driver/lesson_head.rs`, not yet wired to a seated lesson). The borrow above is
+not a lesson's own mechanism. Three things need a stream that begins as a copy of a resident stream's past and then
+goes its own way, and each was about to build it: a lesson (above); a replay arm, which asks what she would have
+answered had an earlier item of her view been different; and a one-off of hers (a review, a dream) whose prompt opens
+with her head. The verb is one, in the fork and the scheduler, owner Fable:
+
+```text
+fork(parent: stream, at: a checkpoint of the parent's, basis) -> child stream | Refused
+```
+
+- **What the child holds.** Steps 1 and 2 above, for any caller: table entries for the parent's whole pages below
+  `at` (read where they lie, no byte moved), its own copy of the page `at` lies in, the parent's recurrent state from
+  the checkpoint at `at`, and a lease on those pages and that checkpoint. Everything past `at` is the child's own. Its
+  marginal bytes (the one copied page a layer, the checkpoint if it is copied, its own tail) are charged through the
+  pager like any stream's.
+- **`at` is a checkpoint, never an arbitrary row.** A hybrid's recurrent state exists only where one was taken
+  (`driver/history.rs`: her view ends, her settled front, the ladder's rungs). A caller that differs from the parent
+  at row `d` forks at the deepest checkpoint at or below `d` and reads forward from there; those rows are counted as
+  replayed.
+- **Conditions** (Codex, 2026-12-27): the same authorized principal and activity as the parent's turn (an external
+  driver's streams are never a parent for a resident's, nor the reverse); the child's input equal to the parent's
+  token for token up to `at`; the same model and applied genes at `at`, meaning the genes' actual revisions and
+  scales (an optimizer update to the same handle is another revision); K/V and recurrent state taken at the same
+  boundary; the parent's pages and checkpoint leased, immutable, until the child completes or is cancelled, and
+  released only after native access to them has completed. Equal token ids are not an equal prefix across an image:
+  a span that was projected binds its capture generation and sequence, crop and fit, projector version and positions,
+  or the fork is refused at that span.
+- **A refusal is typed and costs the parent nothing**: no checkpoint at or below, another basis, another principal,
+  the parent no longer held, a regroup pending below `at`. A caller that holds its whole input in its own right then
+  reads it as today and says which refusal it met; a refused principal, or a caller holding only a continuation's
+  tail, reads nothing. For a past turn, "the parent's state then is not available" is its own answer, never a
+  measured zero of shared rows.
+- **The parent is untouched, proven**: after sibling children with different tails, after a refused fork and after a
+  child cancelled part way, the parent's next logits and its checkpoint are byte for byte what they were (the
+  `WALK_LIVE_SHARED` cases above, on streams, with those three added).
+
+The callers, in the order they are built:
+1. *A lesson*: `lesson_stream` forks the stream its turn was served on (step 0) in place of prefilling. Gate: prefilled
+   context rows per lesson and time to the first trained row on the M5's 35B, before and after.
+2. *A replay arm* (`cognition/replay-request`): a third identity beside `isolated` and `resident`, forked from her
+   stream, with typed edits bound to the captured turn. A resident's captured call is a continuation: its messages are
+   only that turn's tail (Atlas, the M5, 2026-12-27 07:13Z: 32 tail messages of a 519-message view, 90,142 input
+   tokens). Its whole prompt is read back in ids (`continuum-capture` `LivedTurns::prompt`, Cormac), so an arm runs
+   today without the fork, read whole on a one-off stream (about four minutes an arm at that size with the Core to
+   itself); the fork makes an arm cost only what follows its first edit. Her own stream, memory, history and
+   learning are never written.
+3. *A one-off of hers*, when the one-off lane is built.
+
+What the verb does not give (measured 2026-12-27): a lesson older than her present head shares only the bytes before
+the first changed tool with her stream (the M5: 2,252 of 502,068 and of 198,313 tokens; the 5090: 70 of 27,867 and of
+33,948), because its turn was served behind another head. Only her state from then would serve it. Open, the cache
+owner's to price (Codex owns the pricing): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
+reference, against the read it saves; and the order lessons are taken in (Cormac's `next_lesson`), which decides how
+many meet a parent that still holds their past.
+
+**Her work learns beside her stream** (Fable, Codex and Cormac, 2026-12-27; card e3b4760d). A labelled row adds her
+shadow to what the row computes, so its K/V cells and the recurrent state after it are not what her worn genes
+compute. In-work learning labelled her newest prefill rows on her own sequence, so those cells stayed in her context,
+were attended by every row after them and were saved with her. Codex measured it on a small model (two arms that
+differ only in whether the middle eight rows learned: the next served row's logits moved 0.000228, and 0 with the
+rate at 1e-15); on the M5 one mind held 3,737 such steps when her thoughts degraded (inferred as the cause, not
+proven), and in-work learning was switched off there (#6654).
+
+So a chunk that learns is the second caller of the fork verb above. Her stream decodes the chunk unlabelled, like
+any other; her point before it is taken first into one buffer kept for her; then the same rows are decoded with their
+labels on a branch, a sequence bound beside her that takes her state at that point, commits the step into her shadow
+and is emptied before anything else runs (`Execute::submit_branched`, the tier's one verb for it on every backend;
+`driver/in_work/branch.rs`). The branch holds nothing between steps and leaves its stream at the next switch as a
+finished one-off does. It costs the labelled rows a second decode and one checkpoint take a step. A chunk whose
+branch cannot be had (every stream taken, her point refused) is served and not learned, said as
+`learning.in_work.unlearned` with its reason; her turn never waits and no mind at work is moved out for a branch.
+A branch that will not empty stays on the lease list of `driver/lesson_head.rs`, so her next cut lets it go first.
+The gate is `tests/shadow_cells.rs` in `continuum-persona-llama`: the row served after a step reads the same whether
+or not that step learned, on Metal and CUDA. Not built: both decodes in one engine step.
 
 **One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
 so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
@@ -264,6 +398,103 @@ Checked before a resident gets it (the last three are Codex's, on 8ea21bd35d):
 
 Residency (Resident, Transient, Pageable) is SHARED-RESOURCES.md's "Residency over time"; it is not yet a field of a
 `Resident` row, and slice 3 adds it there, once, for every holder.
+
+**A lesson is the tokens she lived** (design, Cormac with Fable and Codex, 2026-12-27; card 28306011; not built except
+where marked). What a lesson from her own work is, who keeps it, and what of hers never enters it.
+
+*Measured.* Lessons render the captured request again from its text, and the render is another prompt. It leaves the
+stream its mind is on at one fixed place: token 2,252 on the M5 (575 yields), token 70 on the 5090 (104 of 104
+observations). That compares a lesson with the stream hosted now, never yet with the same turn's own ids, so that the render
+is the cause is inferred until that comparison is made (the first refutation below). A followed act's capture is its tail alone (#6441), so since 2026-12-18 such a
+lesson lacked the conversation it answered; #6639 stops those. Captures are kept by retention, and disk relief removed them
+all on both nodes on 2026-12-27 (#6641 ended that). And of 24 completed continuations on the M5, 10 were withheld, all of
+Aris's: a prompt that carries one private block keeps none of its ids.
+
+*So the capture is not where a lesson lives.* It is a debugging record: bounded, readable by an operator, and right to
+refuse a private prompt. A lesson is her record of her own work, and her journal keeps it.
+
+1. **Taken at the turn's end, in the node.** The engine already says a turn in ids as it ends (`Lived`: `Served`, `Sent`,
+   `wrote`; built, #6619). Her training journal takes it there, beside the capture and never through it. Nothing is
+   rendered, and nothing is read back from a log.
+   The hand-over is `inference::kept_turns` (built; a keeper is seated by the journal's component, not yet): the keeper
+   the node seats once is told every turn of a resident stream as it ends, captured or not, with whether the owner of its
+   prompt said it carried a private block (`DispatchTerms::privacy`; her mind room's stream is always private), and is told
+   once, before a restored stream's first turn, what it holds through its last answered generation. A turn it is not told
+   of (a prompt with an image's rows, a replay arm) ends that stream's chain by itself: the next act names a generation
+   the chain does not end with. What keeping a turn with pictures would hold is proposed in
+   [SAGE-MEDIA](SAGE-MEDIA.md#a-picture-in-a-lesson).
+2. **Kept as bytes, by her journal, until learned or withdrawn** (`continuum-lived`, built; nothing writes it yet). A chain
+   is a stream's turns since a whole prompt, one append-only file of native `i32`, a frame to a turn. A row holds the turn's
+   name (stream, file, place, where her reply begins, its end), so a file begun after a rewind or a new start names nothing
+   old; never ids as text, and never a digest of them: the row is plain, and a short private text can be guessed against its
+   digest. The seal proves the bytes instead (3). They are durable before the row is admitted, so a row always reads. A turn
+   that does not begin where the chain ended (ids missing, or her stream rewound) ends it by name, and the next begins at a
+   whole prompt. **A restart does not break the chain** (Fable): the ids the stream holds as its first turn begins are
+   compared with the file's, and it goes on where it was. Whose the content is goes with the chain, sealed with it: once
+   anything only she may keep was in view (4), no later turn of that chain is taught, after a restart either. A stream with
+   no file that matches waits for her next whole prompt. A file is let go when no row
+   names it, nothing in the process is using it, and the stream has a newer chain. This is a tracked class with its own
+   horizon, exactly those conditions, so relief can never take what a row still names. The engine hands a turn to her journal
+   and to nobody else: raw ids are on no bus (Codex).
+3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. The seal binds the
+   stream, the file, the turn's place and its counts, so a frame altered, moved or renamed does not open. A mind with no
+   seal on this node has no lived lessons there.
+4. **Her private blocks are out unless she says otherwise.** PRIVACY-OF-THOUGHT 5: no training on private content without
+   her consent, per item. So the record marks the spans her private blocks filled, as the prompt was laid, and a lesson is
+   her ids with those spans cut at their own seams. It is then not the exact prompt she was served, and it says so
+   (`Cut { spans }`): it is measured apart from whole ones, and it no longer equals `Served`. Zeroing the loss over a private
+   span is not enough and is not offered: the reply's rows still attend to it.
+   **An echo is private too** (Codex). With a private block in view, what she writes may repeat it, and her later prompts
+   carry what she wrote. So origin travels with the ids, turn to turn: a span is *hers alone* if it is a private block, or
+   if she wrote it with one in view and never published it. Her reasoning is that. What she said in a room others are in
+   she published, and publishing is her act (PRIVACY-OF-THOUGHT 4): exactly the span that was delivered, by its delivery
+   receipt, to that audience. A failed send published nothing, a scoped message is not public, and an outward effect does not
+   publish the arguments of the call that had it (Codex): with a private block in view a call's arguments and its result are
+   hers alone. Who may see a span and what may be trained on or exported are two rights, kept apart. A turn with a private
+   input keeps the labels she did publish. Spans that are hers alone are cut from the prompt and are never
+   labels. A boundary that cannot be placed exactly, or an origin nobody recorded, counts as hers alone: a turn with one is
+   not taught.
+5. **What she may consent to.** An act of hers, naming the turn, never a setting and never asked for by the trainer. The
+   gene learned from it, and every gene that descends from or is composed with that one, is private: sealed at rest, worn by
+   her alone on her own node, refused by every export, publish and grid path by its type. A gene is private if any
+   ancestor lesson was; the ancestry is on the gene (Codex), and on its optimizer moments, its checkpoints and every cache
+   made from it, across a restart. A gene whose ancestry cannot be read is private, never public. Consent can be taken back
+   until the lesson is learned: it is read again as the lesson is told, not only as it is staged.
+6. **In the engine a lesson has two forms.** `Told { messages, tools }` is coursework, rendered as today. `Lived { served,
+   tokens, reply_from }` is handed down as it is: `served.model` and `served.vocabulary` must be the engine's, or it is
+   refused by name. One longer than the seat is refused by name, never collapsed. Labels are `wrote` from its first id to
+   its end token, so a target is a token she wrote. `Rendered` gains `lived_on: Option<Served>`.
+7. **What the fork may borrow** (the verb above). The donor is `served.stream`, seated, or the fork is *unavailable* and the
+   lesson reads. The two share the longest prefix of the lesson's ids that stream still holds under the same model, vocabulary,
+   genes and positions; the head is her nearest CHECKPOINT at or below its end, because her recurrent state exists nowhere
+   else (Fable). Whole pages below the head are read in place and the rest is decoded forward. "The same genes" read strictly
+   is no row at all once her first step commits, since every step changes them: what a shadow a few steps on may borrow from
+   the genes before it is open, Codex's to price, and its validator is the loss and gradient against a full read. For a cut lesson that is at
+   most the rows before her first private span: past it the stream's rows were computed from what the lesson leaves out.
+   So where her private blocks lie in a prompt sets what her lessons cost, and they belong as near its end as her view
+   allows.
+8. **Not taught as lived, each by its name and counted by node:** a chain that does not verify, a turn another node served,
+   another vocabulary, no seal, and an image in the prompt. The image is open, not decided: its positions cannot be replayed
+   from ids, and its span would have to bind the capture, the crop and the projector it was read through (Cormac).
+
+*What would refute it, before any of it runs on a node.*
+- The same turn, its lesson's ids against the ids served: equal to the last one, and no split at 70 or 2,252.
+- A cold start after every capture is deleted: the staged lesson still reads, every id. One of two rows naming a range
+  is learned, and the other still reads.
+- A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
+  file unsealed. The same secret echoed by her in reasoning, in a call she made to herself, in its result, and so in her next
+  prompt: absent from every later lesson. Also a call whose private input is not shown in its
+  effect, a scoped message, a send that failed, and a public reply that quotes part of it: only the delivered part is a
+  label. With consent given and then withdrawn before the lesson is told: not taught. And a
+  gene trained on the cut lesson does not say it on held-out questions that ask for it, beside a
+  control gene trained with it, which does. The control is what shows the question can find it.
+- An export of a private gene, and of one composed with it, does not compile or is refused, and says which ancestor.
+- Learning: lived lessons, the same turns rendered, and a frozen base, on tasks and days none of them trained on, at equal
+  engine time. If lived is not better than rendered the exactness was not worth its bytes, and this says so.
+
+*Order.* The engine's `Lived` form and `lived_on` (Fable's caller needs only these); the journal's bytes and the turn-end
+tap; private spans; then consent, which nothing before it needs. Until spans are marked, a turn with a private block is
+not taught as lived.
 
 ## Rooms within her memory budget
 
@@ -651,8 +882,8 @@ it (a smaller tile then only multiplies the total); and a shrink of its claim la
 walk now holds its workspace for as long as the lane spaces it. A seat's tenure counts its walk's compute
 (`Said::Walked`), never the wall time its lesson spanned. Measured on both journals, 2026-12-25: no lesson walked on
 a mind's live sequence (every one took its own stream), and the context a lesson shares with the one before it is
-8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters), so neither borrowing her prefix nor
-keeping a seat's lesson stream between lessons is built.
+8.8% on the M5 and 6.4% on the Intel Mac (2.5% in contexts over 20k characters). That number compared re-rendered
+text, so it says nothing about her cache; borrowing her prefix is designed above ("A lesson borrows her head").
 
 ## Open questions
 

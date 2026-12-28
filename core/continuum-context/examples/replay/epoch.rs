@@ -129,7 +129,7 @@ mod tests {
     /// `view` tokens above its 100-token floor.
     fn act(view: u32) -> ActClaims {
         let fixed = || Leveled::one(Rungs::whole(50));
-        ActClaims {
+        ActClaims { reads: None,
             framing: Head::free(fixed()),
             required: fixed(),
             newest: Newest::Absent,

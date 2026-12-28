@@ -141,7 +141,7 @@ extern "C" {
     fn continuum_lora_write_fresh(model: *const sys::llama_model, fresh: *const Fresh, sink: *const Sink, thrown: *mut Thrown) -> c_int;
     fn continuum_adapter_file_finite(path: *const c_char, thrown: *mut Thrown) -> c_int;
     fn continuum_adapter_measure(model: *mut sys::llama_model, path: *const c_char, sink: *const Sink, thrown: *mut Thrown) -> c_int;
-    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, tile: u32, reply: u32, lesson: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
+    fn continuum_opt_learn_cost(ctx: *mut sys::llama_context, params: sys::llama_opt_params, seq: i32, tile: u32, reply: u32, lesson: u32, sink: *const Sink, thrown: *mut Thrown) -> c_int;
     fn continuum_opt_shadow_state_write_path(ctx: *mut sys::llama_context, shadow: *const sys::llama_adapter_lora, file: *const ShadowFile, thrown: *mut Thrown) -> c_int;
 }
 
@@ -191,6 +191,16 @@ impl Native {
         };
         Some(LearnRefusal { step, message })
     }
+}
+
+/// Dimensions of the native walk after applying the context's batch limit.
+#[derive(Clone, Copy, Debug)]
+pub struct WalkGeometry {
+    /// Bound sequence whose named adapters participate in the measured graph.
+    pub seq: i32,
+    pub tile: NonZeroU32,
+    pub reply: NonZeroU32,
+    pub lesson: NonZeroU32,
 }
 
 /// What a shadow learning a reply would hold, by owner: the optimizer's own state (static for the
@@ -387,10 +397,10 @@ impl Learner<'_, '_> {
     /// inside one scheduler with nothing kept between units: the whole-reply graph beside a second serving arena it
     /// replaced asked 5,772,129,664 bytes for Kimi's 169-row lesson on the 5090 (2026-12-07) and credited none of the
     /// 3,275,841,792 the context held.
-    pub fn cost(&mut self, shadow: &Shadow, tile: NonZeroU32, reply: NonZeroU32, lesson: NonZeroU32) -> Result<ShadowMeasure, LearnRefusal> {
-        let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast());
+    pub fn cost(&mut self, shadow: &Shadow, WalkGeometry { seq, tile, reply, lesson }: WalkGeometry) -> Result<ShadowMeasure, LearnRefusal> {
+        let params = shadow_params(shadow, std::ptr::from_mut(self.holder()).cast(), self.replaces);
         let ctx = self.ctx.as_ptr();
-        let rows = Measured::through("learn_cost", |sink, thrown| unsafe { continuum_opt_learn_cost(ctx, params, tile.get(), reply.get(), lesson.get(), sink, thrown) }, || self.refusal("learn_cost"))?;
+        let rows = Measured::through("learn_cost", |sink, thrown| unsafe { continuum_opt_learn_cost(ctx, params, seq, tile.get(), reply.get(), lesson.get(), sink, thrown) }, || self.refusal("learn_cost"))?;
         let growths = MemoryRow::growths(&rows);
         let (optimizer, mut workspace): (Vec<_>, Vec<_>) = rows.into_iter().partition(|row| matches!(row.role, MemoryRole::OptimizerStatic | MemoryRole::OptimizerHost));
         workspace.extend(growths);

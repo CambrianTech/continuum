@@ -9,6 +9,8 @@ pub struct TurnPrompt<'a> {
     pub urgency: continuum_sage::component::Urgency,
     /// The submitted request's id, carried into the engine's transitions.
     pub request: crate::ai::RequestId,
+    /// Whether its prompt carries what only she may keep, as its owner said (`DispatchTerms::privacy`).
+    pub privacy: crate::inference::kept_turns::Privacy,
 }
 
 /// What an act sends the engine as her prompt.
@@ -24,13 +26,16 @@ pub enum PromptText<'a> {
     /// Her whole prompt with her own generated turns sent as her ids between its rendered text: what her stream held
     /// when each turn was answered, never her turns re-rendered from text.
     Spliced { parts: &'a [super::super::persona_scheduler::PromptPart] },
+    /// A replay arm (`inference::onto`): `prefix`, a prompt of hers in her own ids as her capture kept them, then
+    /// `tail` rendered as a continuation's is. Read whole, on whatever stream the replay names: never appended to hers.
+    Onto { prefix: &'a [i32], tail: &'a str, lived: &'a crate::inference::onto::Onto },
 }
 
 impl PromptText<'_> {
     /// The rendered characters this act sends (her spans are ids, not text).
     pub fn chars(self) -> usize {
         match self {
-            Self::Whole { text, .. } | Self::After { tail: text, .. } => text.len(),
+            Self::Whole { text, .. } | Self::After { tail: text, .. } | Self::Onto { tail: text, .. } => text.len(),
             Self::Spliced { parts } => parts.iter().map(|part| match part {
                 super::super::persona_scheduler::PromptPart::Text(text) => text.len(),
                 super::super::persona_scheduler::PromptPart::Span(_) | super::super::persona_scheduler::PromptPart::Settled => 0,
@@ -564,7 +569,7 @@ impl LlamaCppBackend {
             PromptText::Whole { text, stable_prefix, settled_prefix } => {
                 let whole = super::super::persona_scheduler::WholeText { prompt: text, view: stable_prefix, settled: settled_prefix };
                 let (tokens, seams) = self.held_views.prepare(&self.model, stream.resident().map(|stream| stream.id()), whole)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
             // only the tail is tokenized: the engine appends it to her blocks while they end with `generation`
             // (`History::follows`), so her own tokens are never copied out of the engine and sent back
@@ -572,13 +577,22 @@ impl LlamaCppBackend {
                 stream.resident().ok_or_else(|| InferenceError::Protocol("a continuation names no stream to continue".into()))?;
                 Prompt::After { generation, tail: self.model.tokenize(tail, false, true)? }
             }
+            PromptText::Onto { prefix, tail, lived } => {
+                let tail = self.model.tokenize(tail, false, true)?;
+                lived.tail_as_lived(&tail)?;
+                let mut tokens = Vec::with_capacity(prefix.len() + tail.len());
+                tokens.extend_from_slice(prefix);
+                tokens.extend(tail);
+                Prompt::Whole { tokens: tokens.into(), seams: Default::default() }
+            }
             PromptText::Spliced { parts } => {
                 let frame = self.scheduler(allocation)?.snapshot().borrow().frame;
                 let blocks = self.turn_blocks()?;
                 let (tokens, seams) = self.held_views.spliced(&self.model, &blocks, stream.resident().map(|stream| stream.id()), parts, frame)?;
-                Prompt::Whole { tokens, seams }
+                Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
+        let living = self.living(stream, &turn, &worn, &prompt)?;
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
@@ -611,7 +625,46 @@ impl LlamaCppBackend {
             decode: Arc::new(move |ids| model.pieces_text(ids)),
             max_tokens,
             strand: strand.map(|keeping| (keeping, frames)),
+            living,
         })
+    }
+
+    /// The tokens of a turn of a stream of hers, as it leaves for the engine, for the capture that watches it and for who
+    /// keeps her turns: `None` when neither does, or when no stream of hers is continued (nothing of it is ever learned).
+    fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, turn: &TurnPrompt<'_>, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
+        use crate::inference::kept_turns::Privacy;
+        use crate::inference::lived::{Living, Sent, Served};
+        let Some(stream) = stream.resident() else { return Ok(None) };
+        let request = turn.request;
+        let capture = crate::inference::wire_tap::keeps(request);
+        let hers = match (turn.text, crate::inference::kept_turns::keeper()) {
+            // a replay arm reads her ids on a stream: not a turn she lived
+            (PromptText::Onto { .. }, _) | (_, None) => None,
+            // her mind room's stream is her private thinking, whatever its prompt's owner said
+            (_, Some(_)) => Some((stream, match stream.is_private() { true => Privacy::Private, false => turn.privacy })),
+        };
+        if capture.is_none() && hers.is_none() {
+            return Ok(None);
+        }
+        let sent = match prompt {
+            Prompt::Whole { tokens, .. } => Sent::Whole(Arc::clone(tokens)),
+            Prompt::After { generation, tail } => Sent::After { generation: *generation, tail: tail.as_slice().into() }, // cold: once for an act, on its own thread, the tail alone
+        };
+        let served = Served {
+            stream: stream.id(),
+            generation: request,
+            model: self.served_model(),
+            vocabulary: self.turn_blocks()?.revision().0,
+            genes: crate::inference::backends::persona_scheduler::genes_signature(worn),
+            prompt_tokens: 0, // counted by the engine: `Living::ended`
+            held: 0,
+        };
+        Ok(Some(Living { served, sent, capture, hers }))
+    }
+
+    /// The model as a turn's record names it, and as a lesson lived on it is asked for by.
+    pub(super) fn served_model(&self) -> String {
+        self.config.model_path.display().to_string() // cold: once for a captured act or a lesson, off the engine's thread
     }
 
     /// The loaded model's vocabulary: the revision her spans are decoded in, and the model that reads her text.
@@ -689,6 +742,8 @@ pub struct TurnAnswer {
     /// a turn with no stream or no request id.
     /// and the engine's snapshot, whose frame her span is born at.
     strand: Option<(Keeping, tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>)>,
+    /// The turn in tokens, for the capture that watches it and for who keeps her turns.
+    living: Option<crate::inference::lived::Living>,
 }
 
 /// The answer's text from its `ids`, decoded once, with any trailing stop sequence trimmed (Emit
@@ -748,6 +803,16 @@ impl TurnAnswer {
                     ));
                     let generated = self.strand.as_ref().and_then(|(keeping, frames)| keeping.answered(&ids, facts.held, facts.prompt_tokens, frames.borrow().frame));
                     let text = answer_text(&ids, &self.decode, &self.stops).map_err(|refused| InferenceError::Protocol(refused.to_string()))?;
+                    if let Some(living) = self.living.take() {
+                        let (capture, hers) = (living.capture, living.hers);
+                        let lived = Arc::new(living.ended(facts.prompt_tokens, facts.held, &ids));
+                        if let Some(keep) = capture {
+                            crate::inference::wire_tap::lived(lived.served.generation, lived.kept(keep));
+                        }
+                        if let (Some((stream, privacy)), Some(keeper)) = (hers, crate::inference::kept_turns::keeper()) {
+                            keeper.turn(crate::inference::kept_turns::Turn { stream, lived, privacy });
+                        }
+                    }
                     return Ok(Answer { text, ids, facts, generated });
                 }
                 Some(TokenEvent::Exceeded(exceeded)) => {
@@ -788,7 +853,7 @@ mod tests {
         let (refusal, events) = tokio::sync::mpsc::unbounded_channel();
         let exceeded = crate::inference::backends::persona_scheduler::Exceeded { prompt_tokens: 24_202, capacity: 24_320 };
         assert!(refusal.send(TokenEvent::Exceeded(exceeded)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: Vec::new(), decode: fake_decode(), max_tokens: 0, strand: None, living: None };
         let refused = answer.collect().await;
         assert!(
             matches!(refused, Err(InferenceError::ContextExceeded { requested: 24_202, available: 24_320 })),
@@ -826,7 +891,7 @@ mod tests {
         let zero = std::time::Duration::ZERO;
         let facts = TurnFacts { prompt_tokens: 0, reused_tokens: 0, generated: 7, held: 7, prefill: zero, decode: zero, elapsed: zero, end: crate::inference::backends::persona_scheduler::TurnEnd::Stopped };
         assert!(tell.send(TokenEvent::Done(facts)).is_ok());
-        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None };
+        let answer = TurnAnswer { events, started: Instant::now(), prompt_chars: 0, stops: vec!["zz".into()], decode, max_tokens: 16, strand: None, living: None };
         let answer = answer.collect().await.expect("test: the answer ends");
         assert_eq!(answer.text, "hello", "decoded from every id, its trailing stop trimmed");
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1, "one decode for the whole answer");

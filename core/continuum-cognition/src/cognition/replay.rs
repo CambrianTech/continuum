@@ -391,24 +391,20 @@ impl ActionCommand for CognitionReplay {
         // duration, paged back out after — her real mind is never touched.
         let cycle = persona_workspace::global()
             // Replay reconstructs a faithful live-like cycle — keep her hands.
-            .fork_eval_cycle(&persona_uuid, true, None, false)
+            .fork_replay_cycle(&persona_uuid)
             .ok_or_else(|| {
                 CommandError::Invalid(format!(
                     "persona {persona_uuid} has no live WorkspaceCycle — spawn her before replaying her cognition"
                 ))
             })?;
-        // The replay's hands are ITS OWN (HER-HANDS), rooted where her live hands stand, so it
-        // acts on the same files a live turn would while its engine and shell stay apart from
-        // hers. Writes still land in her real workspace, as they always did here: whether a
-        // replay should act on a copy instead is an open question for the HER-HANDS review.
+        // The replay sees the original files through a read-only context.
         // A cycle with no hands (pure cognition) is replayed as it is: nothing is rooted and
         // no workspace is provisioned for it (Astra on #5005).
         let replay_hands = persona_workspace::ActingHands::of(&cycle);
         if replay_hands.is_some() {
-            let live_root = match persona_workspace::acting_root_of(persona_uuid) {
-                Some(root) => root,
-                None => crate::code::citizen_layer::ensure_citizen_layer(&persona_uuid.to_string(), &crate::code::git_actor::GitActor::citizen(persona_uuid, None)).await?,
-            };
+            let live_root = persona_workspace::acting_root_of(persona_uuid).ok_or_else(|| {
+                CommandError::Invalid("replay has no existing workspace to inspect".to_string())
+            })?;
             persona_workspace::root_acting_workspace(&cycle, &live_root.to_string_lossy(), &[], false).await?;
         }
         let isolation = cycle.isolate_for_eval();

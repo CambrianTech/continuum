@@ -8,14 +8,17 @@ impl LlmDeliberationFaculty {
     /// reflex (`read_file`) still resolves inbound. [[joel-boundary-design-values]]
     pub(super) fn rebuild_tool_surface(&mut self) {
         self.prompt_feedback.store(None); // New schema bytes invalidate prior prompt observations.
-        *self.sent_head.get_mut() = None;
-        *self.tools_epoch.get_mut() = None; // a new surface is selected afresh, never rebuilt from the old one's names
+        *self.head.get_mut() = Default::default(); // a new surface is selected afresh, never rebuilt from the old one's names
         if self.tools.is_empty() {
             self.surface = ToolSurface::default();
             return;
         }
-        self.surface =
-            ToolSurface::build(persona_tools::native_offers(), self.tools.clone(), crate::ai::tool_dialect::to_wire_spec);
+        let scoped = (self.page_owner == PageOwner::Fork).then_some(self.tools.as_slice());
+        self.surface = ToolSurface::build(
+            persona_tools::native_offers_within(scoped),
+            self.tools.clone(),
+            crate::ai::tool_dialect::to_wire_spec,
+        );
         self.share_vocabulary();
     }
 

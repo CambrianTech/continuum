@@ -274,7 +274,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let estimate = PromptCalibration::default().estimate_all(&roomy.messages);
     let snapshot = DeliberationPromptView {
         pending_tools: None, refit: roomy.refit, activity: continuum_persona_engine::protocol::ActivityId(Uuid::from_u128(1)), system: String::new(), input_identity: [0; 32],
-        estimated_prompt_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
+        estimated_prompt_tokens: estimate, fresh_tokens: estimate, pricing: PromptCalibration::default(), completion_reserve: 0,
         capacity_error: None, budget_fault: None, segments: Vec::new(),
         newest_result_reduced: false, newest_result_tokens: 0, allocation: None,
         messages: roomy.messages, tools: crate::cognition::tool_surface::SelectedSurface::none(), tools_grant: 0,
@@ -312,7 +312,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(returned_wire[at]["tool_calls"][index]["id"], call.id);
         assert_eq!(returned_wire[at + 1 + index]["tool_call_id"], call.id);
     }
-    wm.set_scope(None);
+    assert!(wm.active_action_full().map(|(shown, _)| wm.settles(shown)).is_some(), "hers until she answers");
     wm.record_settlement("observed", None);
     assert!(faculty
         .active_visual_feedback(&binding)
@@ -789,7 +789,10 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // 18881 -> 18886 (#6441, 2026-12-18): the stack adds `vitals/window`, `vitals/compare` and `serving/replay` to
     // her command index (a mind can read the node's window account herself) and cuts the yield verb's
     // description to its mechanism; net +5, measured on the M5 at 4372c2e575 (tools 17662, framing 1224).
-    const AGENTIC_SURFACE_CEILING: u32 = 18886;
+    // 18886 -> 19313 (#6651, 2026-12-27): `activity/open` and `activity/close` are registered (#6627 left them out, so no
+    // core could start and this read nothing of them): a mind hears and sees an activity by her own act. Both are
+    // `OnDemand`. 19313 is CI's measure of the pair as first worded (a2d35a62d6, job 161091718251); their text is cut since.
+    const AGENTIC_SURFACE_CEILING: u32 = 19313;
     let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
     let surface = tools + framing;
     // its two parts apart, so a growth names whether her tools or her framing grew

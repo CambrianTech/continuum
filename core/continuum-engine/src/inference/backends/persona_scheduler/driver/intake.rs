@@ -141,6 +141,7 @@ impl Driver<'_, '_> {
         // cost two whole copies at every stop, and a pool with no room for her refused the bind, so she was not saved,
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
+        self.let_go(id); // a lesson reading her pages lets go before she is handed over: the child before its parent
         if !self.parked.contains_key(&id) {
             self.switch_to(id, Tenure::Resident)?;
             if self.engine.retire_active()?.is_some() {
@@ -213,7 +214,7 @@ impl Driver<'_, '_> {
             }
             Prompt::Whole { tokens, seams } => (tokens, seams, None),
             Prompt::After { generation, tail } => match self.strand(id, generation, tail) {
-                Ok((followed, seam)) => (followed, super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
+                Ok((followed, seam)) => (followed.into(), super::super::Seams { settled: None, view: Some(seam) }, Some(seam)),
                 Err(lost) => {
                     continuum_base::probe!(class = "persona.engine.follow_refused", persona = %id.0, request = %req.request, why = %lost, "an act following a generation of hers was refused at the door: her caller sends her whole prompt");
                     tell(&req.response_tx, TokenEvent::ContinuationLost(lost));
@@ -263,7 +264,7 @@ impl Driver<'_, '_> {
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         crate::inference::llama_server::engine_begin(req.request);
-        turns.push(Turn { req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
+        turns.push(Turn { req, id, prompt, seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }
 }

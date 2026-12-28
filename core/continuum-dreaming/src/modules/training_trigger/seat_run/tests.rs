@@ -65,6 +65,8 @@ impl OptimizerLease for Guard {
 }
 
 impl ReplyAdmission for Guard {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { Some(std::num::NonZeroUsize::MAX) }
+
     fn workspace(&self, _buffer: BufferType, _required: u64, _held: u64) -> bool {
         true
     }
@@ -102,7 +104,7 @@ fn loaded() -> SeatState {
 }
 
 fn lesson() -> Lesson {
-    Lesson { messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})], tools: None }
+    Lesson::Told(crate::inference::learning::Told { messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})], tools: None })
 }
 
 /// A seat measured, loaded and seated, holding its three guards.

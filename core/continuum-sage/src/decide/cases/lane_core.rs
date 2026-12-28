@@ -8,11 +8,12 @@
 //! Time is a `Duration` since the executor's origin, so a live clock and a simulated one drive the same code.
 //! hot-path: the lane decides at every Core step.
 
-use std::num::NonZeroU32;
+use std::num::{NonZeroU32, NonZeroUsize};
 use std::time::Duration;
 
 use super::lane::{self, Action, Lane, Seen, Situation};
 use super::lane_history::{LaneHistory, Observation, Views};
+use super::lesson_unit::{self, Climb, LessonUnit, Ran};
 use crate::decide::{DecisionId, Decided, Decider, Ewma, Fraction, Known, Measured};
 
 /// The decision awaiting its outcome: its id, when it was made, the tokens the mind it stepped had left in her phase
@@ -99,14 +100,37 @@ pub struct Learned {
     pub took: Duration,
     /// The lesson context it prefilled, when it prefilled one.
     pub prefill: Option<Prefilled>,
-    /// The optimizer's step, when it took one.
-    pub optimizer: Option<Duration>,
+    /// The walk's units, when the job ran any.
+    pub optimizer: Option<UnitsRan>,
+}
+
+/// One visit of a lesson's walk: the units it ran on the Core, none of which can be cut short.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct UnitsRan {
+    /// The units' own time on the Core, every kind of them.
+    pub took: Duration,
+}
+
+/// A unit of a lesson's walk that trained: what the next one's size is learned from ([`LaneCore::learning_unit`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Trained {
+    pub rows: u32,
+    pub took: Duration,
+    /// The time of the units before it that decoded again to reach its rows: the narrower the units, the more of them a
+    /// walk held to a host budget needs, so it is part of what a size costs (Codex on #6616).
+    pub again: Duration,
+}
+
+/// The unit now training: the decision its size was, and what a prompt row takes at its depth.
+struct Sized {
+    id: DecisionId,
+    row: Duration,
 }
 
 impl Learned {
     /// The job's time that was neither prefill nor the optimizer: binding, loading, releasing, saving.
     pub fn control(&self) -> Duration {
-        self.took.saturating_sub(self.prefill.map_or(Duration::ZERO, |prefill| prefill.took)).saturating_sub(self.optimizer.unwrap_or(Duration::ZERO)) // map_or, unwrap_or: work it did not do took no time
+        self.took.saturating_sub(self.prefill.map_or(Duration::ZERO, |prefill| prefill.took)).saturating_sub(self.optimizer.map_or(Duration::ZERO, |units| units.took)) // map_or, unwrap_or: work it did not do took no time
     }
 }
 
@@ -142,6 +166,9 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     learning_starts: Ewma,
     /// Who shares the Core with the learning jobs, at the last decision.
     beside_learning: Option<NonZeroU32>,
+    /// How many rows a lesson's unit learns at once, and the lesson that size was last decided for.
+    unit: Decider<LessonUnit>,
+    sized: Option<Sized>,
 }
 
 impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
@@ -160,14 +187,17 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             company: Company::Nobody,
             learning_starts: Ewma::new(Fraction::QUARTER),
             beside_learning: None,
+            unit: Decider::new(Box::new(Climb::default()), NonZeroUsize::MIN), // cold: built once; one lesson walks at a time
+            sized: None,
         }
     }
 
-    /// Everything the lane learned on this Core, one state: its algorithm's and its history's, each a length-prefixed
-    /// part, so a part refused at load starts fresh while the other resumes.
+    /// Everything the lane learned on this Core, one state: its algorithm's, its history's and its lessons' units', each a
+    /// length-prefixed part, so a part refused at load starts fresh while the other resumes.
     pub fn save(&self, into: &mut Vec<u8>) {
         part(into, |into| self.decider.save(into));
         part(into, |into| self.history.save(into));
+        part(into, |into| self.unit.save(into));
     }
 
     /// How many verdicts its algorithm has reached: when this changes, a winner changed or a challenger retired, and
@@ -180,10 +210,12 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn load(&mut self, from: &[u8]) -> Loaded {
         let (decider, rest) = take_part(from);
         let (history, rest) = take_part(rest);
+        let (unit, rest) = take_part(rest);
         let truncated = |algorithm| Err(crate::decide::Refused::State { algorithm, bytes: from.len() });
         Loaded {
             decider: decider.map_or_else(|| truncated("lane"), |bytes| self.decider.load(bytes)),
             history: history.map_or_else(|| truncated("lane-history"), |bytes| self.history.load(bytes)),
+            unit: unit.map_or_else(|| truncated("lesson-unit"), |bytes| self.unit.load(bytes)),
             trailing: rest.len(),
         }
     }
@@ -233,8 +265,48 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn learning_rows(&self) -> NonZeroU32 {
         let Some(others) = self.beside_learning else { return NonZeroU32::MAX };
         let cost = self.history.prefill_cost();
+        cost.rows_within(self.learning_visit(others, cost.overhead), self.situation.batch_tokens)
+    }
+
+    /// How long a learning job's visit is worth beside `others` ([`lane::visit`]) once its start is paid, a visit's
+    /// fixed part being `overhead`.
+    fn learning_visit(&self, others: NonZeroU32, overhead: Duration) -> Duration {
         let binding = self.learning_starts.mean().value().map_or(Duration::ZERO, Duration::from_secs_f64); // map_or: a start not yet measured is a cost not yet seen
-        cost.rows_within(lane::visit(others, binding + cost.overhead, crate::component::Urgency::act_bound()).saturating_sub(binding), self.situation.batch_tokens)
+        lane::visit(others, binding + overhead, crate::component::Urgency::act_bound()).saturating_sub(binding)
+    }
+
+    /// The rows of one tile of the reply that begins now, its rows lying at position `at`, never more than `most` (what its
+    /// workspace holds): its forward and its replay decode a tile a unit, so a tile is a visit of prompt rows.
+    pub fn learning_tile(&self, at: u64, most: NonZeroU32) -> NonZeroU32 {
+        let prompt = self.history.row_cost(at);
+        prompt.rows_within(self.learning_visit(self.beside_unit(), prompt.overhead), most.get())
+    }
+
+    /// Who may wait while a unit runs. With nobody beside it, the one mind who may arrive, since a unit cannot be cut short.
+    fn beside_unit(&self) -> NonZeroU32 {
+        self.beside_learning.unwrap_or(NonZeroU32::MIN) // unwrap_or: nobody beside it now is the one who may arrive
+    }
+
+    /// The most reply rows the walk's next unit trains, its rows lying at position `at`, never more than `most` (its tile):
+    /// decided by what the units before it took ([`lesson_unit`]). [`Self::trained`] says what came of it.
+    pub fn learning_unit(&mut self, at: u64, most: NonZeroU32) -> NonZeroU32 {
+        if let Some(Sized { id, row, .. }) = self.sized.take() {
+            self.unit.outcome(id, Ran { rows: 0, took: Duration::ZERO, again: Duration::ZERO, row }); // its walk ended before it trained
+        }
+        // unmeasured prompt rows leave a unit's time nothing to be kept in: one row, until they are
+        let Some(row) = self.history.row_cost(at).step.measured().filter(|row| !row.is_zero()) else { return NonZeroU32::MIN };
+        let situation = lesson_unit::Situation { most: most.get(), others: self.beside_unit(), row, bound: crate::component::Urgency::act_bound() };
+        let Decided::Act(id, rows) = self.unit.decide(&situation, &[]) else { return NonZeroU32::MIN };
+        self.sized = Some(Sized { id, row });
+        NonZeroU32::new(rows).unwrap_or(NonZeroU32::MIN) // unwrap_or: no size is no rows
+    }
+
+    /// The walk's unit trained. The decision closes whatever it trained: a tile's first rows can be fewer than it was
+    /// sized for, and one left open would leave every size after it undecided.
+    pub fn trained(&mut self, Trained { rows, took, again }: Trained) {
+        if let Some(Sized { id, row }) = self.sized.take() {
+            self.unit.outcome(id, Ran { rows, took, again, row });
+        }
     }
 
     /// A learning job ran, and `job` says what its time went to: paid at once, so the driver, which asks again before the
@@ -359,6 +431,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
 pub struct Loaded {
     pub decider: Result<(), crate::decide::Refused>,
     pub history: Result<(), crate::decide::Refused>,
+    pub unit: Result<(), crate::decide::Refused>,
     pub trailing: usize,
 }
 
@@ -417,7 +490,7 @@ mod tests {
         let (mut on, mut tokens, mut gaps, mut learning) = (None, 0u64, Vec::new(), Duration::ZERO);
         while now < horizon {
             if let Some(took) = lesson.filter(|_| core.learning_owed()) {
-                core.learned(Learned { took, prefill: None, optimizer: Some(took) });
+                core.learned(Learned { took, prefill: None, optimizer: Some(UnitsRan { took }) });
                 (now, learning) = (now + took, learning + took);
                 continue;
             }
@@ -632,5 +705,57 @@ mod tests {
             decide(&mut core, 60_000 + 60_000 * u64::from(members));
             assert!(core.learning_owed(), "beside {name}: {members} more minutes earned the overrun back and more");
         }
+    }
+
+    // what this catches (the M5, 2026-12-26): a unit of 403 rows sized by bytes alone held the Core 104 s; then units of
+    // one size a lesson, read as having no fixed part, sized the next lesson's at 2 rows, 4 rows a second against 28.
+    // Through the lane itself, with the odd rows a real lesson has: the first unit is as wide as a visit of
+    // prompt rows, the size that costs least is found and kept, a restart keeps it, and no unit is ever near that long.
+    #[test]
+    fn a_lessons_units_find_the_size_that_costs_least_and_a_restart_keeps_it() {
+        let held = NonZeroU32::new(512).expect("test: rows"); // expect: the test's own precondition
+        let (context, reply) = (11_000u64, 1_000u32);
+        let prompt = |n: u64, at: u64| Duration::from_secs_f64(0.05 + n as f64 * (0.0012 + 1.2e-7 * at as f64)); // 2.5 ms a row at 11k
+        let measured = || {
+            let mut core = serving_core();
+            for at in [0u64, 5_000, 11_000, 100_000] {
+                for tokens in [61u64, 77, 512, 2_048] {
+                    core.observe(Observation::Stepped { mind: 1, took: prompt(tokens, at), tokens, at, prefill: true, switched: false });
+                }
+            }
+            core
+        };
+        // a lesson of `reply` rows in tiles, each unit as wide as it is told or what is left of its tile
+        let lesson = |core: &mut LaneCore<u8>| {
+            let tile = core.learning_tile(context, held).get();
+            let mut sizes = Vec::new();
+            for of in std::iter::once(reply % tile).chain(std::iter::repeat_n(tile, (reply / tile) as usize)) {
+                let mut left = of;
+                while left > 0 {
+                    let rows = core.learning_unit(context, NonZeroU32::new(tile).expect("test: a tile")).get().min(left);
+                    let took = Duration::from_secs_f64(lesson_unit::m5(f64::from(rows)));
+                    core.trained(Trained { rows, took, again: Duration::ZERO });
+                    core.learned(Learned { took, prefill: None, optimizer: Some(UnitsRan { took }) });
+                    left -= rows;
+                    sizes.push(rows);
+                }
+            }
+            sizes
+        };
+        let mut core = measured();
+        let sizes = lesson(&mut core);
+        assert_eq!(sizes[0], 1, "nothing measured: one row, never what a prompt row's cost would say");
+        assert!(sizes.iter().all(|&unit| lesson_unit::m5(f64::from(unit)) < 4.0), "none holds the Core as a whole tile did: {sizes:?}");
+        let per_row = |sizes: &[u32]| sizes.iter().map(|&unit| lesson_unit::m5(f64::from(unit)).powi(2)).sum::<f64>() / f64::from(sizes.iter().sum::<u32>());
+        core.learning_unit(context, held); // sized, and its walk cancelled before it trained: the next is still decided
+        let next = lesson(&mut core);
+        assert!(next[0] > 1, "{next:?}");
+        assert!(per_row(&next) <= per_row(&sizes), "the next lesson begins where this one came to: {next:?} after {sizes:?}");
+
+        let mut state = Vec::new();
+        core.save(&mut state);
+        let mut again = measured();
+        assert!(again.load(&state).unit.is_ok());
+        assert!(lesson(&mut again)[0] > 1, "what was learned is served after a restart");
     }
 }

@@ -50,6 +50,11 @@ pub struct WornGene {
     pub adapter: std::sync::Arc<llama::LoraAdapter>,
 }
 
+/// The identity of the genes a turn wears ([`signature`]).
+pub(crate) fn genes_signature(worn: &[WornGene]) -> String {
+    signature(worn.iter().map(|worn| (&worn.gene, &worn.artifact)))
+}
+
 /// The identity two gene sets compare by: each gene's artifact and scale, in one order. Neither its name nor the file
 /// it was loaded from is what a gene is; its bytes are.
 pub(super) fn signature<'a>(genes: impl Iterator<Item = (&'a Gene, &'a Artifact)>) -> String {

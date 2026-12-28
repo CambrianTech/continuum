@@ -35,6 +35,23 @@ pub(in super::super) struct ViewFitted {
     pub(in super::super) head_funded: bool,
 }
 
+/// Her view as rendered into a prompt, with what in it is hers alone read in the same pass (`Hers::of`). Its messages
+/// enter a prompt only by [`PromptMessages::lay_view`], which takes both.
+pub(in super::super) struct Rendered {
+    messages: Vec<ChatMessage>,
+    hers: super::private_capture::Hers,
+}
+
+impl Rendered {
+    pub(in super::super) fn messages(&self) -> &[ChatMessage] {
+        &self.messages
+    }
+
+    pub(in super::super) fn into_parts(self) -> (Vec<ChatMessage>, super::private_capture::Hers) {
+        (self.messages, self.hers)
+    }
+}
+
 /// Where her view sits in this act's history: its leading `len` messages, and whether this
 /// act started it.
 #[derive(Clone, Copy, Debug)]
@@ -54,11 +71,10 @@ impl ViewPlacement {
 impl LlmDeliberationFaculty {
     /// Lead `prompt.history` with her view, advanced by this act. What follows it (standing
     /// grounding, facts, the clock) is this act's fresh tail.
-    pub(in super::super) fn place_view(&self, prompt: &mut PromptMessages) -> ViewPlacement {
-        let (messages, started) = self.advance_view(&prompt.streams);
-        let len = messages.len();
-        prompt.history.splice(0..0, messages);
-        prompt.grounding_at = len;
+    pub(in super::super) fn place_view(&self, prompt: &mut PromptMessages, reads: Option<u32>) -> ViewPlacement {
+        let (rendered, started) = self.advance_view(&prompt.streams, reads);
+        let len = rendered.messages().len();
+        prompt.lay_view(0, rendered);
         ViewPlacement { len, started }
     }
 
@@ -109,6 +125,16 @@ impl LlmDeliberationFaculty {
             Some(view) => Self::clamp_u32(view.held_total(&cost)),
             None => 0,
         })
+    }
+
+    /// Whether this act goes on with the prompt her view was last sent in: it still waits for its answer
+    /// (`View::unanswered`), and the engine says it holds blocks of hers in this activity. What her view remembers is not
+    /// that evidence (Codex on #6629): over a restart that could not restore her, or in an engine that never saw her, the
+    /// same prompt would be read whole again, so it is priced as any new one.
+    pub(in super::super) fn goes_on(&self, activity: continuum_persona_engine::protocol::ActivityId, room: uuid::Uuid) -> bool {
+        let stream = continuum_base::mind_room::Stream::of(self.persona_id, room);
+        let held = crate::inference::applied_basis::of(stream.id()) != crate::inference::applied_basis::Applied::Unobserved;
+        held && self.views.with(activity, |view| view.is_some_and(continuum_context::view::View::unanswered))
     }
 
     pub(in super::super) fn view_claims(&self, streams: &Streams, cost: AllocationEstimate) -> Vec<continuum_context::allocation::ViewClaim> {
@@ -282,7 +308,7 @@ impl LlmDeliberationFaculty {
             // nothing to redo.
             if !view.started {
                 if let Some(admitted) = self.admit_view(cost, &prompt.streams, allowed) {
-                    let admitted_tokens = calibration.charge(calibration.estimate_all(&admitted));
+                    let admitted_tokens = calibration.charge(calibration.estimate_all(admitted.messages()));
                     if admitted_tokens <= allowed {
                         continuum_base::probe!(
                             class = "delib.view.admitted",
@@ -294,12 +320,13 @@ impl LlmDeliberationFaculty {
                             "an arrival too large for what the act granted her view came in reduced; \
                              the epoch keeps appending instead of turning over"
                         );
-                        prompt.grounding_at = admitted.len();
-                        prompt.history.splice(0..view.len, admitted);
+                        prompt.lay_view(view.len, admitted);
                         return kept();
                     }
                 }
             }
+        } else if act.price == continuum_context::price::ContextPrice::Sent {
+            return kept(); // it goes on with the prompt it sent: nothing already sent is ever moved
         } else {
             // A view that fits is her cache: keep appending, or collapse what she stopped using from one cut once
             // holding it has paid for the cut's re-prefill (`epoch/cache.rs`).
@@ -307,8 +334,7 @@ impl LlmDeliberationFaculty {
             let hold = continuum_context::depth::Hold::by_context(&act.price, next_act_tokens);
             let pricing = continuum_context::view::Pricing { allowed, hold };
             if let Some(relaid) = self.cache_view(cost, &prompt.streams, pricing, &shed).map_err(&typed)? {
-                prompt.grounding_at = relaid.len();
-                prompt.history.splice(0..view.len, relaid);
+                prompt.lay_view(view.len, relaid);
                 return Ok(ViewFitted { head_funded: funds_head && view.started });
             }
             // A view that fits never starts over to give a collapsed item back: what she asks for again arrives whole
@@ -328,8 +354,7 @@ impl LlmDeliberationFaculty {
         // (`budget_fault` / `capacity_error`, view.rs), never sent without it.
         // (`escalation_needed` is only probed; it refuses nothing.)
         let started = self.turn_over_view_with(cost, &prompt.streams, &shed, &sized).map_err(&typed)?;
-        prompt.grounding_at = started.len();
-        prompt.history.splice(0..view.len, started);
+        prompt.lay_view(view.len, started);
         // Her view re-prefills from here, so a gene set the composer proposed rides this start
         // (`genome_slot`, card c4905d7f): one prefill for both, never one per set change.
         if let Some(genes) = self.genome.adopt_at_start() {
@@ -363,7 +388,7 @@ impl LlmDeliberationFaculty {
     /// Append this act's changes to her view and return its messages, and whether this act
     /// started the view (the first act after a start or a restart renders it whole, for the
     /// caller to size).
-    fn advance_view(&self, streams: &Streams) -> (Vec<ChatMessage>, bool) {
+    fn advance_view(&self, streams: &Streams, reads: Option<u32>) -> (Rendered, bool) {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -377,11 +402,15 @@ impl LlmDeliberationFaculty {
         let started = held.is_none();
         if let Some(view) = held.as_mut() {
             // the tail her last act handed the engine and never got answered is hers first, in the order it was sent:
-            // what arrived since lands after it, so the engine resumes where it stopped
-            if let Some(held_tail) = view.hold_offered() {
-                continuum_base::probe!(class = "delib.view.offered_held", persona = %self.persona_name, epoch = view.epoch_id(),
-                    items = held_tail.items, chars = held_tail.chars,
-                    "her last act's tail was sent and never answered: held as sent, so this act extends that prompt");
+            // what arrived since lands after it, so the engine resumes where it stopped. One she could not read in an
+            // act is offered again instead, sized by what she can
+            let released = view.release_unreadable(reads, &AllocationEstimate::uncalibrated());
+            let held_tail = view.hold_offered();
+            if released.is_some() || held_tail.is_some() {
+                continuum_base::probe!(class = "delib.view.offered_resumed", persona = %self.persona_name, epoch = view.epoch_id(),
+                    held_items = ?held_tail.as_ref().map(|held| held.items), held_chars = ?held_tail.as_ref().map(|held| held.chars),
+                    released_tokens = ?released, reads = ?reads,
+                    "her last act's tail was sent and never answered: held as sent, so this act extends that prompt, or let go to be shown as a page");
             }
             let advance = view.advance(&sources);
             // What the engine holds of her view going into this act: all but this act's appends.
@@ -434,7 +463,7 @@ impl LlmDeliberationFaculty {
     /// Redo this act's append to her view within `budget_tokens`, every block priced by her view's
     /// allocation estimate (`cost`), the unit of the budget (the caller re-checks the result in tokens). `None`
     /// when there is no unsent act to redo.
-    fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Vec<ChatMessage>> {
+    fn admit_view(&self, cost: AllocationEstimate, streams: &Streams, budget_tokens: usize) -> Option<Rendered> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let sources = Self::view_sources(streams, memory_streams.as_ref());
@@ -487,7 +516,7 @@ impl LlmDeliberationFaculty {
     /// Her working-context `block` as her view judges it (an identical block she already holds is
     /// not sent again): the item to send ahead of her framing, or nothing.
     pub(in super::super) fn judge_context(&self, activity: continuum_persona_engine::protocol::ActivityId, block: &str) -> Vec<continuum_context::view::Judged<ContextMessage>> {
-        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, block);
+        let context = crate::cognition::context_streams::tail::Tail::context(self.persona_id, crate::cognition::context_streams::visibility_in(self.persona_id, Some(activity.0)), block);
         let none = crate::cognition::context_streams::tail::Tail::default();
         self.views.with(activity, |view| match view {
             Some(view) => view.judge_tail(&context, &none, |_| continuum_context::level::Level::Full),
@@ -502,9 +531,12 @@ impl LlmDeliberationFaculty {
     /// (`DeliberationPromptView::resumes_at`); then nothing may rewind this act ([`View::sent`]).
     /// Her result's attachments are never held: the next act shows it as text.
     pub(in super::super) fn view_served(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
+        // an act served without being offered first holds the head it was sent behind now
         if let Some(held) = view.pending_tools.take() {
             self.commit_tools(held);
         }
+        self.tools_answered();
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         let memory = self.working_memory.as_deref();
         self.views.with_mut(activity, |held| {
@@ -529,14 +561,23 @@ impl LlmDeliberationFaculty {
     }
 
     /// Her prompt is handed to the engine now: its tail as sent is offered to her view (`View::offer_tail`) and kept
-    /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it.
-    pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &DeliberationPromptView) {
+    /// with her working memory, so an act that ends unanswered, or a restart, is followed by one extending it. The head
+    /// it is sent behind is hers from now too (`offer_tools`): the act that follows asks for the same first bytes.
+    /// Head and tail reach her checkpoint as one change (`WorkingMemory::together`): one written meanwhile keeps
+    /// both or neither, never a head beside the tail of another (Codex on #6636).
+    pub(in super::super) fn view_offered(&self, activity: continuum_persona_engine::protocol::ActivityId, view: &mut DeliberationPromptView) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
+        if let Some(head) = view.pending_tools.take() {
+            self.offer_tools(head);
+        }
         let sent: Vec<_> = view.sent_tail().into_iter().map(|(item, _)| item.clone()).collect();
         self.offer_view(activity, |context| context.offer_tail(sent));
     }
 
     /// The engine refused her prompt before holding any of it: her next render judges her tail afresh.
     pub(in super::super) fn view_withdrawn(&self, activity: continuum_persona_engine::protocol::ActivityId) {
+        let _whole = self.working_memory.as_deref().map(|memory| memory.together());
+        self.withdraw_tools();
         self.offer_view(activity, continuum_context::view::View::withdraw_tail);
     }
 
@@ -566,7 +607,7 @@ impl LlmDeliberationFaculty {
         streams: &Streams,
         shed: &[&str],
         allocate: impl FnOnce(&[Claim]) -> Vec<usize>,
-    ) -> Result<Vec<ChatMessage>, continuum_context::view::GrantMismatch> {
+    ) -> Result<Rendered, continuum_context::view::GrantMismatch> {
         let memory = self.working_memory.as_deref();
         let memory_streams = memory.map(|memory| MemoryStreams::of(memory, self.persona_id, streams.activity));
         let (withheld, sources): (Vec<_>, Vec<_>) =
@@ -642,7 +683,7 @@ impl LlmDeliberationFaculty {
         let sources = Self::view_sources(streams, memory_streams.as_ref());
         let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
         match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {
-            Ok((view, _)) => Self::render(Some(&view)),
+            Ok((view, _)) => Self::render(Some(&view)).messages,
             Err(mismatch) => {
                 continuum_base::probe!(
                     class = "delib.view.refused",
@@ -690,8 +731,12 @@ impl LlmDeliberationFaculty {
         sources
     }
 
-    fn render(view: Option<&View<ContextMessage>>) -> Vec<ChatMessage> {
-        view.map_or_else(Vec::new, |view| view.render().map(ContextMessage::to_chat).collect()) // map_or_else: no view yet renders nothing
+    /// Her view's messages, and in the same pass under the same hold on it, what among them is hers alone.
+    fn render(view: Option<&View<ContextMessage>>) -> Rendered {
+        Rendered {
+            messages: view.map_or_else(Vec::new, |view| view.render().map(ContextMessage::to_chat).collect()), // map_or_else: no view yet renders nothing
+            hers: super::private_capture::Hers::of(view),
+        }
     }
 
     fn clamp_u32(chars: usize) -> u32 {

@@ -211,6 +211,24 @@
         }
     }
 
+    // what this catches (Aris on the M5, 2026-12-27): a refusal for a required field that a build added after her
+    // tool list was sent, indistinguishable from her own slips. Only a field of the command's own params, absent and
+    // not sent under another name, is recorded for her faculty to judge; every other refusal is hers to correct.
+    #[test]
+    fn only_an_absent_required_field_is_recorded_against_her_head() {
+        use crate::cognition::tool_executor::arguments::unmet_of;
+        use crate::cognition::tool_executor::dispatch::Refused;
+        use crate::sdk_codegen::{ArgumentsRefusal, FieldProblem, JsonKind};
+        let refused = |problem: FieldProblem| Refused::Arguments { canonical: "work/note".into(), refusal: ArgumentsRefusal::field("after", problem) };
+        let absent = refused(FieldProblem::Missing { sent: None, sent_as: None, choices: None });
+        assert_eq!(unmet_of(&absent), Some(crate::cognition::tool_head::Unmet { verb: "work/note".into(), field: "after".into() }));
+        let renamed = refused(FieldProblem::Missing { sent: None, sent_as: Some("then".into()), choices: None });
+        assert_eq!(unmet_of(&renamed), None, "a field she sent under another name is hers to rename");
+        let mistyped = refused(FieldProblem::WrongType { expected: "a string".into(), sent: JsonKind::Number });
+        assert_eq!(unmet_of(&mistyped), None, "a field she sent with the wrong type is hers to correct");
+        assert_eq!(unmet_of(&Refused::Panicked { verb: "work/note".into() }), None);
+    }
+
     fn executor_with_echo() -> CommandToolExecutor {
         // Registry audit (mind cut): stays in the mind: these tests dispatch only `test/echo`,
         // declared by this module's own `EchoModule`, never the auto-seeded surface.

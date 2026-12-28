@@ -176,6 +176,8 @@ impl WorkingMemory {
     /// the same serialization grid-sync will ship (one format, one seam —
     /// [[persona-mind-persists-across-shutdowns]]).
     pub fn snapshot(&self) -> VolatileSnapshot {
+        let _whole = self.together();
+        let head = self.kept_head();
         // ONE lock for both parallel arrays. Two `.lock()` calls inside the same
         // struct literal self-deadlock: literal temporaries (the first guard) live
         // until the whole expression ends, so the second lock waits on ourselves
@@ -208,6 +210,7 @@ impl WorkingMemory {
             entries,
             action_statements,
             last_action,
+            active_from_seq: self.active_from_seq.load(Ordering::Relaxed),
             action_fps: self.action_fps.lock().iter().cloned().collect(),
             recent_results,
             next_action_seq: self.next_action_seq.load(Ordering::Relaxed),
@@ -230,8 +233,9 @@ impl WorkingMemory {
             receipt_children: self.receipt_children.lock().clone(),
             open_views: self.open_views.lock().saved(),
             act_times: self.act_times.lock().clone(),
-            held_tools: self.held_tools.lock().clone(),
-            sent_head: self.sent_head.lock().clone(),
+            held_tools: head.tools,
+            sent_head: head.sent,
+            unread: self.unread.lock().clone(),
             // Addressed by the checkpoint writer, which seals her private part (`split_private`).
             sealed_private: None,
         }
@@ -260,28 +264,38 @@ impl WorkingMemory {
         }
     }
 
-    /// Keep her head's held tool set as this act left it, for the checkpoint; `None` forgets it.
-    pub(crate) fn keep_tools(&self, held: Option<super::held_tools::HeldTools>) {
+    /// Keep her head as an act sends it, for the checkpoint: the tool set it holds and the text it was sent with.
+    /// Returns the head it replaced, so an act the engine refused before holding any of it puts that one back.
+    pub(crate) fn replace_head(&self, head: super::held_tools::KeptHead) -> super::held_tools::KeptHead {
         self.touch();
-        *self.held_tools.lock() = held;
+        std::mem::replace(&mut *self.head.lock(), head)
     }
 
-    /// Keep the text her held head was sent with, for the checkpoint.
-    pub(crate) fn keep_sent_head(&self, sent: &super::held_tools::SentHead) {
-        self.touch();
-        *self.sent_head.lock() = Some(sent.clone());
+    /// Her head as last kept (or restored), both parts from one read.
+    pub(crate) fn kept_head(&self) -> super::held_tools::KeptHead {
+        let head = self.head.lock();
+        super::held_tools::KeptHead { tools: head.tools.clone(), sent: head.sent.clone() }
+    }
+
+    /// Hold this across a change of parts that belong to one generation of her checkpoint (her head and the tail
+    /// sent behind it): a `snapshot` taken meanwhile waits, so it keeps all of the change or none of it. Taken
+    /// before any other lock of hers or of the faculty's, and never held across an await.
+    pub(crate) fn together(&self) -> parking_lot::MutexGuard<'_, ()> {
+        self.whole.lock()
     }
 
     /// The text her held head was sent with, as last kept (or restored).
+    #[cfg(test)]
     pub(crate) fn sent_head(&self) -> Option<super::held_tools::SentHead> {
-        self.sent_head.lock().clone()
+        self.head.lock().sent.clone()
     }
 
     /// Her head's held tool set as last kept (or restored), read by the act that resumes it. It stays here until
-    /// `keep_tools` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
+    /// `replace_head` replaces it, so a checkpoint written before her first act keeps it, and an act refused before
     /// it chose a head loses nothing (Codex's review of 14dc1da320).
+    #[cfg(test)]
     pub(crate) fn held_tools(&self) -> Option<super::held_tools::HeldTools> {
-        self.held_tools.lock().clone()
+        self.head.lock().tools.clone()
     }
 
     /// Her view of `activity` as a checkpoint restored it, taken once by the act that resumes it.
@@ -297,7 +311,7 @@ impl WorkingMemory {
         // A restored mind keeps only the newest concern evidence its existing
         // WM capacity admits. Older abandoned concerns cannot become eternal peaks.
         let mut pending = Vec::<ConcernEmission>::new();
-        for mut emission in snap.pending_emissions {
+        for mut emission in std::mem::take(&mut snap.pending_emissions) {
             if let Some(index) = pending.iter().position(|e| e.room == emission.room && e.scope == emission.scope) {
                 emission.peak_tokens = emission.peak_tokens.max(pending.remove(index).peak_tokens);
             }
@@ -307,17 +321,13 @@ impl WorkingMemory {
         *self.pending_emissions.lock() = pending;
         // Reconstitute the same ring before applying its existing capacity and
         // notice filtering. Older readers ignore the additive authored field.
-        for (index, entry) in snap.action_statements {
-            if matches!(entry.kind, WmKind::ActionStatement { .. }) {
-                snap.entries.insert(index.min(snap.entries.len()), entry);
-            }
-        }
+        snap.one_ring();
         // ONE sequence for her thoughts and her entries, kept across the restore: every checkpointed
         // occurrence stays, so her view orders and names them as before. An entry from a
         // checkpoint written before occurrences were kept (0) takes the next number, in ring
         // order; a `Thought` entry from before her thought log moves into the log under it.
         let mut thoughts = std::mem::take(&mut snap.thoughts);
-        let mut next = thoughts.iter().map(|record| record.occurrence).chain(snap.entries.iter().map(|entry| entry.occurrence)).max().unwrap_or(0) + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
+        let mut next = thoughts.iter().map(|record| record.occurrence).chain(snap.entries.iter().map(|entry| entry.occurrence)).chain(snap.unread.iter().filter_map(super::Unread::occurrence)).max().unwrap_or(0) + 1; // unwrap_or: nothing checkpointed, the sequence starts at its first
         for entry in snap.entries.iter_mut().filter(|entry| entry.occurrence == 0) {
             entry.occurrence = next;
             next += 1;
@@ -355,11 +365,13 @@ impl WorkingMemory {
         // life's window.
         *self.actions.lock() = action_log::ActionLog::from_records(records);
         *self.last_action.lock() = snap.last_action;
+        self.active_from_seq.store(snap.active_from_seq, Ordering::Relaxed);
         *self.receipt_children.lock() = snap.receipt_children;
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;
-        *self.held_tools.lock() = snap.held_tools;
-        *self.sent_head.lock() = snap.sent_head;
+        *self.head.lock() = super::held_tools::KeptHead { tools: snap.held_tools, sent: snap.sent_head };
+        let unread = snap.unread.len();
+        *self.unread.lock() = snap.unread;
         *self.open_views.lock() = super::super::open_views::OpenViews::from_saved(snap.open_views);
         // Restored bodies stay resident until the memory owner sheds: neither the window (a
         // floor here once folded what the served window held, card df0035bf; FLOW §2d) nor a
@@ -431,6 +443,14 @@ impl WorkingMemory {
             &format!("[resumed] your memory was restored from a checkpoint {saved}. {pending}"),
             2,
         );
+
+        if unread > 0 {
+            self.pin_fact_for_turns(
+                "incomplete",
+                &format!("[incomplete] {unread} of your saved entries were written by a build this one cannot read. They are kept as they were and return with a build that reads them; until then what they did and how it ended is unknown to you."),
+                2,
+            );
+        }
 
         // The OTHER discontinuity, and until 2026-08-07 an invisible one: the
         // substrate itself was rebuilt while she was away (#165).

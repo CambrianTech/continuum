@@ -58,6 +58,8 @@ pub struct Price<Row> {
 pub trait Learns: Execute {
     /// The shadow a reply learns into, and how.
     type Shadow;
+    /// The exact mixture that produced the cached prefix.
+    type Mixture;
     /// What pays for a shadow's optimizer while the tier retains it.
     type Lease;
     /// One reply, naming the mind it is hers: what she holds before it, its tokens, their labels and
@@ -73,9 +75,9 @@ pub trait Learns: Execute {
     /// What a demote of a shadow's optimizer did.
     type Demoted;
 
-    /// Attach `shadow` alone, at full scale: native code measures and trains only an attached shadow.
+    /// Attach `shadow` over the served mixture: native code measures and trains only an attached shadow.
     /// Until [`Self::detach`] confirms it off, the shadow must not be dropped.
-    fn attach(&mut self, mind: MindId, shadow: &Self::Shadow) -> Result<(), TierRefusal>;
+    fn attach(&mut self, mind: MindId, shadow: &Self::Shadow, mixture: &Self::Mixture) -> Result<(), TierRefusal>;
 
     /// Take every adapter off the context; her next decode applies her own genes. Until this
     /// succeeds, an attached shadow is still referenced by the context.
@@ -114,6 +116,11 @@ pub trait Learns: Execute {
     /// may be moved out and bound back (IN-PROCESS-LEARNING.md, "The objects": a unit is what the Core is held for).
     /// Refused, the reply still open, when none is hers or she is not bound.
     fn learn_unit(&mut self, mind: MindId) -> Result<Unit<Self::Learned>, TierRefusal>;
+
+    /// The most rows the open reply's next training unit trains, and each after it until told again: what one took is known
+    /// only when it ends, so its owner sizes the next by it. The step is the same whatever the sizes. False when no reply is
+    /// open or nothing of it is left to train.
+    fn learn_widest(&mut self, rows: std::num::NonZeroU32) -> bool;
 
     /// End the open reply now, wherever its mind is: bound, no further gradient is admitted and her served tail is
     /// restored, what committed staying committed; saved out, it ends there with nothing applied and nothing

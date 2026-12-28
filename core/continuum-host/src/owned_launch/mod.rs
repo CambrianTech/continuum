@@ -2,7 +2,8 @@
 //! differs by OS is what ties the tree to its owner. Windows assigns the child to a kill-on-close job before
 //! its first instruction, so cancelling the launcher ends the whole tree (bash, cargo and rustc together:
 //! killing only the installer left orphan compilers on the 5090, 2026-10-01), and the child inherits only the
-//! handles named here. Unix runs it as this process's child, in this process's group.
+//! handles named here. Unix runs it as this process's child, in this process's group, and ends that child (not what the
+//! child itself started) when its owner lets it go.
 //!
 //! A launch's environment is never formatted, logged or probed here: a value can be a credential (GH_TOKEN
 //! and HF_TOKEN reached a failed build's output through `Command`'s own Debug on the M5, 2026-11-28, card
@@ -29,8 +30,8 @@ pub enum Outputs {
     Inherited,
 }
 
-/// A launched tree. Awaited for its exit; dropped before it exits, it ends with its owner where the OS ties
-/// the tree to one (Windows).
+/// A launched tree. Awaited for its exit; dropped before it exits, it is ended: the whole
+/// tree on Windows, the launched process on Unix.
 pub struct OwnedTree(os::Tree);
 
 impl OwnedTree {

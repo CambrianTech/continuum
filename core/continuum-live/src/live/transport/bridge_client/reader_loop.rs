@@ -1,7 +1,7 @@
 use super::*;
 
 pub(super) fn reader_loop(
-    mut stream: UnixStream,
+    mut stream: Stream,
     connection: &Arc<Connection>,
 ) {
     let mut buf = vec![0u8; 4 * 1024 * 1024];
@@ -125,7 +125,7 @@ pub(super) fn reader_loop(
                             let noted = continuum_frame_block::header::parse_luma_note(channel, payload).map(|note| {
                                 block.as_ref().is_some_and(|block| {
                                     crate::media::luma_ring::rings().note(
-                                        &crate::media::luma_ring::Publication { call: *call, track: track_sid.clone() },
+                                        &crate::media::rings::Publication { activity: *call, channel: track_sid.clone() },
                                         block.opening(),
                                         note,
                                     )
@@ -166,6 +166,7 @@ pub(super) fn reader_loop(
                     let mut resp = req.response.lock();
                     *resp = Some(response);
                     req.signal.notify_one();
+                    connection.answered.store(true, Ordering::Release);
                 }
                 continue;
             }
@@ -176,6 +177,7 @@ pub(super) fn reader_loop(
             }
         }
     }
+    super::playout::say(VoiceHeard::BridgeGone);
 }
 
 /// One human speaker's PCM chunk (16k mono i16, the core-wide audio contract),
@@ -247,8 +249,8 @@ impl Tracks {
                 })
             .map(|reader| {
                 crate::media::luma_ring::rings().open(
-                    crate::media::luma_ring::Publication { call: track.call, track: track.track_sid.clone() },
-                    crate::media::luma_ring::OpenedRing { reader, per_second: ring.per_second, opened_by },
+                    crate::media::rings::Publication { activity: track.call, channel: track.track_sid.clone() },
+                    crate::media::rings::OpenedRing { reader, per_second: ring.per_second, opened_by },
                 );
             })
             .map_err(LumaUnread::Unheld),
@@ -286,7 +288,7 @@ impl Tracks {
             let owed = Arc::clone(&self.owed);
             crate::media::frame_block::open(
                 (self.regions)()?.as_ref(),
-                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, source, generation },
+                continuum_frame_block::Announced { path: announced.path.into(), len: announced.len, slot_len: announced.slot_len, slots: announced.slots, source, generation },
                 move |release| {
                     let mut payload = Vec::new();
                     continuum_frame_block::header::encode_release_into(&mut payload, release);
@@ -346,12 +348,12 @@ impl Drop for PublishedTrack {
         let Some(block) = &self.block else { return };
         use crate::media::perception_ingest::{try_enqueue, IngestFrame, TrackClosed, VideoUpdate};
         let opening = block.opening();
-        let of = crate::media::luma_ring::Publication { call: self.call, track: self.track_sid.clone() };
+        let of = crate::media::rings::Publication { activity: self.call, channel: self.track_sid.clone() };
         let luma = crate::media::luma_ring::rings().close(&of, opening);
         try_enqueue(IngestFrame {
             received: std::time::Instant::now(),
             call_id: self.call,
-            track_sid: of.track,
+            track_sid: of.channel,
             speaker_id: self.binding.speaker_id.clone(),
             received_at_ms: EpochMs::now().millis(),
             update: VideoUpdate::Closed(TrackClosed { opening, luma }),
@@ -591,27 +593,7 @@ fn handle_bridge_event(
                 tracks.owed.changed.say();
             }
         }
-        BridgeEvent::AgentConnected {
-            call_id, user_id, ..
-        } => {
-            clog_info!(
-                "🔊 Bridge: agent connected in call {}: {}",
-                continuum_base::shown_text::shown_text(&call_id),
-                continuum_base::shown_text::shown_text(&user_id)
-            );
-        }
-        BridgeEvent::AgentDisconnected {
-            call_id,
-            user_id,
-            reason,
-        } => {
-            clog_info!(
-                "🔊 Bridge: agent disconnected from call {}: {} ({})",
-                continuum_base::shown_text::shown_text(&call_id),
-                continuum_base::shown_text::shown_text(&user_id),
-                reason
-            );
-        }
+        BridgeEvent::AgentPlayout { call_id, user_id, playout } => super::playout::say(VoiceHeard::Played { by: Speaking { call: call_id, user: user_id }, playout }),
         _ => {}
     }
 }
@@ -687,7 +669,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("camera.frames");
         std::fs::write(&path, vec![0u8; 4096]).unwrap();
-        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, generation: 3 };
+        let block = |path: &std::path::Path| MappedBlock { path: path.to_string_lossy().into_owned(), len: 4096, slot_len: 4096, slots: 1, generation: 3 };
         let call = uuid::Uuid::from_u128(9).to_string();
         let answer = |mapped| {
             vec![continuum_frame_block::Mapped {

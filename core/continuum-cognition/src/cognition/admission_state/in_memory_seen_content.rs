@@ -108,6 +108,9 @@ pub struct AdmissionState {
     /// per-token), so the cost is nil. See
     /// [[eval-mutates-persona-lift-needs-isolation]].
     pub(super) persistence: RwLock<Arc<dyn crate::cognition::admission_persistence::AdmissionPersistenceSink>>,
+    /// Held by [`redact`](Self::redact) and [`forget_context`](Self::forget_context) from what they read to what they
+    /// change, so one never writes back what another let go of. Only they wait on it.
+    pub(super) letting_go: tokio::sync::Mutex<()>,
     /// The engram edge graph — causal + associative structure over the
     /// engrams this store admits (docs/cognition/CAUSAL-MEMORY-GRAPH.md,
     /// docs/cognition/BELIEF-JUSTIFICATION-GRAPH.md). Edges are FACTS about
@@ -118,6 +121,8 @@ pub struct AdmissionState {
     /// Her learned tool head's row store, in this same per-persona database; `None` for a
     /// state with no disk (tests, replay, a measurement fork).
     pub(super) tool_heads: Option<Arc<crate::orm::OrmStore<crate::cognition::tool_head::entity::ToolHeadRecord>>>,
+    /// The episodes her dreams digested, in this same database; `None` as `tool_heads`.
+    pub(super) digested: Option<Arc<crate::orm::OrmStore<crate::cognition::digested_episodes::DigestedRecord>>>,
     /// The persona this store BELONGS to (its own user id). Set once at spawn via
     /// [`set_owner_id`](Self::set_owner_id); `None` for bare/test states. Used to
     /// recognize the persona's OWN authored chat engrams (`Chat` origin whose

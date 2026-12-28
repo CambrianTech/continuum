@@ -36,6 +36,10 @@ pub struct PromptCall {
     pub thread: Option<crate::call_frames::ThreadRef>,
     /// The terms the call is dispatched under.
     pub terms: crate::call_frames::CapturedTerms,
+    /// What may be kept of the call's tokens: a prompt with a thought from her mind room keeps none of them, exactly as
+    /// its messages are kept with that thought withheld.
+    #[serde(skip)]
+    pub keep: continuum_engine::inference::lived::Keep,
 }
 
 /// A submitted call's identity, held by its lease until the call ends, with the place reserved for
@@ -89,7 +93,7 @@ impl CaptureLease {
         // A recorded call keeps its raw stream too, so the terminal entry can show the tokens
         // the parse turned into this response (card fb6d7912).
         if token.is_some() {
-            continuum_engine::inference::wire_tap::arm(call.request_id);
+            continuum_engine::inference::wire_tap::arm(call.request_id, call.keep);
         }
         Self {
             sink,
@@ -240,9 +244,12 @@ impl PromptCaptureSink for FramePromptCaptureSink {
         elapsed_ms: u64,
     ) -> Option<String> {
         let CaptureToken { key, cursor, terminal, request } = token;
-        let wire = continuum_engine::inference::wire_tap::take(request);
+        let (wire, lived) = match continuum_engine::inference::wire_tap::take(request) {
+            Some(seen) => (Some(seen.wire), seen.lived),
+            None => (None, None),
+        };
         let head = TerminalHead { key: key.clone(), status, elapsed_ms, error: error.map(str::to_owned) };
-        match (Ending { head, response, wire: wire.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
+        match (Ending { head, response, wire: wire.as_ref(), lived: lived.as_ref() }).record(self.persona_id, self.origin, EpochMs::now().millis()) {
             Ok(record) => {
                 self.delivery.deliver(record, terminal);
                 Some(cursor)
@@ -262,7 +269,7 @@ mod tests {
     use std::num::NonZeroUsize;
 
     fn call(persona: Uuid, room: Uuid, id: continuum_engine::ai::RequestId) -> PromptCall {
-        PromptCall { request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None, terms: crate::call_frames::CapturedTerms { think: continuum_engine::ai::types::Think::ModelDefault, after: None } }
+        PromptCall { keep: continuum_engine::inference::lived::Keep::Whole, request_id: id, persona_id: persona, room_id: room, cycle_id: Some(1), context_window: Some(8192), cause: "synthetic", cause_root: None, replay_of: None, thread: None, terms: crate::call_frames::CapturedTerms { think: continuum_engine::ai::types::Think::ModelDefault, after: None } }
     }
 
     /// Every byte under `dir`, by path (`fs::metadata`, never a listing's size: on Windows a listing
@@ -322,6 +329,37 @@ mod tests {
         thought.push("a private token");
         drop(thought);
         assert_eq!(continuum_engine::inference::wire_tap::take(private_id), None, "her mind room arms nothing");
+    }
+
+    // what this catches (Codex on #6639): asking whether a call holds her whole prompt by decoding all of it: a request
+    // whose body does not read then says nothing, though its terms stand whole in the frame's head.
+    #[test]
+    fn a_calls_terms_are_read_from_its_head_alone() {
+        let dir = tempfile::tempdir().expect("capture fixture directory");
+        let persona = Uuid::new_v4();
+        let sink: Arc<dyn PromptCaptureSink> = Arc::new(FramePromptCaptureSink::at(dir.path(), persona));
+        let said = "a body that will be damaged";
+        let request = TextGenerationRequest { messages: vec![ChatMessage::text("user", said)], ..TextGenerationRequest::mint(Vec::new()) };
+        let mut lease = CaptureLease::start(Arc::clone(&sink), &call(persona, Uuid::new_v4(), continuum_engine::ai::RequestId::mint()), &request);
+        let cursor = lease.finish(None, Some("done")).expect("the call's end is recorded");
+        fn files(dir: &std::path::Path) -> Vec<std::path::PathBuf> {
+            std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).flat_map(|p| if p.is_dir() { files(&p) } else { vec![p] }).collect()
+        }
+        let mut damaged = 0;
+        for file in files(dir.path()) {
+            let mut bytes = std::fs::read(&file).expect("test: read");
+            if let Some(at) = bytes.windows(said.len()).position(|window| window == said.as_bytes()) {
+                bytes[at..at + said.len()].fill(0xC1); // no byte of UTF-8, and never used by MessagePack
+                std::fs::write(&file, bytes).expect("test: damaged");
+                damaged += 1;
+            }
+        }
+        assert_eq!(damaged, 1, "fixture: the body is where it was written");
+        let playback = Playback::at(dir.path(), persona);
+        let detail = playback.detail(&cursor).expect("read back");
+        assert!(detail.submitted.is_none() && !detail.issues.is_empty(), "the body does not read");
+        let head = playback.submitted_head(&cursor).expect("its head reads").expect("its submission stands");
+        assert_eq!(head.prompt_held(), continuum_engine::inference::lived::PromptHeld::Whole);
     }
 
     // what this catches: two sinks of one persona (an eval fork assembled while the first call

@@ -224,6 +224,7 @@ impl LlmDeliberationFaculty {
         let grounding_at = prompt.grounding_at.saturating_sub(start);
         let refit = PromptRefit {
             view_len: 0,
+            hers: Default::default(), // no view is in what this fits: the caller that held her view out says what in it is hers
             settled_len: 0,
             history_len: prompt.history.len(),
             grounding_at,
@@ -288,6 +289,7 @@ impl LlmDeliberationFaculty {
         // the engine's measured price, where her view's own allocation collapses oldest first.
         let view_len = view.refit.view_len.min(view.messages.len());
         let held: Vec<_> = view.messages.drain(..view_len).collect();
+        let hers = std::mem::take(&mut view.refit.hers);
         let held_tokens = view.pricing.estimate_all(&held);
         let (held_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             view.refit.result_pointers.into_iter().partition(|(index, _)| *index < view_len);
@@ -303,6 +305,7 @@ impl LlmDeliberationFaculty {
             history: view.messages,
             result_pointers: tail_pointers,
             grounding_at,
+            hers: Default::default(), // her view is held out of this fit
             stimulus: None,
             latest_result: required,
             action_statement: None,
@@ -320,6 +323,7 @@ impl LlmDeliberationFaculty {
         fitted.refit.grounding_at = fitted.grounding_at;
         fitted.refit.history_len += view_len;
         fitted.refit.view_len = view_len;
+        fitted.refit.hers = hers;
         for (index, _) in &mut fitted.refit.result_pointers {
             *index += view_len;
         }

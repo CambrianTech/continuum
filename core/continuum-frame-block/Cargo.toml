@@ -7,12 +7,17 @@ description = "One mapped block of frame slots shared by two processes (NATIVE-F
 [dependencies]
 continuum-frame = { workspace = true }
 continuum-host = { workspace = true }
+continuum-pass = { workspace = true } # the hold a queued pass keeps a frame by
 thiserror = { workspace = true }
 tempfile = { workspace = true, optional = true } # fixture: the block's temporary directory
 
 [dev-dependencies]
 tempfile = { workspace = true }
+continuum-blocks = { workspace = true, features = ["test-fixtures"] } # the regions a fit of a held frame works in
+continuum-pass = { workspace = true, features = ["test-fixtures"] } # fit::proof: a target every device is checked against
 
 [features]
 # A real block in a temporary directory for tests in this crate's dependents; never in a release.
 test-fixtures = ["dep:tempfile"]
+# The Apple GPU adapter, for this crate's proof that a camera's opening is wrapped once on it (tests only).
+metal = ["continuum-pass/metal"]

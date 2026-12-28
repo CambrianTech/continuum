@@ -23,6 +23,7 @@ use std::sync::Arc;
 
 use uuid::Uuid;
 
+use super::store_refused_letting_go::StoreRefusedLettingGo;
 use crate::modules::cognition::CognitionState;
 use crate::cognition::redaction::{
     HeldOutAnswerDetector, RedactionClass, RedactionDetector, RedactionPolicy, SecretDetector,
@@ -97,7 +98,7 @@ crate::action_command! {
         // asked for nothing to do, or asked to scrub exam keys but none were
         // loadable — a silent no-op here would let un-redacted answers survive
         // under the illusion of hygiene ([[fallbacks-are-illegal-fail-loud]]).
-        let min_len = p.min_answer_len.unwrap_or(HeldOutAnswerDetector::DEFAULT_MIN_LEN);
+        let min_len = p.min_answer_len.unwrap_or(HeldOutAnswerDetector::DEFAULT_MIN_LEN); // unwrap_or: absent is the detector's own minimum, as the field documents
         let mut detectors: Vec<Box<dyn RedactionDetector>> = Vec::new();
 
         if !p.exam_answers.is_empty() {
@@ -106,7 +107,7 @@ crate::action_command! {
                 return Err(CommandError::Invalid(format!(
                     "redact-memory: {} exam answer(s) supplied but none are redactable \
                      (all shorter than min_answer_len={} or non-ASCII) — nothing would be \
-                     scrubbed; use cognition/forget-context to drop the whole episode instead",
+                     scrubbed; an answer this short goes only with its whole episode",
                     p.exam_answers.len(),
                     min_len
                 )));
@@ -143,7 +144,7 @@ crate::action_command! {
                 })?,
         };
 
-        let report = admission.redact(&policy);
+        let report = admission.redact(&policy).await.map_err(StoreRefusedLettingGo)?;
 
         Ok(RedactMemoryResult {
             exam_keys_redacted: report.count(RedactionClass::HeldOutAnswer),

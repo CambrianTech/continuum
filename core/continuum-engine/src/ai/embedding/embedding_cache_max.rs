@@ -7,6 +7,9 @@ use continuum_kernel::system_resources::memory_pressure::{ByteSized, ShedLru};
 /// "nothing relevant"), and one that keeps it keeps that verdict after the embedder recovers.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum EmbedUnavailable {
+    /// The resource owner declined this batch. A consumer can wait on the same pool.
+    #[error("embedding {pool:?} lease refused: {requested} bytes requested, {available} available")]
+    Refused { pool: crate::resources::ResourceKind, requested: u64, available: u64 },
     /// The backend refused or failed this text: no room for its context, a degenerate vector, a
     /// lane that is gone. The backend's own words.
     #[error("the embedder gave no vector: {0}")]
@@ -22,6 +25,12 @@ pub enum EmbedUnavailable {
 
 /// One text's embedding, or why there is none.
 pub type Embedded = Result<Vec<f32>, EmbedUnavailable>;
+
+impl From<String> for EmbedUnavailable {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
 
 /// A backend that turns text into a dense vector. **Async** because real backends
 /// do IO: a neural embedder runs a model forward pass, a grid embedder makes a
@@ -622,7 +631,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
                     None => Err(self.unavailable(EmbedUnavailable::Miscounted { asked: 1, got }, 1)),
                 }
             }
-            Err(e) => Err(self.unavailable(EmbedUnavailable::Failed(e.to_string()), 1)), // cold: a failed embed's text
+            Err(e) => Err(self.unavailable(e, 1)),
         }
     }
 
@@ -643,7 +652,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
                     continue;
                 }
                 Ok(resp) => EmbedUnavailable::Miscounted { asked: chunk.len(), got: resp.embeddings.len() },
-                Err(e) => EmbedUnavailable::Failed(e.to_string()), // cold: a failed batch's text
+                Err(e) => e,
             };
             let failed = self.unavailable(failed, chunk.len());
             out.extend(std::iter::repeat_with(|| Err(failed.clone())).take(chunk.len())); // cold: one answer per text of a failed batch

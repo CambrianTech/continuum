@@ -195,6 +195,25 @@ pub enum KvHolding {
     PerMind,
 }
 
+impl KvHolding {
+    /// How an engine launched at `placement` will hold its minds' KV, known before it loads: per mind where the device
+    /// it computes on views her host block in place, shared where her rows are copied into device memory. The device's
+    /// half of what a running engine reports (`EngineGeometry::holding`); the Core's paged K/V cache is the other half.
+    /// A launch with no saved stream cost reads it, so a first boot never sizes a mapped window as resident memory nor
+    /// a copied one as free.
+    pub fn before_load(placement: crate::inference::llama_server::LanePlacement) -> Self {
+        use crate::inference::llama_server::LanePlacement;
+        let offload = match placement {
+            LanePlacement::Gpu => true,
+            LanePlacement::Cpu => false,
+        };
+        match llama::HostMemory::before_load(offload) {
+            llama::HostMemory::Viewed => Self::PerMind,
+            llama::HostMemory::Copied => Self::Shared,
+        }
+    }
+}
+
 impl ContextGeometry {
     /// The whole pool, in the grants' token width; `None` past it.
     pub fn pool_tokens(&self) -> Option<u32> {

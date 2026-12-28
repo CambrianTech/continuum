@@ -267,7 +267,7 @@ fn lesson_agreement(
         prompt: String::new(),
         completion: String::new(),
         metadata: None,
-        lived: Some(continuum_genome::genome::fine_tuning::types::LivedCall { capture: cursor.to_owned(), request: request.clone(), response }),
+        lived: Some(continuum_genome::genome::fine_tuning::types::LivedCall { capture: cursor.to_owned(), request: request.clone(), response, prompt_held: continuum_engine::inference::lived::PromptHeld::Unsaid }),
     };
     let lesson = continuum_genome::genome::learner::example::learn_messages(&example);
     let rendered = render(

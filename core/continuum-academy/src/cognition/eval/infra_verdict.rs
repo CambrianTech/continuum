@@ -1,16 +1,62 @@
 use super::*;
 
+/// What she answered, and why nothing could grade it.
+pub(super) struct Ungraded {
+    pub(super) answer: String,
+    pub(super) reason: String,
+}
+
+/// The faults of a pass that were not hers, and why the first one was.
+#[derive(Default)]
+pub(super) struct Faults {
+    pub(super) count: u32,
+    pub(super) first: Option<String>,
+}
+
+impl Faults {
+    pub(super) fn add(&mut self, why: &str) {
+        self.count += 1;
+        self.first.get_or_insert_with(|| why.to_owned());
+    }
+
+    /// `task`'s grader could not run: its row says so, and no lesson is taught of it.
+    pub(super) fn void(&mut self, task: &EvalTask, settled: &crate::cognition::act_observe::SettleOutcome, ungraded: Ungraded) -> EvalTaskResult {
+        let Ungraded { answer, reason } = ungraded;
+        continuum_base::probe!(
+            class = "eval.task.infra_fault",
+            task = %task.id,
+            cause = %reason,
+            "the grader could not run: the task is void, not a scored miss, not taught"
+        );
+        let m = &settled.metrics;
+        let grade = format!("infra (the grader could not run, NOT a wrong answer): {reason}");
+        self.add(&reason);
+        EvalTaskResult {
+            id: task.id.clone(),
+            ok: false,
+            grade,
+            acts: settled.acts as u32, // as: a turn's acts
+            answer,
+            latency_ms: m.latency_ms,
+            output_tokens: m.output_tokens,
+            tokens_per_second: m.tokens_per_second(),
+            decode_tokens_per_second: m.decode_tokens_per_second(),
+            cache_hit_rate: m.cache_hit_rate(),
+            prefill_ms: m.prefill_ms,
+            decode_ms: m.decode_ms,
+        }
+    }
+}
+
 /// The Proctored Exam Session verdict: does a completed pass constitute a trustworthy
 /// score, or did the serving lane die mid-exam? ≥1 unrecoverable infra fault ⇒ the run is
 /// VOID and reported [`InfraUnavailable`] (never a fake `pass_rate: 0.0`). Pure so the
 /// fault-injection test pins it directly, and ONE place decides void-ness for every render
 /// site. [[proctored-exam-session-dependable-benchmark]]
 pub(super) fn infra_verdict(outcome: &PassOutcome) -> Option<InfraUnavailable> {
-    (outcome.infra_faults > 0).then(|| InfraUnavailable {
-        reason: outcome
-            .infra_reason
-            .clone()
-            .unwrap_or_else(|| "serving lane never recovered".to_string()),
+    // a fault is always counted with its reason (`Faults::add`), so the first one's reason is what says there was one
+    outcome.infra_reason.as_ref().map(|reason| InfraUnavailable {
+        reason: reason.clone(),
         tasks_attempted: outcome.results.len() as u32,
         infra_faults: outcome.infra_faults,
     })

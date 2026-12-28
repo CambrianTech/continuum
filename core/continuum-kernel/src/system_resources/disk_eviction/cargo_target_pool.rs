@@ -174,7 +174,7 @@ impl CargoTargetPool {
             .filter_map(Result::ok)
             .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
             .map(|entry| entry.path())
-            .filter(|tree| is_cargo_target(tree))
+            .filter(|tree| is_cargo_target_under(root, tree))
             .map(|tree| (built(&tree), tree))
             .collect();
         trees.sort();

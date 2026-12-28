@@ -60,7 +60,7 @@ impl std::error::Error for CorruptExecutionKey {}
 /// The execution `raw` names among `candidates`, refused as `Shown`'s typed error (NoMatch and
 /// Ambiguous carry what was found) when it names none or several.
 pub fn execution_in(raw: &str, candidates: Vec<ExecutionId>) -> Result<ExecutionId, ShownIdError> {
-    Shown::<ExecutionId>::try_from(raw)?.resolve(candidates)
+    raw.parse::<Shown<ExecutionId>>()?.resolve(candidates)
 }
 
 #[cfg(test)]

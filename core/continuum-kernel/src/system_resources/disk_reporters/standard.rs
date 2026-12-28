@@ -225,6 +225,9 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         // eviction_decisions). Registered at `cache/persona-blocks` until 2026-12-05 while the engine wrote here, so the
         // reporter weighed an empty directory and 11 GB of minds went unweighed.
         kept(continuum, "persona-blocks"),
+        // A mind's own record of her turns in tokens (`continuum_lived`): one sealed file per chain of turns, what a lesson
+        // from her own work is read from. Kept: a file a lesson names is its only copy (`eviction_decisions`).
+        kept(continuum, "lived"),
         // In-place learning's files: each bucket's shadow in flight and her learned generations
         // (`<stem>-<id>.gguf.checkpoint`, the newest named by her LearnCheckpoint row). Kept, never a
         // cache: a generation is the only copy of what she learned. Registered at `cache/engine-train`

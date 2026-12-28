@@ -313,6 +313,17 @@ where
         Ok(self.tier.rewind_from(mind, from, src)?)
     }
 
+    /// The active mind's `work` decoded on `branch`, bound beside her and holding nothing, from her state at `head`, a
+    /// point she took and still holds ([`Execute::submit_branched`]): her own sequence is not written, and the branch
+    /// holds nothing again when this returns. Both sequences' work lands first.
+    pub fn submit_branched(&mut self, branch: PersonaId, head: Option<&T::Checkpoint>, work: T::Work) -> Result<(), DecodeError> {
+        let (on, her) = (self.bound_mind(branch)?, self.active_mind()?);
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.submit_branched(crate::residency::Branch { donor: her, branch: on, head }, work)?)
+    }
+
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
     pub fn clear_bound(&mut self, persona: PersonaId) -> Result<(), DecodeError> {
         let mind = self.bound_mind(persona)?;
@@ -423,10 +434,10 @@ where
     U: Identified + Carries<T::Blocks>,
     T: Learns,
 {
-    /// Attach `shadow` alone for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
-    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow) -> Result<(), TierRefusal> {
+    /// Attach `shadow` over the served mixture for `mind`: hold it until [`Self::detach_shadow`] confirms it off.
+    pub fn attach_shadow(&mut self, mind: MindId, shadow: &T::Shadow, mixture: &T::Mixture) -> Result<(), TierRefusal> {
         self.decoding = None;
-        self.tier.attach(mind, shadow)
+        self.tier.attach(mind, shadow, mixture)
     }
 
     /// Take every adapter off the context; until this succeeds, an attached shadow is referenced.
@@ -496,6 +507,12 @@ where
         let took = began.elapsed();
         self.roles.serve(took);
         Ok((unit?, took))
+    }
+
+    /// The most rows the open reply's next training unit trains, and each after it until told again. False when nothing of
+    /// it is left to train.
+    pub fn learn_widest(&mut self, rows: std::num::NonZeroU32) -> bool {
+        self.tier.learn_widest(rows)
     }
 
     /// End the open reply now, wherever its mind is (`Learns::learn_cancel`).

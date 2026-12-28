@@ -113,7 +113,7 @@ pub(super) fn save_volatile(
         (part, None) => part,
     };
     if let Some(part) = part {
-        let plain = part.encode().map_err(std::io::Error::other)?; // sealed at once: never on disk plain
+        let plain = part.encode()?; // sealed at once: never on disk plain
         let sealed = crate::cognition::mind_seal::seal(persona_id, PRIVATE_BINDING, &plain)?;
         snapshot.sealed_private = Some(crate::cognition::working_memory::SealedPrivate(sealed));
     }
@@ -186,7 +186,7 @@ pub(super) fn load_volatile(persona_id: Uuid) -> std::io::Result<Option<Persiste
     // not open or decode refuses the restore: her memory is never restored without it.
     if let Some(sealed) = persisted.wm.sealed_private.take() {
         let plain = crate::cognition::mind_seal::open(persona_id, PRIVATE_BINDING, &sealed.0)?;
-        let mut part = crate::cognition::working_memory::PrivatePart::decode(&plain).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        let mut part = crate::cognition::working_memory::PrivatePart::decode(&plain, &persisted.wm.build_sha)?;
         persisted.mind = part.take_mind();
         persisted.wm.merge_private(part);
     }
@@ -232,7 +232,7 @@ struct Stamp {
 
 /// Her checkpoint's bytes: the one encoder, so every writer (tests included) stamps the format.
 pub(super) fn encode_checkpoint(checkpoint: &PersistedVolatile) -> std::io::Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&Stamped { format: FORMAT, checkpoint })?) // file on disk: her checkpoint, read back at her next spawn
+    crate::cognition::working_memory::write_checkpoint(&Stamped { format: FORMAT, checkpoint }, &checkpoint.wm.unread)
 }
 
 /// The persona whose directory holds `checkpoint` (`personas/<id>/volatile.json`).
@@ -249,8 +249,7 @@ fn take_current(persona_id: Uuid, path: &std::path::Path) -> std::io::Result<Opt
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let invalid = |error: serde_json::Error| std::io::Error::new(std::io::ErrorKind::InvalidData, error);
-    let found = match decode_checkpoint(&bytes).map_err(invalid)? {
+    let found = match decode_checkpoint(&bytes)? {
         Decoded::Current(persisted) => return Ok(Some(persisted)),
         Decoded::Other(found) => found,
     };
@@ -278,10 +277,12 @@ pub(super) enum Decoded {
 }
 
 /// The one decoder of her checkpoint's bytes (load and offline adoption).
-pub(super) fn decode_checkpoint(bytes: &[u8]) -> Result<Decoded, serde_json::Error> {
-    let stamp: Stamp = serde_json::from_slice(bytes)?; // disk boundary: her checkpoint's format
+pub(super) fn decode_checkpoint(bytes: &[u8]) -> std::io::Result<Decoded> {
+    let stamp: Stamp = serde_json::from_slice(bytes).map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?; // disk boundary: her checkpoint's format
     if stamp.format != Some(FORMAT) {
         return Ok(Decoded::Other(stamp.format));
     }
-    serde_json::from_slice(bytes).map(Decoded::Current) // disk boundary: her checkpoint
+    let (mut persisted, unread): (PersistedVolatile, _) = crate::cognition::working_memory::read_checkpoint(bytes)?;
+    persisted.wm.unread = unread;
+    Ok(Decoded::Current(persisted))
 }

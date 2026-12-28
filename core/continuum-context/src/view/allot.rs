@@ -85,6 +85,14 @@ pub fn floor<T: Block>(cost: &dyn Estimate<T>, source: &(impl Source<T> + ?Sized
         }
 }
 
+/// What a start allots one source by: its grant, the cost its grants are made in, and the ceiling her cache decision
+/// left on an item (`view/lowered.rs`).
+pub(super) struct Terms<'a, T, C> {
+    pub grant: usize,
+    pub cost: &'a dyn Estimate<T>,
+    pub ceiling_of: C,
+}
+
 /// The level a `grant` gives each item, every level priced by the caller's `cost` (the allocation estimate its
 /// grants are made in, never an average converting them). Every item starts at the floor (folded
 /// with the rest when its source folds, else its pointer); what the grant leaves above it is
@@ -117,23 +125,40 @@ pub fn floor<T: Block>(cost: &dyn Estimate<T>, source: &(impl Source<T> + ?Sized
 /// filling them past it doubled the size of every start (median 14,238 -> 27,696 chars) and
 /// the median act went 83-111 s -> 140 s under the same eleven residents (canary 28bf81fa7 vs
 /// 3cd34f87c, the M5, 2026-10-25 17:00-18:06Z).
-pub(super) fn allot<T: Block>(
-    source: &(impl Source<T> + ?Sized),
-    items: &[Item<T>],
-    grant: usize,
-    cost: &dyn Estimate<T>,
-) -> Allotment<T> {
-    let open: Vec<usize> = items.iter().enumerate().filter(|(_, item)| item.in_hand).map(|(index, _)| index).collect();
-    // How each item shrinks is its source's to say (`Source::ladder`).
-    let laddered = Laddered { source, items, ladders: items.iter().map(|item| source.ladder(item, cost)).collect(), cost };
+///
+/// An item her cache decision lowered (`ceiling_of`, `view/lowered.rs`) is priced at that level and stays there: one
+/// level, so it is charged what she holds, rises with no grant, and caps nothing older. Charged whole and lowered
+/// afterwards, it spent the grant it no longer used and pushed OLDER whole items down in place (Cormac on #6673:
+/// a 1,000, b 50,000 lowered to its pointer, c 1,000, d 1,000; any grant from 4,000 to 51,500 collapsed a). Only a
+/// grant that cannot hold her view that way lets such an item fall further.
+pub(super) fn allot<T: Block, C: Fn(&Item<T>) -> Option<Level>>(source: &(impl Source<T> + ?Sized), items: &[Item<T>], terms: Terms<'_, T, C>) -> Allotment<T> {
+    let Terms { grant, cost, ceiling_of } = terms;
+    // Her work in hand that no decision lowered: a lowered item stays lowered until she reopens it.
+    let open: Vec<usize> = items.iter().enumerate().filter(|(_, item)| item.in_hand && ceiling_of(item).is_none()).map(|(index, _)| index).collect();
+    // How each item shrinks is its source's to say (`Source::ladder`), from her decision's ceiling down; `held`
+    // keeps a lowered item at exactly that ceiling.
+    let ladders = |held: bool| -> Vec<crate::ladder::Rungs> {
+        let ladder_of = |item| match (ceiling_of(item), source.ladder(item, cost)) {
+            (Some(ceiling), ladder) if held => ladder.held_at(ceiling),
+            (Some(ceiling), ladder) => ladder.under(ceiling),
+            (None, ladder) => ladder,
+        };
+        items.iter().map(ladder_of).collect()
+    };
+    let laddered = Laddered { source, items, ladders: ladders(true), cost };
     // Her work in hand, newest kept longest: the most of it whose floor the grant holds, its oldest
     // given up first; none of it when even her newest alone does not fit.
     let fits = (0..open.len()).map(|drop| Floors::new(&laddered, &open[drop..])).find(|floors| floors.at(items.len()).0 <= grant);
-    let floors = match fits {
-        Some(floors) => floors,
-        None => Floors::new(&laddered, &[]),
-    };
-    walk(&floors, &laddered.ladders, grant)
+    if let Some(floors) = fits {
+        return walk(&floors, &laddered.ladders, grant);
+    }
+    let floors = Floors::new(&laddered, &[]);
+    if floors.at(items.len()).0 <= grant {
+        return walk(&floors, &laddered.ladders, grant);
+    }
+    // The grant cannot hold her view with every lowered item where her decision left it: they may fall further.
+    let squeezed = Laddered { ladders: ladders(false), ..laddered };
+    walk(&Floors::new(&squeezed, &[]), &squeezed.ladders, grant)
 }
 
 /// A source's items, each with how it shrinks (`Source::ladder`), priced in the caller's cost.

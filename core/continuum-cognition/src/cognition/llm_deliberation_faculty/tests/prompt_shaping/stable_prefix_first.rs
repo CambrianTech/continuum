@@ -178,10 +178,10 @@ fn the_next_act_holds_the_whole_previous_view_as_its_head() {
     };
 
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
-    wm.record_settlement("listed", None);
+    wm.answers("listed", None);
     let first = act(3);
     wm.record_receipt("I ran code/read({\"path\":\"main.rs\"}) Result: 120 lines");
-    wm.record_settlement("read it", None);
+    wm.answers("read it", None);
     let second = act(4);
 
     let head = first.refit.grounding_at;

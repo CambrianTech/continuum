@@ -1,0 +1,23 @@
+[package]
+name = "continuum-lived"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "A mind's own record of her turns in tokens (IN-PROCESS-LEARNING.md, \"A lesson is the tokens she lived\"): one sealed append-only file per chain of turns, and the typed name of a turn in it, read by who stages a lesson and by who teaches it. Owns the file, its seal's binding and when it may be let go; never what a turn means, and never a plain id."
+
+[dependencies]
+continuum-kernel = { workspace = true } # ClassWriter: the tracked class her files are placed through
+continuum-sage = { workspace = true } # the journal is a component: heard in order, writing off every worker
+continuum-flow = { workspace = true } # its class of work
+continuum-base = { workspace = true } # probes
+tracing = { workspace = true } # the probe! macro expands to tracing events
+continuum-saved-state = { workspace = true } # Seal: her key, handed in, never named here
+bytemuck = { workspace = true } # ids to bytes and back as one copy
+parking_lot = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+tempfile = { workspace = true }

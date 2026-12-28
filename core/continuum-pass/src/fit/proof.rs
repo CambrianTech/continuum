@@ -8,13 +8,14 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 
 use continuum_frame::{CaptureSeq, CaptureTime, Device, Edges, FrameId, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, SurfaceDesc, Yuv};
 
-use super::{Channels, FitRefused, Fits, Fitting, Framed, Norm, Plane, Target};
+use super::{Channels, Fit, FitRefused, Fits, Fitting, Framed, Landed, Norm, Plane, Submission, Target};
 use crate::resample::Filter;
-use crate::{Cpu, Ran, Refused};
+use crate::{Cpu, Hold, Kept, Queues, Ran, Refused};
 
 #[cfg_attr(feature = "metal", path = "proof/metal.rs")]
 #[cfg_attr(not(feature = "metal"), path = "proof/none.rs")]
 mod gpu;
+pub mod watched; // a device that completes at once and says when its lent range was let go
 
 /// One frame, one way of fitting it, and what the engine makes of it.
 pub struct Case {
@@ -121,6 +122,8 @@ pub enum Unproven {
     Device(#[from] Refused),
     #[error(transparent)]
     Region(#[from] RegionRefusal),
+    #[error("the device took a submission and its landing was dropped untold")]
+    NeverLanded,
 }
 
 /// What a device made of a case.
@@ -249,7 +252,7 @@ pub fn fit_of<D: Fits>(device: &D, regions: &dyn Regions, shot: &Fittable<'_>, r
     let mut fitting = Fitting::new(regions, shot.framed, shot.target)?;
     let mut out = regions.region(fitting.fitted_bytes())?;
     let ran = (0..runs).map(|_| fit.run(device, frame, &mut fitting, &mut out)).collect::<Result<Vec<_>, _>>()?;
-    let bits: Vec<u32> = out.as_slice()[..fitting.fitted_bytes()].chunks_exact(4).map(|f| u32::from_ne_bytes([f[0], f[1], f[2], f[3]])).collect();
+    let bits = bits(&out.as_slice()[..fitting.fitted_bytes()]);
     let hash = bits.iter().flat_map(|float| float.to_le_bytes()).fold(0xcbf2_9ce4_8422_2325, |hash: u64, byte| (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3));
     Ok(Fitted { bits, hash, ran })
 }
@@ -263,4 +266,123 @@ pub fn fitted<D: Fits>(device: &D, regions: &dyn Regions, case: &Case, runs: usi
 /// `case` fitted on every device this node has, each by name, the reference first.
 pub fn on_every_device(regions: &dyn Regions, case: &Case, runs: usize) -> Vec<(&'static str, Result<Fitted, Unproven>)> {
     std::iter::once(("cpu", fitted(&Cpu, regions, case, runs))).chain(gpu::proven(regions, case, runs)).collect()
+}
+
+/// Where a lent range starts in its owner's memory, as a graph input lies inside its buffer: one channel of
+/// the fitted frame's floats in, so never at the buffer's first byte and a whole float along.
+pub fn lent_at(fitting: &Fitting) -> usize {
+    fitting.fitted_bytes() / 3
+}
+
+/// The floats of `bytes`, as bits.
+pub(crate) fn bits(bytes: &[u8]) -> Vec<u32> {
+    bytes.chunks_exact(4).map(|f| u32::from_ne_bytes([f[0], f[1], f[2], f[3]])).collect()
+}
+
+/// A device that can stand in for the owner of a range it lends: memory of its own, written at [`lent_at`].
+pub trait Lends: Fits {
+    /// `frame` fitted into a range lent from memory the device holds apart from any region: the floats there.
+    fn lent(&self, fit: &Fit<Self>, frame: &Region, fitting: &mut Fitting) -> Result<Vec<u32>, Unproven>;
+}
+
+impl Lends for Cpu {
+    fn lent(&self, fit: &Fit<Self>, frame: &Region, fitting: &mut Fitting) -> Result<Vec<u32>, Unproven> {
+        let at = lent_at(fitting);
+        let mut owner = vec![0u8; at + fitting.fitted_bytes()]; // cold: a proof's stand-in for the engine's buffer
+        fit.run_into(self, frame, fitting, &mut owner[at..])?;
+        Ok(bits(&owner[at..]))
+    }
+}
+
+/// `case`'s frame fitted on `device` into a range it lends.
+pub fn lent<D: Lends>(device: &D, regions: &dyn Regions, case: &Case) -> Result<Vec<u32>, Unproven> {
+    let (framed, target) = case.layout()?;
+    device.lent(&device.fit()?, &case.frame(regions)?, &mut Fitting::new(regions, framed, target)?)
+}
+
+/// `case` fitted into a lent range on every device this node has, each by name, the reference first.
+pub fn lent_on_every_device(regions: &dyn Regions, case: &Case) -> Vec<(&'static str, Result<Vec<u32>, Unproven>)> {
+    std::iter::once(("cpu", lent(&Cpu, regions, case))).chain(gpu::lent(regions, case)).collect()
+}
+
+/// A frame as a reader holds it: one slot of a ring whose other slots belong to others, kept by the ring itself.
+pub type Ringed = Kept<Region>;
+
+/// What every byte of a proof's ring outside the held slot holds, so a kernel that reads outside the slot fits a
+/// different picture.
+pub const OTHERS: u8 = 0xa5;
+
+/// `frame` copied into the middle slot of a ring of three, each neighbour as long as `before`.
+pub fn ringed(regions: &dyn Regions, frame: &Region, before: usize) -> Result<Ringed, Unproven> {
+    let mut ring = regions.region(before + frame.len() + before)?;
+    ring.as_mut_slice().fill(OTHERS);
+    ring.as_mut_slice()[before..before + frame.len()].copy_from_slice(frame.as_slice());
+    let (base, mapped_len) = (ring.as_ptr(), ring.len());
+    // SAFETY: a region's bytes lie where they are wherever the region is moved, for as long as it lives, and only
+    // its exclusive borrow writes them: the hold owns it and lends no such borrow
+    Ok(unsafe { Kept::new(ring, base, mapped_len, before..before + frame.len()) }?)
+}
+
+/// A landing told to a waiting proof: the submission and what the device said.
+pub struct Told<D: Queues, H: Hold>(pub std::sync::mpsc::Sender<(Submission<D, H>, Result<Ran, Refused>)>);
+
+impl<D: Queues, H: Hold> Landed<D, H> for Told<D, H>
+where
+    D::Permit: Send,
+{
+    fn landed(self, submission: Submission<D, H>, ran: Result<Ran, Refused>) {
+        match self.0.send((submission, ran)) {
+            Ok(()) => {}
+            // nobody waits for it any more: the submission's memory is released here, its work over
+            Err(unsent) => drop(unsent),
+        }
+    }
+}
+
+/// What each round of a queued proof left in its destination: the fitted floats, as bits.
+pub type Rounds = Vec<Vec<u32>>;
+
+/// A device that can stand in for the owner of a range it gives to a queued submission.
+pub trait Queued: Fits + Queues {
+    /// A permit over `len` bytes of memory the device's stand-in owner holds.
+    fn permit(&self, regions: &dyn Regions, len: usize) -> Result<Self::Permit, Unproven>;
+
+    /// The floats a landed submission left in its permit's first `len` bytes.
+    fn floats(permit: &Self::Permit, len: usize) -> Vec<u32>;
+}
+
+impl Queued for Cpu {
+    fn permit(&self, regions: &dyn Regions, len: usize) -> Result<Region, Unproven> {
+        Ok(regions.region(len)?)
+    }
+
+    fn floats(permit: &Region, len: usize) -> Vec<u32> {
+        bits(&permit.as_slice()[..len])
+    }
+}
+
+/// `case`'s frame, held as one slot of a ring, fitted on `device` by a queued submission, `rounds` times: each
+/// round queues what the round before landed, so a landing that returned less than it was given fails the next.
+pub fn queued<D: Queued>(device: &D, regions: &dyn Regions, case: &Case, rounds: usize) -> Result<Rounds, Unproven> {
+    let (framed, target) = case.layout()?;
+    let fitting = Fitting::new(regions, framed, target)?;
+    let (fit, len) = (device.fit()?, fitting.fitted_bytes());
+    // a slot is no page: the held frame starts a whole number of words into its mapping, off every page boundary
+    let source = ringed(regions, &case.frame(regions)?, 4160)?;
+    let mut submission = Submission { source, fitting, into: device.permit(regions, len)? };
+    let mut made = Vec::with_capacity(rounds); // cold: a proof's results
+    for _ in 0..rounds {
+        let (tell, told) = std::sync::mpsc::channel();
+        fit.queue(device, submission, Told(tell)).map_err(|unqueued| Unproven::from(unqueued.refused))?;
+        let (landed, ran) = told.recv().map_err(|_| Unproven::NeverLanded)?;
+        ran?;
+        made.push(D::floats(&landed.into, len));
+        submission = landed;
+    }
+    Ok(made)
+}
+
+/// `case` fitted by a queued submission on every device this node has, each by name, the reference first.
+pub fn queued_on_every_device(regions: &dyn Regions, case: &Case, rounds: usize) -> Vec<(&'static str, Result<Rounds, Unproven>)> {
+    std::iter::once(("cpu", queued(&Cpu, regions, case, rounds))).chain(gpu::queued(regions, case, rounds)).collect()
 }

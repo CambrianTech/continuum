@@ -242,7 +242,8 @@ impl LlmDeliberationFaculty {
         // Her view leads the history: this act appends to it, and everything after it (the clock,
         // the ask, her newest act) is this act's tail, judged by her view now (what the allocation
         // prices) and joining it once served.
-        let view = self.place_view(&mut all_messages);
+        let reads = self.reads(&self.binding.load());
+        let view = self.place_view(&mut all_messages, reads);
         self.judge_tail(&mut all_messages, false);
 
         let input_identity = all_messages.input_identity;
@@ -293,7 +294,7 @@ impl LlmDeliberationFaculty {
         // Her hands and her framing (the head of her prompt), and her grounding: each a consumer
         // whose levels come from its items' shapes and whose hard limit is derived from them.
         let tools_offer = self.offer_of(hands, &claim);
-        let held_menu = self.tools_epoch.lock().as_ref().map(|held| held.menu().clone());
+        let held_menu = self.head.lock().tools.as_ref().map(|held| held.menu().clone());
         let framing_offer = self.framing_offer(ws, tools_offer.names(), held_menu.as_ref(), &claim);
         let grounding_offer = super::grounding::GroundingOffer::of(ws, &claim);
         // Her own last move and its result are a REQUIRED claim of their own (`last_move`, goal 7:
@@ -331,6 +332,9 @@ impl LlmDeliberationFaculty {
         let binding = self.binding.load();
         let trained = binding.trained_context();
         let started = std::time::Instant::now();
+        // What the engine holds of this prompt already: her view as sent, and a head her epoch holds.
+        let view_held = self.view_held(all_messages.streams.activity, super::epoch::AllocationEstimate(calibration));
+        let (framing_held, tools_held) = (framing_offer.held.is_some(), tools_offer.head().held.is_some());
         let act = continuum_context::allocation::allocate(
             context_window,
             continuum_context::allocation::ActClaims {
@@ -338,6 +342,7 @@ impl LlmDeliberationFaculty {
                 // Input she must read: its whole is its hard limit.
                 required: Leveled::one(Rungs::whole(claim(required_tokens))),
                 newest: newest.charged(&newest_claim),
+                reads,
                 tools: tools_offer.head(),
                 grounding: grounding_offer.leveled.clone(),
                 // The newest complete interaction is whole (goal 7): its whole is its hard limit.
@@ -345,10 +350,16 @@ impl LlmDeliberationFaculty {
                 history: continuum_context::allocation::Span { floor: 0, min: 0, want: claim(optional_history.saturating_sub(history_floor)) },
                 reply,
                 view: view_claims,
-                view_held: self.view_held(all_messages.streams.activity, super::epoch::AllocationEstimate(calibration)),
+                view_held,
                 // What holding context costs her act on this binding, measured from her own acts:
-                // the allocation holds the window where her value per second peaks.
-                price: self.act_time_on(&binding).price(),
+                // the allocation holds the window where her value per second peaks. Not while a prompt she sent waits
+                // for its answer behind a head her epoch still holds, in an engine that still holds her: this act goes on
+                // with it.
+                price: if framing_held && tools_held && self.goes_on(all_messages.streams.activity, ws.activity_room_id) {
+                    continuum_context::price::ContextPrice::Sent
+                } else {
+                    self.act_time_on(&binding).price()
+                },
                 // The most her need can be: the window the price chooses never passes it.
                 trained,
             },
@@ -578,6 +589,7 @@ impl LlmDeliberationFaculty {
         // tail whose floor the allocation had not granted: a head clip inside a prompt that
         // fit the window (capacity_and_wire fixtures: 1 and 3 view messages, 2026-10-23).
         let view_messages: Vec<ChatMessage> = all_messages.history.drain(..view_len).collect();
+        let hers = std::mem::take(&mut all_messages.hers);
         all_messages.grounding_at = all_messages.grounding_at.saturating_sub(view_len);
         let (view_pointers, tail_pointers): (Vec<_>, Vec<_>) =
             std::mem::take(&mut all_messages.result_pointers).into_iter().partition(|(index, _)| *index < view_len);
@@ -632,6 +644,7 @@ impl LlmDeliberationFaculty {
                 fitted.refit.grounding_at += view_len;
                 fitted.refit.history_len += view_len;
                 fitted.refit.view_len = view_len;
+                fitted.refit.hers = hers;
                 fitted.refit.settled_len = settled_len;
                 for (index, _) in &mut fitted.refit.result_pointers {
                     *index += view_len;
@@ -788,6 +801,10 @@ impl LlmDeliberationFaculty {
             }
             judged_tail.splice(0..0, judged);
         }
+        // Her tail as this prompt sends it follows her view; when an item of it is hers alone, the reading says so.
+        if judged_tail.iter().any(|item| item.visibility() == continuum_context::perceived::Visibility::Private) {
+            refit.hers.tail_is_hers(refit.view_len);
+        }
 
         // #266 KV-cache fix, THE SPLIT ACTUALLY APPLIED. The split composer
         // existed and its own docs called it "the live path" — but this view
@@ -818,6 +835,11 @@ impl LlmDeliberationFaculty {
             .estimate_system(&system)
             .saturating_add(messages.iter().map(|message| calibration.estimate(message)).sum::<usize>())
             .saturating_add(selected.tokens);
+        let held = |held: bool, tokens: usize| if held { tokens } else { 0 };
+        let fresh_tokens = estimated_prompt_tokens
+            .saturating_sub(calibration.prompt_budget(view_held as usize))
+            .saturating_sub(held(framing_held, calibration.estimate_system(&system)))
+            .saturating_sub(held(tools_held, selected.tokens));
         // THE ONE BUDGET'S INVARIANT (`budget.rs`), at the one place the messages are final.
         // A required input that cannot fit is a capacity refusal, decided by the fit above.
         let budget_fault = if let Some(fault) = view_fault {
@@ -849,6 +871,7 @@ impl LlmDeliberationFaculty {
             system,
             input_identity,
             estimated_prompt_tokens,
+            fresh_tokens,
             pricing: calibration,
             completion_reserve: completion_reserve as u32,
             capacity_error,

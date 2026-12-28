@@ -51,7 +51,7 @@ impl HandsKey {
     /// moves to B) but never into an isolated context (Astra on #5026).
     pub fn reaches(&self, key: &str) -> bool {
         match self.context {
-            Some(context) if context.kind() == ContextKind::Isolated => key == self.map_key(),
+            Some(context) if matches!(context.kind(), ContextKind::Isolated | ContextKind::Exam | ContextKind::Replay) => key == self.map_key(),
             _ => {
                 key == self.caller
                     || key.strip_prefix(&self.caller).and_then(|rest| rest.strip_prefix('#')).is_some_and(|rest| {
@@ -137,7 +137,7 @@ impl crate::runtime::dispatch_hook::DispatchHook for HandsAdmission {
         &self,
         caller: Option<&crate::routing::CallerIdentity>,
     ) -> Result<Option<std::sync::Arc<dyn crate::runtime::dispatch_hook::DispatchScope>>, String> {
-        let Some(context) = caller.filter(|c| !c.releases_hands).and_then(|c| c.hands) else {
+        let Some(context) = caller.filter(|c| !c.releases_hands()).and_then(|c| c.hands) else {
             return Ok(None);
         };
         Ok(Some(std::sync::Arc::new(Admitted(std::sync::Arc::new(admit(context)?)))))

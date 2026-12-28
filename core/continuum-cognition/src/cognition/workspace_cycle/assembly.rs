@@ -289,28 +289,33 @@ impl WorkspaceCycle {
     /// proposed: applied now when that is what the stream's blocks hold or they hold none, else held until her
     /// view's next start (`genome_slot`). Kept, her request carries what those blocks hold, so a turn in one
     /// activity never carries another's genes to blocks the engine would then clear. An unreadable genome
-    /// proposes nothing and she keeps the genes she has.
+    /// proposes nothing, and the turn is refused before it is sent (`GenomeSlot::why_unread`).
     pub(super) async fn compose_genes(&self, activity_room: Uuid) {
         use super::super::genome_slot::Asked;
         let (Some(asked), Some(body)) = (self.genome.asked(), self.acting()) else {
             return;
         };
         let blocks = continuum_base::mind_room::Stream::of(body.persona_id, activity_room);
-        let line = match asked {
-            Asked::By(line) => line,
-            Asked::Kept => return self.genome.keep(crate::genome::composer::held(blocks).await),
+        let line = match &asked {
+            Asked::By(line) => line.as_str(),
+            Asked::Kept => "",
         };
         let agent_name = &body.persona_name;
-        let Some(composed) = crate::genome::composer::compose(blocks, &line).await else {
-            return;
+        let composed = match crate::genome::composer::compose(blocks, line).await {
+            Ok(composed) => composed,
+            Err(why) => return self.genome.unread(why),
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
-        let outcome = self.genome.propose(composed);
+        let outcome = match asked {
+            Asked::By(_) => self.genome.propose(composed),
+            Asked::Kept => self.genome.keep(composed),
+        };
         continuum_base::probe!(
             class = "persona.genome.turn_genes",
             persona = %agent_name,
             genes = proposed_genes,
+            applied = self.genome.applied().len() as u64,
             phenotype = %phenotype,
             outcome = ?outcome,
             "the phenotype the composer chose: applied, or deferred to her view's next start while her blocks keep theirs"

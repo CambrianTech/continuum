@@ -29,6 +29,7 @@ fn the_next_lesson_is_past_the_journal_the_generation_and_the_seat() {
 }
 
 mod whole_loop {
+    mod queued_tail;
     use super::*;
     use crate::inference::learning::{GenerationOutcome, Learning, MemoryRole, MemoryRow, OptimizerStart, Price, SeatState, SeatWork, StepOutcome, TileLine, Unavailable};
     use std::num::{NonZeroU32, NonZeroU64};
@@ -138,6 +139,103 @@ mod whole_loop {
         state.on_said(&port, say(SeatState::Released)).await;
         assert!(!state.seated_on_engine(&key), "released: nothing of the seat remains");
         assert_eq!(kept.kinds(), ["measure", "load", "seat", "learn", "checkpoint", "learn", "checkpoint", "release"]);
+    }
+
+    // what this catches (Joel, 2026-12-26; Kimi on the 5090: 87,608 of 87,734 rows of a lesson labelled hers): a turn of
+    // hers flattened into one answer, taught as her own words to nothing she was shown. It is withdrawn with a receipt
+    // before anything is measured for it, and the lesson beside it, which claims no turn of hers, is taught. And (Joel,
+    // 2026-12-27) silence written down as an answer: rows staged before nothing taught it, whose every completion is PASS.
+    #[tokio::test]
+    async fn a_turn_flattened_into_one_answer_is_withdrawn_and_never_taught() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let submit = |example: crate::genome::fine_tuning::types::TrainingExample| {
+            let params = serde_json::json!({ "personaId": persona, "personaName": "lived-fixture", "baseModel": "qwen", "traitKind": "geography", "examples": [example], "source": "operator_curated" });
+            executor.execute_json("genome/training-trigger/submit", params)
+        };
+        let mut flat = ex("a line in a room", "act one, act two, act three, all of the turn");
+        flat.metadata = Some(serde_json::json!({ "source": "card-credit" }));
+        let mut silence = ex("a quiet room", "PASS");
+        silence.metadata = Some(serde_json::json!({ "source": "speech-discipline" }));
+        for example in [flat, silence, ex("What is the capital of Ohio?", "Columbus.")] {
+            assert_eq!(submit(example).await.expect("test: submit routes")["success"], true);
+        }
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone(); // the engine the test plays
+        state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
+        match kept.0.lock().first() {
+            Some(Learning::Measure(measure)) => assert_eq!(told(&measure.sized_for).map(|said| &said[0]["content"]), Some(&serde_json::json!("What is the capital of Ohio?")), "sized for the lesson that is one"),
+            _ => panic!("test: measured"),
+        }
+        assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "neither the flattened turn nor the silence waits");
+    }
+
+    // what this catches (Codex on #6623): lessons lost with a flattened turn that was submitted beside them. The turn is
+    // passed over where it stands, first or between them, and each of its siblings is found, in order.
+    #[tokio::test]
+    async fn a_flattened_turn_among_lessons_takes_none_of_them_with_it() {
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let state = trigger.state.clone(); // the fixture's own handle
+        let persona = Uuid::new_v4();
+        let flat = |said: &str| crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), ..ex("a line in a room", said) };
+        let params = serde_json::json!({ "personaId": persona, "personaName": "mixed-fixture", "baseModel": "qwen", "traitKind": "geography", "source": "operator_curated",
+            "examples": [flat("the whole of one turn"), ex("What is the capital of Kansas?", "Topeka."), flat("the whole of another"), ex("What is the capital of Ohio?", "Columbus.")] });
+        assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let store = state.durable.require().expect("test: the journal");
+        let mut rows = state.counts_of(&key).await.expect("test: read");
+        let mut asked = Vec::new();
+        let none = HashMap::new();
+        while let Some(lived::Found { at, lesson, accepted_at, .. }) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
+            assert!(!accepted_at.is_empty(), "it says when it was accepted");
+            asked.push((at.learned, told(&lesson).and_then(|said| said[0]["content"].as_str()).map(str::to_owned)));
+            store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
+            rows = state.counts_of(&key).await.expect("test: read");
+        }
+        let said = |at: u32, question: &str| (at, Some(question.to_owned()));
+        assert_eq!(asked, [said(1, "What is the capital of Kansas?"), said(3, "What is the capital of Ohio?")]);
+        assert!(rows.is_empty(), "nothing of the submission waits");
+    }
+
+    // what this catches (Codex on #6623): a flattened turn owed a window for ever, because the journal was past it when what it
+    // was owed could not be cleared, and nothing finds it again. The owed list torn: refused, and the journal has not moved.
+    // Readable again: passed over, and it is owed nothing.
+    #[tokio::test]
+    async fn a_flattened_turn_is_passed_only_once_nothing_is_owed_to_it() {
+        use crate::genome::fine_tuning::training_demand::TrainingDemand;
+        let home = tempfile::tempdir().expect("test: home"); // test fixture
+        let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
+        let (trigger, executor, _dir) = crate::commands::training_trigger::test_support::build_runtime_trigger_only().await;
+        let persona = Uuid::new_v4();
+        let flat = crate::genome::fine_tuning::types::TrainingExample { metadata: Some(serde_json::json!({ "source": "card-credit" })), ..ex("a line in a room", "a whole turn") };
+        let params = serde_json::json!({ "personaId": persona, "personaName": "owed-fixture", "baseModel": "qwen", "traitKind": "geography", "source": "operator_curated",
+            "examples": [flat, ex("What is the capital of Ohio?", "Columbus.")] });
+        assert_eq!(executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes")["success"], true);
+        let key = BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() };
+        let store = trigger.state.durable.require().expect("test: the journal");
+        let counted = trigger.state.counts_of(&key).await.expect("test: read");
+        let owed = TrainingDemand::key_of(&store.arrival_of(counted[0].id).await.expect("test: the row").examples[0]);
+        let demand = TrainingDemand::for_persona(persona);
+        demand.record(&[(owed, 4_096)], &[], None).expect("test: owed");
+        let (file, none) = (demand.file().expect("test: its file"), HashMap::new());
+        let kept = std::fs::read(&file).expect("test: written");
+        let next = |rows: &[Counted]| next_lesson(rows, &none, &none);
+
+        std::fs::write(&file, b"{ torn").expect("test: torn");
+        let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
+        assert!(matches!(TrainingTriggerState::next_lived(&store, &mut rows, next).await, Err(OnEngineError::Demand(_))));
+        std::fs::write(&file, kept).expect("test: readable again");
+        let mut rows = trigger.state.counts_of(&key).await.expect("test: read");
+        assert_eq!(rows[0].learned, 0, "the journal did not move past what is still owed");
+        let found = TrainingTriggerState::next_lived(&store, &mut rows, next).await.expect("test: answers").map(|found| found.at.learned);
+        assert_eq!((found, demand.waiting()), (Some(1), 0));
     }
 
     /// A bucket of two lessons on a trainer that stops while the first is in flight and then lands: the seat, its
@@ -353,6 +451,133 @@ mod held_off {
         kept.measured();
     }
 
+    /// The seat an operation of its own measures, once it has.
+    async fn measured_apart(kept: &Kept, told: usize) {
+        let measured = async {
+            while kept.told() == told {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(20), measured).await.expect("test: the held bucket was seated");
+        assert_eq!(kept.told(), told + 1, "once");
+    }
+
+    // what this catches (Codex on #6608): one bucket whose mint embeds for minutes holding back every other bucket a
+    // release woke, and the trainer with them. The first bucket's gate is held, as a long mint holds it.
+    #[tokio::test]
+    async fn a_slow_mint_holds_back_no_other_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let slow = BucketKey { persona_id: Uuid::new_v4(), ..key.clone() };
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let wanted = Some(Wanted { kind: ResourceKind::Vram, requested: 1 << 20, available: 0 });
+        for held in [&slow, &key] {
+            state.on_engine.unsigned(held, Reading { rows: RowsSeen(Vec::new()), port: &port, free: Free(Vec::new()) }, wanted);
+        }
+        let _minting = state.submit_gates.acquire(&slow).await;
+        let told = kept.told();
+        for _ in 0..50 {
+            state.on_free(&port, "qwen").await; // returns while the slow one still mints
+        }
+        measured_apart(&kept, told).await;
+        let running = state.stop_admitting().await;
+        assert!(running <= 2, "a burst of 50 releases left {running} operations: the slow one at its gate, and at most the seated one ending");
+    }
+
+    // what this catches (Codex on #6608): a release makes room and starts a reading; demand takes the room before it looks,
+    // so it skips; the room comes back before it ends, and that release, the last, is dropped because it was being read.
+    #[tokio::test]
+    async fn a_release_in_the_last_moment_of_a_reading_still_wakes_the_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let wanted = Some(Wanted { kind: ResourceKind::Vram, requested: 512 << 20, available: 0 });
+        let rows = RowsSeen::of(&state.counts_of(&key).await.expect("test: her rows"));
+        state.on_engine.unsigned(&key, Reading { rows, port: &port, free: Free(Vec::new()) }, wanted);
+        let reading = state.on_engine.begin_reading(&key).expect("test: nothing reads it");
+        let taken = occupy(&state);
+        let told = kept.told();
+        state.seat_bucket(&port, &key).await.expect("test: it looks and skips");
+        assert_eq!(kept.told(), told, "demand took the room");
+        drop(taken);
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "it is still being read");
+        state.end_reading(&port, &key, reading);
+        measured_apart(&kept, told).await;
+    }
+
+    // what this catches (Codex on #6608): memory freed between a mint's refusal and its bucket being held is said before
+    // anything waits for it, and the bucket then waits for the next release, which may be never.
+    #[tokio::test]
+    async fn memory_freed_before_the_hold_is_recorded_still_wakes_the_bucket() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let refused = |requested| Some(Wanted { kind: ResourceKind::Vram, requested, available: 0 });
+        let read = || Reading { rows: RowsSeen(Vec::new()), port: &port, free: Free(Vec::new()) };
+        let told = kept.told();
+        state.hold_unsigned(&key, read(), refused(2 << 30)); // more than the 1 GiB there is
+        assert_eq!(kept.told(), told, "what it asked for is not free: it waits");
+        state.hold_unsigned(&key, read(), refused(1 << 20)); // freed meanwhile; no release is said after this
+        measured_apart(&kept, told).await;
+    }
+
+    /// An embedder that takes `bytes` of `state`'s VRAM for each call, as the lane's context does.
+    struct Leasing {
+        state: Arc<TrainingTriggerState>,
+        bytes: u64,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::ai::embedding::EmbeddingProvider for Leasing {
+        fn id(&self) -> &str {
+            "leasing"
+        }
+        fn dim(&self) -> usize {
+            1
+        }
+        async fn batch_width(&self) -> std::num::NonZeroUsize {
+            std::num::NonZeroUsize::MIN
+        }
+        async fn embed(&self, _text: &str) -> crate::ai::embedding::Embedded {
+            use crate::inference::training_admission::{try_training_memory, TrainingWait};
+            let authority = &self.state.authority;
+            match try_training_memory(&authority.resources, Admission::Free(&authority.serving), self.id(), ResourceKind::Vram, self.bytes).expect("test: the authority answers") {
+                Ok(_context) => Ok(vec![1.0]),
+                Err(TrainingWait::Capacity { kind: pool, needed: requested, available, .. }) => Err(crate::ai::embedding::EmbedUnavailable::Refused { pool, requested, available }),
+                Err(TrainingWait::Serving(_)) => panic!("test: serving admits"),
+            }
+        }
+    }
+
+    // what this catches (Codex on #6608: no live run had both halves): any break between the authority refusing a mint and
+    // the bucket learning once that memory is let go. The refusal is the authority's own, carried by the mint; a board
+    // that has not moved wakes nothing; and the release seats the bucket with nothing else said.
+    #[tokio::test]
+    async fn a_mint_the_authority_refused_is_read_again_when_its_memory_is_let_go() {
+        let (state, key, _home, _dir, _guard) = waiting().await;
+        let kept = Arc::new(Kept::default());
+        let port: Arc<dyn LearnPort> = kept.clone();
+        let (occupied, free) = (occupy(&state), free_now(&state.authority));
+        let embedder: Arc<dyn crate::ai::embedding::EmbeddingProvider> = Arc::new(Leasing { state: Arc::clone(&state), bytes: 512 << 20 });
+        let corpus = crate::genome::corpus_ref::CorpusRef { name: "inline:geography".into(), content_hash: "test".into(), size_bytes: 1, source_url: None };
+        let why = crate::genome::signature::GeneSignature::mint(&["the capital of Kansas".into()], corpus, &embedder, 1).await.expect_err("test: 900 MiB of the 1 GiB is taken");
+        let wanted = wanted_by(&why).expect("test: refused for memory");
+        assert_eq!((wanted.kind, wanted.requested), (ResourceKind::Vram, 512 << 20), "the authority's own figures");
+        assert!(wanted.available < wanted.requested);
+
+        let rows = RowsSeen::of(&state.counts_of(&key).await.expect("test: her rows"));
+        state.hold_unsigned(&key, Reading { rows, port: &port, free }, Some(wanted));
+        let told = kept.told();
+        state.seat_bucket(&port, &key).await.expect("test: a pass");
+        state.on_free(&port, "qwen").await;
+        assert_eq!(kept.told(), told, "it waits: neither a pass nor a board that has not moved reads it again");
+        drop(occupied);
+        state.on_free(&port, "qwen").await;
+        measured_apart(&kept, told).await;
+        assert!(!state.on_engine.signatures_wait_for_memory(), "signed: nothing is held");
+    }
+
     // what this catches (the 5090 12-08 15:10-15:25Z: 13 Loaded on one seat, nothing learned; Joel: "Rigid is
     // failure"): a seat whose optimizer does not fit what is free, already at one row, was released to wait for its
     // whole seat. It seats now, unreserved: what it takes is charged and said, the device's allocator is the bound.
@@ -490,6 +715,189 @@ mod held_off {
                 Some(_) => "other",
                 None => "nothing",
             }
+        }
+    }
+
+    /// A lesson's host memory lives with the lesson in flight (`lesson_host`).
+    mod lesson_host {
+        use super::*;
+        use crate::inference::learning::{OptimizerStart, StepOutcome};
+        use crate::resources::ResourceKind;
+        use std::num::NonZeroU32;
+
+        /// `count` MiB in bytes: the fixture's sizes.
+        fn mib(count: u64) -> u64 {
+            count << 20
+        }
+
+        /// Two buckets of two lessons each on a trainer governing 1 GiB of VRAM and 1 GiB of RAM, and their engine.
+        struct Hosted {
+            state: Arc<TrainingTriggerState>,
+            kept: Arc<Kept>,
+            port: Arc<dyn LearnPort>,
+            keys: Vec<BucketKey>,
+            _home: tempfile::TempDir,
+            _dir: tempfile::TempDir,
+            _guard: crate::paths::test_home::HomeGuard,
+        }
+
+        impl Hosted {
+            async fn new() -> Self {
+                let home = tempfile::tempdir().expect("test: home"); // test fixture
+                let guard = crate::paths::test_home::HomeGuard::set(home.path()).await;
+                continuum_kernel::system_resources::disk_reporters::prepare_writer_fixture().await; // the engine-train class, as boot registers it
+                let (adapter, dir) = crate::orm::store::fresh_adapter().await;
+                let authority = crate::genome::learner::seat::Authority::governing(&[(ResourceKind::Vram, mib(1024)), (ResourceKind::Ram, mib(1024))]);
+                let (trigger, executor) = crate::commands::training_trigger::test_support::build_runtime_under(adapter, authority).await;
+                let mut keys = Vec::new();
+                for name in ["first", "second"] {
+                    let persona = Uuid::new_v4();
+                    let examples = [ex("What is the capital of Kansas?", "Topeka."), ex("What is the capital of Ohio?", "Columbus.")];
+                    let params = serde_json::json!({ "personaId": persona, "personaName": name, "baseModel": "qwen", "traitKind": "geography", "examples": examples, "source": "operator_curated" });
+                    let answer = executor.execute_json("genome/training-trigger/submit", params).await.expect("test: submit routes"); // test fixture
+                    assert_eq!(answer["success"], true, "test: accepted: {answer}");
+                    keys.push(BucketKey { persona_id: persona, trait_kind: "geography".into(), base_model: "qwen".into() });
+                }
+                let kept = Arc::new(Kept::default());
+                let port: Arc<dyn LearnPort> = kept.clone();
+                Self { state: trigger.state.clone(), kept, port, keys, _home: home, _dir: dir, _guard: guard }
+            }
+
+            /// Seat bucket `at` through Measured, Loaded and Seated, its walk priced at `host` bytes of host memory.
+            async fn seat(&self, at: usize, host: u64) -> SeatId {
+                let row = |role, bytes, host| vec![MemoryRow { device: "CUDA0".into(), buffer_type: "CUDA0".into(), role, bytes, host }];
+                self.state.seat_bucket(&self.port, &self.keys[at]).await.expect("test: the bucket seats");
+                let seat = self.kept.measured();
+                let mut workspace = row(MemoryRole::SharedComputeGrowth, mib(1), false);
+                workspace.extend(row(MemoryRole::WalkHost, host, true));
+                let widest = NonZeroU32::MIN.saturating_add(511);
+                let price = Price { tile: widest, optimizer: row(MemoryRole::OptimizerStatic, mib(100), false), workspace };
+                for answered in [
+                    SeatState::Measured { weights: row(MemoryRole::Weights, mib(100), false) },
+                    SeatState::Loaded { price, workspace: TileLine::new((NonZeroU32::MIN, 0), (widest, mib(1))), lesson_rows: widest },
+                    SeatState::Seated { optimizer: OptimizerStart::Cold },
+                ] {
+                    self.state.on_said(&self.port, Said::Seat { seat, state: answered }).await;
+                }
+                seat
+            }
+
+            /// The RAM the authority has free, in MiB.
+            fn ram_free(&self) -> u64 {
+                free_now(&self.state.authority).kind(ResourceKind::Ram).expect("test: RAM is governed").available >> 20
+            }
+
+            /// The seat and step of the newest lesson told.
+            fn lesson(&self) -> (SeatId, crate::inference::learning::StepId) {
+                let told = self.kept.0.lock();
+                let lesson = told.iter().rev().find_map(|told| match told {
+                    Learning::Learn(learn) => Some((learn.seat, learn.step)),
+                    _ => None,
+                });
+                lesson.expect("test: a lesson was told")
+            }
+
+            async fn answer(&self, seat: SeatId, outcome: StepOutcome) {
+                let (told, step) = self.lesson();
+                assert_eq!(told, seat, "test: the newest lesson is this seat's");
+                self.state.on_said(&self.port, Said::Step { seat, step, outcome }).await;
+            }
+        }
+
+        fn learned() -> StepOutcome {
+            StepOutcome::Learned { steps: std::num::NonZeroU64::MIN, loss: Some(1.0) }
+        }
+
+        // what this catches (the 5090, 2026-12-26 20:45Z: 23.71 GB of RAM pinned for two seats against a 13.59 GB
+        // ceiling, one of them walking): a seat's host memory leased at Seat and held until Released. Seated with no
+        // lesson told it holds none; it is held while a lesson is in flight, through a yield (the M5, 12-26 21:08Z:
+        // let go at each yield, two seats traded it 7 times in 45 s), and let go when the lesson lands; and a second
+        // seat whose lesson does not fit beside the first is told its lesson by the release alone, staying seated,
+        // with no pass and no clock.
+        #[tokio::test]
+        async fn two_seats_hold_host_memory_only_for_the_lesson_in_flight_and_a_release_tells_the_one_that_waited() {
+            let hosted = Hosted::new().await;
+            let first = hosted.seat(0, mib(600)).await;
+            assert_eq!((hosted.lesson().0, hosted.ram_free()), (first, 424), "her lesson is told under its host memory");
+            let told = hosted.kept.told();
+            let second = hosted.seat(1, mib(600)).await;
+            assert!(hosted.state.seated_on_engine(&hosted.keys[1]), "short of host memory for its lesson, the second stays seated");
+            assert_eq!((hosted.lesson().0, hosted.kept.told()), (first, told + 3), "measured, loaded and seated: no lesson told, nothing released");
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!(hosted.lesson().0, first, "nothing was freed: the wake tells nothing");
+
+            // her lesson yields to a turn and is told again: the same lesson, under the lease it has
+            let yielded = hosted.lesson().1;
+            hosted.answer(first, StepOutcome::Unchanged).await;
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert!(hosted.lesson().0 == first && hosted.lesson().1 != yielded, "told again; her yield tells the seat that waits nothing");
+
+            hosted.answer(first, learned()).await;
+            assert!(matches!(hosted.kept.0.lock().last(), Some(Learning::Checkpoint { .. })), "the first saves what landed");
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!((hosted.lesson().0, hosted.ram_free()), (second, 424), "the release alone tells the second's lesson, under its own host memory");
+            hosted.answer(second, learned()).await;
+            assert_eq!(hosted.ram_free(), 1024, "both seated, no lesson in flight: no host memory is held");
+        }
+
+        // what this catches (Codex on #6254 and on this change): host memory let go while native code may still hold
+        // the walk, or traded between two seats at every yield (the M5, 12-26 21:08Z). A lesson told again
+        // (Unchanged) goes on under the lease it has, one and never two; one whose effects are uncertain keeps it,
+        // through its Release, until the engine says Released.
+        #[tokio::test]
+        async fn a_settled_lesson_lets_its_host_memory_go_and_an_uncertain_one_keeps_it_until_released() {
+            let hosted = Hosted::new().await;
+            let seat = hosted.seat(0, mib(600)).await;
+            let (_, step) = hosted.lesson();
+            hosted.answer(seat, StepOutcome::Unchanged).await;
+            assert!(hosted.lesson().1 != step, "told again");
+            assert_eq!(hosted.ram_free(), 424, "one lease for the lesson told again, never two");
+            hosted.answer(seat, StepOutcome::Uncertain { steps: 1 }).await;
+            assert!(matches!(hosted.kept.0.lock().last(), Some(Learning::Release { .. })), "uncertain: the seat is let go");
+            assert_eq!(hosted.ram_free(), 424, "its walk is not proven ended: the host memory stays leased");
+            hosted.state.on_said(&hosted.port, Said::Seat { seat, state: SeatState::Released }).await;
+            assert_eq!(hosted.ram_free(), 1024, "released: it goes with the seat's other guards");
+        }
+
+        // what this catches (Codex and Cormac on 76685f0f0d): a lesson whose host need no lesson's release would
+        // cover (Kimi's 14.93 GB at one row against a 13.88 GB ceiling on the 5090) waiting seated for good with its
+        // device memory held, or told unreserved into an allocation that fails. Its seat is let go, no lesson is
+        // told, and the bucket's ask stands: its Released seats nothing while nothing changed, and the memory coming
+        // free seats it again.
+        #[tokio::test]
+        async fn a_lesson_no_lessons_release_would_cover_lets_its_seat_go_and_its_ask_seats_it_again() {
+            let hosted = Hosted::new().await;
+            let occupied = crate::inference::training_admission::try_training_memory(&hosted.state.authority.resources, Admission::Free(&hosted.state.authority.serving), "occupier", ResourceKind::Ram, mib(600))
+                .expect("test: the authority answers")
+                .expect("test: 600 MiB of the 1 GiB is granted");
+            let seat = hosted.seat(0, mib(600)).await;
+            assert!(matches!(hosted.kept.0.lock().last(), Some(Learning::Release { .. })), "not told and not left seated: the seat is let go");
+            assert!(hosted.state.on_engine.waits_for_memory(), "its ask stands");
+            hosted.state.on_said(&hosted.port, Said::Seat { seat, state: SeatState::Released }).await;
+            let told = hosted.kept.told();
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!(hosted.kept.told(), told, "nothing was freed: nothing is measured again");
+            drop(occupied);
+            hosted.state.on_free(&hosted.port, "qwen").await;
+            assert_eq!(hosted.kept.told(), told + 1, "the memory came free: the bucket seats again");
+            hosted.kept.measured();
+        }
+
+        // what this catches: a stop, or a second one, while a lesson is in flight leaving its host memory leased
+        // after the lesson was cancelled, or letting it go before the engine answered.
+        #[tokio::test]
+        async fn a_lesson_cancelled_by_a_stop_lets_go_when_the_engine_answers_and_a_second_stop_finds_nothing() {
+            let hosted = Hosted::new().await;
+            let seat = hosted.seat(0, mib(600)).await;
+            hosted.state.stop_admitting().await;
+            assert_eq!(hosted.ram_free(), 424, "stopping: the lesson in flight keeps what it walks under");
+            hosted.answer(seat, StepOutcome::Refused { why: "her lesson was cancelled".into() }).await;
+            assert_eq!(hosted.ram_free(), 1024, "the engine said it ended: let go");
+            hosted.state.stop_admitting().await;
+            hosted.state.let_go_seats();
+            hosted.state.on_said(&hosted.port, Said::Seat { seat, state: SeatState::Released }).await;
+            assert_eq!(hosted.ram_free(), 1024);
+            assert!(!hosted.state.seated_on_engine(&hosted.keys[0]));
         }
     }
 

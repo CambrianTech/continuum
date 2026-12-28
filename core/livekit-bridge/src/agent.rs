@@ -6,7 +6,6 @@
 
 use livekit::options::TrackPublishOptions;
 use livekit::prelude::*;
-use livekit::webrtc::audio_frame::AudioFrame;
 use livekit::webrtc::audio_source::native::NativeAudioSource;
 use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
 use livekit::webrtc::video_frame::{I420Buffer, VideoFrame, VideoRotation};
@@ -15,11 +14,10 @@ use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
 use livekit_api::access_token::{AccessToken, VideoGrants};
 
 use continuum_bridge_protocol::{
-    JoinRefused, ParticipantMetadata, ParticipantRole, SAMPLES_PER_10MS, SAMPLE_RATE,
+    JoinRefused, ParticipantMetadata, ParticipantRole, SAMPLE_RATE,
 };
 
 use crate::join_refused::Refusal;
-use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex, RwLock};
@@ -46,7 +44,7 @@ const DEV_API_SECRET: &str = "secret";
 /// Publishes TTS audio and avatar video into a LiveKit room.
 pub struct Agent {
     room: Room,
-    audio_source: NativeAudioSource,
+    voice: crate::voice::Voice,
     audio_track_sid: String,
     video_source: Mutex<Option<NativeVideoSource>>,
     identity: String,
@@ -54,14 +52,18 @@ pub struct Agent {
     shutdown_tx: tokio::sync::watch::Sender<bool>,
 }
 
+/// Who joins which call, where.
+pub struct Joining<'a> {
+    pub livekit_url: &'a str,
+    pub call_id: &'a str,
+    pub persona_id: &'a str,
+    pub persona_name: &'a str,
+}
+
 impl Agent {
     /// Connect to a LiveKit room as an AI persona.
-    pub async fn connect(
-        livekit_url: &str,
-        call_id: &str,
-        persona_id: &str,
-        persona_name: &str,
-    ) -> Result<Self, String> {
+    pub async fn connect(joining: Joining<'_>, heard: impl Fn(continuum_bridge_protocol::Playout) + Send + 'static) -> Result<Self, String> {
+        let Joining { livekit_url, call_id, persona_id, persona_name } = joining;
         let metadata = ParticipantMetadata::new(ParticipantRole::AiPersona);
         let token = generate_token(persona_id, persona_name, call_id, true, &metadata)?;
 
@@ -81,7 +83,7 @@ impl Agent {
             AudioSourceOptions::default(),
             SAMPLE_RATE,
             1,      // mono
-            30_000, // 30s buffer
+            crate::voice::AHEAD_MS,
         );
         let audio_track = LocalAudioTrack::create_audio_track(
             &format!("{}-voice", persona_id),
@@ -106,10 +108,12 @@ impl Agent {
         );
 
         let (shutdown_tx, _shutdown_rx) = tokio::sync::watch::channel(false);
+        let (voice, playing) = crate::voice::voice(audio_source, heard);
+        tokio::spawn(playing); // ends when the agent, and her voice with it, is dropped
 
         Ok(Self {
             room,
-            audio_source,
+            voice,
             audio_track_sid,
             video_source: Mutex::new(None),
             identity: persona_id.to_string(),
@@ -118,22 +122,10 @@ impl Agent {
         })
     }
 
-    /// Feed TTS audio (i16 PCM 16kHz mono) to the LiveKit room.
-    pub async fn speak(&self, samples: Vec<i16>) -> Result<(), String> {
-        let chunk_size = SAMPLES_PER_10MS as usize;
-        for chunk in samples.chunks(chunk_size) {
-            let frame = AudioFrame {
-                data: Cow::Borrowed(chunk),
-                sample_rate: SAMPLE_RATE,
-                num_channels: 1,
-                samples_per_channel: chunk.len() as u32,
-            };
-            self.audio_source
-                .capture_frame(&frame)
-                .await
-                .map_err(|e| format!("Failed to capture audio frame: {}", e))?;
-        }
-        Ok(())
+    /// Queue `say` behind what she is saying. Never waits: the core is told what is heard. Handed back when her voice has
+    /// ended.
+    fn speak(&self, say: crate::voice::Say) -> Result<(), crate::voice::Say> {
+        self.voice.say(say)
     }
 
     /// Publish RGBA video frame as avatar.
@@ -269,7 +261,12 @@ impl AgentManager {
             }
         }
 
-        let agent = Agent::connect(&self.livekit_url, call_id, user_id, display_name).await?;
+        let (to_core, call, user) = (self.audio_tx.clone(), call_id.to_string(), user_id.to_string());
+        let heard = move |playout| {
+            let event = continuum_bridge_protocol::BridgeEvent::AgentPlayout { call_id: call.clone(), user_id: user.clone(), playout };
+            let _ = to_core.send(EventWithPayload { event, binary: None }); // the core is gone: nobody waits for it
+        };
+        let agent = Agent::connect(Joining { livekit_url: &self.livekit_url, call_id, persona_id: user_id, persona_name: display_name }, heard).await?;
         let sid = agent.audio_track_sid().to_string();
         let agent = Arc::new(agent);
         self.agents.write().await.insert(key, agent);
@@ -299,17 +296,18 @@ impl AgentManager {
         }
     }
 
-    /// Feed TTS audio to an agent.
-    pub async fn speak(
-        &self,
-        call_id: &str,
-        user_id: &str,
-        samples: Vec<i16>,
-    ) -> Result<(), String> {
+    /// Have an agent say `say`. Always answered: an agent that is not in the call says nothing, and the core is told so.
+    pub(crate) async fn speak(&self, call_id: &str, user_id: &str, say: crate::voice::Say) {
         let key = (call_id.to_string(), user_id.to_string());
-        let agents = self.agents.read().await;
-        let agent = agents.get(&key).ok_or("Agent not found")?;
-        agent.speak(samples).await
+        let unsaid = match self.agents.read().await.get(&key) {
+            Some(agent) => agent.speak(say).err(),
+            None => Some(say),
+        };
+        if let Some(crate::voice::Say { utterance, .. }) = unsaid {
+            let playout = continuum_bridge_protocol::Playout::Failed { utterance, why: "no agent of hers is in the call".to_owned() };
+            let event = continuum_bridge_protocol::BridgeEvent::AgentPlayout { call_id: key.0, user_id: key.1, playout };
+            let _ = self.audio_tx.send(EventWithPayload { event, binary: None }); // the core is gone: nobody waits for it
+        }
     }
 
     /// Publish transcription subtitle for an agent.

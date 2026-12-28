@@ -36,12 +36,13 @@ fn a_turns_bound_is_its_measured_occupancy_with_headroom_and_outgrows_every_floo
 fn a_fresh_mind_carries_no_bound_and_the_floors_govern() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Ivar", "You are Ivar.", adapter);
-    assert_eq!(faculty.expected_occupancy(), None, "no last turn = no expectation");
-    assert_eq!(faculty.turn_bound(), None, "no expectation = no bound (an absence is not a number)");
+    let expected = faculty.expected_occupancy(&faculty.binding.load(), 30_000);
+    assert_eq!(expected, None, "no last turn = no expectation");
+    assert_eq!(faculty.turn_bound(expected), None, "no expectation = no bound (an absence is not a number)");
     assert_eq!(
         crate::inference::turn_bound::effective_bound(
             std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS),
-            faculty.turn_bound(),
+            faculty.turn_bound(expected),
         ),
         std::time::Duration::from_secs(crate::inference::lane_send::PRE_STREAM_HEADER_TIMEOUT_SECS),
         "…so the floor governs"

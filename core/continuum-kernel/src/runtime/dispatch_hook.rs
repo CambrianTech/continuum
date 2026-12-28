@@ -79,7 +79,7 @@ pub(crate) fn enter_all(caller: Option<&CallerIdentity>) -> Result<Vec<Arc<dyn D
             scopes.push(scope);
         }
     }
-    let bound = caller.filter(|c| !c.releases_hands).and_then(|c| c.hands);
+    let bound = caller.filter(|c| !c.releases_hands()).and_then(|c| c.hands);
     if let Some(context) = bound {
         if !scopes.iter().any(|scope| scope.admits_hands()) {
             return Err(format!(

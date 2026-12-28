@@ -9,13 +9,15 @@
 //! the start adopts the proposal in the same prefill. A mind holding no blocks has nothing to keep,
 //! so her proposal applies at once.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
+use continuum_base::mind_room::Stream;
 use parking_lot::Mutex;
 
 use crate::ai::types::ActiveAdapterRequest;
-use crate::genome::composer::{Composed, Phenotype};
+use crate::genome::composer::{Composed, Unread};
 
 /// The shared slot: the cycle proposes into it and pages genes in for exams; the faculty reads what
 /// a request carries and adopts the proposal at her view's start.
@@ -34,10 +36,22 @@ pub fn empty_genome() -> GenomeHandle {
 pub struct GenomeSlot {
     /// What her next generation request carries: read wait-free on every generation.
     applied: ArcSwap<Vec<ActiveAdapterRequest>>,
-    /// The composer's set, waiting for her view's start; its guard orders every write.
-    pending: Mutex<Option<Vec<ActiveAdapterRequest>>>,
+    /// The composer's sets, waiting for her views' starts; its guard orders every write.
+    pending: Mutex<Waiting>,
     /// What her turn site asked of her genes, waiting for the tick that resolves her turn's activity.
     asked: Mutex<Option<Asked>>,
+}
+
+/// What waits, each set with the stream it was composed for: a view of one activity never adopts what was chosen for another
+/// (Codex on #6633).
+#[derive(Debug, Clone, Default)]
+struct Waiting {
+    /// The stream her turn continues, as its composition said; `None` when her genes could not be read for it, and then
+    /// nothing is adopted: what waits may have been retired since.
+    turn: Option<Stream>,
+    sets: HashMap<Stream, Vec<ActiveAdapterRequest>>,
+    /// Why this turn's genes are not known, when they could not be read: what the slot carries is another turn's.
+    unread: Option<Unread>,
 }
 
 /// What a turn asks of her genes. Each activity of hers continues its own stream (`mind_room::Stream::of`) whose
@@ -51,7 +65,7 @@ pub enum Asked {
     Kept,
 }
 
-type PendingGuard<'a> = parking_lot::MutexGuard<'a, Option<Vec<ActiveAdapterRequest>>>;
+type PendingGuard<'a> = parking_lot::MutexGuard<'a, Waiting>;
 
 /// What a proposal did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -79,38 +93,63 @@ impl GenomeSlot {
         self.asked.lock().take()
     }
 
-    /// A turn with no line to choose by continues blocks that hold `held`: its request carries them, whichever
-    /// activity her last request was for, and a proposal that waits keeps waiting for her view's start. Holding no
-    /// blocks there (`None`) she has nothing to keep, and her request carries what it carried.
-    pub fn keep(&self, held: Option<Phenotype>) {
-        let Some(held) = held else { return };
+    /// The composer's answer to a turn with no line to choose by: what this activity's blocks hold, whichever activity
+    /// her last request was for. It is [`Self::propose`]d, but a set a line chose for this activity before keeps waiting
+    /// for its view's start, while every gene of it may still run.
+    pub fn keep(&self, composed: Composed) -> Proposed {
         let mut guard = self.pending.lock();
-        let waits = guard.take();
-        self.publish(&mut guard, Arc::new(held.genes), waits);
+        let (blocks, waits) = (composed.blocks, guard.sets.remove(&composed.blocks));
+        let waits = waits.filter(|set| set.iter().all(|gene| composed.runnable.contains(&gene.path)));
+        let proposed = self.settle(&mut guard, composed);
+        if let Some(waits) = waits {
+            guard.sets.insert(blocks, waits);
+        }
+        proposed
     }
 
     /// The composer's choice for this turn (see the module docs).
     pub fn propose(&self, composed: Composed) -> Proposed {
-        let Composed { proposed, held } = composed;
+        self.settle(&mut self.pending.lock(), composed)
+    }
+
+    /// Her genes could not be read for this turn, for `why`: it is not sent ([`Self::why_unread`]), and adopts nothing.
+    pub fn unread(&self, why: Unread) {
         let mut guard = self.pending.lock();
+        guard.turn = None;
+        guard.unread = Some(why);
+    }
+
+    /// Why this turn may not be sent: what the slot carries was chosen for another, or, after a restart, by nobody.
+    /// `None` when her genes were read, though she may have none.
+    pub fn why_unread(&self) -> Option<Unread> {
+        self.pending.lock().unread.clone()
+    }
+
+    fn settle(&self, guard: &mut PendingGuard<'_>, composed: Composed) -> Proposed {
+        let Composed { blocks, proposed, held, .. } = composed;
+        guard.turn = Some(blocks);
+        guard.unread = None;
         match held {
             Some(held) if !same_basis(&held.genes, &proposed.genes) => {
-                self.publish(&mut guard, Arc::new(held.genes), Some(proposed.genes));
+                guard.sets.insert(blocks, proposed.genes);
+                self.publish(guard, Arc::new(held.genes));
                 Proposed::Deferred
             }
             _ => {
-                self.publish(&mut guard, Arc::new(proposed.genes), None);
+                guard.sets.remove(&blocks);
+                self.publish(guard, Arc::new(proposed.genes));
                 Proposed::Applied
             }
         }
     }
 
-    /// Her view started: the pending set, if any, is what this act's request carries. Returns the
-    /// set adopted.
+    /// Her view started: the set that waits for the activity her turn is in, if any, is what this act's request carries.
+    /// Returns the set adopted.
     pub fn adopt_at_start(&self) -> Option<Arc<Vec<ActiveAdapterRequest>>> {
         let mut guard = self.pending.lock();
-        let genes = Arc::new(guard.take()?);
-        self.publish(&mut guard, Arc::clone(&genes), None);
+        let turn = guard.turn?;
+        let genes = Arc::new(guard.sets.remove(&turn)?);
+        self.publish(&mut guard, Arc::clone(&genes));
         Some(genes)
     }
 
@@ -118,25 +157,26 @@ impl GenomeSlot {
     /// genome it set, so nothing is deferred and nothing pending survives it.
     pub fn page_in(&self, genes: Arc<Vec<ActiveAdapterRequest>>) {
         let mut guard = self.pending.lock();
-        self.publish(&mut guard, genes, None);
+        *guard = Waiting::default();
+        self.publish(&mut guard, genes);
     }
 
     /// The same slot state as `other`: her mind cycle thinks with her live cycle's genes. Both of
     /// `other`'s fields are read under its guard, released before this slot's is taken, so the copy is
     /// one revision of it and two slots mirroring each other cannot deadlock.
     pub fn mirror(&self, other: &GenomeSlot) {
-        let (applied, pending) = {
+        let (applied, waiting) = {
             let theirs = other.pending.lock();
             (other.applied.load_full(), theirs.clone())
         };
         let mut guard = self.pending.lock();
-        self.publish(&mut guard, applied, pending);
+        *guard = waiting;
+        self.publish(&mut guard, applied);
     }
 
-    /// The one write: what her request carries and what waits, under the guard that orders writes.
-    fn publish(&self, guard: &mut PendingGuard<'_>, applied: Arc<Vec<ActiveAdapterRequest>>, pending: Option<Vec<ActiveAdapterRequest>>) {
+    /// The one write of what her request carries, under the guard that orders writes.
+    fn publish(&self, _: &mut PendingGuard<'_>, applied: Arc<Vec<ActiveAdapterRequest>>) {
         self.applied.store(applied);
-        **guard = pending;
     }
 }
 

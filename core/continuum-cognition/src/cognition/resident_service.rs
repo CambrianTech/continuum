@@ -107,6 +107,7 @@ fn turn_of(
                 CapacityCause::Window(error) => window(*error),
                 CapacityCause::OutputRoom(short) => window(PromptCapacityError::from(short)),
                 CapacityCause::NoPlace { bytes } => Refusal::NoPlace { bytes: *bytes },
+                CapacityCause::Genes(_) => Refusal::GenesUnread,
             })
         }
         None if inference_failed => Some(Refusal::InferenceFailed),

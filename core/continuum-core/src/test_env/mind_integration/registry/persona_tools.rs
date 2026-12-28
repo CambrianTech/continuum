@@ -96,8 +96,10 @@ fn native_surface_is_derived_from_the_per_command_native_flag() {
     // "Persona can merge and review too"): code/github/pr-checks, code/github/pr-merge and
     // code/git/merge joined, `OnDemand` (one help away, not in her prompt), native because the merge
     // gate's refusals name pr-checks and git/merge as her next call. pr-diff stays catalog-only.
+    // < 56 -> < 58, stated plainly (2026-12-27, Joel: calls work mind to mind, and nothing decides for a mind):
+    // activity/open and activity/close joined, `OnDemand`: what she hears and sees of an activity is her act.
     assert!(
-        names.len() < 56,
+        names.len() < 58,
         "native set stayed bounded ({} tools); a full dump would re-mute personas",
         names.len()
     );

@@ -14,6 +14,11 @@ impl LlmDeliberationFaculty {
         // `.await` below; a swap that happens after this load takes effect on the
         // NEXT turn. See [`ModelBinding`].
         let loaded = self.binding.load_full();
+        let readiness_at = |window: u32| crate::cognition::workspace::CapacityReadiness::new(self.persona_id, self.binding.clone(), loaded.clone(), window);
+        // Before anything is held for this act. Genes run only where this node's engine serves her: elsewhere there are none.
+        if let Some(why) = self.genome.why_unread().filter(|_| loaded.adapter.serves_on_shared_pool()) {
+            return Some(Contribution::genes_unread_refused(why).with_capacity_readiness(Arc::new(readiness_at(loaded.context_window).with_genes())));
+        }
         // Repair a cold remote route before sampling its window or building the
         // prompt. The same act then acquires its selected home lane's admission;
         // no remote-sized request is replayed on a smaller local window.
@@ -80,12 +85,7 @@ impl LlmDeliberationFaculty {
         };
         let decided_window = decided.tokens();
         let mut rendered_lease = act_hold.as_ref().map(crate::capacity::window_grant::ActHold::lease);
-        let capacity_readiness = Arc::new(crate::cognition::workspace::CapacityReadiness::new(
-            self.persona_id,
-            self.binding.clone(),
-            loaded.clone(),
-            decided_window,
-        ));
+        let capacity_readiness = Arc::new(readiness_at(decided_window));
         let binding = {
             // ONE live source, no clamp. The window this turn budgets to is the live
             // served window of the lane THIS persona is actually on — and the ADAPTER
@@ -359,10 +359,12 @@ impl LlmDeliberationFaculty {
             // A rebuilt request with no max_tokens keeps the last one sent (the read of the
             // previous value is also what keeps the initializer honest).
             sent_allowance = request.max_tokens.or(sent_allowance);
+            let expected = self.expected_occupancy(&binding, view.fresh_tokens);
+            request.turn_bound = self.turn_bound(expected);
             let activity = crate::cognition::context_streams::activity::of_step(ws);
-            self.view_offered(activity, &view);
+            self.view_offered(activity, &mut view);
             let result = self
-                .generate_for_workspace(ws, &binding, fit_window, request, terms, allocation, receipts)
+                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected, hers: &view.refit.hers, fitted: view.messages.len() }, receipts)
                 .await?;
             gen_await_ms = gen_await_ms.saturating_add(started.elapsed().as_millis() as u64);
             // refused before the engine held any of it: her next render judges her tail afresh. Any other failure

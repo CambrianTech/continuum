@@ -275,6 +275,14 @@ impl<T: Block> Epoch<T> {
         head.chain(self.events.iter().map(|e| (&e.text, e.visibility)))
     }
 
+    /// Where the blocks hers alone sit in [`Self::render`]'s order, each with the source it is from: what a capture
+    /// of a prompt rendered from this epoch withholds. Read in the pass that renders it, never again later: a block
+    /// shed or re-levelled afterwards is still in the prompt that was rendered.
+    pub fn private_at(&self) -> impl Iterator<Item = (usize, &SourceId)> {
+        let head = self.head.len();
+        self.events.iter().enumerate().filter(|(_, e)| e.visibility == crate::perceived::Visibility::Private).map(move |(at, e)| (head + at, &e.source))
+    }
+
     /// The characters the whole view costs, superseded versions included.
     pub fn chars(&self) -> usize {
         self.render().map(Block::chars).sum()

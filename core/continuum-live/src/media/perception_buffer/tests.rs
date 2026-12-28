@@ -638,6 +638,21 @@
         assert_eq!(buffer.close_track(track.call, &track.track, now.opening()), Close::Unshown);
     }
 
+    // What this catches: a valid camera observation reused from a different activity.
+    #[test]
+    fn another_activity_cannot_open_an_observed_camera() {
+        let buffer = PerceptionBuffer::new(AMBIENT);
+        let mut cam = camera(2);
+        let track = source("alice");
+        let room = track.room;
+        buffer.seed_frame_for_test(track, shot(&mut cam, 1, 99));
+        let view = buffer.observations(room, &LookScope::Everyone).pop().unwrap();
+        assert!(matches!(
+            view.watch_luma(uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(99)),
+            Err(crate::media::rings::RingRefused::WrongRoom)
+        ));
+    }
+
     // Normal ingest, with no async runtime. A native head must not launch
     // a thumbnail, signature or caption job just to make this frame addressable.
     #[test]

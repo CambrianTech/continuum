@@ -84,9 +84,8 @@ services:
     # cuda / continuum-core-vulkan overlays) it's the actual ceiling.
     mem_limit: ${CONTINUUM_CORE_MEM:-16g}
     working_dir: /app
-    # No depends_on for services behind profiles (livekit-bridge).
-    # Core starts independently; connections to optional services (livekit bridge socket) retry on demand. Text chat works without
-    # any profile active — voice/video requires `--profile live`.
+    # No depends_on for services behind profiles. Text chat works without any profile active. The core starts the
+    # livekit-bridge itself, from the program beside it; this image does not carry one yet, so calls have no media here.
     volumes:
       - voice-models:/app/models:ro
       # Mount the ENTIRE ~/.continuum directory R/W. The Rust core reads config,
@@ -121,34 +120,6 @@ services:
       timeout: 5s
       start_period: 30s
       retries: 3
-
-  # ── LiveKit Bridge (Rust — WebRTC transport adapter) ──────
-  # Links webrtc-sys but NOT ort. Separate process eliminates
-  # the protobuf symbol conflict that deadlocked continuum-core.
-  #
-  # Behind `live` profile: voice/video chat is opt-in. Text chat (the
-  # default first-chat experience) doesn't need LiveKit at all. This
-  # saves ~300MB RAM + 3 ports (7880-7882) for Carl's first run.
-  # Enable with: docker compose --profile live up
-  livekit-bridge:
-    profiles: [live]
-    build:
-      context: ./core
-      dockerfile: ../../docker/livekit-bridge.Dockerfile
-    image: ghcr.io/cambriantech/continuum-livekit-bridge:${CONTINUUM_IMAGE_TAG:-latest}
-    restart: unless-stopped
-    mem_limit: ${LIVEKIT_BRIDGE_MEM:-2g}
-    depends_on:
-      - livekit
-    volumes:
-      - ~/.continuum/sockets:/root/.continuum/sockets
-    environment:
-      - LIVEKIT_URL=${LIVEKIT_URL:-ws://livekit:7880}
-    healthcheck:
-      test: ["CMD", "test", "-S", "/root/.continuum/sockets/livekit-bridge.sock"]
-      interval: 5s
-      timeout: 3s
-      retries: 5
 
   # ── (removed) Node Server + Widget Server — the old TS/Vite UI chain ──
   # The old-Node UI serving stack (node-server WS orchestrator + widget-server

@@ -178,6 +178,18 @@ fn unroutable_genes_run_at_their_trained_scale_and_no_perception_keeps_the_genom
     assert!(!kept.changed);
 }
 
+// what this catches (Codex on #6633): a turn with nothing said carrying the genes her last turn wore in another activity,
+// or one retired since, because the blocks it continues could not be matched whole.
+#[test]
+fn a_turn_with_nothing_said_keeps_its_own_blocks_genes_but_not_a_retired_one() {
+    let (here, there) = (signature([1.0, 0.0, 0.0], None), signature([0.0, 1.0, 0.0], None));
+    let runnable = [Candidate { gene: gene("here"), signature: Some(&here) }, Candidate { gene: gene("there"), signature: Some(&there) }];
+    let kept = |previous: &[ActiveAdapterRequest]| select(None, &runnable, 2, &held(previous)).phenotype.genes;
+    assert_eq!(kept(&[ran("here", 0.25), ran("retired", 0.5)]), [ran("here", 0.25)], "at the scale her blocks hold it, and the retired one is gone");
+    assert_eq!(kept(&[ran("there", 0.5)]), [ran("there", 0.5)], "another activity's blocks keep their own");
+    assert!(kept(&[]).is_empty(), "blocks that hold none: nothing said gives her none back");
+}
+
 // what this catches: an examiner's P ∖ g that moves the other genes (renormalized), which would
 // credit g with the others' change. Only g goes to 0.
 #[test]

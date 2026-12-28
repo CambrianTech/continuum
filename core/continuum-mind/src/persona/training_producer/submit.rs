@@ -1,53 +1,5 @@
 use super::*;
 
-/// The silence token, exactly as [`crate::cognition::deliberation_parse`] reads it.
-pub const SILENCE_COMPLETION: &str = "PASS";
-
-/// The pure plan for a gated echo: the burst she was handed → the silence token.
-pub fn plan_speech_discipline(burst: &str) -> SubmitPlan {
-    SubmitPlan {
-        trait_kind: SPEECH_DISCIPLINE_TRAIT.to_string(),
-        prompt: burst.to_string(),
-        completion: SILENCE_COMPLETION.to_string(),
-        quality: 1.0,
-        stamp: None,
-    }
-}
-
-/// Stage one gated echo as a speech-discipline example. Best-effort and non-blocking
-/// (mirrors [`produce_received`]); quietly a no-op before the executor is installed.
-/// `marker` names which gate rule tripped (probe provenance only).
-pub fn produce_speech_discipline(
-    persona_id: Uuid,
-    persona_name: String,
-    base_model: String,
-    burst: String,
-    marker: &'static str,
-) {
-    let Some(executor) = EXECUTOR.cloned() else {
-        return;
-    };
-    continuum_base::probe!(
-        class = "training.example.speech_discipline",
-        persona = %persona_name,
-        marker = marker,
-        burst_chars = burst.chars().count() as u64,
-        "a gated echo staged as {{burst → PASS}} — the gate becomes a lesson"
-    );
-    tokio::spawn(async move {
-        let plan = plan_speech_discipline(&burst);
-        submit_plan(
-            persona_id,
-            persona_name,
-            base_model,
-            executor,
-            plan,
-            SPEECH_DISCIPLINE_SOURCE,
-        )
-        .await;
-    });
-}
-
 /// Build the wire params for `genome/training-trigger/submit` from a plan — the ONE
 /// payload contract, pure + `pub` so a synchronous caller (`memory/consolidate`
 /// dispatching received lessons on demand) produces byte-identical params to the
@@ -116,100 +68,6 @@ pub fn build_submit_params(
     params
 }
 
-/// The shared submit tail used by BOTH producers ([`produce`], [`produce_received`]):
-/// build the persona's identity-bearing `Connection`, package the plan via
-/// [`build_submit_params`], and dispatch `genome/training-trigger/submit`. Identical
-/// flywheel entry for a live turn and a received lesson — only the `provenance` label
-/// differs. One submit path, N experience sources.
-pub(super) async fn submit_plan(
-    persona_id: Uuid,
-    persona_name: String,
-    base_model: String,
-    executor: Arc<CommandExecutor>,
-    plan: SubmitPlan,
-    provenance: &'static str,
-) {
-    // The persona's own hands: a Connection carrying its LocalPersona identity through
-    // the wired executor, so the Privileged submit is gated AS the persona
-    // ([[persona-is-a-client]]). `persona_id` IS the airc `peer_id` (equal by invariant).
-    let conn = Connection::new(InProcessTransport::new(
-        executor,
-        Some(CallerIdentity::local_persona(
-            crate::identity::PeerId::from_uuid(persona_id),
-        )),
-    ));
-    let params = build_submit_params(persona_id, &persona_name, &base_model, &plan, provenance);
-    match submit_training(&conn, params).await {
-        Ok(receipt) if receipt.success => {
-            continuum_base::probe!(
-                class = "training.example.produced",
-                persona = %persona_name,
-                domain = %plan.trait_kind,
-                quality = plan.quality as f64,
-                provenance = provenance,
-                outcome = %receipt.outcome.as_deref().unwrap_or("unspecified"), // unwrap_or: a probe field; a receipt without an outcome is logged as unspecified
-                // THE JOIN KEY, not a count. Without it this probe says an example
-                // was accepted but not WHICH submission it became, so a room turn
-                // cannot be joined to `training_trigger_submissions` or to dispatch
-                // state — and a count can never establish a causal link, only a
-                // correlation someone will read as one (Astra, 2026-09-08).
-                //
-                // Emitted as the destination's OWN id, never minted here: an id we
-                // invented would join to nothing and would look exactly like one
-                // that did.
-                // `Option` rather than a "none" String: an absent acceptance OMITS
-                // the field instead of emitting a sentinel that reads like a value.
-                // "none" in an id column is exactly the absence-as-data shape this
-                // card exists to remove — and it allocated per probe. (Astra
-                // verified tracing-core implements Value for Option<T>.)
-                submission = receipt
-                    .acceptance
-                    .as_ref()
-                    .map(|a| tracing::field::display(&a.submission_id)),
-                // A replay is an acceptance the destination has SEEN BEFORE. Without
-                // this, a retry and a first submission are the same row.
-                replayed = receipt.acceptance.as_ref().is_some_and(|a| a.replayed),
-                "training trigger accepted the example (L2)"
-            );
-        }
-        Ok(receipt) => {
-            continuum_base::probe!(
-                class = "training.example.rejected",
-                persona = %persona_name,
-                domain = %plan.trait_kind,
-                provenance = provenance,
-                error_kind = %receipt.error_kind.as_deref().unwrap_or("unspecified"), // Missing diagnostic stays explicit after the receipt's success:false refusal.
-                error = %receipt.error.as_deref().unwrap_or("submit returned success:false"), // Display-only absence label; the typed receipt remains unchanged.
-                "training trigger did not report successful submission"
-            );
-            tracing::warn!(
-                persona = %persona_id,
-                error_kind = ?receipt.error_kind,
-                error = ?receipt.error,
-                "training_producer: submit refused (best-effort, turn unaffected)"
-            );
-        }
-        Err(error) => {
-            continuum_base::probe!(
-                class = "training.example.failed",
-                persona = %persona_name,
-                domain = %plan.trait_kind,
-                provenance = provenance,
-                error = %error,
-                "training submission has no valid receipt"
-            );
-            tracing::warn!(
-                persona = %persona_id,
-                error = %error,
-                "training_producer: submit failed (best-effort, turn unaffected)"
-            );
-        }
-    }
-}
-
-/// Decode the command's outcome once at the typed boundary. Transport success is
-/// not acceptance: InconsistentBucket and DispatchFailed deliberately return Ok
-/// with success:false. All producers, including consolidation, inspect this receipt.
 /// Persist a card-linked turn as a STAGED credit — the parent row plus one child
 /// row per generation — instead of submitting it as training data now.
 ///
@@ -418,15 +276,17 @@ pub(super) fn read_lived_calls(
             .call(&cursor)
             .map_err(|e| e.to_string())
             .and_then(|call| {
+                let held = call.head.prompt_held();
                 call.response
-                    .map(|response| (call.request, response))
+                    .map(|response| (call.request, response, held))
                     .ok_or_else(|| "no terminal response".to_string())
             });
         match decoded {
-            Ok((request, response)) => calls.push(crate::genome::fine_tuning::LivedCall {
+            Ok((request, response, prompt_held)) => calls.push(crate::genome::fine_tuning::LivedCall {
                 capture: cursor,
                 request,
                 response,
+                prompt_held,
             }),
             Err(e) => {
                 missing.get_or_insert_with(|| format!("capture {cursor}: {e}"));
@@ -501,6 +361,9 @@ pub fn storage_ok(
     })
 }
 
+/// Decode the command's outcome once at the typed boundary. Transport success is
+/// not acceptance: InconsistentBucket and DispatchFailed deliberately return Ok
+/// with success:false. All producers, including consolidation, inspect this receipt.
 pub async fn submit_training<T: Transport>(
     conn: &Connection<T>,
     params: serde_json::Value,

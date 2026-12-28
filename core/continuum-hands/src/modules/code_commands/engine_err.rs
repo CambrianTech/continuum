@@ -23,6 +23,11 @@ pub(super) fn engine_err(e: crate::code::file_engine::FileEngineError) -> Comman
 /// than the shell grant.
 pub(super) fn read_scope_of(state: &CodeState, ctx: &Ctx, workspace: &std::path::Path) -> Result<crate::code::path_security::ReadScope, CommandError> {
     use crate::code::path_security::ReadScope;
+    // Exam hands borrow a resident's identity for inference. Their files, including
+    // visual inputs, are scoped to the workspace the evaluator opened for them.
+    if ctx.caller.as_ref().and_then(|caller| caller.hands).is_some_and(|h| h.is_exam()) {
+        return Ok(ReadScope::Sandbox);
+    }
     // no resolved trust (executor unbound, or a policy that cannot resolve) is the sandbox
     let Some(trust) = state.caller_trust(ctx.caller.as_ref()) else {
         return Ok(ReadScope::Sandbox);
@@ -286,6 +291,7 @@ pub struct CodeReadParams {
 #[async_trait]
 impl ActionCommand for CodeRead {
     const NAME: &'static str = "code/read";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Inspect;
     const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const ALIASES: &'static [&'static str] = &["read_file", "view", "cat", "open_file"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
@@ -327,6 +333,7 @@ pub struct CodeWriteParams {
 impl ActionCommand for CodeWrite {
     const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "code/write";
+    const EXAM: crate::sdk_codegen::ExamAccess = crate::sdk_codegen::ExamAccess::Workspace;
     const ALIASES: &'static [&'static str] = &["write_file", "create_file", "save_file"];
     const NATIVE: bool = true; // core agentic working set — offered natively (auto-derived)
     const DESCRIPTION: &'static str =

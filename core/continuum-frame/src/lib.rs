@@ -1,4 +1,4 @@
-//! What a video frame's native surface is (docs/architecture/NATIVE-FRAME-TRANSPORT.md).
+//! What a source's native form is, a video frame's surface or a stretch of a voice (docs/architecture/NATIVE-FRAME-TRANSPORT.md).
 //!
 //! A frame is a block whose source form is the producer's own surface: device textures, never encoded, never copied
 //! to cross a boundary. This crate holds only what every producer and consumer must agree on to read one:
@@ -10,6 +10,7 @@
 //! - [`HostFrame`]: what crosses from a producer process for a frame held in host memory: the description, when
 //!   it arrived, and its planes as checked spans of one shared block ([`HostPlanes`]). No pixel, no text.
 //! - [`LumaLayout`]: where a source's ring of recent low-resolution luma keeps each entry in its one small block.
+//! - [`Span`]: a stretch of a voice on its speaker's own count, and what a listener makes of one ([`Heard`]). No sample.
 //!
 //! Not here: the surface's lifetime (its block's lease), completion of a read (per use, the lease's), the fitted
 //! size (the model's), and any pixel.
@@ -19,10 +20,14 @@ mod colour;
 mod luma;
 mod planes;
 mod region;
+mod slots;
 mod surface;
+mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
-pub use luma::{LumaEntry, LumaError, LumaGeometry, LumaLayout, SLOT_ALIGN, SLOT_CONTROL};
+pub use luma::{LumaEntry, LumaGeometry, LumaLayout};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
+pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
 pub use surface::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
+pub use voice::{ClockMap, Follows, Heard, Sentence, Span, Stretch, Together, Unheard, VoiceGeometry, VoiceLayout};

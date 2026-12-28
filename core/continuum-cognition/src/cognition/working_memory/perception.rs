@@ -273,8 +273,9 @@ impl WorkingMemory {
     /// pointer, and the view prices and loads the whole through the source (`continuum_context::StoredWhole`).
     /// Her act in flight (her newest, riding whole after her view) rendered as every other act is:
     /// what her view judges on its arrival (CONTINUUM-ENGINE section 5 invariant 4). `None` with none in flight.
-    pub(crate) fn in_flight_rendering(&self) -> Option<ActRendering> {
-        let seq = self.in_flight_action_seq()?;
+    /// Act `seq` as her actions render it: the act a caller already read, by its number, so two reads of "her act
+    /// in flight" can never name different acts (Codex on #6658).
+    pub(crate) fn rendering_of(&self, seq: u64) -> Option<ActRendering> {
         self.actions.lock().get(seq).map(act_rendering)
     }
 
@@ -423,7 +424,8 @@ impl WorkingMemory {
     /// The whole set, replaced, so nothing can drift.
     pub(super) fn publish_live_handles(&self) {
         // Resident records only: one that left for her archive is the archive's reference.
-        let receipts = self.actions.lock().receipt_keys();
+        let mut receipts = self.actions.lock().receipt_keys();
+        receipts.extend(self.unread.lock().iter().flat_map(super::Unread::keeps).cloned());
         let mut children = self.receipt_children.lock();
         // Dependencies live exactly as long as their receipt: drop those of receipts that
         // are neither retained nor indexed as a pointer.
@@ -434,6 +436,24 @@ impl WorkingMemory {
         // A thought shed to its handle exists only on disk: live while her log names it.
         handles.extend(self.thoughts.lock().handles().map(str::to_owned));
         crate::cognition::result_store::publish_live_handles(self.instance, handles);
+    }
+
+    /// She answered, in words or by choosing to pass, a turn that began with act `through` as her last
+    /// ([`active_action_full`](Self::active_action_full)): results through it have done their "what next" job, and no
+    /// later turn, nor a restart, asks her about them again. A newer one stays hers to answer. This says nothing of what
+    /// she read or learned, and writes nothing in her trail: words write their own, and a pass says nothing.
+    pub fn settles(&self, through: u64) {
+        self.active_from_seq.fetch_max(through.saturating_add(1), Ordering::Relaxed);
+        self.touch();
+    }
+
+    /// Answers in words as a turn does: what she is shown now is settled, then her words are in her trail.
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub fn answers(&self, words: &str, room: Option<Uuid>) {
+        if let Some((shown, _)) = self.active_action_full() {
+            self.settles(shown);
+        }
+        self.record_settlement(words, room);
     }
 
     /// Record that the persona SETTLED — produced an utterance and closed the current
@@ -472,16 +492,6 @@ impl WorkingMemory {
             room,
         });
         drop(e);
-        // Settling closes over the current act→observe loop: the most recent action's
-        // FULL result has done its "what next" job. Advance the active boundary PAST it
-        // so the full block stops riding along subsequent conversational turns (#139/#165
-        // stale-result-replay). A later act re-activates by minting a higher seq. Nothing
-        // acted yet (last_action None) → nothing to close. `fetch_max` so it never regresses.
-        if let Some((seq, _)) = self.last_action.lock().as_ref() {
-            let next_active = seq.saturating_add(1);
-            self.active_from_seq
-                .fetch_max(next_active, Ordering::Relaxed);
-        }
     }
 
     /// Her acts for `room` since `since_ms` after her latest that changed the world
