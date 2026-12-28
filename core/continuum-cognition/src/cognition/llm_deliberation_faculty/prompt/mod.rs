@@ -25,7 +25,8 @@ mod views;
 pub(super) use views::Views;
 mod framing;
 pub(super) mod grounding;
-pub(super) use self::tools_epoch::Replaced;
+mod heads;
+pub(super) use heads::Heads;
 #[cfg(test)]
 pub(super) use self::tools_epoch::ToolsChoice;
 pub(super) use self::segments::*;

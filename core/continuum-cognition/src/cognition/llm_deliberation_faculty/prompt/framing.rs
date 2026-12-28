@@ -75,9 +75,10 @@ impl LlmDeliberationFaculty {
         held: Option<&BTreeSet<String>>,
         charge: &dyn Fn(usize) -> u32,
     ) -> FramingOffer {
-        let lines = menu_lines(&self.menu_listed());
+        let listed = self.menu_listed(crate::cognition::context_streams::activity::of_step(ws));
+        let lines = menu_lines(&listed);
         let whole = self.expanded_categories(ws);
-        let system = self.compose_system_split(&whole, ws.now_ms).stable;
+        let system = self.compose_head(&listed, &whole, ws.now_ms).stable;
         // The whole is exact: what the menu's expanded lines cost apart is taken from the whole's
         // own measured cost, so every category expanded prices the system message exactly. A
         // collapsed line is priced one token above its own rounding, so a reduction never
