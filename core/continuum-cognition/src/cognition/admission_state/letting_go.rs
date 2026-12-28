@@ -2,7 +2,7 @@
 //! that keep it. Her disk changes first and her memory only once it has, so nothing let go of returns at a restart, and
 //! a refused write leaves both as they were: asking again asks for the same thing.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use uuid::Uuid;
 
@@ -22,7 +22,10 @@ impl AdmissionState {
         }
         let sink = self.persistence.read().clone();
         sink.remove(&ids).await?;
-        self.engrams.lock().retain(|engram| !ids.contains(&engram.id));
+        // The membership set is built before the lock is taken (card 328b8ad8): retain used to scan a Vec per engram
+        // under the engrams lock, O(n·m) work while every recall waits on that same lock.
+        let doomed: HashSet<Uuid> = ids.iter().copied().collect();
+        self.engrams.lock().retain(|engram| !doomed.contains(&engram.id));
         Ok(ids.len())
     }
 
