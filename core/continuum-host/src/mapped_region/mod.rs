@@ -348,4 +348,46 @@ mod tests {
             }
         }
     }
+
+    // what this catches (card 8c2a7f74): a file one process makes and holds that another cannot open and write, which is
+    // how the core is to make a camera's block, leased before it exists, for the bridge to fill. Each side has a handle
+    // and a view of its own, as two processes do. Either may let go first and the other's bytes stay.
+    #[test]
+    fn a_file_its_maker_holds_is_filled_by_another_holder_and_outlives_either() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let path = dir.path().join("camera.frames");
+        let len = 256 * 1024;
+        let maker = MappedRegion::create_new(&path, len).expect("test: the maker's region");
+        let mut filler = MappedRegion::open(&path, len).expect("test: opened writable while its maker holds it");
+        filler.as_mut_slice()[len / 2..].fill(9);
+        assert!(maker.as_slice()[len / 2..].iter().all(|&b| b == 9), "the maker reads what the other wrote, with no flush between");
+        drop(filler);
+        assert!(maker.as_slice()[len / 2..].iter().all(|&b| b == 9), "the one that filled it is gone");
+        let mut again = MappedRegion::open(&path, len).expect("test: opened again");
+        drop(maker);
+        again.as_mut_slice()[..len / 2].fill(4);
+        assert!(again.as_slice()[..len / 2].iter().all(|&b| b == 4) && again.as_slice()[len / 2..].iter().all(|&b| b == 9), "its maker is gone");
+    }
+
+    // what this catches (card 8c2a7f74): a name removed while two holders map its file taking bytes from either, or left
+    // for good. The OS may take the name at once or refuse while a view is open: a maker asks, and asks again once the
+    // last view is gone, and by then no name and no byte of it is left on the drive.
+    #[test]
+    fn a_name_goes_at_once_or_once_nobody_maps_it() {
+        let dir = tempfile::tempdir().expect("test: a temp dir");
+        let path = dir.path().join("camera.frames");
+        let len = 256 * 1024;
+        let maker = MappedRegion::create_new(&path, len).expect("test: the maker's region");
+        let mut filler = MappedRegion::open(&path, len).expect("test: the other holder");
+        let gone = std::fs::remove_file(&path);
+        eprintln!("the name under two mappings: {gone:?}");
+        assert!(gone.is_ok() || cfg!(windows), "only Windows keeps a name for a mapping: {gone:?}");
+        filler.as_mut_slice().fill(5);
+        assert!(maker.as_slice().iter().all(|&b| b == 5), "both still share the file, named or not");
+        drop((filler, maker));
+        if gone.is_err() {
+            std::fs::remove_file(&path).expect("test: nobody maps it, so its name goes");
+        }
+        assert_eq!(std::fs::read_dir(dir.path()).expect("test: the directory").count(), 0, "nothing is left to sweep");
+    }
 }
