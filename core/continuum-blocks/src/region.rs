@@ -66,6 +66,10 @@ pub struct Region {
 pub trait Regions: Send + Sync {
     /// A region of at least `bytes`, aligned at least to a page.
     fn region(&self, bytes: usize) -> Result<Region, RegionRefusal>;
+    /// Create an exclusive, resident file on the volume containing the parent directory.
+    /// Its maker owns the name. Readers share the region's claims until their last hold drops.
+    fn create_named(&self, path: &Path, bytes: usize) -> Result<Region, RegionRefusal>;
+
     /// The region over `mapping`, a file another holder made and announced (a producer's frame block): its
     /// memory is claimed here like any region's, for as long as the region lives; its bytes on the drive are
     /// its maker's. Refused with `NoRoom` when the node has no memory for it, and then nothing stays mapped.

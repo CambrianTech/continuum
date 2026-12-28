@@ -356,6 +356,11 @@ impl Regions for Mapped {
         continuum_blocks::Region::mapped(continuum_blocks::TierKind::Ram, &self.dir.path().join(n.to_string()), bytes.next_multiple_of(16 * 1024))
     }
 
+    fn create_named(&self, path: &std::path::Path, bytes: usize) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
+        let mapping = continuum_blocks::MappedRegion::create_new(path, bytes)?;
+        Ok(continuum_blocks::Region::opened(continuum_blocks::TierKind::Ram, mapping))
+    }
+
     fn opened(&self, mapping: continuum_blocks::MappedRegion) -> Result<continuum_blocks::Region, continuum_blocks::RegionRefusal> {
         Ok(continuum_blocks::Region::opened(continuum_blocks::TierKind::Ram, mapping))
     }
