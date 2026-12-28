@@ -3973,7 +3973,6 @@ dependencies = [
  "expert-pager-policy",
  "futures",
  "inventory",
- "num_cpus",
  "parking_lot",
  "reqwest",
  "schemars",
