@@ -599,17 +599,7 @@ impl DiskPressureMonitor {
             // it), so even a momentarily slow stat can't stall a reader.
             st.disks.refresh(true);
             let home = crate::paths::continuum_root();
-            let drives: Vec<crate::system_resources::drives::DriveInfo> = st
-                .disks
-                .iter()
-                .map(|d| crate::system_resources::drives::DriveInfo {
-                    mount: d.mount_point().to_path_buf(),
-                    total_bytes: d.total_space(),
-                    available_bytes: d.available_space(),
-                    role: crate::system_resources::drives::DriveRole::System,
-                    kind: crate::system_resources::drives::DriveKind::Unknown,
-                })
-                .collect();
+            let drives = crate::system_resources::drives::drives_of(&st.disks);
             let reading = volume_reading(&drives, &home);
             match reading.source {
                 VolumeSource::Home => {}
