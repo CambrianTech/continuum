@@ -1052,7 +1052,7 @@ mod tests {
             evidence_text: None,
             reviewed_at_ms: 1_500,
         };
-        note_owned(me, &owned, &[verdict], 2_500);
+        note_owned(me, &owned, &[verdict.clone()], 2_500);
         let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 3_000).expect("held");
         assert!(h.obligations.is_empty(), "a filed verdict leaves nothing owed: {:?}", h.obligations);
         assert_eq!(h.settled_obligations.len(), 1);
