@@ -51,7 +51,11 @@ pub(super) fn decode_data_url_or_base64(
 ) -> Result<Vec<u8>, String> {
     use base64::{engine::general_purpose, Engine};
     if let Some(b64) = b64 {
-        let payload = b64.split_once(',').map(|(_, rest)| rest).unwrap_or(b64);
+        // A data URL carries its bytes after the comma; without one the string is the bytes.
+        let payload = match b64.split_once(',') {
+            Some((_, rest)) => rest,
+            None => b64,
+        };
         general_purpose::STANDARD
             .decode(payload.as_bytes())
             .map_err(|e| format!("{modality_label}.base64 not valid base64: {e}"))
