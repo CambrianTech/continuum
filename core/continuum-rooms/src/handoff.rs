@@ -74,6 +74,21 @@ pub enum Staged {
     Unmeasured { root: String, why: String },
 }
 
+/// An obligation whose verdict has ALREADY LANDED at the seam: the whole card plus the outcome
+/// and time of the verdict that decided it. A landed verdict never changes a card —
+/// `WorkSubmissionReviewed` only joins the projection's own review list (airc apply.rs) — so this
+/// is read from that list, as whole structs, and never inferred from card state (the BoardSnapshot
+/// rule). Card ded4bd84: an obligation is owed until the verdict lands; after that it is at most
+/// "awaiting merge", said so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledObligation {
+    pub card: airc_lib::WorkCard,
+    /// The outcome of the newest accepted verdict on the obligation as it stands — hers when she
+    /// owed the review, anyone's when the verdict was owed to her.
+    pub outcome: airc_work::WorkReviewOutcome,
+    pub at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
     pub written_ms: u64,
@@ -92,6 +107,11 @@ pub struct Handoff {
     pub staged: Option<Staged>,
     /// Review cards she holds (owed by her) and her own cards in Review (owed to her).
     pub obligations: Vec<airc_lib::WorkCard>,
+    /// Obligations whose verdict has already landed at the seam: rendered as decided — at most
+    /// awaiting merge/closure — never as owed. `serde(default)` so a record written before this
+    /// field still reads (empty), and an old reader ignores it.
+    #[serde(default)]
+    pub settled_obligations: Vec<SettledObligation>,
 }
 
 /// What her turns stamp here as they go, so the seam composes from memory in microseconds.
@@ -106,6 +126,7 @@ struct Seed {
     /// The newest ledger she wrote for each card in this life: a note that says the same again publishes nothing.
     noted: HashMap<Uuid, CardLedger>,
     obligations: Vec<airc_lib::WorkCard>,
+    settled_obligations: Vec<SettledObligation>,
 }
 
 static SEEDS: Mutex<Option<HashMap<Uuid, Seed>>> = Mutex::new(None);
@@ -158,24 +179,49 @@ pub fn note_unbound(persona: Uuid) {
 /// claimable, not settled) — one definition of "held". A walk that no longer finds the
 /// bound claim CLEARS it: a card she released, that merged, or whose lease lapsed
 /// must not ride into the next life as "you were working X" (Cormac on
-/// #4407). Her cards in Review and the review cards she holds are obligations.
-pub fn note_owned(persona: Uuid, owned: &[(airc_lib::Room, airc_lib::WorkCard)], now_ms: u64) {
+/// #4407). Her cards in Review and the review cards she holds are obligations — but an
+/// obligation is owed only until its verdict lands. A landed verdict never changes a card:
+/// `WorkSubmissionReviewed` only joins the projection's own review list, and the review card
+/// stays open until its PR merges (Cormac 3f865484; M5 2026-12-28: her verdict filed at 12:04Z,
+/// seam handoffs at 12:42Z and 13:16Z still listing it as owed — card ded4bd84). So `verdicts` —
+/// the SAME board read's accepted reviews, whole — is consulted here: a landed verdict moves the
+/// obligation to `settled_obligations`, rendered "awaiting merge at most". Never infer a verdict
+/// from card state.
+pub fn note_owned(
+    persona: Uuid,
+    owned: &[(airc_lib::Room, airc_lib::WorkCard)],
+    verdicts: &[airc_work::WorkSubmissionReview],
+    now_ms: u64,
+) {
     use airc_work::model::CardState;
     let held = crate::card_holder::held_of_owned(owned.to_vec(), now_ms);
-    let mut obligations: Vec<airc_lib::WorkCard> = owned
-        .iter()
-        .filter(|(_, card)| matches!(card.state, CardState::Review))
-        .map(|(_, card)| card.clone())
-        .collect();
-    obligations.extend(
-        held.iter()
-            .filter(|(_, card)| card.reviews.is_some())
-            .map(|(_, card)| card.clone()),
-    );
+    let mut obligations: Vec<airc_lib::WorkCard> = Vec::new();
+    let mut settled: Vec<SettledObligation> = Vec::new();
+    // Her cards in Review — owed TO her until a verdict lands on the card's LATEST submission
+    // (a verdict on one anyone has since superseded is never the answer; held_work's rule).
+    for (_, card) in owned.iter().filter(|(_, card)| matches!(card.state, CardState::Review)) {
+        match newest_verdict(verdicts, |review| {
+            review.card_id == card.card_id
+                && card.latest_submission().is_some_and(|latest| review.submission_id == latest.submission_id)
+        }) {
+            Some(review) => settled.push(SettledObligation { card: card.clone(), outcome: review.outcome, at_ms: review.reviewed_at_ms }),
+            None => obligations.push(card.clone()),
+        }
+    }
+    // Review cards she holds — owed BY her until a verdict lands on them. A verdict names the
+    // review card it settles and the work card it reviews, so either link finds it.
+    for (_, card) in held.iter().filter(|(_, card)| card.reviews.is_some()) {
+        let Some(parent) = card.reviews else { continue };
+        match newest_verdict(verdicts, |review| review.review_card_id == card.card_id || review.card_id == parent) {
+            Some(review) => settled.push(SettledObligation { card: card.clone(), outcome: review.outcome, at_ms: review.reviewed_at_ms }),
+            None => obligations.push(card.clone()),
+        }
+    }
     // Dedup by card id across the whole list (a card can be both in Review and held as
-    // a review), not adjacent-only.
+    // a review), not adjacent-only; a decided obligation never rides as owed.
     let mut seen = std::collections::HashSet::new();
     obligations.retain(|card| seen.insert(card.card_id));
+    settled.retain(|entry| seen.insert(entry.card.card_id));
     with_seed(persona, |s| {
         // The board refreshes ownership; it does not root hands. Preserve the exact
         // bound claim or clear it, never pair another held card with this checkout.
@@ -200,7 +246,20 @@ pub fn note_owned(persona: Uuid, owned: &[(airc_lib::Room, airc_lib::WorkCard)],
             }
         }
         s.obligations = obligations;
+        s.settled_obligations = settled;
     });
+}
+
+/// PURE: the newest accepted verdict in `verdicts` matching `on`, equal times ordered by review
+/// id so every read picks the same one (held_work's rule, same board list).
+fn newest_verdict<'a>(
+    verdicts: &'a [airc_work::WorkSubmissionReview],
+    on: impl Fn(&airc_work::WorkSubmissionReview) -> bool,
+) -> Option<&'a airc_work::WorkSubmissionReview> {
+    verdicts
+        .iter()
+        .filter(|review| on(review))
+        .max_by_key(|review| (review.reviewed_at_ms, review.review_id.as_uuid()))
 }
 
 /// On wake: the previous life's record re-seeds this one, so a ledger written before the
@@ -212,6 +271,7 @@ pub fn reload(persona: Uuid, previous: &Handoff) {
         s.rooted_at_ms = None;
         s.ledger = previous.ledger.clone();
         s.obligations = previous.obligations.clone();
+        s.settled_obligations = previous.settled_obligations.clone();
     });
 }
 
@@ -286,6 +346,7 @@ pub fn compose(
             },
         }),
         obligations: seed.obligations,
+        settled_obligations: seed.settled_obligations,
     })
 }
 
