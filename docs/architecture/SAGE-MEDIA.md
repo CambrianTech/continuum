@@ -269,6 +269,27 @@ frame. They take the same form and the same owner:
 - **Cost, still to be measured:** rows a second per encoder on each node's own model (so what a minute of talk costs a window), and the cache hit
   rate of heard rows at 3, 7 and 14 listeners on one call.
 
+**Levels of hearing, as a camera has levels** (Joel, 2026-12-28: "audio transcription should run like yolo does for
+video, always on for calls, but at the same time, they're receiving audio at low res? ... then introspect or choose
+higher?"). Proposed; Codex's answer on the glance shape is pending.
+
+| Level | What she gets | Made | Cost |
+|---|---|---|---|
+| Who and words | per voice: who is speaking, when, and the words | always on in a call, once per voice, read by everyone | a resident's own words are exact already (the line she spoke, with its sample range): no recognizer runs for her. A small streaming recognizer runs only for people and for voices that arrive without their words |
+| The mix, where someone sounds | rows of her mix only for spans above a speaker's floor; a silent stretch is a typed gap of that length and costs no rows | at the pace of the sound, once per mix | 12.7 rows a second of speech on LFM3-Omni (measured); silence free |
+| A closer listen, by her choice | a stretch, or one voice alone, encoded at full detail | when she asks | a cold start of the encoder on that stretch, said as one |
+
+- **Low res is fewer rows, not fewer bits.** Sample rate and bitrate do not change what her window pays; the encoder's
+  row rate does. The exact saving is silence. Rows pooled in time (every second or fourth) are a guess until read back:
+  the same speech at full and pooled rows, counting the words the text half still gets (Cormac measures, LFM3-Omni).
+- **The sound is kept as samples, for minutes.** 16 kHz mono `i16` is 32,000 bytes a second, 1.92 MB a minute; rows are
+  about three times that (12.7 x 2048 floats a second on LFM3-Omni) plus the encoding. So a mix keeps minutes of samples
+  as blocks of the block layer, budgeted there, and a closer listen encodes the stretch asked for. The 2 s of today's
+  ring is only a size. No compressed second form, and no full-rate rows made for listeners who did not ask.
+- **The transcript is the detector, not the hearing.** It is what lets a mind who is busy elsewhere notice she was
+  named, as a detection lets her notice a face; what she hears when she attends is the sound. On a node whose minds
+  cannot hear it is all there is, and it is typed as a transcript.
+
 **Source checks before code.**
 1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
    audio key in the first 4 MB of its header (strings scan, 2026-12-28); `support_audio` at load is the answer.
