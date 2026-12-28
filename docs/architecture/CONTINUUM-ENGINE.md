@@ -477,6 +477,13 @@ architecture: every rule below follows from where a change lands.
    The head is held as the TEXT that was sent, not as the choices it was rendered from: a build that rewords a tool
    or adds a parameter sends the old text until the head's next epoch, and the change is one appended block
    (`SentHead`, 2026-12-17: one optional parameter had made five minds re-read 1.05M tokens).
+   It is held PER STREAM, with the view it heads (`ActivityHeads` in her working memory, `prompt::Heads` in the
+   faculty, card 0ca40589): each activity of a mind is its own engine stream, whose saved state begins with the head
+   text that stream was last sent. One head kept for the whole mind made a head turned in one activity the head of
+   every activity, and a stream laid under the earlier text re-read whole (the M5, 2026-12-28 on 55f52d15ce: one
+   stream held 501,246 tokens, shared 2,252 and rewrote 498,994, about 23 minutes of the Core, while 20 other
+   streams reused what they held). Each act says how its head came to be sent (`head` on `delib.prompt.seams`:
+   Kept, Began, Adopted), so an engine divergence at the head joins to its cause per stream.
 2. **Never re-place what exists.** An item already sent stays where it was sent. Moving
    it, reordering it, or re-rendering it in new words re-sends everything behind it.
 3. **Page by position.** The head is one copy shared by every mind; the middle is cold

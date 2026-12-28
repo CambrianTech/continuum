@@ -93,8 +93,12 @@ impl SlotWriter {
     /// a ring an earlier producer left may still be held by readers whose counts are in its hold words. A new
     /// file reads as zeros, and zeros are the empty ring: every hold word free, no entry committed.
     pub(crate) fn create(path: &Path, layout: SlotLayout) -> io::Result<Self> {
-        let slots = Slots::over(MappedRegion::create_new(path, layout.len())?, layout)?;
-        Ok(Self { slots, next: 0, skipped_held: 0 })
+        Self::over(MappedRegion::create_new(path, layout.len())?, layout)
+    }
+
+    /// Fill `ring`, a new file its owner made for this producer alone: zeros, so the empty ring.
+    pub(crate) fn over(ring: MappedRegion, layout: SlotLayout) -> io::Result<Self> {
+        Ok(Self { slots: Slots::over(ring, layout)?, next: 0, skipped_held: 0 })
     }
 
     pub(crate) fn skipped_held(&self) -> u64 {

@@ -1,11 +1,11 @@
 //! The fast observation of a camera shares the full frame's publication and
 //! capture clock. The reducer writes directly into the ring under a write hold.
-use super::{Camera, Form, Layout, Outbound};
-use continuum_bridge_protocol::{BridgeEvent, LumaRing, MediaKind};
-use continuum_frame::{LumaDemand, LumaEntry, LumaGeometry, Rotation, SourceId};
+use super::{Camera, Layout, Outbound};
+use continuum_bridge_protocol::MediaKind;
+use continuum_frame::{LumaDemand, LumaEntry, LumaGeometry, Rotation};
 use continuum_frame_block::{
     header,
-    luma::{LumaOpen, LumaWriter, NewLumaRing},
+    luma::{AnnouncedLuma, LumaOpen, LumaWriter},
 };
 use std::{io, num::{NonZeroU16, NonZeroU32}};
 
@@ -36,7 +36,21 @@ fn reduction(demand: LumaDemand, layout: Layout) -> io::Result<(LumaPlan, LumaGe
     Ok((plan, to))
 }
 
+/// The ring a camera of `layout` needs for its life: as large as an entry of its publisher's full size, when it can raise
+/// to it.
+pub(super) fn shape(demand: LumaDemand, layout: Layout, offered: (u32, u32)) -> io::Result<LumaGeometry> {
+    let (_, own) = reduction(demand, layout)?;
+    let full = layout.offered(offered).and_then(|(w, h)| demand.fit(w.get(), h.get(), Rotation::R0));
+    Ok(full.map(|full| full.geometry).filter(|full| full.holds((own.width, own.height))).unwrap_or(own)) // unwrap_or: no larger size is known, so the ring is this frame's
+}
+
 impl Ring {
+    /// The ring the core made, to be written with frames of `layout`.
+    pub(super) fn fill(made: AnnouncedLuma, demand: LumaDemand, layout: Layout) -> io::Result<Self> {
+        let (plan, own) = reduction(demand, layout)?;
+        Ok(Self { writer: LumaWriter::fill(made).map_err(io::Error::other)?, plan, size: (own.width, own.height) })
+    }
+
     /// Reduce frames of `layout` from now on. `false`, and unchanged, when what it writes does not fit this ring.
     pub(super) fn lay_out(&mut self, demand: LumaDemand, layout: Layout) -> io::Result<bool> {
         let (plan, to) = reduction(demand, layout)?;
@@ -49,56 +63,13 @@ impl Ring {
     }
 }
 impl Camera {
-    pub(super) fn open_luma(&mut self) -> io::Result<()> {
-        let (layout, block) = self
-            .block
-            .as_ref()
-            .ok_or_else(|| io::Error::other("luma before camera"))?;
-        let (plan, own) = reduction(self.demand, *layout)?;
-        // one ring for the camera's life: as large as an entry of the publisher's full size, when it can raise to it
-        let full = layout.offered(self.track.offered).and_then(|(w, h)| self.demand.fit(w.get(), h.get(), Rotation::R0));
-        let geometry = full.map(|full| full.geometry).filter(|full| full.holds((own.width, own.height))).unwrap_or(own); // unwrap_or: no larger size is known, so the ring is this frame's
-        let generation = block.generation();
-        let name = tempfile::tempdir_in(self.routes.dir())?;
-        let writer = LumaWriter::create(NewLumaRing {
-            path: name.path().join(generation.0.to_string()),
-            source: SourceId(self.channel.into()),
-            generation,
-            geometry,
-        })
-        .map_err(io::Error::other)?;
-        let ring = LumaRing {
-            path: writer
-                .path()
-                .to_str()
-                .ok_or_else(|| io::Error::other("luma path is not UTF-8"))?
-                .to_owned(),
-            generation: generation.0,
-            width: geometry.width.get(),
-            height: geometry.height.get(),
-            slots: geometry.slots.get(),
-            per_second: self.demand.per_second.get(),
-        };
-        self.announce(
-            Form::Luma,
-            generation,
-            name,
-            BridgeEvent::LumaRingOpened {
-                channel: self.channel,
-                ring,
-            },
-        )?;
-        self.luma = Some(Ring { writer, plan, size: (own.width, own.height) });
-        Ok(())
-    }
-
     /// A failed reduction must leave neither a published note nor a writer hold.
     pub(super) fn reduce_into_ring(
         &mut self,
         entry: LumaEntry,
         reduce: impl FnOnce(&mut LumaPlan, &mut LumaOpen<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
-        let Some(Ring { writer, plan, size }) = self.luma.as_mut() else {
+        let Some(Ring { writer, plan, size }) = self.files.as_mut().map(|files| &mut files.ring) else {
             return Ok(());
         };
 

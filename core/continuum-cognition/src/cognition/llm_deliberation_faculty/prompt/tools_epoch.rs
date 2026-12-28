@@ -64,7 +64,10 @@ use std::sync::Arc;
 
 use continuum_context::allocation::{id, ActPlan, Head};
 
+use continuum_persona_engine::protocol::ActivityId;
+
 use super::framing::FramingOffer;
+use super::heads::StreamHead;
 use super::*;
 use crate::cognition::tool_surface::{tool_surface_tokens_of, SelectedSurface, ToolSet, ToolsLeveled, VerbChange};
 use crate::cognition::working_memory::held_tools::{KeptHead, SentHead};
@@ -162,16 +165,42 @@ pub(in super::super) const HEAD_CHANGES: &str = "Changed tools";
 /// The block of her view that names the verbs her held cards' moves need and her head does not list.
 pub(in super::super) const TAIL_MOVES: &str = "More tools";
 
-/// Her head as an act sends it, published once the act is accepted ([`LlmDeliberationFaculty::commit_tools`]): what
-/// it holds and the text it was sent with.
+/// How an act's head came to be the one it sends, said on the act's seams probe (`delib.prompt.seams`, `head`) so
+/// an engine divergence at the head joins to its cause per stream: under `Kept` the engine was sent the text this
+/// stream holds, so a divergence there is a stale or misplaced head (card 0ca40589); under the other two the head
+/// changed on purpose.
+#[derive(Clone, Copy, Debug)]
+pub(in super::super) enum HeadSent {
+    /// The head this stream holds, in the text it was sent with.
+    Kept,
+    /// A head chosen by this act: the stream's first, or one turned over because she could not act through the held one.
+    Began,
+    /// The next head, adopted at a start of her view that funded it.
+    Adopted,
+}
+
+/// One stream's head as an act sends it, published once the act is accepted
+/// ([`LlmDeliberationFaculty::commit_tools`]): the activity whose stream it heads, what it holds and the text it was
+/// sent with.
 #[derive(Clone, Debug)]
 pub struct HeldHead {
+    activity: ActivityId,
+    how: HeadSent,
     tools: ToolsEpoch,
     sent: SentHead,
 }
 
+impl HeldHead {
+    /// How this head came to be the one its act sends.
+    pub(in super::super) fn how(&self) -> HeadSent {
+        self.how
+    }
+}
+
 /// This act's hands after the allocation.
 pub(in super::super) struct ToolsChoice {
+    /// The activity whose stream this act's head is sent on.
+    activity: ActivityId,
     /// What the budget charges and the request sends.
     pub(in super::super) sent: SelectedSurface,
     levels: Vec<usize>,
@@ -206,8 +235,7 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
-        self.resume_head();
-        let KeptHead { tools: held, sent: sent_head } = self.held_head();
+        let KeptHead { tools: held, sent: sent_head } = self.held_head(crate::cognition::context_streams::activity::of_step(ws));
         let moves = ws.held.move_commands();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -318,18 +346,21 @@ impl LlmDeliberationFaculty {
         ToolsOffer { surface, set, leveled, held, kept, moves, adopt }
     }
 
-    /// A restart resumes the head her checkpoint kept, as `advance_view` resumes her view: once, at this faculty's
-    /// first read of it, so a surface rebuilt later is chosen afresh and never re-adopts it. A verb this build no
-    /// longer offers has one level, the text it was sent with.
-    fn resume_head(&self) {
-        let mut held = self.head.lock();
-        if self.tools_resumed.swap(true, std::sync::atomic::Ordering::Relaxed) || held.tools.is_some() {
-            return;
-        }
-        let Some(memory) = self.working_memory.as_deref() else { return };
-        let KeptHead { tools, sent } = memory.kept_head();
-        held.sent = sent;
-        held.tools = tools.map(|mut tools| {
+    /// Read or change `activity`'s head: the one its stream holds, resumed from her checkpoint at this faculty's
+    /// first read of it ([`Self::resumed_head`]).
+    fn head_of<R>(&self, activity: ActivityId, change: impl FnOnce(&mut StreamHead) -> R) -> R {
+        self.heads.with(activity, || self.resumed_head(activity), change)
+    }
+
+    /// A restart resumes the head her checkpoint kept for `activity`, as `advance_view` resumes its view: once, at
+    /// this faculty's first read of that stream's head, so a surface rebuilt later is chosen afresh and never
+    /// re-adopts it. A verb this build no longer offers has one level, the text it was sent with.
+    fn resumed_head(&self, activity: ActivityId) -> KeptHead {
+        let Some(memory) = self.working_memory.as_deref() else {
+            return KeptHead::default(); // no working memory keeps no head: the stream's first is chosen
+        };
+        let KeptHead { tools, sent } = memory.kept_head(activity);
+        let tools = tools.map(|mut tools| {
             for (name, level) in tools.names.iter().zip(tools.levels.iter_mut()) {
                 if self.surface.offered(name).is_none() {
                     *level = 0;
@@ -337,6 +368,7 @@ impl LlmDeliberationFaculty {
             }
             tools
         });
+        KeptHead { tools, sent }
     }
 
     /// Whether this build renders other text for the head she holds.
@@ -345,9 +377,8 @@ impl LlmDeliberationFaculty {
     }
 
     /// What this build changed of the tools in the head she holds, said as her view's block; `None` when nothing did.
-    pub(in super::super) fn head_changes(&self) -> Option<String> {
-        self.resume_head();
-        let KeptHead { tools, sent } = self.held_head();
+    pub(in super::super) fn head_changes(&self, activity: ActivityId) -> Option<String> {
+        let KeptHead { tools, sent } = self.held_head(activity);
         let changes = self.surface.changes_since(tools.as_ref()?, sent.as_ref()?);
         if changes.is_empty() {
             return None;
@@ -360,14 +391,6 @@ impl LlmDeliberationFaculty {
             }
         }
         Some(said)
-    }
-
-    /// The text her held head was sent with, when this act sends that same head.
-    fn held_text(&self, surface: &SelectedSurface, levels: &[usize], menu: &BTreeSet<String>) -> Option<SentHead> {
-        let names = self.surface.names_of(surface);
-        let head = self.head.lock();
-        let same = head.tools.as_ref().is_some_and(|held| held.names == names && held.levels == levels && held.menu == *menu);
-        if same { head.sent.as_ref().map(Self::shared) } else { None }
     }
 
     /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
@@ -397,7 +420,13 @@ impl LlmDeliberationFaculty {
         let mut sent = surface.clone().at_levels(&set, &levels).with_demand(demand);
         // Her held text goes again only while her head is kept: a head turned over (`HeadTurned`) names the same verbs
         // at the same levels, and it is this build's text she must be sent.
-        let held_text = if kept { self.held_text(&sent, &levels, &menu) } else { None };
+        let activity = crate::cognition::context_streams::activity::of_step(ws);
+        let held_text = if kept {
+            let names = self.surface.names_of(&sent);
+            self.head_of(activity, |head| head.held.text_for(&names, &levels, &menu))
+        } else {
+            None
+        };
         let system = match held_text {
             Some(held) => {
                 if let Some(specs) = sent.specs.as_mut() {
@@ -406,7 +435,7 @@ impl LlmDeliberationFaculty {
                 }
                 held.system
             }
-            None => Arc::from(self.compose_head(&self.menu_listed(), &menu, ws.now_ms).stable),
+            None => Arc::from(self.compose_head(&self.menu_listed(activity), &menu, ws.now_ms).stable),
         };
         // Her learned head reserves the head her next epoch would hold, within this act's grant.
         self.reserve_next_head(ws, act.granted(id::TOOLS));
@@ -439,7 +468,7 @@ impl LlmDeliberationFaculty {
             let growth = charge(self.head_tokens(ws, &listed, &next_menu, &surface)).saturating_sub(now) as usize;
             NextHead { surface, levels, menu: next_menu, listed, growth }
         });
-        ToolsChoice { sent, levels, kept, moves, menu, system, next }
+        ToolsChoice { activity, sent, levels, kept, moves, menu, system, next }
     }
 
     /// What her head costs as it renders: the system message listing `listed` at `menu`, and the tool `surface`.
@@ -454,37 +483,45 @@ impl LlmDeliberationFaculty {
     /// and held. An act with no held set (the first, or one whose levels were re-chosen) holds what
     /// it sends. Returns the surface, the system message and the head to publish once the act is accepted.
     pub(in super::super) fn prepare_tools(&self, choice: ToolsChoice, refused: bool, head_funded: bool) -> (SelectedSurface, Arc<str>, Option<HeldHead>) {
-        let ToolsChoice { sent, levels, kept, moves, menu, system, next } = choice;
+        let ToolsChoice { activity, sent, levels, kept, moves, menu, system, next } = choice;
         if refused {
             return (sent, system, None);
         }
+        let how = if next.is_some() && head_funded {
+            HeadSent::Adopted
+        } else if kept {
+            HeadSent::Kept
+        } else {
+            HeadSent::Began
+        };
         let (sent, levels, menu, listed, moves, system) = match next {
             Some(next) if head_funded => {
                 let system = Arc::from(self.compose_head(&next.listed, &next.menu, None).stable);
                 (next.surface, next.levels, next.menu, next.listed, moves, system)
             }
             Some(_) if kept => {
-                let held = self.head.lock().tools.clone();
-                let head = held.map(|held| HeldHead { tools: ToolsEpoch { waiting: moves, levels, menu, ..held }, sent: Self::sent_as(&system, &sent) });
+                let held = self.held_head(activity).tools;
+                let head = held.map(|held| HeldHead { activity, how, tools: ToolsEpoch { waiting: moves, levels, menu, ..held }, sent: Self::sent_as(&system, &sent) });
                 return (sent, system, head);
             }
             // her held epoch continues (its menu lists what it listed), or her first one begins (every verb)
-            _ => (sent, levels, menu, self.menu_listed(), moves, system),
+            _ => (sent, levels, menu, self.menu_listed(activity), moves, system),
         };
         let epoch = ToolsEpoch { names: self.surface.names_of(&sent), levels, reason: sent.reason, moves, waiting: Vec::new(), menu, listed };
-        let head = HeldHead { tools: epoch, sent: Self::sent_as(&system, &sent) };
+        let head = HeldHead { activity, how, tools: epoch, sent: Self::sent_as(&system, &sent) };
         (sent, system, Some(head))
     }
 
-    /// Her held head from one read: its tool set, and the text it was sent with as two shared handles.
-    fn held_head(&self) -> KeptHead {
-        let head = self.head.lock();
-        KeptHead { tools: head.tools.clone(), sent: head.sent.as_ref().map(Self::shared) }
+    /// The head `activity`'s stream holds, from one read: its tool set, and the text it was sent with as two shared
+    /// handles. For the act that needs the whole head; a reader of one part uses [`Self::held_tools_of`].
+    pub(in super::super) fn held_head(&self, activity: ActivityId) -> KeptHead {
+        self.head_of(activity, |head| head.held.again())
     }
 
-    /// The same sent text again: two shared handles, not a copy of the text.
-    fn shared(sent: &SentHead) -> SentHead {
-        SentHead { system: Arc::clone(&sent.system), specs: Arc::clone(&sent.specs) }
+    /// Read `activity`'s held tool set in place, under its head's lock: one part of it, never a copy of the head
+    /// (Codex's review of 7ace2cedcb).
+    pub(in super::super) fn held_tools_of<R>(&self, activity: ActivityId, read: impl FnOnce(Option<&ToolsEpoch>) -> R) -> R {
+        self.head_of(activity, |head| read(head.held.tools.as_ref()))
     }
 
     /// The text an act sends for its head.
@@ -509,33 +546,36 @@ impl LlmDeliberationFaculty {
     /// for the head before it and threw away 291k and then 166k tokens read of a 900k-token prompt). The head it
     /// replaced is kept until the engine answers or refuses ([`Self::withdraw_tools`]).
     pub(in super::super) fn offer_tools(&self, head: HeldHead) {
+        let activity = head.activity;
         let replaced = self.publish(head);
-        *self.replaced_head.lock() = Some(replaced);
+        self.head_of(activity, |stream| stream.replaced = Some(replaced));
     }
 
-    /// The engine refused her prompt before holding any of it: the head it was sent behind was never read, so the
-    /// one she held before it is hers again, as the engine still holds her under it.
-    pub(in super::super) fn withdraw_tools(&self) {
-        let Some(Replaced { held, kept }) = self.replaced_head.lock().take() else {
-            return; // nothing was offered since her last answer
+    /// The engine refused the prompt sent on `activity`'s stream before holding any of it: the head it was sent behind
+    /// was never read, so the one that stream held before it is its head again, as the engine still holds it under it.
+    pub(in super::super) fn withdraw_tools(&self, activity: ActivityId) {
+        let Some(Replaced { held, kept }) = self.head_of(activity, |stream| stream.replaced.take()) else {
+            return; // nothing was offered on this stream since its last answer
         };
         if let (Some(memory), Some(kept)) = (self.working_memory.as_deref(), kept) {
-            memory.replace_head(kept);
+            memory.replace_head(activity, kept);
         }
-        *self.head.lock() = held;
+        self.head_of(activity, |stream| stream.held = held);
     }
 
-    /// The engine answered the prompt her head was offered with: the head before it is gone.
-    pub(in super::super) fn tools_answered(&self) {
-        *self.replaced_head.lock() = None;
+    /// The engine answered the prompt `activity`'s head was offered with: the head before it is gone.
+    pub(in super::super) fn tools_answered(&self, activity: ActivityId) {
+        self.head_of(activity, |stream| stream.replaced = None);
     }
 
-    /// `head` becomes the one her epoch holds and her checkpoint keeps. Returns what each held before.
+    /// `head` becomes the one its stream's epoch holds and her checkpoint keeps for that stream. Returns what each
+    /// held before. No other stream's head is touched: each stream's saved state begins with the text IT was sent.
     fn publish(&self, head: HeldHead) -> Replaced {
-        let HeldHead { tools, sent } = head;
-        let mut held = self.head.lock();
-        let kept = self.working_memory.as_deref().map(|memory| memory.replace_head(KeptHead { tools: Some(tools.clone()), sent: Some(Self::shared(&sent)) }));
-        Replaced { held: std::mem::replace(&mut *held, KeptHead { tools: Some(tools), sent: Some(sent) }), kept }
+        let HeldHead { activity, tools, sent, .. } = head;
+        self.head_of(activity, |stream| {
+            let kept = self.working_memory.as_deref().map(|memory| memory.replace_head(activity, KeptHead { tools: Some(tools.clone()), sent: Some(sent.shared()) }));
+            Replaced { held: std::mem::replace(&mut stream.held, KeptHead { tools: Some(tools), sent: Some(sent) }), kept }
+        })
     }
 }
 
@@ -611,7 +651,7 @@ mod review_growth_tests {
         assert!(act.rise(id::TOOLS).is_none(), "fixture: tools stay at same level");
         let choice = faculty.granted_tools(&ws, offer, &framing, &act, &charge);
         let next = choice.next.as_ref().expect("test: menu rise has next head");
-        let before = faculty.compose_system_split(&choice.menu, None).stable;
+        let before = faculty.compose_head(&faculty.menu_listed(crate::cognition::context_streams::activity::of_step(&ws)), &choice.menu, None).stable;
         let after = faculty.compose_head(&next.listed, &next.menu, None).stable;
         let delta = (LlmDeliberationFaculty::framing_cost(&after) + next.surface.tokens)
             .saturating_sub(LlmDeliberationFaculty::framing_cost(&before) + choice.sent.tokens);

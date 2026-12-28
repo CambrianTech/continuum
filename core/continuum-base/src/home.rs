@@ -25,8 +25,8 @@ pub fn continuum_home_with(before_default: impl FnOnce() -> Option<PathBuf>) -> 
     Ok(home)
 }
 
-/// Where camera frames are named under a continuum home, each bridge in a directory of its own
-/// (livekit-bridge `Cameras::join`). Spelled once, so the bridge that names frames there and the disk row
+/// Where camera frames are named under a continuum home, each bridge connection of a core in a directory of its own
+/// (continuum-live `media::camera_files`). Spelled once, so the core that names frames there and the disk row
 /// that weighs them (`standard_tracked_dirs`, class `frame-blocks`) mean the same tree.
 pub fn frames_under(home: &Path) -> PathBuf {
     home.join("sockets").join("frames")

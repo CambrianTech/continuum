@@ -92,7 +92,7 @@ impl WorkingMemory {
             active_from_seq: AtomicU64::new(0),
             open_views: Mutex::new(Default::default()),
             act_times: Mutex::new(Default::default()),
-            head: Mutex::new(Default::default()),
+            heads: Mutex::new(Default::default()),
             whole: Mutex::new(()),
             unread: Mutex::new(Vec::new()),
             tool_head: Default::default(),
