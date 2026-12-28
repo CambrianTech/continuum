@@ -103,7 +103,8 @@ impl Context<'_> {
     pub fn runs_on_cpu(&self) -> Result<bool, Unaccounted> {
         let mut held = Held::default();
         self.held(&mut held)?;
-        Ok(held.buffers().all(|buffer| buffer.context == 0 || buffer.buffer.is_cpu()))
+        let on_cpu = held.buffers().all(|buffer| buffer.context == 0 || buffer.buffer.is_cpu());
+        Ok(on_cpu)
     }
 
     /// Read every buffer type this context holds bytes in into `held`.
