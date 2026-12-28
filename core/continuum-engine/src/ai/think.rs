@@ -33,19 +33,30 @@ pub struct DispatchTerms {
     /// What its think may be: a mind's turn carries the bound sized from her MEASURED output need
     /// (her grant past her measured answer), so the answer keeps its room.
     pub think: Think,
+    /// The generation of hers it follows: its request's messages are only what comes after her turn, and the
+    /// engine appends them to her stream as it holds that generation (her own words are never rendered and
+    /// encoded again; the M5, 2026-12-02: about 290 tokens an act were her previous generation, and 2 of 95 acts
+    /// kept it). An
+    /// adapter that holds no stream of hers refuses it (`InferenceError::ContinuationLost`); so does the engine
+    /// when her stream no longer ends with it. `None`: the request is her whole prompt.
+    pub after: Option<crate::ai::RequestId>,
+    /// Whether its prompt carries what only she may keep, as the owner of the prompt says it; a caller that does not
+    /// know says `Private` (`inference::kept_turns`).
+    pub privacy: crate::inference::kept_turns::Privacy,
 }
 
 impl DispatchTerms {
-    /// Terms that state only a think: no admission beyond the lane's own window.
+    /// Terms that state only a think: no admission beyond the lane's own window, her whole prompt, and nothing said of
+    /// what it carries (so it is hers alone).
     pub fn thinking(think: Think) -> Self {
-        Self { admission: None, think }
+        Self { admission: None, think, after: None, privacy: crate::inference::kept_turns::Privacy::Private }
     }
 }
 
 /// What a generation's think may be. The one fact the body's thinking levers read
 /// (`inference::request_body::apply_think`): a response format, a purpose or a gateway flag never
 /// decide it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Think {
     /// Bounded at this budget; zero is the caller's explicit no-think.
     Budget(ThinkBudget),

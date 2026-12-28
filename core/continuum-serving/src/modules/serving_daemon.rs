@@ -37,7 +37,7 @@ use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::llama_server::{
     ensure_model_serving_if_current, serving_v1_url, AdapterEntry, EnsureOutcome,
-    LlamaServerControl, LlamaServerProcess, ServingSnapshot, ServingTarget, READY_TIMEOUT,
+    LlamaServerControl, LlamaServerProcess, NoModel, ServingSnapshot, ServingTarget, Unserved, READY_TIMEOUT,
 };
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
@@ -168,7 +168,7 @@ pub struct ServingDaemonModule {
     /// `/v1` url. Adapters read THIS instead of probing the process; a grid
     /// allocator reads it to contract `(model, genome)` leases. Node down →
     /// empties; node up → republished. The grid seam.
-    serving_tx: watch::Sender<ServingSnapshot>,
+    serving_tx: crate::inference::llama_server::ServingState,
     /// The serving lifecycle gate: at most one operation (a reconcile, which may spawn and wait
     /// for a model load; a teacher batch; a training admission) in flight. A tick that finds
     /// one running skips, so relaunches never stack. The operation stamps its start and step;
@@ -367,6 +367,9 @@ pub struct ServingDaemonModule {
     /// The pool the running engine reports (`served_geometry`, its `context_geometry`), as
     /// the launch's ready path last read it; `0` = not read. The grants' one source for the pool.
     served_pool: Arc<std::sync::atomic::AtomicU32>,
+    /// Whether that engine holds each mind's KV in her own block (`KvHolding::PerMind`): then no
+    /// grant is taken from another's, each is capped by one sequence alone.
+    served_per_mind: Arc<std::sync::atomic::AtomicBool>,
     /// The most one sequence may hold, from the same report (`max_tokens_per_sequence`); `0` =
     /// not read. The grants' one source for a mind's limit (CONTINUUM-ENGINE.md, serving engine: admission (4.8)).
     served_sequence: Arc<std::sync::atomic::AtomicU32>,
@@ -421,6 +424,7 @@ impl ServingDaemonModule {
         resource_daemon: Arc<ResourceDaemon>,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
+        serving: crate::inference::llama_server::ServingState,
     ) -> Self {
         Self::with_control(
             gpu,
@@ -429,6 +433,7 @@ impl ServingDaemonModule {
             Arc::new(LlamaServerProcess::new()),
             catalog,
             pin_store,
+            serving,
         )
     }
 
@@ -444,13 +449,13 @@ impl ServingDaemonModule {
         server: Arc<dyn LlamaServerControl>,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
+        serving: crate::inference::llama_server::ServingState,
     ) -> Self {
         let (plan_tx, _rx) = watch::channel(ServingPlanSnapshot {
             intent_revision: 0,
             plan: None,
         });
         let (plan_view_tx, _) = watch::channel(None);
-        let (serving_tx, _srx) = watch::channel(ServingSnapshot::empty());
         let (verified_target, _) = watch::channel(None);
         // The operator's pin is durable intent: seed the channel from the store so the
         // FIRST plan is computed under it (cards 3160b3d0 / 9552a01e — every reboot
@@ -490,12 +495,6 @@ impl ServingDaemonModule {
                     .get(&pin.model_id)
                     .is_some_and(|entry| entry.status.availability == Availability::Ready);
                 if servable {
-                    continuum_base::probe!(
-                        class = "serving.pin.restored",
-                        model_id = %pin.model_id,
-                        set_at_ms = pin.set_at_ms,
-                        "serving pin restored from the state dir before the first plan"
-                    );
                     Some(pin.model_id)
                 } else {
                     continuum_base::probe!(
@@ -521,7 +520,7 @@ impl ServingDaemonModule {
             plan_tx,
             plan_view_tx,
             server,
-            serving_tx,
+            serving_tx: serving,
             lifecycle: LifecycleGate::new(plan_published.clone()),
             reconcile_busy_said_ms: Arc::new(AtomicU64::new(0)),
             plan_published,
@@ -564,6 +563,7 @@ impl ServingDaemonModule {
             evaluations_tx: watch::channel(None).0,
             fair_grants: Arc::new(parking_lot::Mutex::new(crate::capacity::window_grant::DispatchState::default())),
             served_pool: Arc::new(std::sync::atomic::AtomicU32::new(0)),
+            served_per_mind: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             served_sequence: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             model_change_streak: Arc::new(std::sync::atomic::AtomicU32::new(0)),
             pending_model_change: Arc::new(std::sync::Mutex::new(None)),
@@ -577,10 +577,10 @@ impl ServingDaemonModule {
             division: Arc::new(std::sync::Mutex::new(None)),
             served_resident: Arc::new(std::sync::Mutex::new(None)),
             host_cache_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             device_budget_lease: std::sync::Mutex::new(
-                crate::capacity::host_cache_lease::StickyLease::new(HOST_CACHE_LEASE_BAND_DIVISOR),
+                crate::capacity::host_cache_lease::StickyLease::default(),
             ),
             // Read ONCE here (single config entry point, no per-tick I/O). Off by default.
             measure_force_expert_budget_bytes: continuum_base::config_env::read(
@@ -617,9 +617,9 @@ use placement::{
 };
 mod moe_cache;
 #[cfg(test)]
-use moe_cache::moe_host_cache_lease_inputs;
+use moe_cache::{measured_recency_window, moe_host_cache_lease_inputs};
 use moe_cache::{
-    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes, HOST_CACHE_LEASE_BAND_DIVISOR,
+    everyday_drive_mode, host_os_floor_bytes, serve_host_bytes,
 };
 mod intent;
 use intent::ServingPlanSnapshot;

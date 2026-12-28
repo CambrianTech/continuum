@@ -75,11 +75,8 @@ impl ExamHost for MindExamHost {
             .load()
             .map_err(|e| not_now(format!("her genome could not be read: {e}")))
             .map(|trials| {
-                crate::genome::gene_trial::her_genes(&trials, exam.persona, &exam.base_model_id)
-                    .into_iter()
-                    .filter(|(_, standing)| standing.may_run())
-                    .map(|(gene, _)| gene)
-                    .collect()
+                let pool = crate::genome::gene_trial::her_genes(&trials, exam.persona, &exam.base_model_id);
+                crate::genome::may_run::runnable(&pool).cloned().collect()
             })?;
         let (without, with) = two_genomes(&her_genome, &exam.gene);
 
@@ -132,8 +129,8 @@ impl ExamHost for MindExamHost {
         let ids = |tasks: &[EvalTask]| tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
         Ok(ExamSitting {
             correction: Some(correction),
-            unseen: ArmsEvidence { tasks: ids(&unseen), excluded, with_gene: unseen_with, without_gene: unseen_without },
-            unrelated: ArmsEvidence { tasks: ids(&unrelated), excluded: unrelated_excluded, with_gene: unrelated_with, without_gene: unrelated_without },
+            unseen: ArmsEvidence { tasks: ids(&unseen), excluded, tools: crate::cognition::persona_tools::exam_tools(), with_gene: unseen_with, without_gene: unseen_without },
+            unrelated: ArmsEvidence { tasks: ids(&unrelated), excluded: unrelated_excluded, tools: crate::cognition::persona_tools::exam_tools(), with_gene: unrelated_with, without_gene: unrelated_without },
             nll: NllEvidence::Unmeasured { why: NLL_UNMEASURED.into() },
         })
     }

@@ -18,7 +18,7 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::similar::{gate_for, SimilarCandidate};
+use super::similar::{gate_for, unembedded, SimilarCandidate};
 use crate::ai::embedding::EmbeddingProvider;
 use crate::ai::embedding::vector_math::detect_clusters;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
@@ -97,7 +97,7 @@ pub async fn group_texts(
     let start = Instant::now();
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        vectors.push(embedder.embed(&c.text).await);
+        vectors.push(embedder.embed(&c.text).await.map_err(|unavailable| unembedded(embedder.as_ref(), "a candidate", unavailable))?);
     }
     // A group is what a human then acts on (a close). So this REFUSES rather than
     // guesses: with no usable null and no explicit floor there is no scale in which
@@ -109,12 +109,11 @@ pub async fn group_texts(
         _ if min_similarity > 0.0 => ("threshold", min_similarity),
         _ => {
             return Err(CommandError::Invalid(format!(
-                "embedder '{}' has no usable unrelated-null (spread below {}): grouping \
+                "embedder '{}' has no usable unrelated-null (not a semantic space, or no spread): grouping \
                  refused — a floor borrowed from another space would merge distinct items. \
                  Pass `minSimilarity` explicitly to group at a raw cosine you take \
                  responsibility for.",
-                embedder.id(),
-                super::similar::MIN_NULL_STD
+                embedder.id()
             )))
         }
     };

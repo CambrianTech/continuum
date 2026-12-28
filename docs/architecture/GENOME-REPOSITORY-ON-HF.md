@@ -14,8 +14,8 @@ proven on the [published models](https://huggingface.co/continuum-ai).
 
 ## 1. The decision
 
-Genes ship as Hugging Face model repos. **We build no registry infrastructure**,
-because HF already provides every piece the repository system needs:
+Genes ship as Hugging Face model repos, HF being the global registry adapter among several (§1b). **We build no
+registry infrastructure of our own for it**, because HF already provides every piece the global registry needs:
 
 | Need | HF-native mechanism |
 |---|---|
@@ -24,6 +24,55 @@ because HF already provides every piece the repository system needs:
 | **Query** | Hub API filters (org, tags, `base_model` chains) narrow the candidate set; the **embedding signature published in each card** (§2) makes the real query a client-side vector match — distance in embedding space, never keyword guessing. |
 | **Discovery & adoption signal** | Download counts, likes, the org page as curated front door. The pre-market "people immediately get to use each other's" loop is HF's existing social layer. |
 | **Distribution** | Genes are megabytes (LoRA deltas over 3B-active bases). `genome/pull <repo>` is one command; a full wardrobe is a coffee's worth of bandwidth. |
+
+## 1b. Every registry is an adapter; sharing is scoped (Joel, 2026-12-06)
+
+*"Gene pool can be selectively shared p2p grid globally or to repo, or to org, any registry. We were going to
+reuse hugging face. It needs to reference its gene base it worked from using forge-alloy and hugging face's own
+history references they use for models. Do the same for genes. Then you can search what's loaded via that as a
+registry adapter, one of many."*
+
+- **One gene card everywhere.** A gene is described the same way in every registry: HF's model-card form (§2):
+  `base_model` + `base_model_relation: adapter` naming the base weights it was trained against, its parent genes,
+  the revision it came from (HF's own git revision references, as models use), and the forge-alloy hash and
+  signature that prove the lineage. No registry gets its own format; a gene moved between registries is the same
+  bytes and the same card.
+- **A registry is an adapter, one of many**, behind one typed interface (publish, resolve by lineage, query by
+  embedding signature, fetch by content hash): **Loaded** (the genes paged in on this node, searchable as a
+  registry), the **local grid** (peers over airc, p2p), a **repo** (genes that ship with a repository, REPO-GENOME-AND-COURSES.md),
+  an **org** registry, **Hugging Face** (global, public), and any other. The logic (lineage walk, signature
+  match, alloy verification) lives once; each adapter holds only its transport. Query is the same call on all of
+  them, so a mind searches what is loaded first and widens outward.
+- **Sharing is a scope the gene's owner sets, never a default upload**: this node, the local grid, a repo, an
+  org, or global. A receiving mind verifies the alloy and tests the gene locally before adoption (its measured
+  benefit, §3), whatever registry it came from.
+- **A gene can cross bases; a translated gene is its own artifact** (Joel, 2026-12-06: "the Germany France paper tells
+  us you can transfer genes across models"; per Codex's R&D summary of the papers, 2026-12-06: Cross-LoRA arXiv 2508.05232 projects a LoRA across bases with no data;
+  GRAFT arXiv 2611.18638 fits one bridge per model pair, reused by every adapter and folded into the target LoRA so
+  serving pays nothing for it). The source gene keeps its identity. The translated gene gets its own content hash and a
+  card naming its parent gene, the exact source and target base revisions, and the transfer method, so every mind on
+  that target revision reuses it without paying the translation again.
+- **She keeps the ledger and learns her own mix, boldly** (Joel, 2026-12-06: "She can keep track of all of this
+  otherwise you're not using genes, and not using them in the right mix. It should learn and ledger to do so"; "How do you
+  rapidly learn so timidly?"). Her gene ledger is part of her, beside her genome: every gene she has tried, on which base
+  revision, at which weights, in which kind of work, with what outcome and at what cost. Her composer learns the mix from
+  it; no registry or operator decides it for her. A transfer's starting estimate is the donor's native gain minus the
+  measured penalty between those bases (native gain on the donor minus translated gain on the recipient, same held-out
+  tasks), with its uncertainty counted per independent task. Exploration is optimistic, never timid: an uncertain gene
+  is tried *because* it is uncertain (sampled from its estimate, or ranked by its upper bound), at a weight large enough
+  to show an effect, many candidates in parallel across her work. A mixture weight is not a weight change: setting it back
+  undoes a bad trial. But her held K/V was computed under her current mix, and any scale change re-prefills her whole
+  context (`reuse.rs` `Miss::Basis`; the M5 on 940c244280 re-prefilled Atlas's 95,486 tokens over a scale drift with
+  all 65,352 held tokens matching, `applied_basis.rs`). So trials are bold in number and size, and placed where her K/V
+  is new anyway: a new activity or epoch, a fresh prefix, an academy or teacher sequence of its own, never mid-context
+  on a warm one. Each outcome resolves to the decision that produced the work (the gene revisions and applied weights of
+  that window), never to her mix when the outcome arrives; a review, CI result or student gain hours later stays pending
+  until it lands. So she has two speeds: the mix changes as fast as the lane and memory allow, while confidence grows at
+  the pace of independent outcomes; the academy is where she repeats a case, reverses an ordering or removes a gene to
+  learn which contribution mattered. Each cost separates adapter bytes moved from extra prefill. Attribution keeps it honest: weights move a few at a time and a gene is sometimes removed,
+  and the weights actually used are recorded with each outcome. For a gene to *build from*, the measure is the
+  descendant's gain after the same small correction budget, not the parent's first score. A nonzero weight pages the
+  whole adapter, so each trial records the bytes it moved and the placer admits only what fits the window.
 
 ## 2. The gene card — self-describing, never hand-stamped
 

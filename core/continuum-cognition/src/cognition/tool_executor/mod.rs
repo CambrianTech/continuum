@@ -31,9 +31,8 @@
 pub mod answer;
 mod arguments;
 pub mod command_executor;
-pub mod output_id;
+pub mod dispatch;
 pub mod result_tap;
-pub mod spill;
 pub mod tool_output;
 pub mod types;
 
@@ -88,7 +87,7 @@ pub trait ToolExecutor: Send + Sync {
         &self,
         batch: &CallBatch,
         context: &ToolExecutionContext,
-        _pin: &spill::LivePin,
+        _pin: &crate::cognition::result_store::LivePin,
     ) -> Result<NativeBatchOutcome, ToolError> {
         self.execute_native_batch(batch, context).await
     }
@@ -114,12 +113,12 @@ pub trait ToolExecutor: Send + Sync {
     /// fork of a citizen acts with, so it can never move her live hands. `None` when these
     /// hands can't open a context (the default: an executor must opt in). The fork then runs
     /// without hands; it never borrows hers (docs/architecture/HER-HANDS.md).
-    fn in_fresh_hands(&self, _persona: uuid::Uuid) -> Option<std::sync::Arc<dyn ToolExecutor>> {
+    fn open_hands(&self, _persona: uuid::Uuid, _context: crate::identity::hands_context::HandsContext) -> Option<std::sync::Arc<dyn ToolExecutor>> {
         None
     }
 
     /// The same caller's hands in an EXISTING acting context it does not own: the context of
-    /// the card claim a turn works in (card fc9e9fd7). Unlike [`Self::in_fresh_hands`], the
+    /// the card claim a turn works in (card fc9e9fd7). Unlike [`Self::open_hands`], the
     /// executor never releases the context when dropped, because the context lives as long
     /// as the claim, not as long as one act's executor. `None` when these hands can't act in
     /// a context; the turn then runs without hands and never borrows hers.
@@ -131,7 +130,7 @@ pub trait ToolExecutor: Send + Sync {
     /// bound here and never by a tool input, so a command can tie what she submits to the turn
     /// that made it (card fe8554d2). `None` when these hands cannot stamp; the calls then carry
     /// no provenance, exactly as before.
-    fn issued_by(&self, _generation: String) -> Option<std::sync::Arc<dyn ToolExecutor>> {
+    fn issued_by(&self, _generation: crate::ai::RequestId) -> Option<std::sync::Arc<dyn ToolExecutor>> {
         None
     }
 

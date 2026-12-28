@@ -7,7 +7,8 @@ use crate::ai::types::ToolCall;
 use crate::cognition::act_observe::test_support::{admission, body_with_wm, ScriptedExecutor};
 use crate::cognition::act_observe::*;
 use crate::cognition::working_memory::WorkingMemory;
-use crate::cognition::workspace::{SalienceArbiter, TurnFraming, WorkspaceCycle};
+use crate::cognition::workspace::{SalienceArbiter, TurnFraming};
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 
 // what this catches:41f4e3ef — a directed drive must persist real receipt-linked
 // progress before settlement; cancellation/rollback cannot lose the last whole
@@ -50,7 +51,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
             provider: "fixture".into(),
             usage: UsageMetrics::default(),
             response_time_ms: 0,
-            request_id: format!("provider-{n}"),
+            request_id: crate::ai::RequestId::mint(),
             content: None,
             tool_calls: Some(vec![ToolCall {
                 id: format!("call-{n}"),
@@ -61,6 +62,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
             routing: None,
             error: None,
             timing: None,
+            generated: None,
         })
         .collect();
     let recorded = Arc::new(Mutex::new(Vec::<TextGenerationRequest>::new()));
@@ -134,7 +136,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         .unwrap()
         .iter()
         .take(4)
-        .map(|r| r.request_id.clone().unwrap())
+        .map(|r| r.request_id)
         .collect();
     assert_eq!(
         partial
@@ -148,11 +150,10 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
         partial.served.as_ref().unwrap().model,
         "actual-served-model"
     );
-    for (n, receipt) in partial.receipts.iter().enumerate() {
+    for receipt in &partial.receipts {
         assert!(matches!(&receipt.outcome,
-            crate::ai::provenance::GenerationOutcome::Served { model, provider, provider_request_id }
-                if model == "actual-served-model" && provider == "fixture"
-                    && provider_request_id.as_deref() == Some(format!("provider-{n}").as_str())));
+            crate::ai::provenance::GenerationOutcome::Served { model, provider }
+                if model == "actual-served-model" && provider == "fixture"));
     }
     assert!(
         partial.claim_id.is_none(),
@@ -185,7 +186,7 @@ async fn directed_credit_survives_partial_cancellation_and_atomic_retry() {
     );
     let mut final_receipts = partial.receipts.clone();
     final_receipts.push(crate::ai::provenance::GenerationReceipt::faulted(
-        "fault-after-four",
+        crate::persona::training_producer::test_support::id("fault-after-four"),
         "transport refused",
     ));
     assert!(

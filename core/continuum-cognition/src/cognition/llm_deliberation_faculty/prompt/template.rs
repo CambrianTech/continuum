@@ -160,6 +160,7 @@ mod tests {
             role: "assistant".into(),
             content: MessageContent::Parts(vec![ContentPart::ToolUse { id: "c1".into(), name: name.into(), input }]),
             name: None,
+            generated: None,
         };
         let conversation = [
             ChatMessage::text("system", "You are Aiko."),

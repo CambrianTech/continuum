@@ -603,7 +603,7 @@ impl AIProviderAdapter for PlacementSwitch {
     async fn create_embedding(
         &self,
         request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
         self.current().create_embedding(request).await
     }
     async fn health_check(&self) -> HealthStatus {

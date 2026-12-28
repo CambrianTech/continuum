@@ -49,16 +49,13 @@ mod page_key;
 pub use page_key::*;
 mod mind_gate;
 pub(crate) use mind_gate::MindTurn;
-pub use mind_gate::her_acts_done;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub use mind_gate::{begin_act_for_test, ActForTest};
 pub(crate) mod grant_handoff;
 pub use grant_handoff::reclaim_grant;
-mod learn_slot;
-pub use learn_slot::{learn_slot, LearnSlot, LearnSlotRefusal};
 mod kv_slot_pool;
 mod endpoint_concurrency;
-pub use endpoint_concurrency::{DecodeBound, DecodePermit, EndpointConcurrency};
+pub use endpoint_concurrency::{DecodeBound, DecodeClaim, DecodePermit, DecodeRank, EndpointConcurrency};
 pub use kv_slot_pool::*;
 mod live_sequences;
 pub use live_sequences::SequenceBasis;
@@ -93,6 +90,10 @@ mod page_store_pool;
 pub use page_store_pool::KvPageStorePool;
 #[cfg(test)]
 pub(crate) use page_store_pool::{ColdPages, Ratio, StorePressure};
+
+mod fixture_engine; // gated in its own file: a fixture, never in a production binary
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use fixture_engine::FixtureEngine;
 
 #[cfg(test)]
 mod tests;

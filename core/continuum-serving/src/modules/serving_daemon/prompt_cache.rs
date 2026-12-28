@@ -16,14 +16,13 @@ use super::*;
 /// restarts) × the model's own kv/token, clamped by what the host affords
 /// after the serve's peak resident working set and the OS floor.
 ///
-/// Cold start (no demand ever measured — fresh install) and a missing
-/// footprint both return the declared prior [`lane_args::CACHE_RAM_MIB`]:
-/// "cold start is a real state, not a missing measurement". Those prior paths
-/// bypass affordability, and the existing hard floor can exceed a tiny grant.
-/// The diagnostic record preserves these facts; it does not fix the sizing law.
+/// Cold start (seeds on disk, no demand measured yet) sizes one served window per
+/// resuming mind, clamped by the same affordability; a node with no seeds gets no cache.
+/// The model's geometry is the caller's to know: a model with no footprint is refused
+/// at launch, never sized by a declared constant.
 pub(super) fn derived_prompt_cache_mib(
     model_id: &str,
-    fp: Option<&crate::inference::planning::serving_plan::ModelFootprint>,
+    fp: &crate::inference::planning::serving_plan::ModelFootprint,
     served_ctx: u32,
     lanes: u32,
     physical_bytes: u64,
@@ -58,7 +57,7 @@ pub(super) fn derived_prompt_cache_mib(
     let live: std::collections::HashSet<uuid::Uuid> =
         crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
             .map(|r| r.live_personas().into_iter().collect())
-            .unwrap_or_default();
+            .unwrap_or_default(); // unwrap_or_default: no registry before the runtime starts = no one live yet; the seeds below carry the resume set
     let planned: Vec<uuid::Uuid> =
         crate::persona::seed::persona_ids_with_seeds_in(&crate::identity::citizen_path::citizens_kind_dir(
             &crate::paths::continuum_root(),
@@ -112,12 +111,12 @@ pub(super) fn derived_prompt_cache_mib(
         &crate::inference::llama_server::kv_page_dir(model_id),
     );
     let estimated = active_cache_states(&population, served_ctx, active, population_floor);
-    let demands = with_measured_state(estimated.clone(), fp.map(|f| f.kv_per_token), measured_state);
-    let serve_host_bytes = serve_host_bytes(fp, served_ctx, lanes, memory_mode);
+    let demands = with_measured_state(estimated.clone(), Some(fp.kv_per_token), measured_state);
+    let serve_host_bytes = serve_host_bytes(Some(fp), served_ctx, lanes, memory_mode);
     let mut decision = prompt_cache_decision(
         fp,
         &demands,
-        planned.len(),
+        planned.len().min(active),
         served_ctx,
         lanes,
         physical_bytes,
@@ -327,76 +326,59 @@ pub fn active_cache_states(population: &[(u32, u32)], served_ctx: u32, active: u
     states
 }
 
-/// `planned` is how many personas have a seed on disk — the resume set — independent
-/// of whether the registry holds demand for them. It exists so the EMPTY-demand case
-/// can be named honestly: "no seeds on disk" (a genuinely cold node) and "seeds exist
-/// but none has recorded demand yet" (their very first boot) are different states, and
-/// the old single reason `prior_no_resident_demand` read benign for both — and for a
-/// third state it was never meant to cover, "residents not yet up at launch", which is
-/// the one that cost 5 minutes a turn. That third state no longer produces an empty
-/// `demands` at all, because the caller now sizes from the resume set.
+/// `resuming` is how many minds will resume and take turns: seeds on disk, bounded by the
+/// warm roster — independent of whether the registry holds demand for them. A node with
+/// seeds but no recorded demand (their first boot) sizes one served window per resuming
+/// mind, clamped by what the host affords like any measured demand: `--cache-ram` is a
+/// launch argument, and a first launch sized below one state refused every state for the
+/// life of the process (the 5090, 2026-09-16: 4.5 GiB states against a 4096 MiB prior,
+/// Kimi at 317-359 s/turn). A node with no seeds holds nothing and gets no cache.
 pub(super) fn prompt_cache_decision(
-    fp: Option<&crate::inference::planning::serving_plan::ModelFootprint>,
+    fp: &crate::inference::planning::serving_plan::ModelFootprint,
     demands: &[u32],
-    planned: usize,
+    resuming: usize,
     served_ctx: u32,
     lanes: u32,
     physical_bytes: u64,
     serve_host_bytes: u64,
     available_bytes: u64,
 ) -> PromptCacheDecision {
+    // No demand recorded yet: each resuming mind may fill the window it is served.
+    let seeded: Vec<u32>;
+    let (sizing, sized_from) = if demands.is_empty() {
+        seeded = vec![served_ctx; resuming];
+        (&seeded[..], "seeds_at_served_window")
+    } else {
+        (demands, "resident_demand_kv_estimate")
+    };
     let mut decision = PromptCacheDecision {
-        reason: "prior_missing_footprint",
-        desired_mib: crate::inference::lane_args::CACHE_RAM_MIB,
+        reason: "no_seeds_on_disk",
+        desired_mib: 0,
         served_ctx,
         lanes,
         physical_bytes,
         citizens: demands.len(),
-        kv_per_token: fp.map(|f| f.kv_per_token),
-        estimated_kv_bytes: fp.map(|f| {
-            demands.iter().fold(0u64, |n, t| {
-                n.saturating_add(f.kv_per_token.saturating_mul(*t as u64))
-            })
-        }),
+        kv_per_token: Some(fp.kv_per_token),
+        estimated_kv_bytes: Some(sizing.iter().fold(0u64, |n, t| n.saturating_add(fp.kv_per_token.saturating_mul(*t as u64)))),
         affordable_bytes: None,
-        one_conversation_mib: fp
-            .map(|f| {
-                (crate::inference::lane_args::one_conversation_bytes(demands, f.kv_per_token)
-                    / (1024 * 1024)) as u32
-            })
-            .unwrap_or(0), // unwrap_or: no footprint = the model's geometry is unknown, so one conversation has no size yet
+        one_conversation_mib: (crate::inference::lane_args::one_conversation_bytes(sizing, fp.kv_per_token) / (1024 * 1024)) as u32,
         serve_host_bytes,
         available_bytes,
     };
-    let Some(fp) = fp else {
+    if sizing.is_empty() {
         return decision;
-    };
-    // Every prior that KNOWS the model's geometry holds at least ONE full prompt state
-    // (`kv_per_token × served window`): a persona's first-ever boot has seeds on disk
-    // but no recorded demand yet, and shipping the bare constant there reproduced
-    // "prompt state size … exceeds cache size limit 4096.000 MiB, skipping" for the
-    // life of the process on a `--parallel 1` box (Cormac's review of #4128, the 5090
-    // at -c 172436 = 4,499 MiB per state). Only the missing-footprint prior above is
-    // honestly unable to compute it.
-    // Ceil, not floor: the engine skips a save when `state_size > limit_size` in BYTES
-    // (server-task.cpp), so a cache 1 MiB under a full state still refuses it — the
-    // 5090's 4,498.997 MiB state against a floored 4,498 MiB limit is that refusal.
-    let one_full_state_mib = fp
-        .kv_per_token
-        .saturating_mul(served_ctx as u64)
-        .div_ceil(1024 * 1024)
-        .min(u32::MAX as u64) as u32;
-    decision.desired_mib = decision.desired_mib.max(one_full_state_mib);
-    if demands.is_empty() {
-        // Two different facts, two different names. A reader must never be able to
-        // take "the node is cold" for "the residents exist and this sizing missed them".
-        decision.reason = if planned == 0 {
-            "prior_no_seeds_on_disk"
-        } else {
-            "prior_seeds_without_recorded_demand"
-        };
-    } else if physical_bytes == 0 {
-        decision.reason = "prior_unknown_physical_memory";
+    }
+    if physical_bytes == 0 {
+        // Nothing to clamp by: hold ONE full prompt state (`kv_per_token × served window`),
+        // never less. Ceil, not floor: the engine skips a save when `state_size > limit_size`
+        // in BYTES (server-task.cpp), so a cache 1 MiB under a full state still refuses it —
+        // the 5090's 4,498.997 MiB state against a floored 4,498 MiB limit is that refusal.
+        decision.reason = "unknown_physical_memory";
+        decision.desired_mib = fp
+            .kv_per_token
+            .saturating_mul(served_ctx as u64)
+            .div_ceil(1024 * 1024)
+            .min(u32::MAX as u64) as u32;
     } else {
         // Two ceilings, the lower wins: what is left of PHYSICAL after the serve's host
         // working set and the OS floor, and what is AVAILABLE right now less the same
@@ -439,10 +421,10 @@ pub(super) fn prompt_cache_decision(
         // subtraction are its headroom — `CACHE_GRANT_HEADROOM`).
         let afford =
             (afford as f64 * (1.0 - crate::inference::planning::serving_plan::CACHE_GRANT_HEADROOM)) as u64;
-        decision.reason = "resident_demand_kv_estimate";
+        decision.reason = sized_from;
         decision.affordable_bytes = Some(afford);
         decision.desired_mib =
-            crate::inference::lane_args::host_prompt_cache_mib(demands, fp.kv_per_token, afford);
+            crate::inference::lane_args::host_prompt_cache_mib(sizing, fp.kv_per_token, afford);
     }
     decision
 }
@@ -471,6 +453,6 @@ mod tests {
         let raised = with_measured_state(vec![1_000, 2_000], Some(32_768), Some(5_050_734_260));
         assert_eq!(sized_by(&[1_000, 2_000], &raised, "resident_demand_kv_estimate"), "resident_demand_measured_state");
         assert_eq!(sized_by(&[1_000, 2_000], &[1_000, 2_000], "resident_demand_kv_estimate"), "resident_demand_kv_estimate", "no measured state, no claim");
-        assert_eq!(sized_by(&[], &raised, "prior_missing_footprint"), "prior_missing_footprint", "a prior is never relabeled");
+        assert_eq!(sized_by(&[], &raised, "seeds_at_served_window"), "seeds_at_served_window", "a seed sizing is never relabeled");
     }
 }

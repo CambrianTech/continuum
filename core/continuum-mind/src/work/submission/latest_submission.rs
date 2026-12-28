@@ -137,7 +137,7 @@ pub struct WorkSubmitParams {
     /// Generation that issued this work; not with staged_revision_id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
-    pub generation_request_id: Option<String>,
+    pub generation_request_id: Option<crate::ai::RequestId>,
     /// Submodule paths you mean to move.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -220,6 +220,7 @@ pub(super) async fn room_of_card(
             match named {
                 Some(asked) => crate::persona::room_resolve::resolve_room(airc, Some(asked)).await,
                 None if !horizon.unreadable.is_empty() => Err(horizon.not_found("card", raw_card)),
+                None if horizon.begins_like(raw_card).is_some() => Err(horizon.not_found("card", raw_card)),
                 None => Err(CommandError::Invalid(format!(
                     "{verb}: the card you named is on no board of a room you are in, so it cannot say its room: \
                      name its room with room=..., or join that room first"
@@ -309,6 +310,7 @@ pub(super) fn submit_refused(cause: SubmitRefusal, card_id: Uuid) -> CommandErro
             NextCall::new(
                 WORK_NOTE,
                 &super::super::WorkNoteParams {
+                    after: super::super::AfterNote::Continue,
                     card_id: card.clone(),
                     known: continuum_base::non_empty_list::NonEmptyList::of(fact),
                     hypotheses: Vec::new(),

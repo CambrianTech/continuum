@@ -37,6 +37,7 @@ use std::sync::{Arc, RwLock};
 
 use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
 
+use super::citizen_workspace_pool::is_cargo_target;
 use super::disk_reporters::{dir_size_bytes, TrackedDir};
 
 // The tests gate themselves (`#![cfg(test)]` in tests.rs), so the scanner reads the file as test code.
@@ -48,4 +49,5 @@ mod eviction_decisions;
 mod default_cargo_target_budget_bytes;
 pub use default_cargo_target_budget_bytes::*;
 mod cargo_target_pool;
+mod profiles;
 pub use cargo_target_pool::*;

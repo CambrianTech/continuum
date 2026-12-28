@@ -123,7 +123,7 @@ pub struct Accepted {
 /// Read `arguments` against `schema` (a command's declared params schema). `None` when no
 /// property has an unambiguous reading. Pure.
 pub fn read(schema: &Value, arguments: &Value) -> Option<Accepted> {
-    let properties = schema.get("properties")?.as_object()?;
+    let properties = properties(schema)?;
     let sent = arguments.as_object()?;
     let mut value: Option<Map<String, Value>> = None;
     let mut shapes = Vec::new();
@@ -137,6 +137,17 @@ pub fn read(schema: &Value, arguments: &Value) -> Option<Accepted> {
     value.map(|map| Accepted { value: Value::Object(map), shapes })
 }
 
+/// A params schema's declared properties, by name.
+pub(super) fn properties(schema: &Value) -> Option<&Map<String, Value>> {
+    schema.get("properties")?.as_object()
+}
+
+/// The definition a `$ref` names in `root` (schemars' `#/definitions/` or `#/$defs/`).
+pub(super) fn referenced<'a>(reference: &str, root: &'a Value) -> Option<&'a Value> {
+    let name = reference.strip_prefix("#/definitions/").or_else(|| reference.strip_prefix("#/$defs/"))?;
+    root.get("definitions").and_then(|d| d.get(name)).or_else(|| root.get("$defs").and_then(|d| d.get(name)))
+}
+
 /// The one scalar a property schema declares, through `$ref`, a `["T", "null"]` type list, or an
 /// `anyOf`/`oneOf` of one schema beside `null`. `None` for anything else (an object, a list, a
 /// union of scalars): no reading is unambiguous there. One `$ref` hop is followed (schemars
@@ -146,12 +157,7 @@ fn declared_scalar(property: &Value, root: &Value, followed_ref: bool) -> Option
         if followed_ref {
             return None;
         }
-        let name = reference.strip_prefix("#/definitions/").or_else(|| reference.strip_prefix("#/$defs/"))?;
-        let target = root
-            .get("definitions")
-            .and_then(|d| d.get(name))
-            .or_else(|| root.get("$defs").and_then(|d| d.get(name)))?;
-        return declared_scalar(target, root, true);
+        return declared_scalar(referenced(reference, root)?, root, true);
     }
     match property.get("type") {
         Some(Value::String(name)) => return Scalar::of_type_name(name),
@@ -277,7 +283,8 @@ fn number_text(text: &str) -> Option<Value> {
 /// Decode `arguments` with `decode`; when it refuses, take the readings `schema` makes
 /// unambiguous and decode once more. A call that decodes as sent is returned borrowed and
 /// untouched. A read call that still does not decode is refused with the refusal of what was
-/// read: the field it names is the one still wrong, her next move.
+/// read: the field it names is the one still wrong, her next move. A refusal for a missing field
+/// names what that field accepts when `schema` declares it ([`super::declared_choices`]).
 pub fn decode_accepting<'a, T>(
     command: &'static str,
     schema: &Value,
@@ -288,8 +295,8 @@ pub fn decode_accepting<'a, T>(
         Ok(decoded) => return Ok((decoded, Cow::Borrowed(arguments))),
         Err(refusal) => refusal,
     };
-    let Some(accepted) = read(schema, arguments) else { return Err(refusal) };
-    let decoded = decode(&accepted.value)?;
+    let Some(accepted) = read(schema, arguments) else { return Err(super::declared_choices::named(schema, refusal)) };
+    let decoded = decode(&accepted.value).map_err(|refusal| super::declared_choices::named(schema, refusal))?;
     record(command, &accepted.shapes);
     Ok((decoded, Cow::Owned(accepted.value)))
 }

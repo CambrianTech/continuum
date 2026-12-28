@@ -11,16 +11,20 @@ use super::*;
 #[tokio::test]
 async fn only_a_finish_frame_is_a_terminal_receipt_never_a_bare_eof() {
     let adapter = test_adapter();
-    let request = crate::ai::types::TextGenerationRequest::default();
+    let request = crate::ai::types::TextGenerationRequest::mint(Vec::new());
     let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
     let consume = |body: &str| {
         let response = reqwest::Response::from(axum::http::Response::new(body.to_string()));
         crate::inference::sse_stream::consume_sse_stream(&adapter.config, &request, false, response, &sink)
     };
-    let cut = consume("data: {\"choices\":[{\"delta\":{\"content\":\"half a th\"}}]}\n\n")
+    // A bare EOF is a cut stream: an error, so there is no outcome and no receipt to settle on
+    // (card 55d69e9c); the reservation stays held, as before.
+    let cut = consume("data: {\"choices\":[{\"delta\":{\"content\":\"half a th\"}}]}\n\n").await;
+    assert!(cut.is_err(), "no finish, no [DONE]: interrupted, never an outcome");
+    let unreported = consume("data: {\"choices\":[{\"delta\":{\"content\":\"all\"}}]}\n\ndata: [DONE]\n\n")
         .await
-        .expect("an EOF is not an error"); // JUSTIFIED: the invariant under test
-    assert_eq!(cut.terminal, None, "no finish, no [DONE]: no receipt");
+        .expect("[DONE] is the server's own end"); // JUSTIFIED: the invariant under test
+    assert_eq!(unreported.terminal, None, "[DONE] without a finish reason: no receipt");
     let done = consume("data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
         .await
         .expect("finished"); // JUSTIFIED: the invariant under test

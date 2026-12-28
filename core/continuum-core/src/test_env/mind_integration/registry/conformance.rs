@@ -412,31 +412,59 @@ fn names_core_declares() -> std::collections::BTreeSet<String> {
             continue;
         }
         let production = file.production();
-        let mut in_action_command = false;
-        for line in production.lines() {
-            let t = line.trim();
-            if t.contains("action_command!") {
-                in_action_command = true;
-            }
-            let quoted = |prefix: &str| {
-                t.strip_prefix(prefix)
-                    .and_then(|rest| rest.strip_prefix('"'))
-                    .and_then(|rest| rest.split_once('"'))
-                    .map(|(name, _)| name.to_string())
-            };
-            if in_action_command {
-                if let Some(name) = quoted("name: ") {
-                    names.insert(name);
-                    in_action_command = false;
-                }
-            }
-            if let Some(name) = quoted("const NAME: &'static str = ") {
-                names.insert(name);
-            }
+        names.extend(declared_actions(&production));
+    }
+    names
+}
+
+// The same file can contain both command declarations and named SAGE components.
+// Bind the associated constant to the trait being implemented.
+fn declared_actions(source: &str) -> std::collections::BTreeSet<String> {
+    let mut names = std::collections::BTreeSet::new();
+    let mut prefix = None;
+    for line in source.lines().map(str::trim) {
+        if line.starts_with("//") {
+            continue;
+        }
+        if line.contains("action_command!") {
+            prefix = Some("name: ");
+        } else if let Some(header) = line.strip_prefix("impl ") {
+            prefix = header.split_once(" for ")
+                .filter(|(owner, _)| matches!(owner.rsplit("::").next(), Some("ActionCommand" | "CommandSpec")))
+                .map(|_| "const NAME: &'static str = ");
+        }
+        if let Some((name, _)) = prefix.and_then(|p| line.strip_prefix(p))
+            .and_then(|rest| rest.strip_prefix('"')).and_then(|value| value.split_once('"'))
+        {
+            names.insert(name.to_owned());
+            prefix = None;
         }
     }
     names
 }
+
+#[test]
+fn only_action_owners_contribute_names_to_the_command_registry() {
+    let source = r#"
+        impl Component for Camera {
+            const NAME: &'static str = "camera";
+        }
+        impl crate::sdk_codegen::ActionCommand for Look {
+            const NAME: &'static str = "look";
+        }
+        action_command! {
+            name: "listen",
+        }
+        impl crate::sdk_codegen::CommandSpec for Observe {
+            const NAME: &'static str = "observe";
+        }
+        impl Component for Audio {
+            const NAME: &'static str = "audio";
+        }
+    "#;
+    assert_eq!(declared_actions(source), ["listen".to_owned(), "look".to_owned(), "observe".to_owned()].into());
+}
+
 
 // what this catches: a surface exam that reads green over a fraction of the surface. These
 // exams sweep `command_registry()` and `stateless_command_objects()`, which hold only what

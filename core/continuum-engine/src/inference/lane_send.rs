@@ -171,7 +171,7 @@ pub(crate) struct PromptQuote<'a> {
     pub dedicated_lane: bool,
     pub caller: &'a str,
     pub reply: u32,
-    pub request_id: &'a str,
+    pub request_id: crate::ai::RequestId,
 }
 
 /// Send `body` through `request_builder` (headers already set). `Ok(response)` is a 2xx response ready to stream; every failure is the
@@ -262,7 +262,7 @@ pub(crate) async fn send_with_lane_retry(
             }
             continuum_base::probe!(
                 class = "inference.prompt.prompt_quote",
-                request_id = quote.request_id,
+                request_id = %quote.request_id,
                 model = fill.model,
                 input_tokens = fill.prompt_tokens as u64,
                 elapsed_ms = count_elapsed_ms,

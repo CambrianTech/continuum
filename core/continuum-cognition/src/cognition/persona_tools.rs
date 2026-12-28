@@ -44,9 +44,22 @@ use std::fmt::Write as _;
 /// the two can't drift, and opening a command to a trust level auto-adds it here.
 /// Dynamic from the live [`command_registry`]; nothing hardcoded.
 pub fn authorized_tool_specs(trust: TrustLevel) -> Vec<NativeToolSpec> {
+    specs_for_hands(trust, None)
+}
+
+/// What a mind sitting an exam may call, by name: what its scores were measured with. Read from the commands themselves,
+/// so no version is there to forget.
+pub fn exam_tools() -> Vec<String> {
+    let mut tools: Vec<String> = specs_for_hands(TrustLevel::Trusted, Some(crate::identity::hands_context::HandsContext::exam())).into_iter().map(|spec| spec.name).collect();
+    tools.sort_unstable();
+    tools
+}
+
+pub(super) fn specs_for_hands(trust: TrustLevel, hands: Option<crate::identity::hands_context::HandsContext>) -> Vec<NativeToolSpec> {
     command_registry_live()
         .iter()
         .filter(|d| is_command_authorized(d.name, trust))
+        .filter(|d| d.exam.offered(hands))
         .filter_map(offerable)
         .collect()
 }
@@ -255,10 +268,10 @@ fn render_param_hint(schema: &ToolInputSchema) -> String {
 ///
 /// [`tool_relevance`]: crate::cognition::tool_relevance
 pub fn render_tool_menu(
-    tools: &[NativeToolSpec],
+    listed: &[String],
     expanded: &std::collections::BTreeSet<String>,
 ) -> String {
-    if tools.is_empty() {
+    if listed.is_empty() {
         return String::new();
     }
     // Same grouping as render_tool_catalog — stable (BTreeMap) order so the spine is
@@ -283,7 +296,7 @@ pub fn render_tool_menu(
         out,
         "call form: code/read({{\"file_path\":\"src/main.rs\"}}) — exact args for any tool: commands/help(name)"
     );
-    for line in menu_lines(tools) {
+    for line in menu_lines(listed) {
         out.push_str(if expanded.contains(&line.category) { &line.expanded } else { &line.collapsed });
     }
     out
@@ -322,17 +335,17 @@ impl MenuLine {
     }
 }
 
-/// The menu's categories in its spine order (stable, a byte-stable prefix), each at both levels.
-pub fn menu_lines(tools: &[NativeToolSpec]) -> Vec<MenuLine> {
+/// The menu's categories in its spine order (stable, a byte-stable prefix), each at both levels, from the verbs it
+/// lists (canonical names).
+pub fn menu_lines(listed: &[String]) -> Vec<MenuLine> {
     let mut by_cat: BTreeMap<&str, Vec<(String, &str)>> = BTreeMap::new();
-    for t in tools {
-        let cat = extract_category(&t.name);
-        let verb = t
-            .name
+    for name in listed {
+        let cat = extract_category(name);
+        let verb = name
             .strip_prefix(cat)
             .and_then(|r| r.strip_prefix('/'))
-            .unwrap_or(&t.name); // unwrap_or: an uncategorised name renders whole
-        by_cat.entry(cat).or_default().push((verb.to_string(), t.name.as_str()));
+            .unwrap_or(name); // unwrap_or: an uncategorised name renders whole
+        by_cat.entry(cat).or_default().push((verb.to_string(), name.as_str()));
     }
     by_cat
         .into_iter()
@@ -383,6 +396,13 @@ pub fn native_tool_specs() -> Vec<NativeToolSpec> {
 /// permissions, never a name list (Joel, 2026-11-04). The verdict verbs have no command and are
 /// her core hands.
 pub fn native_offers() -> Vec<super::tool_surface::OfferedTool> {
+    native_offers_within(None)
+}
+
+/// The surface builder unions native verbs into its menu. For a scoped set of
+/// hands intersect commands before that union. Verdicts belong to the mind.
+pub fn native_offers_within(authorized: Option<&[NativeToolSpec]>) -> Vec<super::tool_surface::OfferedTool> {
+    let allowed = authorized.map(|specs| specs.iter().map(|spec| spec.name.as_str()).collect::<std::collections::HashSet<_>>());
     // DERIVED, not a hand-kept list: the native surface is every command that DECLARES
     // itself native (`CommandSpec::NATIVE = true`, in its OWN file) — so adding a command
     // and marking it native offers it here AUTOMATICALLY, no central array to edit. This
@@ -398,7 +418,7 @@ pub fn native_offers() -> Vec<super::tool_surface::OfferedTool> {
     // [[adaptive-tool-surface-meets-you-in-the-middle]] [[local-first-tool-call-robustness-is-the-differentiator]]
     command_registry_live()
         .iter()
-        .filter(|d| d.native)
+        .filter(|d| d.native && allowed.as_ref().is_none_or(|names| names.contains(d.name)))
         .filter_map(|d| offerable(d).map(|spec| super::tool_surface::OfferedTool { spec, disclosure: d.disclosure }))
         .chain(verdict_tool_specs().into_iter().map(super::tool_surface::OfferedTool::always))
         .collect()
@@ -452,11 +472,12 @@ pub const VERDICT_YIELD_ALIASES: &[&str] = &["pass_turn", "pass", "stay_silent",
 pub fn verdict_tool_specs() -> Vec<NativeToolSpec> {
     vec![NativeToolSpec {
         name: VERDICT_YIELD_TURN.to_string(),
-        description: "Yield this turn and say nothing. Use this when you have nothing to add \
-                      — silence is a real, first-class choice and costs the room nothing. \
-                      Prefer it over posting a message that announces you have nothing to \
-                      say: that announcement IS noise, and it wakes every peer into posting \
-                      their own. Calling this ends your turn silently."
+        // Mechanism only, never a verdict on silence: the old text ("silence is a real, first-class
+        // choice... that announcement IS noise") argued her toward yielding every turn (Aiko on the
+        // M5, 2026-12-01: 16 turns, every one a yield). Joel: silent only when she chooses to sleep
+        // for perception.
+        description: "Sleep until something new reaches you: this turn ends and nothing is sent. \
+                      The next thing that reaches you, in any of your activities, wakes you."
             .to_string(),
         input_schema: ToolInputSchema {
             schema_type: "object".to_string(),

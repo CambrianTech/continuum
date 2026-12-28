@@ -10,7 +10,9 @@ pub(super) enum GenerationAdmission {
 }
 
 impl GenerationAdmission {
-    pub(super) async fn run<F: std::future::Future>(self, call: F) -> F::Output {
+    /// Run the admitted call carrying her need into the engine for the call's lifetime.
+    pub(super) async fn run<F: std::future::Future>(self, urgency: continuum_sage::component::Urgency, call: F) -> F::Output {
+        let call = crate::inference::need::with_urgency(urgency, call);
         match self {
             Self::AdapterOwned => call.await,
             Self::SharedLocal { _lane } => {
@@ -20,23 +22,31 @@ impl GenerationAdmission {
     }
 }
 
+/// A turn asking to be admitted.
+#[derive(Clone, Copy)]
+pub(super) struct Asked<'a> {
+    pub(super) ws: &'a Workspace,
+    pub(super) request: &'a TextGenerationRequest,
+    /// What it is expected to take (`expected_occupancy`).
+    pub(super) expected: Option<std::time::Duration>,
+}
+
 impl LlmDeliberationFaculty {
     pub(super) async fn admit_generation(
         &self,
-        ws: &Workspace,
-        request: &TextGenerationRequest,
+        asked: Asked<'_>,
         owner: GenerationAdmissionOwner,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
-        admit_target(owner, self.admit_local_generation(ws, request, capture)).await
+        admit_target(owner, self.admit_local_generation(asked, capture)).await
     }
 
     async fn admit_local_generation(
         &self,
-        ws: &Workspace,
-        request: &TextGenerationRequest,
+        asked: Asked<'_>,
         capture: &mut Option<super::super::prompt_capture::CaptureLease>,
     ) -> Option<GenerationAdmission> {
+        let Asked { ws, request, expected: expected_turn } = asked;
         // MEASURED-HOLD DEFER, ABOVE the admission gates (2026-08-29). The adapter's
         // own defer sits BELOW acquire_serving_lane + the prefill slot, so a
         // Background generation (dream-belief-review, glass-boxed live) would take
@@ -54,7 +64,7 @@ impl LlmDeliberationFaculty {
         );
         {
             let class = deliberation_slot_class(request.purpose.as_deref(), ws.attention);
-            super::admission_clock::stage(
+            crate::cognition::admission_clock::stage(
                 "deliberation.measured_hold",
                 crate::inference::measured_hold::defer_while_held(class, Some(self.persona_id), request.purpose.as_deref()),
             )
@@ -82,7 +92,6 @@ impl LlmDeliberationFaculty {
         let lane_bound_derived = lane_bound.is_some();
         let lane_bound =
             lane_bound.unwrap_or(crate::inference::resource_admission::LANE_WAIT_CEILING); // unwrap_or: unmeasured lanes use the existing diagnostic ceiling
-        let expected_turn = self.expected_occupancy();
         let turn_bound = crate::inference::turn_bound::from_expectation(expected_turn);
         let (lane_bound, lane_bound_source) =
             crate::inference::turn_bound::effective_bound_with_source(lane_bound, turn_bound);
@@ -112,12 +121,11 @@ impl LlmDeliberationFaculty {
         // A turn she has hands for takes the non-directed Work priority: a mind is for
         // thinking and doing, so no card or deliverable decides it (`is_work_turn`).
         let lane_wait_started = std::time::Instant::now();
-        let priority = if ws.attention.requires_priority() {
-            crate::inference::resource_admission::LanePriority::Directed
-        } else if self.is_work_turn(ws) {
-            crate::inference::resource_admission::LanePriority::Work
-        } else {
-            crate::inference::resource_admission::LanePriority::Ambient
+        // Her need (object model 5.7) decides her lane class until lanes go (book 11.4 row 4).
+        let priority = match self.urgency_of(ws) {
+            continuum_sage::component::Urgency::Urgent => crate::inference::resource_admission::LanePriority::Directed,
+            continuum_sage::component::Urgency::Want => crate::inference::resource_admission::LanePriority::Work,
+            continuum_sage::component::Urgency::Content => crate::inference::resource_admission::LanePriority::Ambient,
         };
         let expected = match priority {
             crate::inference::resource_admission::LanePriority::Work => expected_turn,
@@ -125,13 +133,12 @@ impl LlmDeliberationFaculty {
         };
         // One acquisition future owns the queue entry for this turn. An estimate
         // expiring reports contention but never drops or recreates that future.
-        let (wait, acquire) = crate::inference::resource_admission::serving_lane_request(
+        let acquire = crate::inference::resource_admission::serving_lane_request(
             Some(self.persona_id),
             priority,
             expected,
         );
-        let admission = super::admission_clock::stage("deliberation.lane", super::admission_clock::waiting(
-            wait,
+        let admission = crate::cognition::admission_clock::stage("deliberation.lane",
             observe_wait(acquire, tokio::time::sleep(lane_bound), || {
                 continuum_base::probe!(
                     class = "delib.gate.wait_estimate_exceeded",
@@ -143,7 +150,7 @@ impl LlmDeliberationFaculty {
                     "lane wait exceeded its estimate; retaining the same admission request and queue position"
                 );
             }),
-        ));
+        );
         let _lane = if ws.attention.requires_priority() {
             admission.await
         } else {

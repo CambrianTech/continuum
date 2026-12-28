@@ -6,13 +6,13 @@
 
 use super::*;
 use crate::ai::provenance::PromptAdmission;
-use crate::cognition::working_set::{EmissionStop, WorkingSetRegistry};
+use crate::cognition::working_set::{EmissionStop, MeasuredEmission, WorkingSetRegistry};
 
 /// A mind whose acts measured `reasoning` + `answer` (three landed acts).
 fn measured(persona: Uuid, reasoning: u32, answer: u32) -> WorkingSetRegistry {
     let reg = WorkingSetRegistry::new();
     for tick in 1..=3 {
-        reg.record_emission_in_memory(persona, reasoning + answer, reasoning, EmissionStop::Landed, tick);
+        reg.record_emission_in_memory(persona, MeasuredEmission::new(reasoning + answer, reasoning, EmissionStop::Landed), tick);
     }
     reg
 }
@@ -20,7 +20,7 @@ fn measured(persona: Uuid, reasoning: u32, answer: u32) -> WorkingSetRegistry {
 /// An adapter that admits by the engine's exact count, answering PASS `n` times.
 fn counted_adapter(n: usize) -> Arc<ScriptedAdapter> {
     let responses = (0..n).map(|_| make_response(FinishReason::Stop, "PASS", None)).collect();
-    Arc::new(ScriptedAdapter { counts_exactly: true, ..ScriptedAdapter::new(responses) })
+    Arc::new(ScriptedAdapter { serves: Serves::Counting, ..ScriptedAdapter::new(responses) })
 }
 
 // what this catches: the live numbers, at the pricing seam. An estimate of 46,317 the engine counted
@@ -101,7 +101,7 @@ async fn an_act_carries_her_measured_room_the_guard_and_its_receipt() {
     assert_eq!(allocation.revision, env!("CONTINUUM_BUILD_GIT_SHA"), "the build that sized it");
     let room = allocation.output_room.as_ref().expect("an act's output room rides its receipt");
     assert_eq!((room.cap, room.need, room.reasoning_budget), (cap, Some(434), None));
-    assert_eq!(room.model, request.model.clone().unwrap_or_default()); // unwrap_or_default: test fixture, the model the request named
+    assert_eq!(room.model, request.model.as_deref().unwrap_or_default()); // unwrap_or_default: test fixture, the model the request named
     assert_eq!(room.admission, PromptAdmission::EngineCounted);
     assert!(room.density_measured as u64 * 100 <= room.density_estimated * 84, "priced at her measured density: {room:?}");
 }
@@ -128,7 +128,9 @@ async fn a_need_past_her_window_is_refused_recorded_and_waits_for_the_governor()
     for attempt in 0..2 {
         let contribution = faculty.contribute(&ws).await.expect("a typed refusal");
         let refusal = contribution.capacity_refusal.as_ref().expect("refused for capacity, never sent");
-        let short = refusal.output_room.clone().expect("typed as her output room, never read from the numbers"); // JUSTIFIED: test fixture
+        let crate::cognition::workspace::CapacityCause::OutputRoom(short) = &refusal.cause else {
+            panic!("attempt {attempt}: typed as her output room, never read from the numbers: {refusal:?}");
+        };
         assert!(short.needed >= 32_000 && short.window == window, "attempt {attempt}: {short:?}");
         assert_eq!(adapter.call_count(), 0, "attempt {attempt}: no request on an insufficient window");
         assert_eq!(faculty.turn_window(), window, "recording a need grants nothing by itself");
@@ -142,7 +144,7 @@ async fn a_need_past_her_window_is_refused_recorded_and_waits_for_the_governor()
     let granted = LlmDeliberationFaculty::new(persona, "Aris", "You are Aris.", adapter.clone())
         .with_context_window(65_536)
         .with_tools(vec![read_tool()])
-        .with_working_set(reg.clone());
+        .with_working_set(reg);
     let contribution = granted.contribute(&ws).await.expect("a verdict");
     assert!(contribution.capacity_refusal.is_none() && contribution.fault.is_none(), "{:?}", contribution.fault);
     let cap = adapter.seen.lock().unwrap()[0].max_tokens.expect("bounded");
@@ -225,7 +227,7 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
         .lock()
         .unwrap() // JUSTIFIED: test fixture lock, never poisoned
         .push_back(InferenceError::GrantChanged { rendered, current: Some(current) });
-    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", adapter.clone())
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
         .with_context_window(rendered)
         .with_tools(vec![read_tool()])
         .with_working_set(measured(persona, 338, 96));
@@ -235,6 +237,8 @@ async fn a_grant_that_shrinks_before_dispatch_re_renders_her_turn_against_it() {
     let seen = adapter.seen.lock().unwrap(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(seen.len(), 2, "the refused dispatch and one re-render");
     let fresh = &seen[1];
+    let restored = faculty.prompt_view_within(&ws, current);
+    assert_eq!(serde_json::to_value(&fresh.tools).expect("sent schemas"), serde_json::to_value(&restored.tools.specs).expect("held schemas"));
     let terms = adapter.terms_seen.lock().unwrap().clone(); // JUSTIFIED: test fixture lock, never poisoned
     assert_eq!(terms[0].admission.map(|a| a.window), Some(rendered));
     let admission = terms[1].admission.expect("the re-render carries its admission");
@@ -311,4 +315,90 @@ fn every_turn_she_has_hands_for_is_an_act() {
     assert_eq!(with_hands.turn_kind(&message), TurnKind::Act, "a message turn, no card, no deliverable: still hers to act in");
     let no_hands = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", adapter()).with_context_window(65_536);
     assert_eq!(no_hands.turn_kind(&message), TurnKind::Pass, "a mind with no hands can only speak");
+}
+
+// what this catches (Codex, card 10503fbf): a turn sent bare, or in another activity's genes, over blocks that hold hers, because
+// her genes could not be read; one that failed instead of being parked, which loses the message that woke her; a parked one
+// woken by any other change into the same refusal; and a mind served elsewhere held for genes she cannot run there.
+#[tokio::test]
+async fn a_turn_whose_genes_were_not_read_is_parked_unsent_until_they_can_be() {
+    use crate::cognition::workspace::CapacityCause;
+    use crate::genome::composer::Unread;
+    let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 20, true);
+    let mind = |serves: Serves| {
+        let responses = vec![make_response(FinishReason::Stop, "PASS", None)];
+        let adapter = Arc::new(ScriptedAdapter { serves, ..ScriptedAdapter::new(responses) });
+        let faculty = LlmDeliberationFaculty::new(Uuid::new_v4(), "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter)).with_context_window(65_536);
+        faculty.genome.unread(Unread::NoBase);
+        (faculty, adapter)
+    };
+    let (hers, engine) = mind(Serves::OnThisNode);
+    let refused = hers.contribute(&ws).await.expect("test: a typed refusal");
+    let refusal = refused.capacity_refusal.as_ref().expect("test: parked, so what woke her is kept");
+    assert_eq!((refusal.cause == CapacityCause::Genes(Unread::NoBase), refused.fault.is_none(), engine.call_count()), (true, true, 0));
+    // no model is served in this process: still unread, and nothing else wakes her into the same refusal
+    assert!(!refusal.readiness.as_ref().expect("test: something she waits on").changed());
+    let (elsewhere, cloud) = mind(Serves::Elsewhere);
+    elsewhere.contribute(&ws).await;
+    assert_eq!(cloud.call_count(), 1, "served elsewhere she has no genes to know: her turn is sent");
+}
+
+// what this catches (Cormac on #6630, card 257bec05; Aiko, the M5, 2026-12-27): an engine that stops in the middle of reading
+// her prompt (its stream cut, the node going down) ends her act with a failure. Her head was hers only once an answer
+// landed, so the act after it, or after the restart, asked for the head before and the read was thrown away. A failure
+// that may follow a prefill leaves her the head her prompt was sent behind, in her checkpoint, with no answer at all.
+#[tokio::test]
+async fn an_engine_that_stops_mid_read_leaves_her_the_head_it_was_reading() {
+    use crate::ai::inference_error::InferenceError;
+    use crate::cognition::working_memory::WorkingMemory;
+    let home = tempfile::tempdir().expect("isolated fixture emission storage");
+    let _native = crate::paths::NativeHomeOverride::install(home.path());
+    let persona = Uuid::new_v4();
+    let memory = Arc::new(WorkingMemory::new(8));
+    let adapter = counted_adapter(0);
+    adapter
+        .rejections
+        .lock()
+        .unwrap() // JUSTIFIED: test fixture lock, never poisoned
+        .push_back(InferenceError::StreamCut { provider: "scripted".into() });
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
+        .with_context_window(65_536)
+        .with_tools(vec![read_tool()])
+        .with_working_set(measured(persona, 338, 96))
+        .with_working_memory(Arc::clone(&memory));
+    assert!(memory.sent_head().is_none(), "fixture: she holds no head before this act");
+    faculty.contribute(&writing_workspace(crate::identity::ActivityRoom::mint(), 20, true)).await;
+    assert!(adapter.call_count() >= 1, "fixture: her prompt reached the engine");
+    let Some(head) = memory.sent_head() else { panic!("the head her prompt was sent behind is not in her checkpoint") };
+    assert!(!head.specs.is_empty(), "with the schemas it was sent with");
+}
+
+// what this catches: the 5090 (2026-12-14), 1,238 `settle.inference_failed Region(NoRoom{bytes:52651,tier:Flash})`:
+// the board's NoRoom reached her as a deliberation fault string and every wake resent into the same refusal.
+// Typed as `NoPlace`, it is a capacity refusal waiting on room: no fault, never resent in the same act, and its
+// readiness is not ready while nothing on the board changed.
+#[tokio::test]
+async fn a_board_with_no_room_for_her_prompt_parks_her_on_room_never_a_fault() {
+    use crate::ai::inference_error::InferenceError;
+    let home = tempfile::tempdir().expect("isolated fixture emission storage");
+    let _native = crate::paths::NativeHomeOverride::install(home.path());
+    let persona = Uuid::new_v4();
+    let adapter = counted_adapter(1);
+    adapter
+        .rejections
+        .lock()
+        .unwrap() // JUSTIFIED: test fixture lock, never poisoned
+        .push_back(InferenceError::NoPlace { bytes: 52_651, tier: crate::ai::inference_error::TierKind::Flash, consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID });
+    let faculty = LlmDeliberationFaculty::new(persona, "Atlas", "You are Atlas.", Arc::<ScriptedAdapter>::clone(&adapter))
+        .with_context_window(65_536)
+        .with_tools(vec![read_tool()])
+        .with_working_set(measured(persona, 338, 96));
+    let ws = writing_workspace(crate::identity::ActivityRoom::mint(), 200, true);
+    let contribution = faculty.contribute(&ws).await.expect("a typed refusal");
+    assert!(contribution.fault.is_none(), "never a deliberation fault: {:?}", contribution.fault);
+    let refusal = contribution.capacity_refusal.as_ref().expect("parked for room");
+    assert_eq!(refusal.cause, crate::cognition::workspace::CapacityCause::NoPlace { bytes: 52_651 });
+    assert_eq!(adapter.call_count(), 1, "never resent into the same refusal");
+    let readiness = refusal.readiness.as_ref().expect("a readiness owner waits for room");
+    assert!(!readiness.changed(), "nothing on the board changed: not ready");
 }

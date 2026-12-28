@@ -175,6 +175,7 @@ crate::action_command! {
     pub struct VddReportQuery { artifact_root: PathBuf }
     name: "vdd/report",
     access: AiSafe,
+    effect: Observes,
     params: VddReportParams,
     output: VddReport,
     run(this, _ctx, p) => {

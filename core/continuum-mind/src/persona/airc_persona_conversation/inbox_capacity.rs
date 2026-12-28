@@ -1,66 +1,4 @@
 use super::*;
-
-/// The live stream is dead when a catch-up tick admits events from the store
-/// while no live frame arrived since the previous tick. The first tick after
-/// (re)open is exempt: it legitimately admits the backlog.
-pub(super) fn live_stream_missed(live_since_tick: u64, admitted: usize, first_tick: bool) -> bool {
-    !first_tick && live_since_tick == 0 && admitted > 0 && admitted != usize::MAX
-}
-
-/// Re-subscribe with a bounded backoff (1 s doubling to 30 s). `None` only
-/// when the citizen's subscribe is refused for good.
-pub(super) async fn reopen_live_stream(
-    runtime: &dyn AircCitizen,
-    persona: uuid::Uuid,
-    reason: &'static str,
-    attempt: &mut u32,
-) -> Option<FilteredEventStream> {
-    loop {
-        // Back off BETWEEN retries, never before the first attempt: a stream that
-        // ended on a room join or a daemon restart is back in one hop.
-        if *attempt > 0 {
-            let delay = std::time::Duration::from_secs(1u64 << (*attempt).min(5))
-                .min(std::time::Duration::from_secs(30));
-            tokio::time::sleep(delay).await;
-        }
-        match runtime.subscribe_all_rooms().await {
-            Ok(next) => {
-                continuum_base::probe!(
-                    class = "persona.inbound.stream_reopened",
-                    persona = %persona,
-                    reason = reason,
-                    attempt = *attempt,
-                    "live stream re-opened by the pump"
-                );
-                *attempt = 0;
-                return Some(next);
-            }
-            Err(e) => {
-                *attempt = attempt.saturating_add(1);
-                continuum_base::probe!(
-                    class = "persona.inbound.stream_reopen_failed",
-                    persona = %persona,
-                    attempt = *attempt,
-                    error = %e,
-                    "live stream re-open failed; retrying"
-                );
-                if *attempt >= 8 {
-                    // The one branch that leaves a citizen without a live path for
-                    // good — the condition card e592b633 was filed about. Say it
-                    // in its own class, not buried in the retry rows.
-                    continuum_base::probe!(
-                        class = "persona.inbound.pump_gave_up",
-                        persona = %persona,
-                        attempts = *attempt,
-                        "live stream could not be re-opened after repeated refusals; the store catch-up is her only path now"
-                    );
-                    return None;
-                }
-            }
-        }
-    }
-}
-
 impl AircPersonaConversation {
     pub(super) async fn next_message_inner(
         &mut self,
@@ -148,7 +86,6 @@ impl AircPersonaConversation {
             let polled = if self.refresh_pending {
                 Polled::Membership
             } else {
-                let active = self.inbox.is_some();
                 let inbox = &mut self.inbox;
                 let epoch = &mut self.membership_epoch;
                 tokio::select! {
@@ -164,19 +101,10 @@ impl AircPersonaConversation {
                             None => std::future::pending().await,
                         }
                     } => Polled::Event(ev),
-                    // QUIET WATCHDOG (2026-09-04): live streams went silent ~2 min after
-                    // prime — 12 citizens received 172 events in the first two minutes,
-                    // 2 citizens 5 events in the next two, and an operator line at +12 min
-                    // reached nobody — with no lag error ever surfacing here. The daemon
-                    // marks a slow subscriber lagged and its "resume from the sink" never
-                    // delivers. So: when nothing has arrived for a window, ask the durable
-                    // store whether the room moved on; if it did, the stream is dead —
-                    // re-open it and replay the gap, exactly as a membership change does.
-                    _ = tokio::time::sleep_until(self.next_catch_up), if active => Polled::Quiet,
                     _ = std::future::ready(()), if !wait => return Ok(None),
                 }
             };
-            let reason: &'static str = match polled {
+            match polled {
                 Polled::Event(ev) => {
                     match ev {
                         None => {
@@ -204,36 +132,13 @@ impl AircPersonaConversation {
                 }
                 Polled::Membership => {
                     self.refresh_pending = true;
-                    "room membership changed at runtime — refreshing the subscription snapshot"
                 }
-                Polled::Quiet => {
-                    // The pump owns the store catch-up on its own clock; the loop's
-                    // deadline is only a wake so a long idle never blocks the backlog.
-                    // No forced re-open here: a re-open resets nothing now, but it is
-                    // also not a remedy — the store catch-up is.
-                    self.next_catch_up = tokio::time::Instant::now() + CATCH_UP_EVERY;
-                    continue;
-                }
-            };
+            }
             {
                 if !self.refresh_membership().await? {
                     self.refresh_pending = false;
                     continue;
                 }
-                // The attach set itself: which channels this persona's live stream now
-                // carries. Without it, "she never hears another peer in her project room"
-                // (Kimi, 2026-10-04: a durable chat in 700663d5 reached the core's chat
-                // projector live and never her raw_event) could not be split into "not in
-                // her set" vs "in her set, not delivered".
-                let attached = self.rooms.as_deref().unwrap_or_default(); // unwrap_or_default: refresh_membership just set it; none = an empty set, reported as 0
-                continuum_base::probe!(
-                    class = "persona.inbound.resubscribed",
-                    persona = %self.own_peer_id,
-                    reason = reason,
-                    attached_rooms = attached.len() as u64,
-                    attached = %attached.iter().map(|r| r.to_string()).collect::<Vec<_>>().join(","),
-                    "re-opening the subscribe stream"
-                );
                 // REPLAY THE GAP (2026-08-21, the FOURTH deaf-kickoff variant). The
                 // reopened stream is live-tail: anything published between the
                 // membership change and this reopen was delivered to nobody — and
@@ -246,8 +151,6 @@ impl AircPersonaConversation {
                 // id; reviewed credit retains its durable destination identity.
                 match self.page_subscribed_rooms(32).await {
                     Ok(events) => {
-                        let scanned = events.len();
-                        let mut replayed = 0usize;
                         let mut events = events;
                         events.sort_by_key(|e| e.lamport);
                         for event in &events {
@@ -263,7 +166,6 @@ impl AircPersonaConversation {
                             .await;
                             if let Ok(message) = perceptual_from_event(event) {
                                 if message.peer_id != self.own_peer_id {
-                                    replayed += 1;
                                     self.rejoin_backlog.push_back(message);
                                 }
                             }
@@ -271,15 +173,6 @@ impl AircPersonaConversation {
                             // cancellation must not skip an unqueued receipt.
                             self.last_lamport = event.lamport;
                         }
-                        continuum_base::probe!(
-                            class = "persona.inbound.rejoin_replayed",
-                            persona = %self.own_peer_id,
-                            scanned,
-                            replayed,
-                            watermark = self.last_lamport,
-                            "membership refresh paged subscribed rooms and queued turns \
-                             admitted by the existing replay watermark"
-                        );
                     }
                     Err(e) => continuum_base::probe!(
                     class = "persona.inbound.rejoin_page_failed",
@@ -298,12 +191,6 @@ impl AircPersonaConversation {
 
 #[async_trait]
 impl PersonaConversation for AircPersonaConversation {
-    fn take_wakes(
-        &mut self,
-    ) -> Option<tokio::sync::mpsc::Receiver<crate::cognition::conversation::Wake>> {
-        self.mind.as_mut().and_then(|m| m.wakes.take())
-    }
-
     /// Eagerly opens the airc subscribe stream. Idempotent — calling
     /// twice is a no-op after the first.
     ///
@@ -322,12 +209,12 @@ impl PersonaConversation for AircPersonaConversation {
         let active = self.refresh_membership().await?;
         // Resolve readiness once, before the host reports an attached mind.
         // Never replace an unreadable cutoff with zero or leave a pump behind.
-        let cutoff = match self.high_water_mark(64).await {
+        let cutoff = match self.high_water_mark().await {
             Ok(cutoff) => cutoff,
             Err(error) => {
                 self.stop_stream();
                 self.rooms = None;
-                return Err(format!("initial conversation watermark failed: {error}"));
+                return Err(error);
             }
         };
         self.last_lamport = cutoff;
@@ -342,31 +229,30 @@ impl PersonaConversation for AircPersonaConversation {
         Ok(())
     }
 
-    async fn initial_water_mark(&self, _limit: usize) -> Result<u64, String> {
+    async fn initial_water_mark(&self) -> Result<u64, String> {
         self.initial_watermark.ok_or_else(||
             "conversation initial watermark requested before successful prime()".to_string())
     }
 
-    async fn high_water_mark(&self, limit: usize) -> Result<u64, String> {
-        let events = self.page_subscribed_rooms(limit).await?;
-        Ok(events.iter().map(|e| e.lamport).max().unwrap_or(0)) // unwrap_or: an empty page has no lamport; 0 = never read
+    async fn high_water_mark(&self) -> Result<u64, String> {
+        // One tip per room from the transcript's index (O(1) on the daemon). Paging 64 events
+        // per room for the same number took ~4-5 s per mind at boot and timed out the daemon RPC
+        // for Atlas and Benchy, leaving them unhosted (the M5, 2026-12-13 23:17Z, and at every
+        // restart that day).
+        let tip = self.runtime.subscribed_tip().await.map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))?;
+        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {
-        self.next_message_inner(true, true).await
+        // boxed once per message: the inner read nests airc's futures past the compiler's layout depth inline (airc 25f9755a)
+        Box::pin(self.next_message_inner(true, true)).await
     }
 
     async fn perceive_ready(
         &mut self,
     ) -> Result<&std::collections::VecDeque<Arc<IncomingMessage>>, String> {
         for _ in 0..CATCH_UP_PAGE {
-            if self.perceived_backlog.len() >= INBOX_CAPACITY {
-                return Err(
-                    "retained room attention reached inbox capacity; input remains queued"
-                        .to_string(),
-                );
-            }
-            match self.next_message_inner(false, false).await? {
+            match Box::pin(self.next_message_inner(false, false)).await? {
                 Some(message) => self.perceived_backlog.push_back(Arc::new(message)),
                 None => break,
             }
@@ -441,7 +327,7 @@ pub(super) fn perceptual_from_event(event: &TranscriptEvent) -> Result<IncomingM
     // AircRagSource's existing presence folding and filled active turns with
     // other residents' work broadcasts. Media-bearing messages remain input.
     if turn.media.is_empty()
-        && crate::cognition::presence_glyph::is_presence_line(&turn.text)
+        && continuum_airc_protocol::LineKind::of(event.kind, &event.headers) == continuum_airc_protocol::LineKind::Receipt
     {
         return Err("work_presence");
     }
@@ -512,24 +398,14 @@ impl AircPersonaConversation {
         // continuum's own clients apply. Teaching the decoder the CLI's shape
         // needs that shape, and the reason string alone cannot supply it; a
         // decoder arm written against a GUESSED body is how presence frames
-        // become fabricated perception. So: capture the kind and a bounded
-        // preview, and let the next fix be written against a fact.
+        // become fabricated perception. So: capture the kind and the body,
+        // and let the next fix be written against a fact.
         //
-        // Bounded to 160 chars and emitted only on the ALREADY-firing filtered
-        // line — no new event, no new flood ([[the stream-chunk skip stays
-        // deliberately unprobed]]).
+        // Emitted only on the ALREADY-firing filtered line, which fires only on a decode
+        // fault (known non-perception is classified away before here): the whole body, as
+        // its own Debug shape, so the decoder is written against the fact and nothing is cut.
         let event_kind = format!("{:?}", event.kind);
-        let body_preview = match event.body.as_ref() {
-            None => "<none>".to_string(),
-            Some(b) => match b.as_text() {
-                Some(t) => t.chars().take(160).collect(),
-                None => serde_json::to_string(b)
-                    .unwrap_or_else(|e| format!("<unserializable: {e}>"))
-                    .chars()
-                    .take(160)
-                    .collect(),
-            },
-        };
+        let body_preview = format!("{:?}", event.body);
         let message = match attention.perception {
             Ok(message) => message,
             Err(reason) => {

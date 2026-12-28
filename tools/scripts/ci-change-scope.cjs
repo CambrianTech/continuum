@@ -66,8 +66,9 @@ function binaryClosure(workspace, binaries, root = '.') {
   return [...roots].every(visit) ? closure : null;
 }
 
-// Whether a manifest or lock change only adds workspace members the binaries never compile, read
-// from the PR's own patch: the root Cargo.toml adds member lines and nothing else; Cargo.lock adds
+// Whether a manifest or lock change only adds the workspace members in `inert`, read
+// from the PR's own patch: the root Cargo.toml adds member lines, and each such member's `[workspace.dependencies]`
+// path entry, and nothing else; Cargo.lock adds
 // whole `[[package]]` blocks of those members (no `source`, so no new external crate) and changes
 // nothing else. A missing patch (too large for the API) proves nothing.
 function onlyAddsMembers(file, inert) {
@@ -76,7 +77,12 @@ function onlyAddsMembers(file, inert) {
   if (lines.some(l => l.startsWith('-'))) return false;
   const added = lines.filter(l => l.startsWith('+')).map(l => l.slice(1).trim()).filter(Boolean);
   if (file.filename === 'Cargo.toml') {
-    return added.length > 0 && added.every(l => inert.has(l.match(/^"([^"]+)",?$/)?.[1]));
+    const member = l => inert.has(l.match(/^"([^"]+)",?$/)?.[1]);
+    const dependency = l => {
+      const [, name, dir] = l.match(/^([\w-]+) = \{ path = "([^"]+)" \}$/) ?? [];
+      return name !== undefined && inert.has(`name:${name}`) && inert.has(dir);
+    };
+    return added.length > 0 && added.every(l => member(l) || dependency(l));
   }
   const names = added.map(l => l.match(/^name = "([^"]+)"$/)?.[1]).filter(Boolean);
   return names.length > 0
@@ -121,6 +127,17 @@ function readWorkspace(root = '.') {
   const strip = text => text.split(/\r?\n/).map(line => line.replace(/#.*$/, '')).join('\n');
   const members = strip(read('Cargo.toml')).match(/^\s*members\s*=\s*\[([^\]]*)\]/m);
   if (!members) throw new Error('Cannot read workspace members from Cargo.toml');
+  // the workspace's own crates, declared once under [workspace.dependencies] by path: a member that
+  // depends on one with `{ workspace = true }` depends on that directory
+  const inherited = new Map();
+  let rootSection = '';
+  for (const line of strip(read('Cargo.toml')).split('\n')) {
+    const header = line.match(/^\s*\[+([^\]]+)\]+/);
+    if (header) { rootSection = header[1].trim(); continue; }
+    if (rootSection !== 'workspace.dependencies') continue;
+    const declared = line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}]*\bpath\s*=\s*"([^"]+)"/);
+    if (declared) inherited.set(declared[1], path.posix.normalize(declared[2]));
+  }
   const crates = [...members[1].matchAll(/"([^"]+)"/g)].map(([, dir]) => {
     let section = ''; let name = null; const deps = new Set(); const bins = []; const examples = []; const features = [];
     for (const line of strip(read(`${dir}/Cargo.toml`)).split('\n')) {
@@ -147,6 +164,8 @@ function readWorkspace(root = '.') {
       for (const [, dep] of dependency ? line.matchAll(/\bpath\s*=\s*"([^"]+)"/g) : []) {
         deps.add(path.posix.normalize(path.posix.join(dir, dep)));
       }
+      const viaWorkspace = dependency && line.match(/^\s*([A-Za-z0-9_-]+)\s*=\s*\{[^}]*\bworkspace\s*=\s*true/);
+      if (viaWorkspace && inherited.has(viaWorkspace[1])) deps.add(inherited.get(viaWorkspace[1]));
     }
     if (!name) throw new Error(`Cannot read the package name of ${dir}`);
     return { name, dir, deps: [...deps], features, bins: bins.filter(b => b.name && b.path), examples: examples.filter(e => e.name) };
@@ -286,8 +305,18 @@ function selectChecks(files, evidence = {}) {
   const rustPaths = paths.filter(p => !docs(p) && !windows(p));
   const rust = rustPaths.length > 0;
   const workspace = evidence.eventName === 'push' ? null : evidence.workspace;
-  const scope = !rust ? { crates: [], cli: false } : selectCrates(rustPaths, workspace);
-  const targets = selectTargets(rustPaths, workspace, scope.crates);
+  // a manifest and lock edit that only adds members selects no crate by itself: a new member is selected by its own
+  // files, and a crate that comes to depend on it by its own Cargo.toml; only an edit beyond that reaches every crate
+  // (#6312: one new leaf crate ran all 41 crates' lib tests, 14 to 19 minutes each)
+  const members = workspace && Array.isArray(workspace.crates) ? new Set(workspace.crates.flatMap(c => [c.dir, `name:${c.name}`])) : null;
+  const byPath = new Map(files.map(f => [f.filename, f]));
+  const additive = p => members !== null && (p === 'Cargo.toml' || p === 'Cargo.lock') && byPath.has(p) && onlyAddsMembers(byPath.get(p), members);
+  const scope = !rust ? { crates: [], cli: false } : selectCrates(rustPaths.filter(p => !additive(p)), workspace);
+  // a target is built only from paths that still exist after the change: a deleted example or bin
+  // (or a rename's old name) is gone, so cargo has nothing to build (#6283: `--example learn_in_place`
+  // on the PR that deleted it)
+  const present = new Set(files.filter(f => f.status !== 'removed').map(f => f.filename));
+  const targets = selectTargets(rustPaths.filter(p => present.has(p)), workspace, scope.crates);
   return { rust, installer: rust || paths.some(windows), publication: selectPublication(paths, evidence, files), ...scope, ...targets };
 }
 module.exports = { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS };

@@ -31,7 +31,7 @@ These principles are enforced by the contract surfaces in §"Core Surfaces" belo
 4. **Zero trust = absolute trust in mathematics, in proof, as best as possible.** The substrate does not trust by reputation, by social proof, by vendor claim, or by federation membership. It trusts cryptographic provenance, deterministic replay, content hashes, and verifiable signatures. Where mathematics is incomplete, the substrate names the gap explicitly and falls back to typed `Provisional` states — never to silent assumption.
 5. **Open-source models with ethical protections.** The foundry preferentially absorbs open-source SOTA. Closed-source imports are permitted but carry a downgraded `provenance_trust` by default and require explicit user opt-in for adoption. Open weights given freely are how we evolve; closed weights are tolerated, not preferred.
 6. **Opposite of palantir.** The substrate is publish-audit-federate, not extract-surveil-hoard. Every cell's actions are recorded for the cell's own use and the substrate's audit — never for third-party surveillance, ranking, or sale. Federation is opt-in. Data leaves the local instance only on explicit consent.
-7. **Evolving threat model.** The substrate assumes adversaries will find ways to cheat — malicious peers in the federation, smuggled artifacts in the genome pool, social-engineering attacks on trust scoring, surveillance via opaque API. The protection invariants are designed to evolve with the threat.
+7. **Evolving threat model.** The substrate assumes adversaries will find ways to cheat — malicious peers in the federation, smuggled artifacts in the gene pool, social-engineering attacks on trust scoring, surveillance via opaque API. The protection invariants are designed to evolve with the threat.
 
 These are not values pinned on the wall. They are constraints the type system enforces.
 
@@ -309,7 +309,7 @@ The type system gives us the surfaces above. The invariants below are what the r
 
 ### Protection Invariants
 
-**P1 — Mathematical trust.** Every artifact in the genome pool has a verifiable provenance chain. Every `TurnReplayRecord` has a cryptographic signature. Trust scoring uses verifiable evidence, not reputation. Test: an artifact with broken provenance chain is rejected at the foundry's `publish` boundary; a `TurnReplayRecord` with invalid signature fails `verify`.
+**P1 — Mathematical trust.** Every artifact in the gene pool has a verifiable provenance chain. Every `TurnReplayRecord` has a cryptographic signature. Trust scoring uses verifiable evidence, not reputation. Test: an artifact with broken provenance chain is rejected at the foundry's `publish` boundary; a `TurnReplayRecord` with invalid signature fails `verify`.
 
 **P2 — Anti-extraction.** The substrate's outbound network surface (federation pull/publish, trace bus, telemetry) is enumerable and opt-in. No data leaves the local instance silently. Test: an inventory of outbound surfaces matches the documented set; a packet capture during a fresh-install boot shows zero outbound traffic until the user opts into a federation.
 

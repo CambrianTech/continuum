@@ -96,10 +96,10 @@ pub struct CardHolder {
     /// The holder's peer id — carried even when lapsed, because "who WAS on
     /// this" is how a citizen knows whom to reach out to.
     pub owner: Option<airc_core::PeerId>,
-    /// The reader IS the holder. Her own claim must read as HERS — glass-boxed
-    /// 2026-07-11: cards she held rendered as a hex prefix she cannot recognize
-    /// as herself, so claimed work carried zero self-relevance.
-    pub is_self: bool,
+    /// What the reader is to this card's owner field. Her own claim must read as HERS — glass-boxed
+    /// 2026-07-11: cards she held rendered as a hex prefix she cannot recognize as herself, so
+    /// claimed work carried zero self-relevance.
+    pub reader: Reader,
     /// How to name the holder in a sentence: `YOU`, a published name, or
     /// [`UNNAMED_HOLDER`]. Never an id: an id is never part of a string (Joel,
     /// 2026-10-06). The holder stays reachable through [`CardHolder::owner`], typed.
@@ -109,6 +109,19 @@ pub struct CardHolder {
     /// it over?" from "silent 23h", and a date read against a model's own sense of now
     /// is off by years (Joel, 2026-10-06: "just say how old").
     pub quiet_for_ms: Option<u64>,
+}
+
+/// What the reader is to a card's owner field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reader {
+    /// Someone else owns it, or nobody does.
+    Another,
+    /// She is its owner, and `work/claim` does not renew a claim for her: the card carries none,
+    /// or it is Merged or Closed.
+    Owner,
+    /// She is its owner and `work/claim` renews the claim it carries ([`owner_renews`]): true of
+    /// her own Review card, which no one else can claim.
+    RenewingOwner,
 }
 
 /// The lease truth, mirroring airc-lib's `is_active_claim` (work_roster.rs).
@@ -133,6 +146,9 @@ pub fn hold_of(card: &WorkCard, now_ms: u64) -> Hold {
 /// A card in one of these states is DONE or under review; offering it as
 /// available work can only produce a refusal the citizen cannot distinguish
 /// from her own failure.
+///
+/// This is the settled check for a claim by anyone EXCEPT the card's owner renewing her own
+/// claim: airc asks [`owner_renews`] first, and only then refuses these states.
 pub fn refused_by_claim(state: airc_work::model::CardState) -> bool {
     matches!(
         state,
@@ -140,6 +156,17 @@ pub fn refused_by_claim(state: airc_work::model::CardState) -> bool {
             | airc_work::model::CardState::Merged
             | airc_work::model::CardState::Closed
     )
+}
+
+/// Does `work/claim` by `reader` renew the claim this card carries? Mirrors airc-lib's
+/// `owner_resumes` (`work.rs`, card 4fee35cf), which its claim gate asks BEFORE it refuses
+/// settled states: the owner coming back to a card that still carries her claim renews it in
+/// any state short of Merged or Closed, Review included. Duplicated for the same reason as
+/// [`hold_of`]; this doc-link is the drift guard.
+pub fn owner_renews(card: &WorkCard, reader: uuid::Uuid) -> bool {
+    card.claim_id.is_some()
+        && card.owner.is_some_and(|owner| owner.as_uuid() == reader)
+        && !matches!(card.state, airc_work::model::CardState::Merged | airc_work::model::CardState::Closed)
 }
 
 /// Is this card takeable by anyone right now? The ONE claimability decision,
@@ -193,7 +220,7 @@ pub fn holder(
         // sentence never carries an id (Joel, 2026-10-06: "uuid should never be inside
         // or part of a string in any way"). She can still reach the holder: the typed
         // `owner` rides beside this, rendered as a handle only in its own field.
-        Some(o) => names.name_of(&o).unwrap_or_else(|| UNNAMED_HOLDER.to_string()),
+        Some(o) => names.name_of(&o).unwrap_or_else(|| UNNAMED_HOLDER.to_string()), // unwrap_or_else: a peer who published no name is said as unnamed, by design
     };
     let quiet_for_ms = owner
         .and(card.last_heartbeat_at_ms)
@@ -202,13 +229,22 @@ pub fn holder(
         state: card.state,
         hold,
         owner,
-        is_self,
         display,
         quiet_for_ms,
+        reader: match (is_self, owner_renews(card, self_id)) {
+            (false, _) => Reader::Another,
+            (true, false) => Reader::Owner,
+            (true, true) => Reader::RenewingOwner,
+        },
     }
 }
 
 impl CardHolder {
+    /// The reader is this card's owner.
+    pub fn is_self(&self) -> bool {
+        self.reader != Reader::Another
+    }
+
     /// Can the reader take this card with `work/claim` right now? ANY card that is not
     /// settled — open, lapsed, or held live by someone else (Joel, 2026-10-06: "allow
     /// anyone to take it at any time … give the ais more power then only pull it back
@@ -238,20 +274,24 @@ impl CardHolder {
         let quiet = self
             .quiet_for_ms
             .map(|ms| format!(", silent {}", continuum_base::time::age::Age::from_millis(ms).span()))
-            .unwrap_or_default();
+            .unwrap_or_default(); // unwrap_or_default: no holder or no heartbeat means no silence to state
         let owner = match self.hold {
             Hold::Unclaimed => "unclaimed".to_string(),
-            Hold::Held if self.is_self => "owner YOU".to_string(),
+            Hold::Held if self.is_self() => "owner YOU".to_string(),
             Hold::Held => format!("owner {}{quiet}", self.display),
-            Hold::Lapsed if self.is_self => "claim lapsed (was YOURS)".to_string(),
+            Hold::Lapsed if self.is_self() => "claim lapsed (was YOURS)".to_string(),
             Hold::Lapsed => format!("claim lapsed (was {}{quiet})", self.display),
         };
         if !self.claimable() {
-            return owner;
+            // Past claiming for everyone but its owner: her own lapsed claim on it still renews.
+            return match self.hold {
+                Hold::Lapsed if self.reader == Reader::RenewingOwner => format!("{owner} — yours to renew (work/claim)"),
+                _ => owner,
+            };
         }
         match self.hold {
-            Hold::Held if !self.is_self => format!("{owner} — you can take it over (work/claim; the holder sees the release)"),
-            Hold::Lapsed if self.is_self => format!("{owner} — claimable, resume it"),
+            Hold::Held if !self.is_self() => format!("{owner} — you can take it over (work/claim; the holder sees the release)"),
+            Hold::Lapsed if self.is_self() => format!("{owner} — claimable, resume it"),
             Hold::Lapsed => format!("{owner} — claimable"),
             _ => owner,
         }
@@ -473,6 +513,27 @@ mod tests {
     }
 
     #[test]
+    fn her_own_lapsed_review_card_reads_as_hers_to_renew_and_nobody_elses() {
+        // what this catches (Codex on #6527): the board view and the wake notice disagreeing about one
+        // card. airc renews a lapsed claim for its owner on a Review card (owner-resume, card 4fee35cf),
+        // the notice says so, and the board line read only "claim lapsed (was YOURS)" beside cards she
+        // truly cannot claim. A peer's Review card, and her own Merged one, offer nothing.
+        let me = PeerId::new();
+        let mut c = card(Some(me), true, Some(500)); // expired at now=1000
+        c.state = CardState::Review;
+        let mine = holder(&c, me.as_uuid(), 1_000, &NoNames);
+        assert!(owner_renews(&c, me.as_uuid()) && mine.reader == Reader::RenewingOwner && !mine.claimable());
+        assert_eq!(mine.render(), "claim lapsed (was YOURS) — yours to renew (work/claim)");
+        let theirs = holder(&c, uuid::Uuid::new_v4(), 1_000, &NoNames);
+        assert!(theirs.reader == Reader::Another && !theirs.render().contains("renew"), "{}", theirs.render());
+        c.state = CardState::Merged;
+        assert!(!owner_renews(&c, me.as_uuid()) && !holder(&c, me.as_uuid(), 1_000, &NoNames).render().contains("renew"));
+        c.state = CardState::Review;
+        c.claim_id = None;
+        assert!(!owner_renews(&c, me.as_uuid()), "her name on a card with no claim is history");
+    }
+
+    #[test]
     fn her_own_lapsed_claim_reads_as_hers_and_resumable() {
         // what this catches: the live stall. Every citizen was reading its OWN
         // expired claim and concluding the work was taken. Her own lapsed hold
@@ -481,7 +542,7 @@ mod tests {
         let me_peer = PeerId::new();
         let c = card(Some(me_peer), true, Some(500));
         let h = holder(&c, me_peer.as_uuid(), 1_000, &NoNames);
-        assert!(h.is_self);
+        assert!(h.is_self());
         assert_eq!(
             h.render(),
             "claim lapsed (was YOURS) — claimable, resume it"

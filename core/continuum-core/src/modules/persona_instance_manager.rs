@@ -117,7 +117,7 @@ impl ServiceModule for PersonaInstanceManagerService {
                 // renewal takes the live holds from it; the handoff record takes the rest
                 // (her cards in Review, the reviews she owes) — card 49b5e806, Kimi's #4.
                 let owned =
-                    match crate::persona::work_board::board_index::scoped_board_owned_by(rt.airc().as_ref())
+                    match crate::persona::work_board::her_boards::scoped_board_owned_by(rt.airc().as_ref())
                         .await
                     {
                         Ok(owned) => owned,
@@ -172,12 +172,6 @@ impl ServiceModule for PersonaInstanceManagerService {
         self.0.as_ref()
     }
 }
-
-/// The authored bio for a role — the role_template `bio_template` verbatim
-/// (`{name}` substituted by the caller). One source: the same templates the
-/// spawner plans from, so the published airc bio and the role's self-concept
-/// never drift. `Custom` has no authored template → a neutral one-liner (the
-/// persona edits her own card from there; profile facets override upstream).
 
 #[cfg(test)]
 mod tests {

@@ -21,7 +21,7 @@
 //! - HEADER_COMMAND_PATH / HEADER_COMMAND_KIND stamp the path and kind (the ingress
 //!   contract decides authority on them before decoding)
 //! - kind == KIND_PEER, path == "ai/generate", env == None in the body
-//! - params decode as TextGenerationRequest and the messages survived
+//! - params decode as ai/generate's GenerateParams and the request's messages survived
 //!
 //! Reply (substrate → caller):
 //! - AircCommandResponse::Ok carries the serialized TextGenerationResponse, every field
@@ -135,8 +135,10 @@ async fn spawn_ai_generate_responder(
         assert_eq!(request.kind, KIND_PEER);
         assert_eq!(request.path, "ai/generate");
         assert_eq!(request.env, None);
-        let decoded: TextGenerationRequest =
-            serde_json::from_value(request.params).expect("params decode as TextGenerationRequest");
+        // `ai/generate` carries the request under its own key; the command envelope owns `requestId`.
+        let decoded = serde_json::from_value::<continuum_core::commands::ai::generate::GenerateParams>(request.params)
+            .expect("params decode as ai/generate's GenerateParams")
+            .request;
         assert!(!decoded.messages.is_empty(), "non-empty messages");
         let correlation = frame.correlation();
         handler.on_addressed(frame).await;
@@ -166,13 +168,14 @@ async fn round_trip() {
             estimated_cost: None,
         },
         response_time_ms: 123,
-        request_id: "test-req-1".to_string(),
+        request_id: continuum_engine::ai::RequestId::mint(),
         content: None,
         tool_calls: None,
         routing: None,
         error: None,
         reasoning: None,
         timing: None,
+        generated: None,
     };
 
     // peer_a = remote substrate; the barrier signals once its inbox is open.
@@ -197,12 +200,13 @@ async fn round_trip() {
             role: "user".to_string(),
             content: MessageContent::Text("ping?".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("you are a substrate-side echo".to_string()),
         model: Some("qwen3.5-4b-code-forged".to_string()),
         temperature: Some(0.7),
         max_tokens: Some(64),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     };
 
     let started = std::time::Instant::now();

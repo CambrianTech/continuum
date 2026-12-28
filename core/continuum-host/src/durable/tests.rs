@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 
 // what this catches: replace has rename(2) semantics on this platform through the arm that also
@@ -117,4 +118,52 @@ fn write_replace_keeping_keeps_the_mode_and_writes_through_a_link() {
     let fresh = dir.path().join("fresh.txt");
     write_replace_keeping(&fresh, b"first").unwrap();
     assert_eq!(std::fs::read(&fresh).unwrap(), b"first", "a file that does not exist yet is created");
+}
+
+// what this catches: the core's stderr file, which launchd holds open, growing without bound (1.9 GB on the M5,
+// 2026-12-17), or a trim that orphans the open handle so every later line is lost.
+#[test]
+fn a_file_held_open_keeps_its_newest_bytes_beside_it_and_its_handle_still_writes() {
+    use std::io::Write;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("service.err.log");
+    std::fs::write(&path, [vec![b'a'; 10], vec![b'b'; 64]].concat()).unwrap();
+    let mut held = std::fs::OpenOptions::new().append(true).open(&path).unwrap();
+    keep_newest_beside(&path, 64).unwrap();
+    held.write_all(b"after").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"after", "the open handle writes to the emptied file");
+    assert_eq!(std::fs::read(dir.path().join("service.err.log.1")).unwrap(), vec![b'b'; 64], "the newest bytes are kept");
+    keep_newest_beside(&dir.path().join("absent.log"), 64).unwrap();
+}
+
+// what this catches: the read copy dropping or repeating a piece (a source larger than one read and not a multiple
+// of it), or replacing a file already at the address. Why it reads at all cannot be shown without a GPU: an APFS
+// clone carried none of what Metal wrote through the block's mapping (the M5, 2026-12-18; the probe and its log are
+// the receipt in the PR), so the kept optimizer block must never go back to `std::fs::copy`.
+#[test]
+fn a_read_copy_is_every_byte_once_and_never_replaces() {
+    let dir = tempfile::tempdir().unwrap();
+    let (from, to) = (dir.path().join("block.opt"), dir.path().join("kept.iwo"));
+    let len = 2 * COPY_PIECE + 4_097;
+    let bytes: Vec<u8> = (0..len).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&from, &bytes).unwrap();
+    assert_eq!(copy_read_new(&from, &to).unwrap(), len as u64);
+    assert!(std::fs::read(&to).unwrap() == bytes, "the copy is the source, byte for byte");
+    assert_eq!(copy_read_new(&from, &to).unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+}
+
+// what this catches (regression for card 18b9fe3f, CI job 161128322521): a dropped lock that stays held while a copy
+// of its open file description lives, as a child forked on another thread has until it execs. The store that just
+// closed was then refused its own directory as a second writer.
+#[test]
+fn a_dropped_lock_is_free_at_once_though_a_copy_of_its_description_lives() -> std::io::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("store.writer");
+    let held = lock_path(&path, false)?;
+    let copy = held.description()?;
+    assert_eq!(lock_path(&path, false).map(drop).map_err(|refused| refused.kind()), Err(std::io::ErrorKind::WouldBlock), "held, it refuses a second locker");
+    drop(held);
+    lock_path(&path, false).map(drop)?;
+    drop(copy);
+    Ok(())
 }

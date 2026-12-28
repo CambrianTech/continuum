@@ -242,3 +242,22 @@ if grep -q '^cargo build ' "$FIXTURE_TRACE"; then cat "$FIXTURE_TRACE" >&2; exit
 grep -q 'names `avatars`' "$scratch/output"
 rm -f "$fixture_home/.continuum/config.env"
 echo "PASS an unrecognized node profile refuses the build, naming the word"
+
+# ── A Mac's avatar frame converter is the metal backend's (core-features.sh) ──
+# what this catches: a Mac build with avatars and calls but no `metal`. The Metal converter
+# is gated on that feature (continuum-live, live/video/mod.rs), so such a build would publish
+# through an IOSurface bridge nothing fills; the profile refuses it and names the feature.
+(
+  . "$script_dir/../lib/core-features.sh"
+  export CONTINUUM_NODE_FEATURES=livekit-webrtc,avatar-3d
+  select_core_features "Darwin arm64" 2>/dev/null
+  [ "$CONTINUUM_FEATURES" = "--features metal,accelerate,livekit-webrtc,avatar-3d" ]
+  status=0
+  select_core_features "Darwin x86_64" 2> "$scratch/refused" || status=$?
+  [ "$status" != 0 ]
+  grep -q 'avatar-3d' "$scratch/refused"
+  export CONTINUUM_NODE_FEATURES=livekit-webrtc
+  select_core_features "Darwin x86_64" 2>/dev/null
+  [ "$CONTINUUM_FEATURES" = "--features llama/mac-cpu-only,livekit-webrtc" ]
+)
+echo "PASS a Mac with avatars and calls builds with metal, and one without metal is refused by name"

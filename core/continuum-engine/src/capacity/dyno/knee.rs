@@ -379,7 +379,7 @@ impl Admission for TodaysLanes {
         let (gate, priority) = (self.gate, self.priority);
         let pending = self.pending.entry(index).or_insert_with(|| {
             let persona = uuid::Uuid::from_u128(index as u128 + 1);
-            Box::pin(gate.serving_lane_request(Some(persona), priority, None).1)
+            Box::pin(gate.serving_lane_request(Some(persona), priority, None))
         });
         let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
         match pending.as_mut().poll(&mut cx) {

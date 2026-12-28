@@ -35,6 +35,7 @@ crate::action_command! {
     pub struct ListEventClasses;
     name: "events/list-classes",
     access: AiSafe,
+    effect: Observes,
     params: ListEventClassesParams,
     output: EventClassList,
     run(_this, _ctx, _p) => {

@@ -3,6 +3,7 @@
 // Re-generate: npx tsx generator/generate-rust-bindings.ts
 
 export type { GridNode } from './GridNode';
+export type { InFlightPrefill } from './InFlightPrefill';
 export type { NodeCapability } from './NodeCapability';
 export type { ResidentAlarm } from './ResidentAlarm';
 export type { ResidentAlarmState } from './ResidentAlarmState';

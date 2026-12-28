@@ -205,7 +205,7 @@ impl ServingDaemonModule {
     /// the choice among whatever remains.
     /// What to tell a human when nothing is serving. "No local weights" is a LIE when the
     /// weights are there and every candidate was refused for a nameable reason.
-    pub(super) fn no_candidate_reason(&self) -> String {
+    pub(super) fn unserved(&self) -> Unserved {
         let intent = self.intent.snapshot();
         let (kept, refused) = servable_candidates_with_refusals(
             &self.catalog.snapshot(),
@@ -213,22 +213,25 @@ impl ServingDaemonModule {
             &intent.pinned,
         );
         if !kept.is_empty() {
-            return "a candidate exists but no plan was produced — read serving.plan".to_string();
+            return Unserved { no_model: None, reason: "a candidate exists but no plan was produced — read serving.plan".to_string() };
         }
         if refused.is_empty() {
-            return "no servable model on disk — the planner found no local weights to \
-                    bring up (pull one with `continuum models/pull`)"
-                .to_string();
+            return Unserved {
+                no_model: Some(NoModel::NoWeights),
+                reason: "no servable model on disk — the planner found no local weights to \
+                         bring up (pull one with `continuum models/pull`)"
+                    .to_string(),
+            };
         }
         let named = refused
             .iter()
             .map(|r| format!("{} ({})", r.model_id, r.reason))
             .collect::<Vec<_>>()
             .join("; ");
-        format!(
-            "no candidate to host citizens — {} model(s) on disk were refused: {named}",
-            refused.len()
-        )
+        Unserved {
+            no_model: Some(NoModel::EveryModelRefused),
+            reason: format!("no candidate to host citizens — {} model(s) on disk were refused: {named}", refused.len()),
+        }
     }
 
     #[cfg(test)]

@@ -188,12 +188,13 @@ fn build_remote_request() -> RemoteInferenceRequest {
             role: "user".to_string(),
             content: MessageContent::Text("hostile ping".to_string()),
             name: None,
+            generated: None,
         }],
         system_prompt: Some("federated-alignment chaos test".to_string()),
         model: Some("benign".to_string()),
         temperature: Some(0.0),
         max_tokens: Some(16),
-        ..Default::default()
+        ..TextGenerationRequest::mint(Vec::new())
     })
 }
 

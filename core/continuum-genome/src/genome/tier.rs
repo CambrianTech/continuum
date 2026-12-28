@@ -1,7 +1,7 @@
 //! `TierRole`: where a recalled artifact lives, as the recall ranker scores it
 //! (`recall_scoring::local_role_score`). Per GENOME-FOUNDRY-SENTINEL Part 2.
 //!
-//! Gene residency on the engine (device, host RAM) is `genome::gene_residency`; the per-persona
+//! Gene residency on the engine (device, host RAM) is the engine's (`llamacpp/gene_load.rs`); the per-persona
 //! working-set stack these roles once fed (local_manager, manager, store, blob, bus, working_set)
 //! was never wired and is deleted (Fable, Cormac agreed on airc 2026-10-24).
 

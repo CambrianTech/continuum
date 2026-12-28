@@ -2,6 +2,10 @@
 
 export type GithubPrCommentParams = { 
 /**
+ * `owner/name`; omit for your workspace's.
+ */
+repo?: string, 
+/**
  * The pull request number to comment on.
  */
 number: number, 

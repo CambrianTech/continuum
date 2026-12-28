@@ -22,7 +22,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use dashmap::DashMap;
 
 use crate::ai::adapter::AIProviderAdapter;
 use crate::ai::types::{EmbeddingInput, EmbeddingRequest};
@@ -36,6 +35,8 @@ mod embedding_cache_max;
 pub use embedding_cache_max::*;
 mod try_neural_embedder;
 pub use try_neural_embedder::*;
+mod null;
+pub use null::{Null, TailBasis};
 #[cfg(any(test, feature = "test-fixtures"))]
 mod counting_embedder;
 #[cfg(any(test, feature = "test-fixtures"))]

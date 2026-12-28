@@ -159,7 +159,7 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         view.push(ViewClaim { claim, consumer, arrived: 0 });
     }
     let want = request["maxTokens"].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or(reply_need); // unwrap_or: a request with no cap wants its need
-    ActClaims {
+    ActClaims { reads: None,
         framing: Head::free(Leveled::one(Rungs::whole(tok(system.chars().count())))),
         required,
         newest,
@@ -168,6 +168,8 @@ fn claims(act: &Act, reply_need: u32, price: ContextPrice) -> ActClaims {
         last_move,
         history: Span { floor: 0, min: 0, want: tok(history) },
         reply: FlexClaim { source_id: id::REPLY.into(), priority: if acting { 10 } else { 4 }, floor_tokens: reply_need, min_tokens: reply_need, max_tokens: want.max(reply_need), required: true },
+        // a captured act's view starts at each source's floor: what its epoch holds in the engine
+        view_held: view.iter().map(|v| v.claim.floor_tokens).fold(0u32, u32::saturating_add),
         view,
         price,
         // A capture does not carry the model row: the dyno bounds her need by her grant.
@@ -292,10 +294,10 @@ pub fn main(args: Vec<String>) -> Result<(), Box<dyn std::error::Error>> {
             c.tools_sent.push(f64::from(unpriced.chosen(id::TOOLS).map_or(0, |choice| choice.cost))); // map_or: tools are always chosen
             c.tools_kept.push(f64::from(priced.chosen(id::TOOLS).map_or(0, |choice| choice.cost))); // map_or: as above
             let (slot, held) = match priced.priced {
-                Priced::Held { held, .. } => (0, f64::from(held) / f64::from(act.window.max(1))),
+                Priced::Held { held, .. } | Priced::Trial { held, .. } => (0, f64::from(held) / f64::from(act.window.max(1))), // a trial holds a window too
                 Priced::WindowBinds => (1, 1.0),
                 Priced::OutsideMeasured { .. } => (2, 1.0),
-                Priced::Unmeasured => (3, 1.0),
+                Priced::Unmeasured | Priced::Sent => (3, 1.0), // a replayed act is priced as a new one: none is Sent
             };
             c.decided[slot] += 1;
             c.held.push(held);

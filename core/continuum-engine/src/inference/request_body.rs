@@ -128,17 +128,7 @@ pub(crate) fn finish_body(
 
             // Add tool_choice if specified
             if let Some(choice) = &request.tool_choice {
-                match choice {
-                    ToolChoice::Mode(mode) => {
-                        body["tool_choice"] = json!(mode);
-                    }
-                    ToolChoice::Specific { name } => {
-                        body["tool_choice"] = json!({
-                            "type": "function",
-                            "function": { "name": name }
-                        });
-                    }
-                }
+                body["tool_choice"] = openai_tool_choice(choice);
             }
         }
     }
@@ -175,23 +165,33 @@ pub(crate) fn finish_body(
 
 // ── the head of assembly (carve 4): messages → base body ─────────────────────────
 
+/// Both HTTP and the in-process template take OpenAI choices. The engine calls a required call "any".
+pub(super) fn openai_tool_choice(choice: &ToolChoice) -> Value {
+    match choice {
+        ToolChoice::Mode(mode) if mode == "any" => json!("required"),
+        ToolChoice::Mode(mode) => json!(mode),
+        ToolChoice::Specific { name } => json!({"type": "function", "function": {"name": name}}),
+    }
+}
+
 /// The OpenAI `tools` param for a set of tool specs. One mapping: serving sends it,
 /// and the engine trainer sends the same list so a lived turn renders with the tool
 /// block it was served with.
 pub fn openai_tools(tools: &[crate::ai::types::NativeToolSpec]) -> Vec<Value> {
-    tools
-        .iter()
-        .map(|tool| {
-            json!({
-                "type": "function",
-                "function": {
-                    "name": tool.name,
-                    "description": tool.description,
-                    "parameters": tool.input_schema
-                }
-            })
-        })
-        .collect()
+    tools.iter().map(openai_tool).collect()
+}
+
+/// One tool as the OpenAI wire carries it: the function signature a chat template lists, and the one her view
+/// says a tool as when her head does not show it.
+pub fn openai_tool(tool: &crate::ai::types::NativeToolSpec) -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.input_schema
+        }
+    })
 }
 
 /// One tool call as the OpenAI wire carries it: arguments as a JSON string.
@@ -653,7 +653,7 @@ mod tests {
     fn a_response_format_never_turns_her_thinking_off_only_her_think_term_does() {
         use crate::ai::types::{ResponseFormat, Think, ThinkBudget};
         for format in [ResponseFormat::JsonObject, ResponseFormat::Text] {
-            let request = TextGenerationRequest { purpose: Some(ACT_PURPOSE.into()), response_format: Some(format.clone()), ..Default::default() };
+            let request = TextGenerationRequest { purpose: Some(ACT_PURPOSE.into()), response_format: Some(format.clone()), ..TextGenerationRequest::mint(Vec::new()) };
             let mut body = json!({ "model": "m", "max_tokens": 434 });
             assert!(finish_body(&gateway(true), &request, "m", false, Think::Budget(ThinkBudget(40)), &mut body).is_ok());
             assert!(body.get("chat_template_kwargs").is_none(), "{format:?}: the format constrains the answer, not the think");
@@ -716,7 +716,7 @@ mod tests {
         assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(3)).1, Some(4), "every message is view");
         assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(4)).1, None);
 
-        let request = TextGenerationRequest { messages: this_act.to_vec(), view_messages: Some(2), ..Default::default() };
+        let request = TextGenerationRequest { messages: this_act.to_vec(), view_messages: Some(2), ..TextGenerationRequest::mint(Vec::new()) };
         let served = build_base_body(&gateway(true), &request, "m", true, true);
         assert_eq!(served["view_messages"], json!(2), "no system prompt: note and the reply");
         assert!(build_base_body(&gateway(false), &request, "m", true, true).get("view_messages").is_none());
@@ -740,7 +740,7 @@ mod tests {
         let request = TextGenerationRequest {
             tools: Some(vec![spec("commands_help")].into()),
             tail_tools: Some(vec![spec("code_git_apply")]),
-            ..Default::default()
+            ..TextGenerationRequest::mint(Vec::new())
         };
         let cfg = gateway;
         let mut served = json!({ "model": "m" });

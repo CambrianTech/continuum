@@ -29,6 +29,23 @@
         assert!(!expected_home.exists());
     }
 
+    // what this catches (airc #1770): custody makes opening a home never add a citizen beside others, and a birth is an
+    // open. Her own home holds nobody yet, so she is made there, under the id her name came from, and is herself again at
+    // the next start.
+    #[tokio::test]
+    async fn a_newborn_is_made_in_her_own_empty_home_and_stays_herself() {
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("airc");
+        let her = PeerId::from_uuid(Uuid::from_u128(0x2f50));
+        let nobody_listens = temp.path().join("no-daemon.sock");
+        let born = Airc::attach_as_with_peer_id(&home, "newborn", &nobody_listens, her).await.expect("test: born");
+        assert_eq!(born.peer_id(), her);
+        drop(born);
+        let other = PeerId::from_uuid(Uuid::from_u128(0xdead));
+        let again = Airc::attach_as_with_peer_id(&home, "newborn", &nobody_listens, other).await.expect("test: started again");
+        assert_eq!(again.peer_id(), her, "her stored identity, whatever id is offered");
+    }
+
     /// Slice 4 of #142 migration safety claim: when bootstrap is
     /// called for a persona whose pre-Slice-4 home
     /// (`<root>/personas/<name>/airc/`) exists on disk, the
@@ -62,14 +79,14 @@
             crate::runtime::command_executor::CommandExecutor::new(dummy_registry),
         );
 
-        let result = PersonaAircRuntime::bootstrap(
-            Uuid::new_v4(),
-            "maya",
-            root,
-            PathBuf::from("/nonexistent/daemon.sock"),
-            crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
-            dummy_executor,
-        )
+        let result = PersonaAircRuntime::bootstrap(AircBirth {
+            persona_id: Uuid::new_v4(),
+            agent_name: "maya".to_owned(),
+            continuum_root: root,
+            daemon_socket: PathBuf::from("/nonexistent/daemon.sock"),
+            source: crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
+            executor: dummy_executor,
+        })
         .await;
 
         // `PersonaAircRuntime` doesn't impl Debug (Arc<dyn ...>
@@ -78,7 +95,6 @@
             Err(PersonaAircRuntimeError::LegacyLayoutDetected {
                 legacy: l,
                 new,
-                new_parent,
             }) => {
                 assert_eq!(l, legacy);
                 assert_eq!(
@@ -87,10 +103,6 @@
                         .join("personas")
                         .join("maya")
                         .join("airc")
-                );
-                assert_eq!(
-                    new_parent,
-                    root.join("citizens").join("personas").join("maya")
                 );
             }
             Err(other) => panic!(

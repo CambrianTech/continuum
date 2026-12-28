@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use crate::ai::types::{ToolCall, ToolResult};
-use crate::cognition::tool_executor::tool_output::Reopen;
+use crate::cognition::result_store::reopen::Reopen;
 
 use super::recency::{
     humanize_result_content, render_act_for_recall,
@@ -511,7 +511,7 @@ mod tests {
             use crate::ai::types::ResultCustody;
             let handle = "8472d4bd946023ac";
             let content = format!("header\n{}END_OF_SAVED_RESULT", "source line\n".repeat(100));
-            for verdict in [ToolVerdict::Succeeded, ToolVerdict::Failed, ToolVerdict::Running] {
+            for verdict in [ToolVerdict::Succeeded, ToolVerdict::SucceededAndYielded, ToolVerdict::Failed, ToolVerdict::Running] {
                 let mut o = obs(ActVerdict::Declared(verdict), None, &content);
                 assert!(!o.render_recall("").contains("Saved result:"));
                 for custody in [

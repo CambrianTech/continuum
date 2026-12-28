@@ -16,7 +16,7 @@ The reactive cognition contract specifies what happens when a frame arrives: the
 - A persona consolidating dozens of small engrams into a single coherent concept.
 - A persona running its own self-improvement loop without a user prompting it.
 
-These are *individual thought*. They are slow, intermittent, event-driven, and orthogonal to reactive turns. Latency can be minutes, hours, days. The substrate runs them in background lanes; they wake on relevant signals; they emit refined artifacts back into the genome pool when they reach quality.
+These are *individual thought*. They are slow, intermittent, event-driven, and orthogonal to reactive turns. Latency can be minutes, hours, days. The substrate runs them in background lanes; they wake on relevant signals; they emit refined artifacts back into the gene pool when they reach quality.
 
 The architectural beauty Joel asked for: **even with current LLMs, a substrate that gives every persona a real thought process — event-driven, latency-tolerant, iterative — produces qualitatively better cognition than any single LLM call.** Quality comes from iteration, reflection, and chained reasoning over time. The substrate makes that cheap.
 
@@ -283,7 +283,7 @@ Crystallization is the moment a thought becomes part of the persona's long-term 
 4. `EmissionSelector::ThoughtCrystallized` fires. Sentinel-observer subscribes; the engram becomes a candidate training signal.
 5. The thought is marked `ThoughtStage::Crystallized` and detached from the active-thought slot of its curiosity. The curiosity is either marked `Resolved` (if the thought satisfied it) or stays `Active` for further exploration.
 
-The crystallized engram now participates in `demand-aligned-recall` for future turns. The persona's *next* relevant turn can pull this thought as recall material. **The thought becomes the persona's own contribution to the genome pool.**
+The crystallized engram now participates in `demand-aligned-recall` for future turns. The persona's *next* relevant turn can pull this thought as recall material. **The thought becomes the persona's own contribution to the gene pool.**
 
 ## Recall Integration: Where Reactive Cognition Meets Thought
 
@@ -341,7 +341,7 @@ The thought-process surface is "done" when the following are provable on canary,
 
 1. **Cross-curiosity thought interference.** Two curiosities can produce thoughts that contradict each other. Tentative: a `ConflictResolution` reasoning kind fires when a `Compare` step finds direct contradiction with an active thought under another curiosity. The persona must reconcile or mark one Retired.
 
-2. **Sentinel's role in thought-template refinement.** Should sentinel refine the reasoning-kind prompts per persona? Tentative: yes, in v2. v1 uses hand-coded templates; sentinel observes which sequences crystallize well, refines templates as `RefinedArtifact`s in the genome pool. Templates become per-persona variants.
+2. **Sentinel's role in thought-template refinement.** Should sentinel refine the reasoning-kind prompts per persona? Tentative: yes, in v2. v1 uses hand-coded templates; sentinel observes which sequences crystallize well, refines templates as `RefinedArtifact`s in the gene pool. Templates become per-persona variants.
 
 3. **User-visible thought.** Should a user be able to see what the persona is currently thinking about? Tentative: opt-in. The persona's identity state has a `thought_visibility` field; default is "private" but the user can set "summary" (current_summary visible) or "full" (whole reasoning chain visible, for transparency-first deployments).
 

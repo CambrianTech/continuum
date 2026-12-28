@@ -106,6 +106,9 @@ struct Entry {
 #[derive(Default)]
 pub(crate) struct Tail {
     entries: Vec<Entry>,
+    /// Who may read what this turn's room says (its ask, her statement, the framing): every item is at least this
+    /// private. Her act's call and result are also as private as the room her act was made in.
+    visibility: continuum_context::perceived::Visibility,
     answer: Option<Answer>,
     attachments: Vec<ContentPart>,
     /// The tail as her view last judged it, placed in the prompt's slots
@@ -118,9 +121,13 @@ impl Tail {
     /// statement, her call and its result (her result nearest generation); without one, her
     /// statement and then the ask (the ask last, where she answers it: the 2026-07-20 parrot fix).
     /// The framing leads both.
-    pub(crate) fn of(persona: uuid::Uuid, parts: Parts) -> Self {
+    ///
+    /// `visibility` is who may read the room this turn is in, named by every caller: an item of her tail that
+    /// said nothing was Shared, and so was her act from her mind room in the prompt of an open room, and in her
+    /// view once served (Cormac on #6658).
+    pub(crate) fn of(persona: uuid::Uuid, visibility: continuum_context::perceived::Visibility, parts: Parts) -> Self {
         let Parts { framing, ask, world, statement, acted } = parts;
-        let mut tail = Self::default();
+        let mut tail = Self { visibility, ..Self::default() };
         if let Some(text) = framing {
             tail.push(Part::Framing, said(persona, "framing", ContextMessage::user(text)));
         }
@@ -150,14 +157,15 @@ impl Tail {
 
     /// The room's working-context block as her tail's item, judged after the fit that sizes it:
     /// it sits ahead of the framing, with the grounding a refusal's refit keeps frozen.
-    pub(crate) fn context(persona: uuid::Uuid, block: String) -> Self {
-        let mut tail = Self::default();
-        tail.push(Part::Context, said(persona, "context", ContextMessage::user(block)));
+    pub(crate) fn context(persona: uuid::Uuid, visibility: continuum_context::perceived::Visibility, block: &str) -> Self {
+        let mut tail = Self { visibility, ..Self::default() };
+        tail.push(Part::Context, said(persona, "context", ContextMessage::user(block.to_owned())));
         tail
     }
 
     fn push(&mut self, part: Part, item: Item<ContextMessage>) {
-        self.entries.push(Entry { part, item });
+        let visibility = item.visibility().with(self.visibility);
+        self.entries.push(Entry { part, item: item.with_visibility(visibility) });
     }
 
     fn push_some(&mut self, part: Part, item: Option<Item<ContextMessage>>) {
@@ -172,15 +180,16 @@ impl Tail {
     fn act(&mut self, persona: uuid::Uuid, acted: Acted) {
         let Acted { seq, newest, words, calls, results, run, attachments } = acted;
         let act = element(persona, Producer::Act, &seq.to_be_bytes());
-        let (cause, identity, content) = match &newest {
-            Some(item) => (item.cause(), item.act(), item.content()),
-            None => (Cause::Root(Origin::ActivityStart), None, Content::Absent),
+        // An act her memory no longer renders is hers alone: nothing says which room it was made in.
+        let (cause, identity, content, hers) = match &newest {
+            Some(item) => (item.cause(), item.act(), item.content(), item.visibility()),
+            None => (Cause::Root(Origin::ActivityStart), None, Content::Absent, continuum_context::perceived::Visibility::Private),
         };
         let call = (!calls.is_empty()).then(|| {
             let key = format!("act/{seq}/call");
             let mut parts: Vec<NativePart> = words.map(NativePart::Text).into_iter().collect();
             parts.extend(calls.iter().map(|call| NativePart::ToolUse { id: call.id.clone(), name: call.name.clone(), input: ToolInput(call.input.clone()) }));
-            Item::whole(element(persona, Producer::Tail, key.as_bytes()), cause, key, ContextMessage::native(Role::Assistant, parts))
+            Item::whole(element(persona, Producer::Tail, key.as_bytes()), cause, key, ContextMessage::native(Role::Assistant, parts)).with_visibility(hers)
         });
         let follows = call.as_ref().map_or(cause, |call| Cause::Of(call.id())); // map_or: a legacy receipt has no call; it follows her act's cause
         let (message, answer) = match results {
@@ -205,7 +214,7 @@ impl Tail {
                 (ContextMessage::native(Role::User, parts), answer)
             }
         };
-        let result = Item::rendered(act, follows, format!("act/{seq}/result"), message, content);
+        let result = Item::rendered(act, follows, format!("act/{seq}/result"), message, content).with_visibility(hers);
         let result = match identity.filter(|_| answer.is_some()) {
             Some(identity) => result.with_act(identity),
             None => result,
@@ -317,7 +326,7 @@ mod tests {
             ContextMessage::user(format!("[result #{seq}] {output}")),
             Content::Hashed(ContentHash::of(output)),
         )
-        .with_act(Act { fingerprint: Fingerprint::of([("tool/output", br#"{"outputId":"255452cef96d2177"}"#.as_slice())]), effect: ToolEffect::Reopens });
+        .with_act(Act { fingerprint: Fingerprint::of([("tool/output", br#"{"outputId":"255452cef96d2177"}"#.as_slice())]), effect: ToolEffect::Reopens, refused: None });
         Acted {
             seq,
             newest: Some(newest),
@@ -339,7 +348,7 @@ mod tests {
     fn her_tail_renders_her_round_in_the_order_and_protocol_the_engine_is_sent() {
         let persona = uuid::Uuid::new_v4();
         let ask = Ask { key: "event-1".to_owned(), role: Role::User, line: "Operator: start with f1.rs".to_owned() };
-        let tail = Tail::of(persona, Parts { framing: Some("[now 12:00Z]".to_owned()), ask: Some(ask), acted: Some(reopen(2, persona)), ..Default::default() });
+        let tail = Tail::of(persona, continuum_context::perceived::Visibility::Shared, Parts { framing: Some("[now 12:00Z]".to_owned()), ask: Some(ask), acted: Some(reopen(2, persona)), ..Default::default() });
         let parts: Vec<Option<Part>> = tail.items().iter().map(|item| tail.part(item.id())).collect();
         assert_eq!(parts, [Some(Part::Framing), Some(Part::Stimulus), Some(Part::Call), Some(Part::Result)]);
         let sent: Vec<ChatMessage> = tail.items().iter().map(|item| item.full().to_chat()).collect();
@@ -353,7 +362,7 @@ mod tests {
             }
             other => panic!("her round is native protocol: {other:?}"),
         }
-        let quiet = Tail::of(persona, Parts { statement: Some("Looking at it.".to_owned()), world: Some("the room is quiet".to_owned()), ..Default::default() });
+        let quiet = Tail::of(persona, continuum_context::perceived::Visibility::Shared, Parts { statement: Some("Looking at it.".to_owned()), world: Some("the room is quiet".to_owned()), ..Default::default() });
         let parts: Vec<Option<Part>> = quiet.items().iter().map(|item| quiet.part(item.id())).collect();
         assert_eq!(parts, [Some(Part::Statement), Some(Part::Stimulus)], "with no act, the ask is last");
     }
@@ -364,7 +373,7 @@ mod tests {
     #[test]
     fn a_repeat_of_her_newest_result_stays_the_tool_result_answering_her_call() {
         let persona = uuid::Uuid::new_v4();
-        let tail = Tail::of(persona, Parts { acted: Some(reopen(2, persona)), ..Default::default() });
+        let tail = Tail::of(persona, continuum_context::perceived::Visibility::Shared, Parts { acted: Some(reopen(2, persona)), ..Default::default() });
         let Some(result) = tail.items().into_iter().find(|item| tail.part(item.id()) == Some(Part::Result)) else {
             panic!("test: her result is an item");
         };
@@ -377,5 +386,26 @@ mod tests {
             }
             MessageContent::Text(text) => panic!("a repeat is still her tool result: {text}"),
         }
+    }
+
+    // what this catches (Cormac on #6658): her act from her mind room carried Shared in the tail of a prompt in an
+    // open room, where the stream is open and a capture keeps its words; an act whose room nothing says read as
+    // Shared; and the ask of an open room marked hers because her act is.
+    #[test]
+    fn her_tail_carries_who_may_read_her_act_and_who_may_read_the_room() {
+        use continuum_context::perceived::Visibility::{Private, Shared};
+        let persona = uuid::Uuid::from_u128(7);
+        let ask = || Ask { key: "t1".to_owned(), role: Role::User, line: "Operator: what did it list?".to_owned() };
+        let hers_only = |tail: &Tail, parts: &[Part]| tail.entries.iter().all(|entry| (entry.item.visibility() == Private) == parts.contains(&entry.part));
+        let mut private_act = reopen(3, persona);
+        private_act.newest = private_act.newest.map(|item| item.with_visibility(Private));
+        let open_room = Tail::of(persona, Shared, Parts { ask: Some(ask()), acted: Some(private_act), ..Default::default() });
+        assert!(open_room.entries.len() >= 2 && hers_only(&open_room, &[Part::Call, Part::Result]), "her act is hers, the room's ask is not");
+        let mut unplaced = reopen(4, persona);
+        unplaced.newest = None;
+        assert!(hers_only(&Tail::of(persona, Shared, Parts { acted: Some(unplaced), ..Default::default() }), &[Part::Call, Part::Result]), "an act nothing places is hers alone");
+        let mind_room = Tail::of(persona, Private, Parts { ask: Some(ask()), acted: Some(reopen(5, persona)), ..Default::default() });
+        assert!(mind_room.entries.iter().all(|entry| entry.item.visibility() == Private), "everything said in her mind room is hers");
+        assert!(Tail::context(persona, Private, "the room's working context").entries.iter().all(|entry| entry.item.visibility() == Private));
     }
 }

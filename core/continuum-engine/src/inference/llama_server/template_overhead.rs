@@ -98,6 +98,7 @@ fn call(name: &str, input: serde_json::Value) -> ChatMessage {
         role: "assistant".into(),
         content: MessageContent::Parts(vec![ContentPart::ToolUse { id: "c1".into(), name: name.into(), input }]),
         name: None,
+        generated: None,
     }
 }
 

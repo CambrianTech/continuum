@@ -29,12 +29,16 @@
 //!   `a = 0`, so the next recompute drops it.
 //! - **No perception, no change.** Without a perception embedding, routed genes stay as they were.
 
+use super::known_trials::{Damaged, Known};
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
+use continuum_base::mind_room::Stream;
 use uuid::Uuid;
 
 use crate::ai::types::ActiveAdapterRequest;
 use crate::genome::gene_trial::Standing;
+use crate::genome::may_run::runnable;
 use crate::genome::signature::{GeneSignature, SignatureStore};
 
 /// How many σ above the space's unrelated null a region edge must sit: the same 2σ
@@ -43,7 +47,12 @@ const NULL_SIGMAS: f32 = 2.0;
 
 /// The leave edge's distance, as a multiple of the enter edge's (GENE-REUSE-FORK-MINT §3d:
 /// "enter at r, leave at 1.5 r").
-const LEAVE_DISTANCE_RATIO: f32 = 1.5;
+const LEAVE_AT_ENTER_DISTANCES: f32 = 1.5;
+
+/// A routed gene's depth `a` on its region's edge (outside it, it does not run) and at its center
+/// (fully inside): the unit interval its weight is read on, never a size.
+const ON_THE_EDGE: f32 = 0.0;
+const AT_THE_CENTER: f32 = 1.0;
 
 /// The turn's perception, embedded once by the caller (the composer stays pure and sync).
 #[derive(Debug, Clone, Copy)]
@@ -122,24 +131,44 @@ fn edges(signature: &GeneSignature, need: &Need<'_>) -> Option<(f32, f32)> {
         (None, Some(null)) => null,
         (None, None) => return None,
     };
-    Some((floor, 1.0 - LEAVE_DISTANCE_RATIO * (1.0 - floor)))
+    Some((floor, 1.0 - LEAVE_AT_ENTER_DISTANCES * (1.0 - floor)))
+}
+
+/// What she runs now, by gene path: the scales her held blocks were computed under, as the engine
+/// says them (`applied_basis`). Empty: nothing held, or the base alone.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Held(BTreeMap<PathBuf, f64>);
+
+impl FromIterator<(PathBuf, f64)> for Held {
+    fn from_iter<I: IntoIterator<Item = (PathBuf, f64)>>(genes: I) -> Self {
+        Self(genes.into_iter().collect())
+    }
+}
+
+impl Held {
+    /// What the blocks of `stream` (one of her streams, by its id) hold, as the engine last said it. A stream it
+    /// has not said (cold here) holds nothing, so her scales are computed fresh: there is no context to keep.
+    pub fn of(stream: Uuid) -> Self {
+        match crate::inference::applied_basis::of(stream) {
+            crate::inference::applied_basis::Applied::Observed(basis) => {
+                basis.genes.into_iter().map(|gene| (gene.path, f64::from(gene.scale))).collect()
+            }
+            crate::inference::applied_basis::Applied::Unobserved => Self::default(),
+        }
+    }
 }
 
 /// PURE: the phenotype for a turn, given her candidate genes, the turn's perception, how many
-/// genes the engine holds (`capacity`), and what she ran last turn (`previous`, with scales).
+/// genes the engine holds (`capacity`), and what her blocks hold (`held`, with scales).
 /// See the module docs for the rule.
 pub fn select(
     need: Option<&Need<'_>>,
     candidates: &[Candidate<'_>],
     capacity: usize,
-    previous: &[ActiveAdapterRequest],
+    held: &Held,
 ) -> Selection {
-    let was: BTreeMap<&str, f64> = previous
-        .iter()
-        .filter(|g| g.scale != 0.0)
-        .map(|g| (g.path.as_str(), g.scale))
-        .collect();
-    let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(c.gene.path.as_str()))).collect();
+    let was: BTreeMap<&Path, f64> = held.0.iter().filter(|(_, scale)| **scale != 0.0).map(|(path, scale)| (path.as_path(), *scale)).collect();
+    let routes: Vec<Route> = candidates.iter().map(|c| route(c, need, was.contains_key(Path::new(&c.gene.path)))).collect();
 
     // The routed genes in the set: inside (or held by hysteresis), heaviest `capacity` of them.
     let mut kept: Vec<(usize, f32)> = routes
@@ -155,17 +184,17 @@ pub fn select(
     let routed_was = routes
         .iter()
         .zip(candidates)
-        .filter(|(r, c)| matches!(r, Route::Distance { .. }) && was.contains_key(c.gene.path.as_str()))
+        .filter(|(r, c)| matches!(r, Route::Distance { .. }) && was.contains_key(Path::new(&c.gene.path)))
         .count();
-    let held: Option<Vec<f64>> = kept
+    let kept_scales: Option<Vec<f64>> = kept
         .iter()
-        .map(|(i, _)| was.get(candidates[*i].gene.path.as_str()).copied())
+        .map(|(i, _)| was.get(Path::new(&candidates[*i].gene.path)).copied())
         .collect::<Option<Vec<f64>>>()
         .filter(|w| w.len() == routed_was);
     let total: f32 = kept.iter().map(|(_, a)| a).sum();
     let mut scales = vec![0.0f64; candidates.len()];
     for (k, &(i, a)) in kept.iter().enumerate() {
-        scales[i] = match &held {
+        scales[i] = match &kept_scales {
             Some(w) => w[k],
             None => f64::from(a / total.max(1.0)),
         };
@@ -174,7 +203,7 @@ pub fn select(
         match r {
             Route::Unrouted => scales[i] = 1.0,
             Route::Kept => {
-                if let Some(&w) = was.get(candidates[i].gene.path.as_str()) {
+                if let Some(&w) = was.get(Path::new(&candidates[i].gene.path)) {
                     scales[i] = w;
                 }
             }
@@ -188,7 +217,7 @@ pub fn select(
         .into_iter()
         .map(|i| ActiveAdapterRequest { scale: scales[i], ..candidates[i].gene.clone() })
         .collect();
-    let now: BTreeMap<&str, f64> = genes.iter().map(|g| (g.path.as_str(), g.scale)).collect();
+    let now: BTreeMap<&Path, f64> = genes.iter().map(|g| (Path::new(&g.path), g.scale)).collect();
     let changed = now != was;
     let considered = candidates
         .iter()
@@ -212,38 +241,27 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
     else {
         return Route::Unrouted;
     };
-    let weight = ((similarity - floor) / (1.0 - floor)).clamp(0.0, 1.0);
+    let weight = ((similarity - floor) / (1.0 - floor)).clamp(ON_THE_EDGE, AT_THE_CENTER);
     let inside = weight > 0.0 || (was_on && similarity >= leave);
     Route::Distance { similarity, floor, leave, weight, inside }
 }
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
-/// focused line). `None` when her genome cannot be read (no serving base, an unreadable trial
-/// file): the caller then keeps the genome she has, and the reason is on the probe stream.
-pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
-    let base = crate::inference::llama_server::current_serving().active_model?;
-    let store = crate::genome::gene_trial::GeneTrials::default_store()?;
-    let trials = match store.load() {
-        Ok(trials) => trials,
-        Err(error) => {
-            continuum_base::probe!(
-                class = "genome.trial.unreadable",
-                persona = %persona,
-                error = error.as_str(),
-                "the gene trial file did not read: this turn keeps the genome she has"
-            );
-            return None;
-        }
-    };
-    let residency = crate::genome::gene_residency::GeneResidency::global();
-    let now_ms = continuum_base::time::EpochMs::now().millis();
-    let all = crate::genome::gene_trial::her_genes(&trials, persona, &base);
+/// focused line; empty when nothing was said, and then each gene stays as these blocks hold it, but for one that may run
+/// no more). Refused when her genome cannot be read (no serving base, an unreadable trial
+/// file): the turn is then not sent, and the reason is on the probe stream too. Beside
+/// it, what the blocks of `blocks` hold ([`Composed::held`]: the stream of hers this turn continues, each activity
+/// its own), so a changed set can wait for her view's start there. Read under her own id, a mind with a stream for
+/// each activity held nothing, and every changed set would have re-prefilled the context it reached.
+pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unread> {
+    let persona = blocks.owner();
+    let all = her_pool(persona)?;
+    // one her blocks hold but may not run counts as gone from her pool: it is not carried on, and her proposal applies
+    let holds = held_phenotype(blocks, runnable(&all));
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
-    let genes: Vec<ActiveAdapterRequest> =
-        all.into_iter().filter(|(_, standing)| standing.may_run()).map(|(gene, _)| gene).collect();
+    let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        residency.record_turn(persona, &Phenotype::default(), now_ms);
-        return Some(Phenotype::default());
+        return Ok(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -266,24 +284,102 @@ pub async fn compose(persona: Uuid, perception: &str) -> Option<Phenotype> {
         .collect();
     let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
         let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
-        Some((embedder.id().to_string(), embedder.embed(perception).await, embedder.unrelated_null()))
+        Some((embedder.id().to_string(), embedder.embed(perception).await.ok(), embedder.unrelated_null()))
     } else {
         None
     };
-    let need = embedded.as_ref().map(|(id, vector, null)| Need {
-        embedder_id: id,
-        vector,
-        unrelated_null: *null,
-    });
-    let previous = residency.previous(persona);
-    // Capacity: every gene she may run. Each is loaded in the engine (her trial loaded it), and
-    // one in host RAM pages back in on demand; the residency owner keeps her current ones on the
-    // device and pages the cold ones out under the one device budget.
-    let selection = select(need.as_ref(), &candidates, candidates.len(), &previous);
+    let need = embedded.as_ref().and_then(|(id, vector, null)| perceived(persona, id, vector.as_deref(), *null));
+    let held = Held::of(blocks.id());
+    // Capacity: every gene she may run. The engine loads one when a turn first wears it and leases its
+    // memory on the node's board (`llamacpp/gene_load.rs`).
+    let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
-    residency.record_turn(persona, &selection.phenotype, now_ms);
-    residency.schedule_reconcile();
-    Some(selection.phenotype)
+    let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
+    Ok(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
+}
+
+/// Why her genes could not be read. Never that she has none: that is a composition, of nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unread {
+    #[error("no model is served yet")]
+    NoBase,
+    #[error("there is no continuum home")]
+    NoHome,
+    #[error(transparent)]
+    Trials(#[from] Damaged),
+}
+
+/// Every gene of `persona`'s on the serving base with its standing.
+fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
+    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?;
+    let trials = Known::of(&trials).read()?;
+    Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
+}
+
+/// Whether anyone's genes can be read by what is known now: what a turn refused for them waits on. It only looks: a check that
+/// read the file would say what it found, and wake itself (Codex on #6635).
+pub fn readable() -> bool {
+    crate::inference::llama_server::current_serving().active_model.is_some()
+        && crate::genome::gene_trial::GeneTrials::default_store().is_some_and(|trials| Known::of(&trials).said().is_ok())
+}
+
+/// [`read_pool`], with a refusal's reason on the probe stream.
+fn her_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    read_pool(persona).inspect_err(|why| {
+        continuum_base::probe!(
+            class = "genome.trial.unreadable",
+            persona = %persona,
+            error = %why,
+            "her genes could not be read: this turn is not sent, neither bare nor in another activity's genes"
+        );
+    })
+}
+
+/// One turn's composition: the phenotype the composer chose, and what the blocks her turn continues hold.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Composed {
+    /// The stream it was composed for.
+    pub blocks: Stream,
+    /// The paths of every gene she may run now: what was chosen before and is not among them was retired since.
+    pub runnable: Vec<String>,
+    pub proposed: Phenotype,
+    /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
+    /// longer in her pool, so its request cannot be rebuilt and the proposal applies.
+    pub held: Option<Phenotype>,
+}
+
+/// What the blocks of `blocks` hold, as requests rebuilt from her gene `pool` at the scales the engine
+/// applied (see [`Composed::held`]).
+fn held_phenotype<'a>(blocks: Stream, pool: impl Iterator<Item = &'a ActiveAdapterRequest> + Clone) -> Option<Phenotype> {
+    let persona = blocks.owner();
+    let crate::inference::applied_basis::Applied::Observed(basis) = crate::inference::applied_basis::of(blocks.id()) else {
+        return None;
+    };
+    let genes = basis.genes.into_iter().map(|held| {
+        let gene = pool.clone().find(|gene| Path::new(&gene.path) == held.path.as_path());
+        if gene.is_none() {
+            continuum_base::probe!(class = "genome.select.held_gone", persona = %persona, path = %held.path.display(),
+                "a gene her blocks hold is no longer in her pool: her proposal applies, and she re-prefills");
+        }
+        gene.map(|gene| ActiveAdapterRequest { scale: f64::from(held.scale), ..gene.clone() })
+    });
+    genes.collect::<Option<Vec<_>>>().map(|genes| Phenotype { genes })
+}
+
+/// The turn's perception as the composer reads it, or `None` when the embed failed. A failed embed
+/// returns an empty vector; read as a perception, no signature matched it and every gene ran
+/// unrouted at 1.0, a new gene signature, so the engine threw away her whole context and
+/// re-prefilled it (the M5, 2026-11-29 17:39:05: the embedder's 40 MiB VRAM lease refused at 0
+/// available; Atlas and Benchy went unrouted, then flipped back at 18:04, 131,083 tokens
+/// re-prefilled on one turn). No perception: her genes keep their held scales (`Route::Kept`).
+fn perceived<'a>(persona: Uuid, embedder_id: &'a str, vector: Option<&'a [f32]>, unrelated_null: Option<(f32, f32)>) -> Option<Need<'a>> {
+    let Some(vector) = vector else {
+        continuum_base::probe!(class = "genome.select.unperceived", persona = %persona, embedder = embedder_id,
+            "the turn's perception did not embed: her genes keep their held scales");
+        return None;
+    };
+    Some(Need { embedder_id, vector, unrelated_null })
 }
 
 /// `genome.select`: every gene considered, its similarity, floor, leave edge, depth and the

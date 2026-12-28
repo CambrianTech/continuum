@@ -21,7 +21,7 @@
 //! Other wins from owning the inference call directly:
 //! - No HTTP hop (in-process call vs localhost roundtrip)
 //! - Full control of `n_gpu_layers`, batch sizes, sampling
-//! - Direct access to LoRA hot-swap via `LlamaCppBackend::ensure_adapter`
+//! - Direct access to LoRA hot-swap via `LlamaCppBackend::wear_gene`
 //! - Metal command-buffer timing available for real GPU-utilization
 //!   metrics (planned follow-up — addresses "we can't even see what
 //!   percent GPU was used" observability gap)
@@ -79,9 +79,16 @@ fn model_info_with_runtime(
 }
 
 mod chat_turn;
+mod spliced;
+mod tail_calls;
+mod turn_stream;
+// The body her turn renders from, for a tool that renders a captured call as serving did (the S5 replay).
+pub use chat_turn::{thinking_request, ChatTurnError};
 mod construction;
 mod provider;
 pub use construction::LlamaCppLaunch;
+mod engine_start;
+pub use engine_start::{EngineKv, EngineLaunch, EngineLaunchRefusal, Offload};
 mod payload;
 #[cfg(test)]
 mod tests;
@@ -91,7 +98,8 @@ use payload::{decode_audio_bytes, decode_image_bytes, sampling_config_from_reque
 #[derive(Clone, Copy)]
 enum GenerationSupport {
     EmbeddingOnly,
-    Enabled { context: u32 },
+    /// `context` is each mind's window; `streams` how many minds the Core binds at once, each on a stream of it.
+    Enabled { context: u32, streams: std::num::NonZeroU32 },
 }
 
 /// Typed failure for [`LlamaCppAdapter::try_new`] when the model
@@ -124,6 +132,9 @@ pub struct NoLocalModelLoadable {
 /// personas.
 pub struct LlamaCppAdapter {
     backend: Arc<RwLock<Option<Arc<LlamaCppBackend>>>>,
+    /// The lifecycle of the engine this adapter started (`start_engine`): its `Ready` geometry is the one
+    /// truth of the Core's window, the window every mind it serves is swapped in with.
+    engine: Arc<RwLock<Option<crate::inference::backends::persona_scheduler::Started>>>,
     model_path: PathBuf,
     last_throughput_tok_s: Arc<RwLock<f64>>,
     /// The model id this adapter serves. Resolved from the registry at
@@ -151,9 +162,9 @@ pub struct LlamaCppAdapter {
     /// Continuous-batching slot count. `None` = single-seq mode
     /// (the conservative qwen3.5 default — its recurrent /
     /// Gated-Delta-Net Metal graph aborts on multi-seq). When set,
-    /// the in-backend scheduler multiplexes N concurrent
-    /// generations through one shared model load via
-    /// `llamacpp_scheduler.rs`'s driver loop.
+    /// the in-backend scheduler admitted N concurrent generations. The
+    /// persona scheduler now serves one mind at a time whatever this says;
+    /// the field is removed with the lanes (serving integration S3).
     ///
     /// **Coordinator wiring:** `InferenceCoordinator::open_lane`
     /// admits up to `lane_budgets.max_concurrency` lanes against
@@ -185,5 +196,8 @@ pub struct LlamaCppAdapter {
     /// profile already resolved the right value (e.g., 0 on Compat
     /// tier while #131's Metal hang fix is pending).
     n_gpu_layers_override: Option<i32>,
+    /// How the backend is configured at load: the registry knobs above, or the node's one engine
+    /// exactly as serving launched it (then the knobs above are unused).
+    plan: engine_start::LoadPlan,
 }
 

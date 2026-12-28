@@ -25,6 +25,13 @@ pub fn continuum_home_with(before_default: impl FnOnce() -> Option<PathBuf>) -> 
     Ok(home)
 }
 
+/// Where camera frames are named under a continuum home, each bridge in a directory of its own
+/// (livekit-bridge `Cameras::join`). Spelled once, so the bridge that names frames there and the disk row
+/// that weighs them (`standard_tracked_dirs`, class `frame-blocks`) mean the same tree.
+pub fn frames_under(home: &Path) -> PathBuf {
+    home.join("sockets").join("frames")
+}
+
 /// An environment value that is set and not empty: an empty one is unset, as the shell's
 /// `${VAR:-default}` and `[ -n "$VAR" ]` read it, so the core and the lifecycle scripts never
 /// resolve two different homes from one environment (Codex on #5420).

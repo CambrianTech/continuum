@@ -2,6 +2,7 @@ use super::*;
 
 #[async_trait]
 impl ActionCommand for WorkSubmission {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "work/submission";
     // In hand when her held card puts it there (a review card, or her card once it carries a
     // submission: `work_preconditions::in_hand`), one `commands/help` away otherwise.

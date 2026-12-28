@@ -4,4 +4,4 @@
  * A failed job's failing-step log, or why GitHub did not serve it (a log is served some time after
  * the job ends; the annotations are there sooner).
  */
-export type GithubFailedLogRead = { "state": "read", log: string, } | { "state": "unavailable", why: string, };
+export type GithubFailedLogRead = { "state": "failure", log: string, of_lines: number, } | { "state": "whole", log: string, } | { "state": "unavailable", why: string, };

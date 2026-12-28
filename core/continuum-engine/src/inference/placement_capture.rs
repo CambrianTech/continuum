@@ -18,11 +18,11 @@
 //! Best-effort, same contract as the prompt sink: a write failure is logged and
 //! dropped, NEVER fails the lane spawn — observability is not load-bearing.
 
-use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::Path;
 use std::sync::Mutex;
 
+use crate::routing::capped_appender::CappedAppender;
 use serde::Serialize;
 
 /// Bumped when the on-disk record shape changes (replay readers gate on it).
@@ -75,16 +75,14 @@ impl PlacementCaptureSink for NoopPlacementCaptureSink {
 /// Appends one JSON line per placement decision to `<dir>/decisions.jsonl`.
 /// Mirrors [`JsonlPromptCaptureSink`](crate::cognition::prompt_capture::JsonlPromptCaptureSink).
 pub struct JsonlPlacementCaptureSink {
-    file: Mutex<File>,
+    file: Mutex<CappedAppender>,
 }
 
 impl JsonlPlacementCaptureSink {
     /// Open (create + append) the shared decisions log under `dir`. Errors only on
     /// filesystem failure; callers degrade to no capture (never fail lane spawn).
     pub fn open(dir: &Path) -> std::io::Result<Self> {
-        std::fs::create_dir_all(dir)?;
-        let path = dir.join("decisions.jsonl");
-        let file = OpenOptions::new().create(true).append(true).open(path)?;
+        let file = CappedAppender::new(dir, "decisions.jsonl")?;
         Ok(Self {
             file: Mutex::new(file),
         })
@@ -107,7 +105,7 @@ impl JsonlPlacementCaptureSink {
 
 impl PlacementCaptureSink for JsonlPlacementCaptureSink {
     fn record(&self, record: &PlacementDecisionRecord) {
-        let line = match serde_json::to_string(record) {
+        let line = match serde_json::to_string(record) { // boundary: one JSONL line of the decisions file on disk
             Ok(s) => s,
             Err(e) => {
                 tracing::warn!(target: "inference::placement", error = %e, "placement capture serialize failed; dropped");

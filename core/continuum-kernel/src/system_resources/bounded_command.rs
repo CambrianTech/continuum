@@ -141,7 +141,7 @@ pub fn wait_bounded(
 /// whole process group on Unix (the child must lead one). Never a blocking `wait()`:
 /// a child whose exit is not observed in time is reported, not waited on forever.
 fn kill_and_reap(child: &mut std::process::Child, group: bool) -> std::io::Result<()> {
-    let killed = if group { kill_group(child) } else { child.kill() };
+    let killed = if group { continuum_host::own_group::kill_group(child).map(drop) } else { child.kill() };
     let deadline = Instant::now() + REAP_GRACE;
     loop {
         if child.try_wait()?.is_some() {
@@ -169,21 +169,6 @@ fn with_cleanup(status_error: std::io::Error, cleanup: std::io::Result<()>) -> s
     }
 }
 
-fn kill_group(child: &mut std::process::Child) -> std::io::Result<()> {
-    #[cfg(unix)]
-    {
-        // SAFETY: killpg takes a process group id and a signal; no memory preconditions.
-        if unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) } == 0 {
-            return Ok(());
-        }
-        Err(std::io::Error::last_os_error())
-    }
-    #[cfg(not(unix))]
-    {
-        child.kill()
-    }
-}
-
 /// Run `program args…` within ONE deadline and keep its exit code, stdout and stderr,
 /// for a caller that must tell one failure from another by the program's own words.
 ///
@@ -196,108 +181,93 @@ fn kill_group(child: &mut std::process::Child) -> std::io::Result<()> {
 /// child only; a probe there must not fork.
 pub fn capture(program: &str, args: &[&str], timeout: Duration) -> Captured {
     let deadline = Instant::now() + timeout;
-    let (out, err) = match (CaptureFile::new(), CaptureFile::new()) {
-        (Ok(out), Ok(err)) => (out, err),
-        (Err(e), _) | (_, Err(e)) => return Captured::Unstartable { error: format!("capture files: {e}") },
+    let mut launched = match launch(program, args) {
+        Ok(launched) => launched,
+        Err(outcome) => return outcome,
     };
-    // The one quiet launch policy: no console window on Windows (probes run from hidden
-    // services and the deploy consumer), stdin closed.
+    let waited = loop {
+        match launched.child.try_wait() {
+            Ok(Some(status)) => break Ok(Some(status)),
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL_INTERVAL),
+            Ok(None) => break kill_and_reap(&mut launched.child, true).map(|()| None),
+            Err(e) => break Err(with_cleanup(e, kill_and_reap(&mut launched.child, true))),
+        }
+    };
+    match waited {
+        Ok(Some(status)) => finish(launched, status),
+        Ok(None) => Captured::TimedOut,
+        Err(e) => Captured::Unstartable { error: e.to_string() },
+    }
+}
+
+/// Run `program args…` until the process ITSELF exits — no deadline. For a step whose end is its own
+/// exit and whose slowness can be real work (`git fetch` over a slow link, a submodule clone reading
+/// local objects): the 2026-12-16 review of #6365 found a guessed 30 s cap there answering "timed out"
+/// on every deploy whose fetch ran long, and CLAUDE.md's `--reference` clones take seconds but must not
+/// be killed by a number nobody measured. Every hygiene rule [`capture`] keeps — the one quiet launch,
+/// streams to files this call owns, an owned process group stopped at the end, lowered class — minus
+/// the deadline. A step that never exits is the deploy's own wedged state for its claim and
+/// `index.lock` to judge, not a timer's to guess.
+pub fn run_to_exit(program: &str, args: &[&str]) -> Captured {
+    let mut launched = match launch(program, args) {
+        Ok(launched) => launched,
+        Err(outcome) => return outcome,
+    };
+    // Blocking by contract: this call's whole job is to stay until the process exits. The streams go
+    // to files this call owns, so a chatty child or descendant cannot stall it (the reason [`capture`]
+    // exists at all); `wait` reaps the child, and [`finish`] still stops anything it left behind.
+    match launched.child.wait() {
+        Ok(status) => finish(launched, status),
+        Err(e) => Captured::Unstartable { error: e.to_string() },
+    }
+}
+
+/// What [`capture`] and [`run_to_exit`] launch together: the child plus the two files its streams go to.
+struct Launched {
+    child: std::process::Child,
+    out: continuum_host::capture_file::CaptureFile,
+    err: continuum_host::capture_file::CaptureFile,
+}
+
+/// The one launch policy both share: quiet (no console window on Windows — probes run from hidden
+/// services and the deploy consumer), stdin closed, output to files this call owns rather than pipes
+/// (nothing stalls on a full pipe, no reader thread leaks), an owned process group on Unix, and a
+/// lowered class so it never competes with the engine's step. `Err` is the unstartable outcome itself.
+fn launch(program: &str, args: &[&str]) -> Result<Launched, Captured> {
+    let (out, err) = match (continuum_host::capture_file::CaptureFile::new(), continuum_host::capture_file::CaptureFile::new()) {
+        (Ok(out), Ok(err)) => (out, err),
+        (Err(e), _) | (_, Err(e)) => return Err(Captured::Unstartable { error: format!("capture files: {e}") }),
+    };
     let mut command = continuum_cli_lifecycle::process::quiet_command(program);
     command.args(args);
     match (out.stdio(), err.stdio()) {
         (Ok(o), Ok(e)) => {
             command.stdout(o).stderr(e);
         }
-        (Err(e), _) | (_, Err(e)) => return Captured::Unstartable { error: format!("capture files: {e}") },
+        (Err(e), _) | (_, Err(e)) => return Err(Captured::Unstartable { error: format!("capture files: {e}") }),
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::process::CommandExt;
-        command.process_group(0);
-    }
-    let mut child = match command.spawn() {
+    continuum_host::own_group::own_group_std(&mut command);
+    let child = match command.spawn() {
         Ok(c) => c,
-        Err(e) => return Captured::Unstartable { error: e.to_string() },
+        Err(e) => return Err(Captured::Unstartable { error: e.to_string() }),
     };
-    let waited = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(Some(status)),
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(POLL_INTERVAL),
-            Ok(None) => break kill_and_reap(&mut child, true).map(|()| None),
-            Err(e) => break Err(with_cleanup(e, kill_and_reap(&mut child, true))),
-        }
+    // A probe or a maintenance job (`airc work cleanup`'s `git gc`) never competes with the engine's step: on
+    // the M5, 2026-12-05, two cleanups at the core's priority took a step's encode from 6 ms to 30-60 ms.
+    super::child_class::lower(Some(child.id()), "bounded_command");
+    Ok(Launched { child, out, err })
+}
+
+/// The exit both callers share: everything the child started (its process group on Unix) is stopped —
+/// "no such group" means none was left; any other error is reported, not assumed away — and the two
+/// streams are snapshotted under their bound.
+fn finish(mut launched: Launched, status: std::process::ExitStatus) -> Captured {
+    let cleanup = match continuum_host::own_group::stop_descendants(&mut launched.child) {
+        Err(e) => Some(format!("descendants not stopped: {e}")),
+        Ok(_) => None,
     };
-    match waited {
-        Ok(Some(status)) => {
-            // A capture owns everything its child started (its process group on Unix): a
-            // descendant left behind is stopped here. "No such group" means none was left;
-            // any other error is reported, not assumed away.
-            #[cfg(unix)]
-            let cleanup = match kill_group(&mut child) {
-                Err(e) if e.raw_os_error() != Some(libc::ESRCH) => Some(format!("descendants not stopped: {e}")),
-                _ => None,
-            };
-            #[cfg(not(unix))]
-            let cleanup = None;
-            let (stdout, out_more) = out.snapshot();
-            let (stderr, err_more) = err.snapshot();
-            Captured::Exited { code: status.code(), stdout, stderr, truncated: out_more || err_more, cleanup }
-        }
-        Ok(None) => Captured::TimedOut,
-        Err(e) => Captured::Unstartable { error: e.to_string() },
-    }
-}
-
-/// A temp file one [`capture`] owns. On Unix it is unlinked at once (the open handle
-/// keeps it); elsewhere it is removed when dropped.
-struct CaptureFile {
-    file: std::fs::File,
-    #[cfg_attr(unix, allow(dead_code))]
-    path: std::path::PathBuf,
-}
-
-impl CaptureFile {
-    fn new() -> std::io::Result<Self> {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = std::env::temp_dir().join(format!("continuum-capture-{}-{n}", std::process::id()));
-        let file = std::fs::OpenOptions::new().read(true).write(true).create_new(true).open(&path)?;
-        #[cfg(unix)]
-        let _ = std::fs::remove_file(&path);
-        Ok(Self { file, path })
-    }
-
-    fn stdio(&self) -> std::io::Result<Stdio> {
-        self.file.try_clone().map(Stdio::from)
-    }
-
-    /// At most [`CAPTURE_LIMIT`] bytes from the start, read by position so the shared
-    /// write offset a surviving descendant may still be using is never moved. `true`
-    /// when the file held more than that.
-    fn snapshot(&self) -> (String, bool) {
-        let mut bytes = vec![0u8; CAPTURE_LIMIT + 1];
-        let mut filled = 0;
-        while filled < bytes.len() {
-            #[cfg(unix)]
-            let read = std::os::unix::fs::FileExt::read_at(&self.file, &mut bytes[filled..], filled as u64);
-            #[cfg(windows)]
-            let read = std::os::windows::fs::FileExt::seek_read(&self.file, &mut bytes[filled..], filled as u64);
-            match read {
-                Ok(0) | Err(_) => break,
-                Ok(n) => filled += n,
-            }
-        }
-        let truncated = filled > CAPTURE_LIMIT;
-        bytes.truncate(filled.min(CAPTURE_LIMIT));
-        (String::from_utf8_lossy(&bytes).into_owned(), truncated)
-    }
-}
-
-#[cfg(not(unix))]
-impl Drop for CaptureFile {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.path);
-    }
+    let (stdout, out_more) = launched.out.snapshot(CAPTURE_LIMIT);
+    let (stderr, err_more) = launched.err.snapshot(CAPTURE_LIMIT);
+    Captured::Exited { code: status.code(), stdout, stderr, truncated: out_more || err_more, cleanup }
 }
 
 /// Run `program args…`, and return within `timeout` NO MATTER WHAT.
@@ -511,5 +481,21 @@ mod tests {
             None,
             "a failed probe must not hand its caller an answer"
         );
+    }
+
+    // what this catches (Codex review of #6365, items 1 and 5): a deploy-time git step is waited for
+    // to its OWN exit — the guessed 30 s cap answered "timed out" on `git fetch` over a slow link and
+    // failed every deploy — while an unstartable child still arrives as Unstartable with its error,
+    // never silence.
+    #[test]
+    fn run_to_exit_waits_for_the_process_itself() {
+        match run_to_exit("git", &["--version"]) {
+            Captured::Exited { code: Some(0), stdout, .. } => assert!(stdout.contains("git version"), "{stdout}"),
+            other => panic!("`git --version` is a clean exit, got {other:?}"),
+        }
+        match run_to_exit("continuum-no-such-binary-6365", &[]) {
+            Captured::Unstartable { error } => assert!(!error.is_empty(), "the cause travels with the outcome"),
+            other => panic!("a missing binary must read as Unstartable, got {other:?}"),
+        }
     }
 }

@@ -3,7 +3,7 @@
 //! `cargo run -p continuum-engine --example contend -- --prefill <tok/s> --decode <n:tok/s,...> [--from <epoch s>] [--to <epoch s>] [--hours <h>] <probes.jsonl>...`
 //!
 //! The rates are REQUIRED and measured: the engine's prefill tok/s and its decode tok/s by
-//! streams in flight (its own `print_timing` lines, or `state/serving-rates.json`). There are
+//! streams in flight (its own `print_timing` lines, or `state/serving-rates.state`). There are
 //! no defaults: the dyno never runs on a guessed rate (Cormac on #5435). Each mind's loop is
 //! read from `delib.generate.cache` probes inside `--from`..`--to`: her acts' fresh and output
 //! tokens and the median gap between her acts. A row missing any field it needs is skipped and

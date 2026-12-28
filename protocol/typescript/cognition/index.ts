@@ -58,8 +58,6 @@ export type { GenerateRecipeOrchestratorParams } from './GenerateRecipeOrchestra
 export type { GenerateResponseAdmissionPolicy } from './GenerateResponseAdmissionPolicy';
 export type { GenerateResponseRequest } from './GenerateResponseRequest';
 export type { GenerateResponseResult } from './GenerateResponseResult';
-export type { GetStateParams } from './GetStateParams';
-export type { GetStateResult } from './GetStateResult';
 export type { GpuBudgetInfo } from './GpuBudgetInfo';
 export type { GpuBudgetParams } from './GpuBudgetParams';
 export type { HasEvaluatedParams } from './HasEvaluatedParams';
@@ -80,7 +78,6 @@ export type { ModelRequirement } from './ModelRequirement';
 export type { NativeBatchOutcome } from './NativeBatchOutcome';
 export type { Observation } from './Observation';
 export type { ParsedToolBatch } from './ParsedToolBatch';
-export type { PayloadRef } from './PayloadRef';
 export type { PersonaMediaConfigLite } from './PersonaMediaConfigLite';
 export type { PersonaResponse } from './PersonaResponse';
 export type { PersonaRosterEntry } from './PersonaRosterEntry';

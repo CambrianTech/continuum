@@ -209,7 +209,12 @@ pub(super) fn restore_probe_response(status: reqwest::StatusCode, body: &serde_j
     if body.is_array() {
         return slots_progress(body).map_or(EngineProbe::Busy, EngineProbe::Progress);
     }
-    restore_progress(body, operation, slot).unwrap_or(EngineProbe::Busy)
+    match restore_progress(body, operation, slot) {
+        Some(probe) => probe,
+        // another operation's, slot's or action's body, or a phase this reader does not know: none of it is
+        // progress of this restore, so the engine reads as busy
+        None => EngineProbe::Busy,
+    }
 }
 
 
@@ -307,7 +312,7 @@ pub(crate) const UNMOVED_CEILING: std::time::Duration = crate::inference::turn_b
 /// longer. [`UNMOVED_CEILING`] caps the RATE-derived part only; a caller's floor above it
 /// stands (the window never shortens a bound the caller already chose), so the result is
 /// `max(floor, min(two batches, ceiling))`. The counters advance a whole batch at a time
-/// (`lane_args::UBATCH_TOKENS`), so a lane prefilling one 2,048-token chunk every ~176 s (the
+/// (`lane_args::micro_batch`), so a lane prefilling one 2,048-token chunk every ~176 s (the
 /// IntelMac at 11.6 tok/s; measured chunk gaps 124 / 168 / 214 / 171 s, Cormac on #4506)
 /// shows no move for most of any shorter window. One owner for every wait that reads
 /// `/slots`: the stream's starvation check, a generation's header wait and a page switch
@@ -361,7 +366,7 @@ pub(crate) fn window_at_rate(floor: std::time::Duration, prefill_tps: Option<f64
         // try_: a vanishing rate would overflow Duration and panic (Codex on #4506); anything
         // past the ceiling is the ceiling
         .map(|r| {
-            std::time::Duration::try_from_secs_f64(2.0 * f64::from(crate::inference::lane_args::UBATCH_TOKENS) / r)
+            std::time::Duration::try_from_secs_f64(2.0 * f64::from(crate::inference::lane_args::micro_batch()) / r)
                 .map_or(UNMOVED_CEILING, |d| d.min(UNMOVED_CEILING))
         })
         .map_or(floor, |chunk| floor.max(chunk))

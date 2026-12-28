@@ -75,7 +75,8 @@ pub fn stable_local_id(name: &str) -> ArtifactId {
     use sha2::{Digest, Sha256};
     let digest = Sha256::digest(name.as_bytes());
     let mut bytes = [0u8; 16];
-    bytes.copy_from_slice(&digest[..16]); // head-cut-ok: an id is the digest's first 16 bytes, not a cut of prompt text
+    // the id is as wide as a uuid; the zip stops there
+    bytes.iter_mut().zip(digest.iter()).for_each(|(id, digested)| *id = *digested);
     ArtifactId(uuid::Uuid::from_bytes(bytes))
 }
 
@@ -147,7 +148,11 @@ impl CandidateSource for GenomeStoreCandidateSource {
         if self.layers.is_empty() {
             return Vec::new();
         }
-        let q_emb = self.embedder.embed(&Self::query_text(query)).await;
+        // No query vector: no layer's relevance can be judged, so none is offered (the embedder
+        // said why where it failed); a layer is never offered at a semantic factor of 0 it did not earn.
+        let Ok(q_emb) = self.embedder.embed(&Self::query_text(query)).await else {
+            return Vec::new();
+        };
         let mut out = Vec::with_capacity(self.layers.len());
         for layer in &self.layers {
             // A minted signature answers first: corpus-derived centroid+subspaces
@@ -160,10 +165,11 @@ impl CandidateSource for GenomeStoreCandidateSource {
                 .and_then(|s| s.similarity_in(self.embedder.id(), &q_emb))
             {
                 Some(sim) => sim.clamp(0.0, 1.0),
-                None => {
-                    let l_emb = self.embedder.embed(&layer.match_text).await;
-                    cosine_similarity(&q_emb, &l_emb).clamp(0.0, 1.0)
-                }
+                None => match self.embedder.embed(&layer.match_text).await {
+                    Ok(l_emb) => cosine_similarity(&q_emb, &l_emb).clamp(0.0, 1.0),
+                    // unjudged this fetch: not offered, never offered at 0
+                    Err(_) => continue,
+                },
             };
             out.push(CandidateArtifact {
                 kind: PageKind::LoRALayer,

@@ -1,6 +1,21 @@
 #![cfg(test)]
 use super::*;
 
+/// Claim `card` and submit a patch for it: what moves a code card to Review since airc #1691
+/// (a card moves to Review only with something to review: a submission or a linked PR).
+async fn submitted_for_review(airc: &Arc<Airc>, room: &airc_lib::Room, card: WorkCardId) {
+    let claim = airc.claim_work_card(ClaimWorkCard { card_id: card, ttl_ms: 600_000 }).await.expect("the card is claimed");
+    let artifact = airc_work::SubmissionArtifact {
+        hash: airc_blobs::ContentHash::from_bytes(b"patch"), size_bytes: 5, mime: Some("text/x-patch".into()),
+    };
+    airc.submit_work_in(room, airc_lib::SubmitWork {
+        submission_id: airc_work::SubmissionId::new(), card_id: card, claim_id: claim,
+        instance: "ordinary".into(), base_sha: airc_work::GitObjectId::new("a".repeat(40)).expect("hex"),
+        head: airc_work::GitObjectId::new("c".repeat(40)).expect("hex"),
+        artifact,
+    }).await.expect("the submission moves it to Review");
+}
+
     /// what this catches: a citizen's card landing somewhere other than the room she
     /// named (the old "current room" default put project cards in #general), or under
     /// an identity that is not hers — work/create is how an activity's participants
@@ -101,7 +116,7 @@ use super::*;
         .await
         .expect("she claims the slice card");
         // A raw airc claim, not her verb: mark it as her verb (and her stream's echo) would.
-        crate::persona::work_board::board_index::wrote_card(&airc, held);
+        crate::persona::work_board::her_boards::wrote_card(&airc, held).await;
         let slice = WorkCreate::create(
             &airc,
             WorkCreateParams {
@@ -160,7 +175,7 @@ use super::*;
                 .await
                 .expect("the PR links and the card moves to Review");
             } else {
-                raw_advance(&airc, parent, CardState::Review, "test").await.expect("to review");
+                submitted_for_review(&airc, &room, parent).await;
             }
             let review = airc
                 .create_work_card_in(
@@ -203,7 +218,7 @@ use super::*;
             .create_work_card_in(&room, CreateWorkCard::new(repo.clone(), "a fix", Priority::P1))
             .await
             .expect("parent card created");
-        raw_advance(&airc, parent, CardState::Review, "test").await.expect("to review");
+        submitted_for_review(&airc, &room, parent).await;
         let review = airc
             .create_work_card_in(
                 &room,
@@ -269,11 +284,11 @@ use super::*;
             .await
             .expect("subscriptions before refused reads");
         assert!(matches!(
-            WorkGet::read_card(&airc, &full_id, Uuid::nil()).await,
+            WorkGet::read_card(&airc, &full_id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::NotFound(_))
         ));
         assert!(matches!(
-            WorkGet::read_card(&airc, &prefix, Uuid::nil()).await,
+            WorkGet::read_card(&airc, &prefix, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::Invalid(_))
         ));
         assert_eq!(
@@ -300,8 +315,26 @@ use super::*;
             .await
             .expect("the academy card resolves by prefix from the run room");
         assert_eq!(resolved, card);
+        // regression for card c274f405: a claim of an id whose first digits alone are a card's was answered with a room
+        // to switch to, and tried again; it is told no card has that id, and which card begins so
+        let invented = format!("{}-150e-4d7f-b52b-67387ef77cd7", &full_id[..8]);
+        let claimed = resolve_card_id(&airc, &invented).await.expect("a whole id is read as written");
+        let refusal = airc.claim_work_card(ClaimWorkCard { card_id: claimed, ttl_ms: DEFAULT_CLAIM_TTL_MS }).await
+            .expect_err("no card has that id");
+        match refused_by_airc(&airc, claimed, &invented, refusal).await {
+            CommandError::NotFound(said) => assert!(said.contains(&full_id) && said.contains("serve-time pin match gap"), "{said}"),
+            other => panic!("an id no card has is not found, not {other}"),
+        }
+        // (Codex on #6660) with a board of hers unread the card may be on that one: she is told to try again, and no other
+        // card is named in its place
+        let mut partial = board_horizon_for_card(&airc, Some(claimed)).await.expect("her boards");
+        partial.unreadable.push(("away".to_string(), "daemon outage".to_string()));
+        match partial.not_found("card", &invented) {
+            CommandError::Internal(said) => assert!(said.contains("read failure") && !said.contains(&full_id), "{said}"),
+            other => panic!("a board unread is a failure to read, not {other}"),
+        }
         for id in [&full_id, &prefix] {
-            let read = WorkGet::read_card(&airc, id, Uuid::nil())
+            let read = WorkGet::read_card(&airc, id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default())
                 .await
                 .expect("read the subscribed card");
             assert_eq!(read.id, prefix);
@@ -380,7 +413,7 @@ use super::*;
             local_card.as_uuid().to_string(),
             short8(local_card.as_uuid()),
         ] {
-            let read = WorkGet::read_card(&airc, &id, Uuid::nil())
+            let read = WorkGet::read_card(&airc, &id, Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default())
                 .await
                 .expect("read the current-room card");
             assert_eq!(read.id, short8(local_card.as_uuid()));
@@ -388,7 +421,7 @@ use super::*;
             assert!(read.body.is_none());
         }
         assert!(matches!(
-            WorkGet::read_card(&airc, &Uuid::nil().to_string(), Uuid::nil()).await,
+            WorkGet::read_card(&airc, &Uuid::nil().to_string(), Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await,
             Err(CommandError::NotFound(_))
         ));
         assert_eq!(
@@ -424,7 +457,7 @@ use super::*;
             evidence_text: Some(words.into()),
         }).await.unwrap();
         for target in [local_card, review_card] {
-            let read = WorkGet::read_card(&airc, &target.to_string(), Uuid::nil()).await.unwrap();
+            let read = WorkGet::read_card(&airc, &target.to_string(), Uuid::nil(), &airc_lib::card_checks::ChecksAtHead::default()).await.unwrap();
             assert_eq!(read.reviews.len(), 1);
             assert_eq!(read.reviews[0].review_id, review.review_id.as_uuid());
             assert_eq!(read.reviews[0].reviewer, review.reviewer.as_uuid());

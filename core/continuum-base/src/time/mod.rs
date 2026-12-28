@@ -19,6 +19,8 @@
 //! prompt does not change every minute.
 
 pub mod age;
+mod stamped;
+pub use stamped::Stamped;
 
 use std::time::{SystemTime, UNIX_EPOCH};
 

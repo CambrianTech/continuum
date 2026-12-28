@@ -16,8 +16,8 @@
 
 use super::observation::Observation;
 use crate::ai::types::ResultCustody;
-use crate::cognition::tool_executor::spill::LivePin;
-use crate::cognition::tool_executor::tool_output::Reopen;
+use crate::cognition::result_store::LivePin;
+use crate::cognition::result_store::reopen::Reopen;
 
 /// What one call of an act left behind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -97,12 +97,12 @@ impl<'a> ReceiptOutput<'a> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::ai::types::{ToolCall, ToolResult};
     use crate::cognition::act_observe::observation::{ActStatus, ToolOutput, ToolVerb};
 
-    fn act(name: &str, input: serde_json::Value, content: &str, custody: ResultCustody) -> Observation {
+    pub(in crate::cognition::act_observe) fn act(name: &str, input: serde_json::Value, content: &str, custody: ResultCustody) -> Observation {
         Observation {
             call: ToolCall { id: format!("call-{name}"), name: name.into(), input },
             output: ToolOutput {

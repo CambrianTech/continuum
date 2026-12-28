@@ -16,7 +16,7 @@
         a.parent = Some(academy.to_string());
         let snap = NavSnapshot { current: None, activities: vec![a], bookmarks: vec![] };
         let view = project_nav(Uuid::new_v4(), snap);
-        assert_eq!(view.open_tabs[0].parent_ref, academy.to_string());
+        assert_eq!(view.open_tabs[0].parent_ref, Some(academy.to_string()));
     }
 
     // what this catches: the strip's membership — a selected ROOM reads opened
@@ -65,7 +65,7 @@
             id: id.into(),
             title: title.into(),
             kind: NavTargetKind::Room,
-            unread,
+            unread: Some(unread),
             purpose: "chat".into(),
             last_read: Some(last_read),
             parent: None,
@@ -95,7 +95,7 @@
         assert_eq!(view.current_tab.as_deref(), Some("room-a"));
         assert_eq!(view.open_tabs.len(), 2);
         assert_eq!(view.open_tabs[1].id, "room-b");
-        assert_eq!(view.open_tabs[1].unread, 4);
+        assert_eq!(view.open_tabs[1].unread, Some(4));
         assert_eq!(view.last_read.get("room-a"), Some(&1_700_000_000_000));
         assert_eq!(view.last_read.get("room-b"), Some(&1_699_000_000_000));
         assert_eq!(view.bookmarks.len(), 1);
@@ -241,7 +241,7 @@
             .expect("persona tab surfaced");
         assert_eq!(persona_tab.title, "Asha", "title from the member fold");
         assert_eq!(persona_tab.purpose, "persona");
-        assert_eq!(persona_tab.unread, 0);
+        assert_eq!(persona_tab.unread, None, "a persona tab counts no unread");
         // The room tab is still there — a persona tab ADDS, never displaces.
         assert!(snap
             .activities
@@ -320,17 +320,17 @@
             "the citizen's nav view materialized in their per-user substrate"
         );
     }
-    // what this catches: a fresh session must open on the academy base, never on whichever
+    // what this catches: a fresh session must open on the residents' home, never on whichever
     // room happens to sort first by id (the paused mini round the desktop landed on twice).
     #[test]
-    fn a_session_with_no_focus_lands_on_the_academy_when_the_node_has_one() {
+    fn a_session_with_no_focus_lands_on_the_residents_home_when_the_node_has_one() {
         let mut rooms = RoomSet::new();
         let mini = Uuid::new_v4();
-        let academy = Uuid::new_v4();
+        let home = Uuid::new_v4();
         rooms.insert(mini, "bench-swe-bench-verified-mini-1788398099".to_string());
-        rooms.insert(academy, crate::persona::airc_runtime::CITIZEN_COMMONS_ROOM.to_string());
-        assert_eq!(landing_room(&rooms), Some(academy.to_string()));
-        rooms.remove(&academy);
-        assert_eq!(landing_room(&rooms), Some(mini.to_string()), "no academy → the first room, never None");
+        rooms.insert(home, crate::persona::airc_runtime::RESIDENT_HOME_ROOM.to_string());
+        assert_eq!(landing_room(&rooms), Some(home.to_string()));
+        rooms.remove(&home);
+        assert_eq!(landing_room(&rooms), Some(mini.to_string()), "no home → the first room, never None");
         assert_eq!(landing_room(&RoomSet::new()), None);
     }

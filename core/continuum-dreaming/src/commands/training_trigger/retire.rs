@@ -320,8 +320,7 @@ mod tests {
         submit(&executor, persona, vec![on_card(card, "w-1"), on_card(card, "w-2")]).await;
         assert_eq!(trigger.state.bucket_example_count(persona, "code/owner", "synthetic").await, Some(2));
         use crate::genome::fine_tuning::training_demand::TrainingDemand;
-        let root = crate::genome::fine_tuning::job_dir::genome_root().expect("test: a home");
-        let file = TrainingDemand::store_dir(&root).join(format!("{persona}.json"));
+        let file = TrainingDemand::for_persona(persona).file().expect("test: a home roots the store");
         std::fs::create_dir_all(file.parent().expect("test: parent")).expect("test: dir");
         std::fs::write(&file, b"{ torn").expect("test: corrupt store");
 

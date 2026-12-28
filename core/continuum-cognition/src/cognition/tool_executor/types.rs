@@ -201,6 +201,10 @@ pub struct CallVerdict {
     /// refusal's typed next calls (never its text): what her tool head loads for her next act.
     #[serde(default)]
     pub next_commands: Vec<String>,
+    /// The required field this call lacked, when that is why it was refused: read against the tool list she holds,
+    /// which a build may have left without it ([`crate::cognition::tool_head::Unmet`]).
+    #[serde(default)]
+    pub unmet: Option<crate::cognition::tool_head::Unmet>,
 }
 
 /// Output of `parse_response` — tool calls extracted, clean text the

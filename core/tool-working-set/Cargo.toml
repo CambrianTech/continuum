@@ -10,12 +10,13 @@ history in time order to score them by misses, waste and the engine time both co
 Slice 2 imports the winning policy behind `WorkingSetPolicy`.
 """
 
-[dependencies]
-continuum-base = { path = "../continuum-base" }
-serde = { workspace = true }
-serde_json = { workspace = true }
-uuid = { workspace = true }
-
 [[bin]]
 name = "tool-working-set"
 path = "src/bin/tool_working_set.rs"
+
+[dependencies]
+continuum-base = { workspace = true }
+continuum-persona-engine = { workspace = true } # the one activity identity (protocol::ActivityId)
+serde = { workspace = true }
+serde_json = { workspace = true }
+uuid = { workspace = true }

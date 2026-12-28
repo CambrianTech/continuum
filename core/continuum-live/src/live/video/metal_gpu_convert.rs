@@ -20,7 +20,7 @@
 //!
 //! The entire pixel pipeline stays on GPU. CPU only orchestrates (dispatch + signal).
 
-// cfg(target_os = "macos") is applied at the mod declaration in video/mod.rs
+// the `metal` feature gate is applied at the mod declaration in video/mod.rs
 
 use bevy::asset::AssetId;
 use bevy::prelude::*;
@@ -475,10 +475,11 @@ fn gpu_convert_system(
             }
         };
 
-        let (width, height) = slot_dims.dims.get(slot_id).copied().unwrap_or((
-            super::bevy_renderer::AVATAR_WIDTH,
-            super::bevy_renderer::AVATAR_HEIGHT,
-        ));
+        // a slot whose size nobody stated is not converted at a size assumed for it
+        let Some((width, height)) = slot_dims.dims.get(slot_id).copied() else {
+            skipped += 1;
+            continue;
+        };
 
         unsafe {
             let hal_texture = match gpu_image.texture.as_hal::<wgpu::hal::api::Metal>() {

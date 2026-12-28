@@ -15,28 +15,7 @@
 //! the grader's eye for a static artifact, not a replacement for either.
 
 use std::collections::HashMap;
-use std::path::Path;
-
 use super::{ObserveResult, ProbeNode};
-
-/// Read an HTML file and observe it into an [`ObserveResult`]. On read failure returns
-/// `success: false` with the reason (grading treats that as a miss, never a false pass).
-pub fn observe_file(path: &Path) -> ObserveResult {
-    match std::fs::read_to_string(path) {
-        Ok(html) => observe_html(&html, Some(format!("file://{}", path.display()))),
-        Err(e) => ObserveResult {
-            success: false,
-            url: Some(format!("file://{}", path.display())),
-            title: None,
-            image: None,
-            structure: None,
-            error: Some(format!(
-                "static-html eye: cannot read '{}': {e}",
-                path.display()
-            )),
-        },
-    }
-}
 
 /// Parse an HTML string into an [`ObserveResult`] with a [`ProbeNode`] structure tree.
 /// html5ever-backed (via `scraper`), so malformed model output parses the way a browser
@@ -170,21 +149,17 @@ fn implicit_role(tag: &str, attrs: &HashMap<String, String>) -> Option<String> {
         "table" => "table",
         "ul" | "ol" => "list",
         "li" => "listitem",
-        "input" => match attrs
-            .get("type")
-            .map(|s| s.to_ascii_lowercase())
-            .as_deref()
-            .unwrap_or("text")
-        {
-            "button" | "submit" | "reset" | "image" => "button",
-            "checkbox" => "checkbox",
-            "radio" => "radio",
-            "range" => "slider",
-            "search" => "searchbox",
-            "email" | "tel" | "text" | "url" => "textbox",
+        "input" => match attrs.get("type").map(|s| s.to_ascii_lowercase()).as_deref() {
+            Some("button" | "submit" | "reset" | "image") => "button",
+            Some("checkbox") => "checkbox",
+            Some("radio") => "radio",
+            Some("range") => "slider",
+            Some("search") => "searchbox",
+            // HTML: an input that names no type is a text input
+            None | Some("email" | "tel" | "text" | "url") => "textbox",
             // `password` intentionally has NO ARIA role in the spec; leave it roleless
             // (it still matches on `tag: input`, which is how such checks are written).
-            _ => return None,
+            Some(_) => return None,
         },
         _ => return None,
     };
@@ -294,16 +269,5 @@ mod tests {
             "a leading stray char must not zero a correct page, got: {}",
             grade.summary
         );
-    }
-
-    // what this catches: a missing/unbuilt artifact must score a MISS, never a false
-    // pass — a benchmark that grades a page that isn't there is worthless.
-    #[test]
-    fn missing_file_is_a_miss_not_a_pass() {
-        let obs = observe_file(Path::new("/nonexistent/never/index.html"));
-        assert!(!obs.success);
-        let checks = vec![check(Some("h1"), None, Some("sign in"), 1)];
-        let grade = grade_ui(&obs, &checks, 1.0);
-        assert!(!grade.passed);
     }
 }

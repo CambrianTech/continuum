@@ -103,9 +103,11 @@ pub async fn project_image(
         return ProjectedMedia::Description(frame.description(compute, describer, mime).await);
     }
     match resolution {
-        MediaResolution::Full => ProjectedMedia::Full {
-            bytes: frame.source(),
-            mime: mime.to_string(),
+        // An encoded frame hands back its own source `Arc`; a call frame, its PNG made once. A frame whose
+        // planes are gone surfaces that as the image's error, like a scaling failure does.
+        MediaResolution::Full => match &*frame.full(compute, mime).await {
+            Ok((bytes, mime)) => ProjectedMedia::Full { bytes: Arc::clone(bytes), mime: mime.clone() },
+            Err(why) => ProjectedMedia::Scaled(Arc::new(Err(why.clone()))),
         },
         MediaResolution::Scaled(dest) => {
             ProjectedMedia::Scaled(frame.scaled(compute, None, dest).await)
@@ -181,7 +183,7 @@ mod tests {
     }
 
     // what this catches: a vision model asking for Full gets the EXACT source bytes,
-    // shared zero-copy (same Arc allocation as frame.source()) — no scale, no clamp.
+    // shared zero-copy (same Arc allocation as the frame's encoded source) — no scale, no clamp.
     #[tokio::test]
     async fn a_vision_model_gets_full_source_pixels_zero_copy() {
         let compute = SharedCompute::new();
@@ -200,7 +202,7 @@ mod tests {
             ProjectedMedia::Full { bytes: got, mime } => {
                 assert_eq!(&*got, &bytes, "full projection carries the source bytes");
                 assert!(
-                    Arc::ptr_eq(&got, &frame.source()),
+                    frame.encoded().is_some_and(|source| Arc::ptr_eq(&got, source)),
                     "shared zero-copy, not a re-clone"
                 );
                 assert_eq!(mime, "image/png");

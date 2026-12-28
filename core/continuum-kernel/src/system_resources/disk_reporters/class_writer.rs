@@ -43,7 +43,7 @@ impl ClassWriter {
         super::tracked_dir(class).map(|dir| dir.writer()).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("disk class {class} is not registered: boot has not installed the registry, or the class has no row in standard_tracked_dirs"),
+                format!("disk class {class} has no directory in this process: boot registers the classes before any writer resolves one, and a class needs a row in standard_tracked_dirs"),
             )
         })
     }
@@ -57,6 +57,16 @@ impl ClassWriter {
     /// file.
     pub fn owned_by(&self, owner: uuid::Uuid) -> Self {
         ClassWriter { dir: Arc::clone(&self.dir), scope: self.scope.join(owner.to_string()) }
+    }
+
+    /// The same class, scoped to one named directory inside this scope (`<scope>/<name>/`): one kind
+    /// of file among the others a class keeps. `name` is a single plain name, refused otherwise.
+    pub fn within(&self, name: &str) -> io::Result<Self> {
+        let name = confine::plain(Path::new(name))?;
+        if name.components().count() != 1 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("{} is not one directory name", name.display())));
+        }
+        Ok(ClassWriter { dir: Arc::clone(&self.dir), scope: self.scope.join(name) })
     }
 
     /// This scope's directory, held open (created on first use).
@@ -104,6 +114,12 @@ impl ClassWriter {
         Ok(files)
     }
 
+    /// This scope's own directory, by name, for display, for a pool naming its volume and for a
+    /// reader keyed by where it reads. Writes never go through it.
+    pub fn dir(&self) -> PathBuf {
+        self.dir.path().join(&self.scope)
+    }
+
     /// Where `relative` lives in this class, by name, for display and for readers outside this
     /// type: refused unless it is plain names. Writes never go through it; they go through the
     /// held directory.
@@ -135,6 +151,19 @@ impl ClassWriter {
         Ok(dir.open_with(name, confine::OpenOptions::new().create(true).append(true))?.into_std())
     }
 
+    /// Open a file with FULL WRITE access positioned at the end — the shape of a log handle a
+    /// CHILD process accepts (#4233): on Windows an append-mode open hands the child only
+    /// FILE_APPEND_DATA and no FILE_WRITE_DATA, and MSYS bash given such a handle as its stdout
+    /// exits 1 before running a line. The same positioned-at-end semantics as [`Self::append`],
+    /// in a handle every child runs under — through the class's held directory like every write.
+    pub fn open_at_end(&self, relative: &Path) -> io::Result<File> {
+        let (dir, name) = self.held_parent(relative)?;
+        use std::io::Seek;
+        let mut file = dir.open_with(name, confine::OpenOptions::new().create(true).write(true))?.into_std();
+        file.seek(std::io::SeekFrom::End(0))?;
+        Ok(file)
+    }
+
     /// Lock `relative` exclusively (a lock file in the class), waiting for a holder when `wait`,
     /// else refusing with `WouldBlock`. Every party to one file's read/write takes the same lock.
     pub fn lock(&self, relative: &Path, wait: bool) -> io::Result<durable::Lock> {
@@ -162,6 +191,13 @@ mod tests {
             assert!(writer.path(Path::new(escape)).is_err(), "{escape:?} must be refused");
         }
         assert!(writer.path(Path::new("peers/a/emission.json")).is_ok());
+        // a named scope is one plain name: never a way out, never two levels at once
+        for escape in ["", "..", "/etc", "a/b", "./a"] {
+            assert!(writer.within(escape).is_err(), "{escape:?} must be refused as a scope");
+        }
+        let scoped = writer.within("prompt-captures").expect("one plain name");
+        assert_eq!(scoped.dir(), writer.dir().join("prompt-captures"), "a scope\'s own directory");
+        assert_eq!(scoped.owned_by(uuid::Uuid::nil()).path(Path::new("f")).expect("path"), writer.path(Path::new("prompt-captures/00000000-0000-0000-0000-000000000000/f")).expect("path"));
     }
 
     // what this catches: a replace that leaves its staging file or half a file, and a publish that

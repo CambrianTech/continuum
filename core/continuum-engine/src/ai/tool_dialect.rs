@@ -283,12 +283,19 @@ pub fn normalize_call(call: &mut crate::ai::types::ToolCall) -> Option<String> {
         return None;
     };
 
-    let parsed = crate::ai::json_in_prompt_tools::paren_call_args(args);
+    // The arguments written in the name, read by the one reader. No surface is in hand at this
+    // seam, so a text value stays the text she wrote and the command's argument decoder reads it
+    // against its schema.
+    let parsed = crate::ai::json_in_prompt_tools::paren_call_args(args).map(|arguments| {
+        crate::ai::json_in_prompt_tools::CallReader::new([], resolve_wire_name)
+            .call(crate::ai::json_in_prompt_tools::Spelled { name: head.clone(), arguments })
+            .input
+    });
     let canonical = from_wire_name(&head);
 
     // Merge: keep every explicit input field, fill only what's missing from the name.
     let mut merged = 0usize;
-    if let Some(from_name) = parsed {
+    if let Some(serde_json::Value::Object(from_name)) = parsed {
         if !from_name.is_empty() {
             // An input that is not an object carried no named fields; the recovered ones become it.
             let mut obj = match std::mem::take(&mut call.input) {

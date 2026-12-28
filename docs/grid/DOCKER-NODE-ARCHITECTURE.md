@@ -302,7 +302,7 @@ every other daemon on the account.
    cross-repo: either a published `ghcr.io/cambriantech/airc-node` image or a
    build context pointing at the airc checkout). Env: `GH_TOKEN` (secret),
    `AIRC_ADVERTISE_IP` (auto from `hostname -i`, override for routing). Mount a
-   shared `airc-ipc` volume; run `airc join cambriantech` on start.
+   shared `airc-ipc` volume; run `airc join general` on start (`#general` is the one main room).
 2. `continuum-core` service: add `AIRC_DAEMON_SOCKET=/airc-ipc/airc.sock`,
    `AIRC_DEFAULT_ROOM_NAME=cambriantech`, mount the `airc-ipc` volume,
    `depends_on: airc-node` (healthcheck = `airc ping`).

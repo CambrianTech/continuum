@@ -2,8 +2,12 @@
 
 mod execute;
 mod fence;
+mod learn;
+mod shared_blocks;
 mod tier;
 
-pub use execute::{Completion, Execute};
-pub use fence::{Direction, Fence, FenceTag};
-pub use tier::{Native, Tier, TierRefusal};
+pub use execute::{Branch, Completion, Execute, Perceive, Recovered};
+pub use fence::{By, DeviceTime, Direction, Fence, FenceTag, Landed, Traffic, LANDED_PER_MOVE};
+pub use learn::{Learns, LessonRows, Price, Unit};
+pub use shared_blocks::{Attached, Basis, BlockKey, Chain, SharedBlocks};
+pub use tier::{Native, OsFailure, OsStep, Tier, TierRefusal};

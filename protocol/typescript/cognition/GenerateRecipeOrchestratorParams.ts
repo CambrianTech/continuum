@@ -2,11 +2,11 @@
 import type { RecipeGenerationRequest } from "./RecipeGenerationRequest";
 
 /**
- * Orchestrator request — extends `RecipeGenerationRequest` with optional
- * per-call provider/model/temperature overrides. Carrier for what the
- * TS path passes via `genParams`. This IS the typed params of
- * `cognition/generate-recipe` (the whole `{ request, provider?, model?,
- * temperature? }` payload deserializes into it), so it carries the full wire
+ * Orchestrator request — extends `RecipeGenerationRequest` with the caller's
+ * provider and temperature (REQUIRED: no default stands in) and an optional model
+ * (absent = the provider's registry default, resolved loud). This IS the typed
+ * params of `cognition/generate-recipe` (the whole `{ request, provider, model?,
+ * temperature }` payload deserializes into it), so it carries the full wire
  * derive set + camelCase serde.
  */
-export type GenerateRecipeOrchestratorParams = { request: RecipeGenerationRequest, provider?: string, model?: string, temperature?: number, };
+export type GenerateRecipeOrchestratorParams = { request: RecipeGenerationRequest, provider: string, model?: string, temperature: number, };

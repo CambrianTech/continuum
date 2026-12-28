@@ -1,13 +1,20 @@
 # Hourly canary publication: staged activation
 
+**Each platform is published alone** (2026-12-27, card 6f092e12). A dispatch names one platform beside its
+build key, runs in that platform's concurrency group, and is followed by that platform's next key. The list is
+`tools/scripts/publication-legs.mjs`; admission reads a run's platform from its name. Before this, one run built
+all three and the next waited for the slowest: 174 and 204 minutes end to end on 2026-12-27, for Mac legs of 45
+to 81. A canary commit's release still collects every platform built for it, and a platform may skip a key that a
+newer one replaced while it was building. A node takes the newest key published for its own platform.
+
 The enabled dispatcher runs after successful `Continuum Rust Tests` push runs on
 canary, after successful `core-binaries` publication dispatches, and hourly, for
 the latest unpublished canary revision. These events use the same admission script
 and concurrency group. The successful publisher calls admission directly from its
-final job, after build, verification, script tests and pruning succeed. It verifies
+final job, after build, verification and script tests succeed. It verifies
 the current run identity/attempt and complete exact-key manifests before excluding
 only that finishing run from the active-publication check. Every other active run
-still blocks. The next build queues behind the existing non-cancelling canary
+of the same platform still blocks. The next build queues behind the existing non-cancelling canary
 publication group until this publisher exits. This replaces the publication
 `workflow_run` trigger; successful Rust checks retain their trigger.
 Publication completion rechecks the latest key when its
@@ -43,14 +50,14 @@ No service or deployment ledger changes are involved.
    queued/running, and the publisher still serializes canary runs. If the scheduler
    fails, retain/restore push publication and disable the variable.
 
-The dispatcher checks all three platforms' manifest, archive and checksum assets,
-including full manifest git SHA, before declaring a revision published. Missing or
+The dispatcher checks each platform's manifest, archive and checksum assets,
+including full manifest git SHA, before declaring a revision published for it. Missing or
 partial publication is eligible; API errors fail visibly instead of launching a
-build on a guess. Any queued/running publication prevents another dispatch, except
+build on a guess. Any queued/running publication of a platform prevents another dispatch of it, except
 the verified finishing publisher performing its own completion handoff. An incomplete
 finishing release refuses handoff rather than creating a retry loop.
 Manual `core-binaries` dispatch remains available independently for urgent repair.
-It requires a full `build_key` selected from canary history. The dispatcher and
+It requires a full `build_key` selected from canary history and one `platform`. The dispatcher and
 consumer share `core/continuum-cli-lifecycle/build-inputs.txt`: the newest commit
 touching those paths is the key, so documentation-only tips do not rename binaries.
 The dispatcher targets ref `canary` to preserve serial workflow concurrency, and

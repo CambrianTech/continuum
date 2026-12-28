@@ -77,7 +77,7 @@
         }
         match CommandRequest::<ShellParams>::from_value(value) {
             Ok(req) => panic!("expected a refusal, decoded cmd {}", req.params.cmd),
-            Err(ArgumentsRefusal::Field(FieldRefusal { path, problem: FieldProblem::Missing { sent, sent_as } })) => (path.0, sent, sent_as),
+            Err(ArgumentsRefusal::Field(FieldRefusal { path, problem: FieldProblem::Missing { sent, sent_as, .. } })) => (path.0, sent, sent_as),
             other => panic!("expected a missing-field refusal, got {other:?}"),
         }
     }

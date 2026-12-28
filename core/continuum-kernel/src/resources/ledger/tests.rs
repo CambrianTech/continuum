@@ -7,9 +7,11 @@
         crate::resources::Observed::from_nanos(nanos)
     }
     fn at(used: u64, nanos: u64) -> crate::resources::PhysicalSample {
-        crate::resources::PhysicalSample { used, observed: obs(nanos) }
+        crate::resources::PhysicalSample { used, ours: crate::resources::Reading::Unavailable, observed: obs(nanos) }
     }
 
+    mod account;
+    mod asks;
     mod self_eviction;
 
     fn req(consumer: &str, kind: ResourceKind, bytes: u64, policy: ReclaimPolicy) -> LeaseRequest {
@@ -221,16 +223,16 @@
         assert_eq!(ledger.available_for("serving", ResourceKind::Ram), 24 * gib - (10 * gib + gib / 2));
         // building, 6 GiB resident (already inside physical_used): serving loses 10.5 in all, not 16.5
         ledger.set_physical_used(ResourceKind::Ram, 46 * gib);
-        ledger.set_measured("deploy-build", foot(6 * gib));
+        ledger.set_measured("deploy-build", foot(6 * gib), crate::resources::Observed::from_nanos(1));
         assert_eq!(ledger.available_for("serving", ResourceKind::Ram), 18 * gib - (4 * gib + gib / 2));
         assert_eq!(64 * gib - 40 * gib - ledger.available_for("serving", ResourceKind::Ram), 10 * gib + gib / 2, "the build costs its floor, once");
         // resident past its floor: nothing more withheld; physical_used carries it
         ledger.set_physical_used(ResourceKind::Ram, 52 * gib);
-        ledger.set_measured("deploy-build", foot(12 * gib));
+        ledger.set_measured("deploy-build", foot(12 * gib), crate::resources::Observed::from_nanos(1));
         assert_eq!(ledger.available_for("serving", ResourceKind::Ram), 12 * gib);
         // a new grant beside its residency is owed on top of it until measured (Codex on #6124:
         // a lease beside old residency is never hidden inside it), so serving loses its 3 GiB too
-        ledger.set_measured("deploy-build", foot(6 * gib));
+        ledger.set_measured("deploy-build", foot(6 * gib), crate::resources::Observed::from_nanos(1));
         ledger.set_physical_used(ResourceKind::Ram, 46 * gib);
         ledger
             .acquire(&req("deploy-build", ResourceKind::Ram, 3 * gib, ReclaimPolicy::Graceful), "b".into(), 100)
@@ -253,10 +255,36 @@
         ledger.reserve("embed", ResourceKind::Vram, embed_floor);
         assert_eq!(ledger.budget_for_replacing("serving", ResourceKind::Vram), 0, "the gap reading: nothing to size from");
         assert_eq!(ledger.room_beside_others("serving", ResourceKind::Vram), capacity - embed_floor, "computed: the floor stays out");
-        ledger.set_measured("embed", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: 2 * embed_floor, detail: "context".into() }]);
+        ledger.set_measured("embed", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: 2 * embed_floor, detail: "context".into() }], crate::resources::Observed::from_nanos(1));
         assert_eq!(ledger.room_beside_others("serving", ResourceKind::Vram), capacity - 2 * embed_floor, "residency past the floor counts once");
-        ledger.set_measured("serving", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: capacity, detail: "engine".into() }]);
+        ledger.set_measured("serving", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: capacity, detail: "engine".into() }], crate::resources::Observed::from_nanos(1));
         assert_eq!(ledger.room_beside_others("serving", ResourceKind::Vram), capacity - 2 * embed_floor, "its own bytes never count against it");
+    }
+
+    // what this catches (the M5 on f14fa0611e, 2026-12-25 00:21-00:50Z; `continuum resources/board` at 00:46Z): the
+    // embed lane's context leases refused 450 times in 30 minutes at 0 available, inside the floor its residency
+    // reserves, so recall judged no memory. A seat's workspace lease had taken the law's offer while the host held
+    // 39.8 GB; the host then reached 61.3 GB (minds' contexts resident) and the pool read less than was charged.
+    // Floors first (`place` ledger, room.rs): the lane's lease is granted from what the workspace keeps past its one
+    // row, and a consumer with no floor is still refused.
+    #[test]
+    fn the_embed_floor_is_room_while_a_workspace_holds_past_its_own() {
+        const WORKSPACE: u64 = 10_148_517_624; // resources.grow.offered, 00:20:41Z
+        let (weights, window, context) = (633_205_056, 352_387_328, 83_256_000); // embed.residency.reserved; embed.vram.refused
+        let mut l = ResourceLeaseLedger::new();
+        l.set_capacity(ResourceKind::Vram, 55_662_788_608);
+        l.set_capacity(ResourceKind::Ram, 68_719_476_736);
+        l.set_backing(ResourceKind::Vram, Some(ResourceKind::Ram));
+        l.set_physical_used(ResourceKind::Ram, 39_797_000_000);
+        l.reserve("embed", ResourceKind::Vram, weights + window);
+        l.set_measured("embed", vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: weights, detail: "weights".into() }], obs(1));
+        l.acquire(&req("learning:her:workspace", ResourceKind::Vram, WORKSPACE, ReclaimPolicy::Pinned), "workspace".into(), 0).expect("test: it fits the host at 39.8 GB");
+        l.make_elastic("workspace", Elastic { floor: 2_428_455, want: WORKSPACE, priority: 3 }).expect("test: the lease is held");
+        l.set_physical_used(ResourceKind::Ram, 61_282_000_000);
+        assert_eq!(l.available(ResourceKind::Vram), 0, "fixture: the pool reads less than is charged");
+        assert_eq!(l.available_for("vision", ResourceKind::Vram), 0, "a consumer with no floor is refused");
+        assert_eq!(l.available_for("embed", ResourceKind::Vram), window, "the embed lane's floor is its room");
+        l.acquire(&req("embed", ResourceKind::Vram, context, ReclaimPolicy::Pinned), "context".into(), 0).expect("test: a context inside the floor is leased");
     }
 
     #[test]
@@ -336,15 +364,20 @@
     #[test]
     fn renew_extends_active_rejects_expired() {
         let mut ledger = ResourceLeaseLedger::new();
-        ledger.set_capacity(ResourceKind::Disk, 1_000);
+        ledger.set_capacity(ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 1_000);
         ledger
             .acquire(
-                &req("serving", ResourceKind::Disk, 500, ReclaimPolicy::Graceful),
+                &req("serving", ResourceKind::Disk(crate::system_resources::volume::Volume::temp()), 500, ReclaimPolicy::Graceful),
                 "d1".into(),
                 0,
             )
             .unwrap();
+        let view = ledger.lease_view("d1").expect("live grant");
         ledger.renew("d1", 5_000, 500).expect("live lease renews");
+        assert_eq!(view.bytes_at(4_999), 500);
+        assert_eq!(view.bytes_at(5_000), 0);
+        ledger.shrink("d1", 100).expect("partial reclaim");
+        assert_eq!(view.bytes_at(4_999), 400);
         assert_eq!(ledger.lease("d1").unwrap().expires_at_ms, 5_000);
         // now past the new deadline
         let err = ledger
@@ -356,6 +389,8 @@
                 lease_id: "d1".into()
             }
         );
+        ledger.release("d1").expect("holder released");
+        assert_eq!(view.bytes_at(0), 0);
         // unknown id is fail-loud, not a no-op
         assert_eq!(
             ledger.renew("ghost", 9_000, 100).expect_err("missing"),
@@ -415,6 +450,7 @@
                 bytes: 18_000,
                 detail: "qwen3-coder-30b weights resident".into(),
             }],
+            crate::resources::Observed::from_nanos(1),
         );
 
         assert_eq!(ledger.measured(ResourceKind::Vram), 18_000);
@@ -448,6 +484,7 @@
                 bytes: 4_000,
                 detail: "qwen2.5-0.5b resident".into(),
             }],
+            crate::resources::Observed::from_nanos(1),
         );
         assert_eq!(
             ledger.measured(ResourceKind::Vram),
@@ -457,7 +494,7 @@
 
         // An empty poll clears it (serving unloaded everything) → measured axis
         // gone, and with no lease + no capacity-less kind, attribution empties.
-        ledger.set_measured("serving", Vec::new());
+        ledger.set_measured("serving", Vec::new(), crate::resources::Observed::from_nanos(1));
         assert_eq!(ledger.measured(ResourceKind::Vram), 0);
         assert!(ledger.board().attributions.is_empty());
     }
@@ -527,6 +564,7 @@
                 bytes: 8_000,
                 detail: "weights resident".into(),
             }],
+            crate::resources::Observed::from_nanos(1),
         );
         let board = ledger.board();
         let vram = board
@@ -663,6 +701,7 @@
             l.set_measured(
                 "serving",
                 vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: ENGINE_RESIDENT, detail: "Qwen3.6-35B weights + KV".into() }],
+                crate::resources::Observed::from_nanos(1),
             );
             if backed {
                 l.set_backing(ResourceKind::Vram, Some(ResourceKind::Ram));
@@ -685,6 +724,22 @@
             assert_eq!(l.available(ResourceKind::Ram), host_free, "the host axis is unchanged");
         }
 
+        // what this catches (Cormac on 38736c291): the ceiling charging the host's other processes on the
+        // GPU's axis, the 2026-11-18 refusal again: a lesson sized within it would shrink toward the reply
+        // alone on the M5. Backed, the GPU is bounded by its own capacity less its fixed bytes and by the
+        // host pool's ceiling, which carries the host's other processes once. The weights split is a fixture.
+        #[test]
+        fn a_unified_gpus_ceiling_is_its_fixed_bytes_and_the_host_pools_room() {
+            const WEIGHTS: u64 = 20_000_000_000;
+            let mut l = the_m5(true);
+            l.fix("serving", ResourceKind::Vram, WEIGHTS);
+            let others = HOST_USED - ENGINE_RESIDENT;
+            let pool = RAM_CEILING - WEIGHTS - others;
+            assert_eq!(l.ceiling(ResourceKind::Ram), pool, "the host pool: its capacity less every fixed byte on it and what others hold");
+            assert_eq!(l.ceiling(ResourceKind::Vram), (VRAM_CEILING - WEIGHTS).min(pool), "the GPU: never charged the host's processes on its own axis");
+            assert!(l.ceiling(ResourceKind::Vram) > OPTIMIZER);
+        }
+
         // what this catches: the backing letting the GPU spend bytes it does not have. Our own GPU
         // residency still bounds it, and a host grant leaves the GPU less, never the same bytes twice.
         #[test]
@@ -696,6 +751,7 @@
             l.set_measured(
                 "serving",
                 vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: VRAM_CEILING, detail: "full".into() }],
+                crate::resources::Observed::from_nanos(1),
             );
             assert_eq!(l.available(ResourceKind::Vram), 0, "a GPU full of our residency has nothing to give");
             l.set_backing(ResourceKind::Vram, None);
@@ -769,7 +825,7 @@
                     l.set_backing(ResourceKind::Vram, Some(ResourceKind::Ram));
                 }
                 let resident = |extra: u64| vec![ConsumerFootprint { kind: ResourceKind::Vram, bytes: base + extra, detail: "weights + KV".into() }];
-                l.set_measured("serving", resident(0));
+                l.set_measured("serving", resident(0), crate::resources::Observed::from_nanos(1));
                 assert!(l.acquire(&req(stager, ResourceKind::Vram, 18 * MB, ReclaimPolicy::Graceful), "stage".into(), 0).is_ok());
                 assert_eq!(l.available(ResourceKind::Vram), 2 * MB, "unified={unified} stager={stager}: the stage is spent now");
                 assert!(
@@ -881,4 +937,19 @@
                 assert_eq!(l.available(ResourceKind::Vram), 32 * MB, "unified={unified}: the late, older sample was refused");
             }
         }
+    }
+
+
+    // what this catches (card c964c4c3; Codex on step 1 part 3: one sample epoch per place): what this process
+    // held taken from a different reading than the accepted one (a late, older sample's `ours` overwriting the
+    // newer), or an unmeasured kind read as a number.
+    #[test]
+    fn ours_travels_with_the_accepted_sample_and_a_late_older_one_moves_neither() {
+        let mut ledger = ResourceLeaseLedger::new();
+        assert_eq!(ledger.ours(ResourceKind::Vram), crate::resources::Reading::Unavailable, "nothing accepted yet");
+        let sample = |used, ours, nanos| crate::resources::PhysicalSample { used, ours: crate::resources::Reading::Measured(ours), observed: obs(nanos) };
+        assert!(ledger.set_physical_sample(ResourceKind::Vram, sample(6_000, 2_000, 2)));
+        assert_eq!(ledger.ours(ResourceKind::Vram), crate::resources::Reading::Measured(2_000));
+        assert!(!ledger.set_physical_sample(ResourceKind::Vram, sample(9_000, 5_000, 1)), "older: refused");
+        assert_eq!((ledger.physical_used(ResourceKind::Vram), ledger.ours(ResourceKind::Vram)), (6_000, crate::resources::Reading::Measured(2_000)));
     }
