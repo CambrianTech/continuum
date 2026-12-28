@@ -154,6 +154,24 @@ impl Regions for Topology {
         Ok(Region::scratch(tier, &scratch.dir, bytes)?.claimed(Box::new(Leased { daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory, bytes: wanted })))
     }
 
+    fn create_named(&self, path: &std::path::Path, bytes: usize) -> Result<Region, RegionRefusal> {
+        if bytes == 0 {
+            return Err(RegionRefusal::Empty);
+        }
+        let parent = path.parent().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "a named block needs a parent directory"))?;
+        let volume = crate::system_resources::volume::Volume::of(parent)?;
+        // A sparse extension does not buy space. Both grants must exist before the first writable view.
+        let wanted = bytes as u64;
+        let backing = self.daemon.acquire_guarded(&lease(ResourceKind::Disk(volume), wanted))
+            .map_err(|_| RegionRefusal::NoRoom { bytes, tier: TierKind::Flash })?;
+        let memory = self.daemon.acquire_guarded(&lease(memory_kind(self.memory), wanted))
+            .map_err(|_| RegionRefusal::NoRoom { bytes, tier: self.memory })?;
+        let mapping = MappedRegion::create_new(path, bytes)?;
+        Ok(Region::opened(self.memory, mapping).claimed(Box::new(Leased {
+            daemon: Arc::clone(&self.daemon), _backing: Some(backing), memory: Some(memory), bytes: wanted,
+        })))
+    }
+
     /// A mapping another holder made is resident from its first touch and has no scratch of ours to fall back to,
     /// so it is admitted only with its memory leased: refused, the mapping drops here and nothing stays mapped.
     fn opened(&self, mapping: MappedRegion) -> Result<Region, RegionRefusal> {
