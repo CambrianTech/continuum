@@ -20,7 +20,7 @@ fn an_act_is_one_record_that_collapses_but_keeps_its_ledger_line() {
     for act in 2..=5 {
         record_saved(&wm, &format!("act {act}\n{}", "s".repeat(cap / 2)));
     }
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     let lines: Vec<String> = ledger(&wm).into_iter().map(|(_, head)| head).collect();
     assert!(lines.first().is_some_and(|head| head.starts_with("[action #1]")), "{lines:?}");
@@ -42,7 +42,7 @@ fn every_collapsed_line_she_is_shown_reads_back_and_nothing_else_does() {
     for act in 2..=5 {
         record_saved(&wm, &format!("act {act}\n{}", "s".repeat(cap / 2)));
     }
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     let messages = wm.recent_results_messages();
     let lines: Vec<&str> = messages.iter().flat_map(|m| m.lines()).collect();
@@ -75,7 +75,7 @@ fn a_restart_keeps_every_act_as_she_read_it() {
         wm.record_receipt_typed(&[], &format!("act {act}\n{}", "s".repeat(cap / 2)), Some(room), saved("a1b2c3d4e5f60718"));
     }
     wm.record("so the fix is at checks.py:118", uuid::Uuid::nil());
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     // The pointer index and the ledger. (Which act counts as in flight after a restore is
     // the restore's own rule, unchanged here, so the retained results are not compared.)

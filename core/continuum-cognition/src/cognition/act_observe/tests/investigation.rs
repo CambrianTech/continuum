@@ -382,10 +382,10 @@ async fn spoken_narrated_action_records_unfulfilled_promise() {
 }
 
 /// Passes, by her choice or by a gate's.
-/// Passes; `arrives` is the memory a result lands in while it thinks.
-struct Passes { by: crate::cognition::workspace::PassBy, arrives: Option<Arc<WorkingMemory>> }
+/// Decides as told; `arrives` is the memory a result lands in while it thinks.
+struct Decides { decision: Decision, arrives: Option<Arc<WorkingMemory>> }
 #[async_trait]
-impl Faculty for Passes {
+impl Faculty for Decides {
     fn id(&self) -> FacultyId {
         FacultyId::Deliberation
     }
@@ -396,8 +396,8 @@ impl Faculty for Passes {
         if let Some(memory) = &self.arrives {
             memory.record_receipt("code/shell result\nit finished");
         }
-        let by = self.by.to_owned();
-        Some(Contribution::verdict(Decision::Pass { reason: None, by }, 0.9, "passes"))
+        let decision = self.decision.to_owned();
+        Some(Contribution::verdict(decision, 0.9, "decides"))
     }
 }
 
@@ -410,7 +410,7 @@ async fn only_her_own_pass_settles_the_result_she_was_shown() {
         let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
         let wm = Arc::new(WorkingMemory::new(4));
         wm.record_receipt("work/get result\nthe card");
-        let passes: Arc<dyn Faculty> = Arc::new(Passes { by, arrives: None });
+        let passes: Arc<dyn Faculty> = Arc::new(Decides { decision: Decision::Pass { reason: None, by }, arrives: None });
         let cycle = WorkspaceCycle::new(vec![passes], Arc::new(SalienceArbiter)).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
         let (step, _, _) = settle_step(&cycle, "[room]\npeer: anything?", true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
         assert!(matches!(step, SettleStep::Passed { .. }), "{step:?}");
@@ -418,19 +418,20 @@ async fn only_her_own_pass_settles_the_result_she_was_shown() {
     }
 }
 
-// what this catches (Fable on #6679): a pass closing whatever result is newest when it lands, so one that arrived while
-// she was thinking was settled unseen.
+// what this catches (Fable on #6679, card 0a52e26e): an answer closing whatever result is newest when it lands, so one
+// that arrived while she was thinking was settled unseen, whether she passed or spoke.
 #[tokio::test]
-async fn a_result_that_arrives_while_she_passes_is_still_hers() {
-    use crate::cognition::workspace::PassBy;
-    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
-    let wm = Arc::new(WorkingMemory::new(4));
-    wm.record_receipt("work/get result\nthe card");
-    let passes: Arc<dyn Faculty> = Arc::new(Passes { by: PassBy::Her, arrives: Some(Arc::clone(&wm)) });
-    let cycle = WorkspaceCycle::new(vec![passes], Arc::new(SalienceArbiter)).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
-    settle_step(&cycle, "[room]\npeer: anything?", true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
-    let next = wm.pinned_active_result_block();
-    assert!(next.as_deref().is_some_and(|block| block.contains("it finished")), "{next:?}");
+async fn a_result_that_arrives_while_she_answers_is_still_hers() {
+    for decision in [Decision::pass(), Decision::Speak { text: "The card is about a hang in the reader.".into() }] {
+        let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "ok".into() });
+        let wm = Arc::new(WorkingMemory::new(4));
+        wm.record_receipt("work/get result\nthe card");
+        let decides: Arc<dyn Faculty> = Arc::new(Decides { decision, arrives: Some(Arc::clone(&wm)) });
+        let cycle = WorkspaceCycle::new(vec![decides], Arc::new(SalienceArbiter)).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+        let (step, _, _) = settle_step(&cycle, "[room]\npeer: anything?", true, TurnFraming::ambient(), Situation::FreshContext, &ActChain::new()).await;
+        let next = wm.pinned_active_result_block();
+        assert!(next.as_deref().is_some_and(|block| block.contains("it finished")), "{step:?}: {next:?}");
+    }
 }
 
 // what this catches (2026-09-17, #academy): a settled utterance that near-duplicates

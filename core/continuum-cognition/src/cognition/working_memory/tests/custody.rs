@@ -43,7 +43,7 @@ fn a_step_is_scoped_to_its_root_and_every_result_is_perceived_labelled_with_its_
     assert_eq!(results.recent_results_messages().join("\n"), from_b, "the ring is the same from either root");
     assert!(results.active_action_full().is_none(), "B stays stored but inactive in A");
     results.set_scope(Some("task-b".into()));
-    results.record_settlement("reported", None);
+    results.answers("reported", None);
     shed(&results, 0);
     let snapshot = results.snapshot();
     assert!(snapshot.action_records().iter().any(|r| r.result.is_none() && r.handle.is_some()), "fixture exercises a collapsed result");
@@ -87,7 +87,7 @@ fn a_mind_s_saved_handles_are_live_until_it_drops() {
     for _ in 0..4 {
         record_saved(&wm, &"s".repeat(cap / 2));
     }
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     assert!(
         wm.recent_results_messages().join("\n").contains(&format!("{} — collapsed", crate::cognition::result_store::reopen::Reopen::Output(&handle))),
@@ -184,7 +184,7 @@ fn a_receipt_s_per_call_results_stay_reachable_as_long_as_the_receipt() {
     assert!(!wm.entries.lock().iter().any(|e| e.acts.iter().any(|a| a.call.id == children[0])), "its entry rolled out");
     assert!(children.iter().all(|c| live(c)), "the receipt still holds its children");
 
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     assert!(wm.recent_results_messages().join("\n").contains(&format!("{} — collapsed", crate::cognition::result_store::reopen::Reopen::Output(&receipt))), "collapsed to a pointer");
     assert!(live(&receipt) && children.iter().all(|c| live(c)), "the pointer holds the receipt and its children");
@@ -334,7 +334,7 @@ fn results_are_never_evicted_at_receipt_however_large_the_ring() {
     for i in 0..40 {
         wm.record_receipt_typed(&[], &format!("r{i} {}", "w".repeat(chunk)), None, saved(&format!("ring-{i}")));
         if i % 10 == 9 {
-            wm.record_settlement("a burst done", None);
+            wm.answers("a burst done", None);
         }
     }
     assert!(wm.resident_result_bytes() >= 40 * chunk as u64, "all 40 bodies resident: {}", wm.resident_result_bytes());
@@ -355,7 +355,7 @@ fn an_unsaved_result_keeps_its_bytes_through_a_shed_and_restore() {
     for _ in 0..4 {
         record_saved(&wm, &"s".repeat(cap / 2));
     }
-    wm.record_settlement("done", None);
+    wm.answers("done", None);
     shed(&wm, cap / 2);
     let whole = |m: &WorkingMemory| m.recent_results_messages().iter().any(|r| r.ends_with(&unsaved));
     assert!(whole(&wm), "kept whole through the shed");
@@ -409,15 +409,15 @@ fn a_restore_prices_a_legacy_evicted_result_from_its_saved_output() {
 #[test]
 fn restored_and_appended_entries_never_share_an_occurrence() {
     let wm = WorkingMemory::new(8);
-    wm.record_settlement("first", None);
-    wm.record_settlement("second", None);
+    wm.answers("first", None);
+    wm.answers("second", None);
     let kept: Vec<u64> = wm.recent_entries().iter().map(|entry| entry.occurrence).collect();
     let saved = serde_json::to_value(wm.snapshot()).expect("test: a snapshot serializes");
     let restored = WorkingMemory::new(8);
     restored.restore(serde_json::from_value(saved).expect("test: the checkpoint loads"));
     let restored_occurrences: Vec<u64> = restored.recent_entries().iter().map(|entry| entry.occurrence).collect();
     assert_eq!(restored_occurrences, kept, "the restore keeps every occurrence");
-    restored.record_settlement("after the restore", None);
+    restored.answers("after the restore", None);
     let occurrences: Vec<u64> = restored.recent_entries().iter().map(|entry| entry.occurrence).collect();
     let mut distinct = occurrences.clone();
     distinct.sort_unstable();

@@ -230,7 +230,7 @@ fn measured_emissions_size_the_reserve_and_capped_turns_grow_it_back() {
         small.estimated_prompt_tokens,
         small.completion_reserve
     );
-    wm.record_settlement("answered this concern", Some(room));
+    wm.answers("answered this concern", Some(room));
     assert_eq!(wm.pending_emission_peak(room), 0);
     assert_eq!(wanted(quiet, wm.pending_emission_peak(room)), wanted(quiet, 0));
 }
