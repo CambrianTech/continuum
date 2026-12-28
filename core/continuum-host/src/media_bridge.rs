@@ -34,6 +34,15 @@ pub enum CarryError {
     Place { from: PathBuf, to: PathBuf, #[source] source: std::io::Error },
 }
 
+/// The slot code that stages and restores a core (`launchd`) reports its failures as text to callers
+/// this crate does not own. This is the one place a refusal here becomes that text; a caller with a
+/// typed error of its own matches [`CarryError`] instead.
+impl From<CarryError> for String {
+    fn from(refused: CarryError) -> String {
+        refused.to_string()
+    }
+}
+
 fn previous(bridge: &Path) -> PathBuf {
     bridge.with_extension("prev")
 }

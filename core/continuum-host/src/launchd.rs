@@ -266,7 +266,7 @@ pub fn restore_previous_in(slot: &Path) -> Result<PathBuf, String> {
         )
     })?;
     // the previous core speaks its own build's protocol: its bridge comes back with it
-    crate::media_bridge::restore_previous(slot).map_err(|refused| format!("{refused}"))?;
+    crate::media_bridge::restore_previous(slot)?;
     Ok(kept)
 }
 
@@ -582,7 +582,7 @@ pub mod live {
         if !same {
             // the bridge the build made beside the core travels with it (media_bridge): its copy, the
             // step a full disk refuses, comes before anything in the slot moves
-            let bridge = crate::media_bridge::arrive(artifact, &job.slot).map_err(|refused| format!("{refused}"))?;
+            let bridge = crate::media_bridge::arrive(artifact, &job.slot)?;
             if job.slot.exists() {
                 let prev = job.slot.with_extension("prev");
                 let _ = std::fs::remove_file(&prev);
@@ -596,7 +596,7 @@ pub mod live {
                     job.slot.display()
                 )
             })?;
-            bridge.place().map_err(|refused| format!("{refused}"))?;
+            bridge.place()?;
         }
         Ok(job.slot.clone())
     }
