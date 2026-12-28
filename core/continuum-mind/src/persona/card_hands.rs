@@ -150,7 +150,20 @@ pub async fn bind_card(
     // edit (eb5a2606, 2026-09-08) landed in the resident workspace that way. The
     // title was the symptom; asking a benchmark-shaped resolver about an ordinary
     // repo card was the defect.
-    crate::persona::card_checkout::restage_held_linked_checkout(peer_id, focus).await;
+    let staged = crate::persona::card_checkout::stage_held_checkout(peer_id, focus).await;
+    // What staging on this turn failed at or moved is hers to know before she acts (card
+    // 7aea2a6d): a claim says it in its receipt, a turn has none, so it is pinned beside where
+    // she stands. Routine stagings say nothing.
+    if let (Some(told), Some(body)) = (staged.as_ref().and_then(|staged| staged.notice()), cycle.acting()) {
+        body.working_memory.pin_fact_for_turns("staging", &told, 3);
+        continuum_base::probe!(
+            class = "persona.work.staging_told",
+            peer = %peer_id,
+            card = %focus.card_id.as_uuid(),
+            failed = matches!(staged, Some(crate::persona::card_checkout::Staging::Failed { .. })),
+            "a staging on her turn failed or moved her checkout; she is told now"
+        );
+    }
     let Some(ws) = crate::persona::card_checkout::checkout_path_for(&peer_id, focus) else {
         // NOT a silent `?`. The ambiguous case has always been probed; the
         // not-found case was the one that said nothing, which is why this went
