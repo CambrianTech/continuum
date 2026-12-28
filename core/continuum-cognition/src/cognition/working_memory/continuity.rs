@@ -210,6 +210,7 @@ impl WorkingMemory {
             entries,
             action_statements,
             last_action,
+            active_from_seq: self.active_from_seq.load(Ordering::Relaxed),
             action_fps: self.action_fps.lock().iter().cloned().collect(),
             recent_results,
             next_action_seq: self.next_action_seq.load(Ordering::Relaxed),
@@ -364,6 +365,7 @@ impl WorkingMemory {
         // life's window.
         *self.actions.lock() = action_log::ActionLog::from_records(records);
         *self.last_action.lock() = snap.last_action;
+        self.active_from_seq.store(snap.active_from_seq, Ordering::Relaxed);
         *self.receipt_children.lock() = snap.receipt_children;
         *self.views.lock() = snap.context_views.into_iter().collect();
         *self.act_times.lock() = snap.act_times;

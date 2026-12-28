@@ -446,6 +446,16 @@ impl WorkingMemory {
     /// legitimate re-use of the same tool for a genuinely NEW concern after an answer.
     /// Blank is ignored. Oldest ages out past capacity, same rolling scratchpad.
     pub fn record_settlement(&self, answer_head: &str, room: Option<Uuid>) {
+        // Settling closes over the current act→observe loop: the most recent action's
+        // FULL result has done its "what next" job. Advance the active boundary PAST it
+        // so the full block stops riding along subsequent conversational turns (#139/#165
+        // stale-result-replay). A later act re-activates by minting a higher seq. Nothing
+        // acted yet (last_action None) → nothing to close. `fetch_max` so it never regresses.
+        if let Some((seq, _)) = self.last_action.lock().as_ref() {
+            let next_active = seq.saturating_add(1);
+            self.active_from_seq
+                .fetch_max(next_active, Ordering::Relaxed);
+        }
         let a = answer_head.trim();
         let scope = self.scope.lock().clone();
         // Existing authored-settlement boundary, not proof the task was completed.
@@ -474,16 +484,6 @@ impl WorkingMemory {
             room,
         });
         drop(e);
-        // Settling closes over the current act→observe loop: the most recent action's
-        // FULL result has done its "what next" job. Advance the active boundary PAST it
-        // so the full block stops riding along subsequent conversational turns (#139/#165
-        // stale-result-replay). A later act re-activates by minting a higher seq. Nothing
-        // acted yet (last_action None) → nothing to close. `fetch_max` so it never regresses.
-        if let Some((seq, _)) = self.last_action.lock().as_ref() {
-            let next_active = seq.saturating_add(1);
-            self.active_from_seq
-                .fetch_max(next_active, Ordering::Relaxed);
-        }
     }
 
     /// Her acts for `room` since `since_ms` after her latest that changed the world
