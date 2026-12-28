@@ -167,6 +167,7 @@ struct Camera {
     track: Track,
     tx: crate::publication::Channel,
     routes: Cameras,
+    demand: continuum_frame::LumaDemand,
     luma: Option<luma::Ring>,
     block: Option<(Layout, Writer)>,
     probe: FrameProbe,
@@ -475,13 +476,14 @@ pub(crate) async fn forward(
         track,
         tx,
         routes,
+        demand: continuum_frame::LumaDemand::default(),
         luma: None,
         block: None,
         probe: FrameProbe::default(),
     };
     let mut video = std::pin::pin!(NativeVideoStream::new(video.rtc_track()));
     let mut full = cadence::Cadence::new(Duration::from_secs(1));
-    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(luma::HZ));
+    let mut peripheral = cadence::Cadence::new(Duration::from_secs(1) / u32::from(camera.demand.per_second.get()));
     let mut seq = 0;
     loop {
         tokio::select! {

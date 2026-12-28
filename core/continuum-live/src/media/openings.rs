@@ -172,10 +172,19 @@ impl Chosen {
 
 /// What she asks of one activity: the one answer to whether a channel there is wanted, for what she is given
 /// ([`Wants::of`]) and for what is made at all (`channels::Asked`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asks {
     voices: Chosen,
     cameras: Chosen,
+    live_cameras: Chosen,
+}
+
+impl Default for Asks {
+    fn default() -> Self {
+        // Joining video brings its cameras into view. Merely belonging to a
+        // room does not subscribe a mind to its other camera publications.
+        Self { voices: Chosen::default(), cameras: Chosen::default(), live_cameras: Chosen::AllBut(HashSet::new()) }
+    }
 }
 
 impl Asks {
@@ -187,21 +196,27 @@ impl Asks {
         }
     }
 
-    /// She opens (`open`) or closes what `wanted` names. The newest word on a channel stands, whichever way each was said.
+    pub(super) fn takes_in(&self, here: Attendance, kind: ChannelKind, name: &str) -> bool {
+        if kind == ChannelKind::Camera && here.visit.is_some() { self.live_cameras.takes(name) }
+        else { self.takes(kind, name) }
+    }
+
     fn say(&mut self, wanted: &Wanted, open: bool) {
         let (Wanted::Every(kind) | Wanted::One(kind, _)) = wanted;
-        let chosen = match kind {
-            ChannelKind::Voice => &mut self.voices,
-            ChannelKind::Camera => &mut self.cameras,
-        };
-        match (wanted, open) {
+        let apply = |chosen: &mut Chosen| match (wanted, open) {
             (Wanted::Every(_), true) => *chosen = Chosen::AllBut(HashSet::new()),
             (Wanted::Every(_), false) => *chosen = Chosen::default(),
             (Wanted::One(_, name), open) => chosen.choose(Arc::clone(name), open),
+        };
+        match kind {
+            ChannelKind::Voice => apply(&mut self.voices),
+            ChannelKind::Camera => {
+                apply(&mut self.cameras);
+                apply(&mut self.live_cameras);
+            }
         }
     }
 }
-
 /// She is not in the activity she asked it of.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("you are not in that activity")]
@@ -293,7 +308,7 @@ impl Wants {
                 if channel.kind == ChannelKind::Camera { reach.outside_activity += 1; }
                 continue;
             };
-            let selected = staying.asks.takes(channel.kind, &channel.of.channel);
+            let selected = staying.asks.takes_in(attendance, channel.kind, &channel.of.channel);
             if channel.kind == ChannelKind::Camera {
                 if selected { reach.selected += 1; } else { reach.available += 1; }
                 self.1.0.entry(attendance.room).or_default().insert(channel.opening, selected);
@@ -340,6 +355,14 @@ mod tests {
         assert!(wants.resolve(|_| None, [&camera, &voice], &mut reach).0.is_empty());
         assert_eq!(reach.absent, 1);
         assert!(!wants.take_offers().available(room));
+        let initial = wants.resolve(|_| Some(attendee), [&camera, &voice], &mut reach);
+        assert_eq!(names(&initial), ["desk"]);
+        assert_eq!(initial.0[0].kind, ChannelKind::Camera);
+        assert!(wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "desk"));
+        wants.close(room, &Wanted::One(ChannelKind::Camera, "desk".into())).unwrap();
+        assert!(!wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "desk"));
+        assert!(wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "other"));
+        let mut reach = CameraReach::default();
         assert!(wants.resolve(|_| Some(attendee), [&camera], &mut reach).0.is_empty());
         assert!(wants.take_offers().available(room));
         assert_eq!(reach.available, 1);

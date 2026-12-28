@@ -2,39 +2,12 @@
 //! capture clock. The reducer writes directly into the ring under a write hold.
 use super::{Camera, Form, Outbound};
 use continuum_bridge_protocol::{BridgeEvent, LumaRing, MediaKind};
-use continuum_frame::{LumaEntry, LumaGeometry, Rotation, SourceId};
+use continuum_frame::{LumaEntry, SourceId};
 use continuum_frame_block::{
     header,
     luma::{LumaOpen, LumaWriter, NewLumaRing},
 };
-use std::{io, num::NonZeroU16};
-
-pub(super) const HZ: u8 = 5;
-
-fn geometry(width: u32, height: u32, rotation: Rotation) -> io::Result<LumaGeometry> {
-    let (w, h) = match rotation {
-        Rotation::R0 | Rotation::R180 => (width, height),
-        Rotation::R90 | Rotation::R270 => (height, width),
-    };
-    let longest = u64::from(w.max(h));
-    if w == 0 || h == 0 {
-        return Err(io::Error::other("empty luma source"));
-    }
-    // Preserve aspect, including portrait sources. Never upscale small inputs.
-    let extent = longest.min(80);
-    let dimension = |n: u32| {
-        let scaled = ((u64::from(n) * extent + longest / 2) / longest).max(1);
-        u16::try_from(scaled)
-            .ok()
-            .and_then(NonZeroU16::new)
-            .ok_or_else(|| io::Error::other("invalid luma geometry"))
-    };
-    Ok(LumaGeometry {
-        width: dimension(w)?,
-        height: dimension(h)?,
-        slots: NonZeroU16::new(32).ok_or_else(|| io::Error::other("empty ring"))?,
-    })
-}
+use std::io;
 
 use continuum_pass::luma::{LumaFrom, LumaPlan};
 pub(super) struct Ring {
@@ -47,7 +20,9 @@ impl Camera {
             .block
             .as_ref()
             .ok_or_else(|| io::Error::other("luma before camera"))?;
-        let geometry = geometry(layout.width, layout.height, layout.rotation)?;
+        let output = self.demand.fit(layout.width, layout.height, layout.rotation)
+            .ok_or_else(|| io::Error::other("invalid luma geometry"))?;
+        let geometry = output.geometry;
         let nz =
             |v| std::num::NonZeroU32::new(v).ok_or_else(|| io::Error::other("empty camera plane"));
         let plan = LumaPlan::new(
@@ -83,7 +58,7 @@ impl Camera {
             width: geometry.width.get(),
             height: geometry.height.get(),
             slots: geometry.slots.get(),
-            per_second: HZ,
+            per_second: output.per_second.get(),
         };
         self.announce(
             Form::Luma,

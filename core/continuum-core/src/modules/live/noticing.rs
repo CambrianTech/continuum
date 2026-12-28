@@ -43,7 +43,7 @@ impl Component for Noticing {
     async fn handle(&mut self, Input: Input, ctx: &mut Ctx<Self>) {
         for noticed in self.watch.look(rings()) {
             continuum_base::probe!(class = "live.camera.noticed", call = %noticed.sample.of.activity, track = %noticed.sample.of.channel, seq = noticed.sample.seq.0,
-                happening = %noticed.happening, change = ?noticed.change, missed = noticed.missed, "a camera's picture changed from its usual, or came to rest");
+                happening = %noticed.happening, change = ?noticed.change, missed = noticed.missed, "a camera offered a frame or scene change");
             ctx.emit(&mut self.noticed, noticed);
         }
     }

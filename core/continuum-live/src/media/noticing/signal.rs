@@ -129,9 +129,7 @@ mod tests {
         };
         let mut wants = Wants::default();
         wants.members(&[room]);
-        wants
-            .open(room, Wanted::One(ChannelKind::Camera, track.track.clone()))
-            .unwrap();
+        // Live attendance opens the camera without a tool call.
         let (mut owner, reader) = state(OPENED);
         let incarnation = StageIncarnation {
             stage: StageId::named("openings"),
@@ -152,7 +150,7 @@ mod tests {
             slots: 2.try_into().unwrap(),
         };
         let (source, generation) = (SourceId(1), Generation(1));
-        let _writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
+        let mut writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
         let luma = open_luma(&pages, &AnnouncedLuma { path, source, generation, geometry }).unwrap();
         let rings = luma_ring::rings();
         rings.open(channel.of.clone(), OpenedRing { reader: luma, per_second: 5, opened_by: cam.opening() });
@@ -176,26 +174,24 @@ mod tests {
         );
 
         let registry = perception_registry();
+        let mut watch = crate::media::noticing::Watch::default();
         let mut previous: Option<CameraSignal> = None;
         for (seq, luma) in [(1, 16), (2, 220)] {
             let lease = cam.shoot(seq, luma).unwrap();
             let surface = lease.frame().desc;
             let original = lease.plane(0).unwrap().as_ptr();
-            let event = Arc::new(Noticed {
-                id: Uuid::new_v4(),
-                happening: Uuid::new_v4(),
-                missed: 0,
-                change: Change::Settled,
-                sample: SampleRef {
-                    of: channel.of.clone(),
-                    opening: cam.opening(),
-                    source: surface.id.source,
-                    generation: surface.id.generation,
-                    seq: surface.id.seq,
-                    captured_at: surface.captured_at,
-                    full_frame: true,
-                },
-            });
+            // The reduced luminance intentionally never changes. The full surfaces do.
+            // Only a real publication, independent of the change detector, can wake this look.
+            let entry = continuum_frame::LumaEntry {
+                seq: surface.id.seq, captured_at: surface.captured_at, full_frame: true,
+            };
+            let note = writer.push(entry, |plane| plane.fill(80)).unwrap();
+            assert!(rings.note(&channel.of, cam.opening(), note));
+            let mut events = watch.look(rings).into_iter().filter(|e| e.sample.of == channel.of);
+            let event = Arc::new(events.next().unwrap());
+            assert!(events.next().is_none());
+            assert_eq!(event.change, Change::Frame);
+            assert_eq!(event.sample.seq, surface.id.seq);
             let signal = CameraSignal::receive(viewer, event.clone(), &reader).unwrap();
             let mut waiting = std::pin::pin!(signal.live_view());
             assert!(futures::poll!(waiting.as_mut()).is_pending());

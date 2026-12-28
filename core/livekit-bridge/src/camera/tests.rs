@@ -168,6 +168,7 @@ fn fixture(tx: mpsc::UnboundedSender<Outbound>, routes: &Cameras) -> Camera {
         },
         tx: crate::publication::Channel::new(7, tx),
         routes: routes.clone(),
+        demand: continuum_frame::LumaDemand::default(),
         luma: None,
         block: None,
         probe: FrameProbe::default(),
@@ -199,7 +200,7 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     };
     assert_eq!(
         (channel, ring.width, ring.height, ring.per_second),
-        (7, 45, 80, 5)
+        (7, 180, 320, 5)
     );
     let generation = camera.block.as_ref().unwrap().1.generation();
     assert_eq!(ring.generation, generation.0);
@@ -255,7 +256,7 @@ fn independent_ack_and_failed_reduction_never_publish_stale_luma() {
     let held = reader.hold(note).unwrap();
     assert_eq!(held.entry(), entry);
     drop(camera);
-    assert_eq!(held.luma(), &[192; 45 * 80]);
+    assert_eq!(held.luma(), &[192; 180 * 320]);
 }
 
 #[test]
@@ -315,7 +316,7 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() {
         assert_eq!(note.entry.seq, CaptureSeq(n));
         assert_eq!(note.entry.full_frame, sent);
         let hold = reader.as_ref().unwrap().hold(note).unwrap();
-        assert_eq!(hold.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 80 * 45]);
+        assert_eq!(hold.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 320 * 180]);
         assert!(rx.try_recv().is_err());
     }
 }

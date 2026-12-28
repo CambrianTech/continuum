@@ -69,6 +69,8 @@ pub enum Extent {
 /// What an entry was, against what is usual.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Change {
+    /// The camera published a full view. No motion or classification is implied.
+    Frame,
     Began(Extent),
     /// The picture keeps to one level and spread again, the old or a new one, and that is its usual now.
     Settled,

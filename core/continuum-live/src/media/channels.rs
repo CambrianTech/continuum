@@ -86,8 +86,8 @@ impl Asked {
         let all = Arc::clone(&self.0.lock().asks);
         all.iter().any(|(mind, asks)| {
             *mind != speaker && attendance(of.activity, *mind)
-                .and_then(|here| asks.get(&here.room))
-                .is_some_and(|asked| asked.takes(kind, &of.channel))
+                .is_some_and(|here| asks.get(&here.room)
+                .is_some_and(|asked| asked.takes_in(here, kind, &of.channel)))
         })
     }
 }

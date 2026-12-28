@@ -2,7 +2,7 @@
 //! (`continuum_live::media::openings`), and says it as a state on her bus, `mind/opened`.
 //!
 //! It wakes when her memberships change, when she opens or closes something, and when an activity offers another channel or
-//! one ends. Nothing opens a channel for her: with nothing asked, nothing is open, and nothing is voiced for her sake.
+//! one ends. Live calls start with cameras open. Her choices override the default. Other channels start closed.
 
 use std::sync::Arc;
 
