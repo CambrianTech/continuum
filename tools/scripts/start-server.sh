@@ -775,7 +775,9 @@ cli_is_running_image() {
   out="$(printf '%s' "$out" | tr '[:upper:]' '[:lower:]')"
   [ "$running" = "$out" ]
 }
+cli_build_requested=1
 if cli_is_running_image; then
+  cli_build_requested=0
   echo "▶ skipping continuum CLI build — this script was invoked BY the running"
   echo "  continuum binary, which cannot replace its own image while executing."
   echo "  The CORE is still rebuilt below. To update the CLI itself: npm start"
@@ -839,7 +841,8 @@ CONTINUUM_CLI_BIN="$CARGO_TARGET_DIR/$PROFILE_LABEL/continuum"
 # disk — restore it so the copy below has real bytes. Non-fatal (matches the
 # build's own warn): a missing CLI doesn't block core boot, and the installed
 # ~/.local/bin copy from the last deploy keeps working.
-if ! ensure_unswept_bin "$CONTINUUM_CLI_BIN" continuum "$CONTINUUM_CLI_FEATURES"; then
+# Only recover outputs requested by this build. A cold target has no skipped CLI.
+if [ "$cli_build_requested" = 1 ] && ! ensure_unswept_bin "$CONTINUUM_CLI_BIN" continuum "$CONTINUUM_CLI_FEATURES"; then
   echo "⚠ continuum CLI still missing after swept-cache rebuild — CLI install skipped (core still launches)" >&2
 fi
 # On Windows `continuum install`'s CLI arm owns the PATH copies (continuum.exe, uu.exe,
