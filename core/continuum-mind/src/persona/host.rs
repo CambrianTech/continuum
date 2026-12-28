@@ -701,7 +701,11 @@ impl PersonaSpawnSupervisor {
         for (slot_idx, result) in hosted_results.into_iter().enumerate() {
             match result {
                 Ok(ctx) => {
-                    self.clear_slot_failure(ctx.identity.peer_id.as_uuid());
+                    // The failure record is NOT cleared here (Cormac's read of card 55b808b7):
+                    // materialize returning Ok says nothing about the start that follows —
+                    // clearing here erased the last attempt before prime could fail again, so
+                    // `attempts` never grew and the wait stayed at its first step forever.
+                    // It is cleared only where the start SUCCEEDED (spawn_and_attach).
                     self.spawn_and_attach(slot_idx, ctx, &tool_command_executor, summary).await
                 }
                 Err(err) => {
@@ -812,6 +816,9 @@ impl PersonaSpawnSupervisor {
         };
         match self.registry.attach_service_loop(persona_id, handle).await {
             Ok(()) => {
+                // Start succeeded end to end: only here does the failure record clear, so a
+                // retry that fails again DOUBLES its wait instead of restarting at 2 s.
+                self.clear_slot_failure(persona_id);
                 summary.hosted += 1;
             }
             Err((returned_handle, reason)) => {
