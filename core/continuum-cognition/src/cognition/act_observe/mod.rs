@@ -53,7 +53,7 @@ pub(crate) mod disk_change;
 pub use apply::{apply_act, ActChain};
 
 mod settle;
-pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit};
+pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit, TurnHands, TurnOwner};
 pub use settle::{drive_to_settle, drive_to_settle_with_input, settle_step};
 
 #[cfg(test)]

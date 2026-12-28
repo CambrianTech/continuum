@@ -124,12 +124,15 @@ async fn an_event_out_of_order_reads_the_room_again() {
 }
 
 // what this catches: a mind reading a board that does not hold her own write (a claim she just made reads as no
-// claim, and she pulls a second card). Her write is answered only by a read begun after it.
+// claim, and she pulls a second card). Her write is answered only by a read begun after it. And (card 982806d3)
+// a write read back that the node never says: a turn reads her holds again only when it does, so a claim taken
+// during a turn would move no hands. A read that answered no writer says nothing.
 #[tokio::test]
 async fn her_write_is_answered_by_a_read_begun_after_it() {
     let node = Node::start();
     let log = Log::holding(vec![opened("first")], 0);
     let (room, _board) = node.follow("residents", &log).await;
+    let mut writes = node.bus.reader::<WriteReadBack>(WRITE_READ_BACK, Key::ONE);
     let (seen, mut read_back) = oneshot::channel();
     assert!(node.part.tell(BoardsIn::Wrote { room, seen }).await);
     log.lands.add_permits(1);
@@ -137,6 +140,8 @@ async fn her_write_is_answered_by_a_read_begun_after_it() {
         tokio::task::yield_now().await;
     }
     assert!(read_back.try_recv().is_err(), "the read running when she wrote may not hold her write");
+    assert!(writes.latest().is_none(), "a read that answered no writer is not a write read back");
     log.lands.add_permits(1);
     assert!(read_back.await.is_ok(), "the next one does");
+    assert_eq!(writes.changed().await.map(|said| said.value.room), Ok(room), "and the node says her write was read back");
 }

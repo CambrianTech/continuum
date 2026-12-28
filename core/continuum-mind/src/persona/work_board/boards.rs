@@ -35,6 +35,17 @@ use standing::{Heard, Landed, Standing, Why};
 /// Each followed room's newest board, keyed by the room.
 pub const ROOM_BOARD: TopicName = TopicName("node/room-board");
 
+/// The node's accepted board writes, said each time one is read back into the board its writer reads: a claim, a
+/// release, a lease taken again. What a mind on this node holds moves only when this does, so a turn reads her
+/// holds again at a new revision of it and never between two.
+pub const WRITE_READ_BACK: TopicName = TopicName("node/board-write-read-back");
+
+/// The room whose board last took a write from this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteReadBack {
+    pub room: RoomId,
+}
+
 /// The read this part makes of airc's log: one room's whole board.
 #[async_trait]
 pub trait BoardLog: Send + Sync {
@@ -107,11 +118,20 @@ pub struct Boards {
     bus: &'static Bus,
     rooms: HashMap<RoomId, Followed>,
     slack: Slack,
+    /// Where this part says a write was read back. Absent when another writer already says it on this bus.
+    wrote: Option<Publisher<WriteReadBack>>,
 }
 
 impl Boards {
     pub fn on(bus: &'static Bus) -> Self {
-        Boards { bus, rooms: HashMap::new(), slack: Slack::default() }
+        let wrote = match bus.publisher(WRITE_READ_BACK, Key::ONE) {
+            Ok(wrote) => Some(wrote),
+            Err(taken) => {
+                continuum_base::probe!(class = "boards.writes_taken", topic = taken.0 .0, "another writer says this bus's board writes: a turn here follows its holds by that one");
+                None
+            }
+        };
+        Boards { bus, rooms: HashMap::new(), slack: Slack::default(), wrote }
     }
 
     fn follow(&mut self, room: Room, log: Arc<dyn BoardLog>, ctx: &Ctx<Self>) {
@@ -155,7 +175,8 @@ impl Followed {
         }
     }
 
-    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) {
+    /// Whether the read answered a writer: her write is now in the board she reads.
+    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) -> bool {
         let (board, unread) = match ended {
             Ok(Ok(board)) => (Some(board), None),
             Ok(Err(error)) => (None, Some(error.to_string())),
@@ -170,6 +191,7 @@ impl Followed {
             ctx.publish(&mut self.said, says);
         }
         // A read that failed answers no writer: her write was not read back, and she is dropped unanswered.
+        let answered = read && !self.answers.is_empty();
         for seen in self.answers.drain(..) {
             if read && seen.send(()).is_err() {
                 continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
@@ -179,6 +201,7 @@ impl Followed {
         if let Some(why) = again {
             self.read(why, ctx);
         }
+        answered
     }
 
     /// Read the room again: now, or right after the read that is running.
@@ -220,8 +243,9 @@ impl Component for Boards {
                 }
             }
             BoardsIn::Read { room, ended } => {
-                if let Some(followed) = self.rooms.get_mut(&room) {
-                    followed.landed(ended, ctx);
+                let answered = self.rooms.get_mut(&room).is_some_and(|followed| followed.landed(ended, ctx));
+                if let (true, Some(wrote)) = (answered, self.wrote.as_mut()) {
+                    ctx.publish(wrote, WriteReadBack { room });
                 }
             }
         }

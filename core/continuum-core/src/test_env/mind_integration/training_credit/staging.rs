@@ -399,16 +399,16 @@ pub(super) async fn work_submission_commands_bind_before_publication_and_preserv
 
 /// Her holds as the board reports them, set by the test between acts; `unreadable` makes
 /// the board refuse the read, as a daemon outage would.
-struct Holds(std::sync::Mutex<Vec<airc_work::WorkCard>>, std::sync::atomic::AtomicBool);
+pub(crate) struct Holds(std::sync::Mutex<Vec<airc_work::WorkCard>>, std::sync::atomic::AtomicBool);
 
 impl Holds {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self(std::sync::Mutex::new(Vec::new()), std::sync::atomic::AtomicBool::new(false)))
     }
-    fn set(&self, held: Vec<airc_work::WorkCard>) {
+    pub(crate) fn set(&self, held: Vec<airc_work::WorkCard>) {
         *self.0.lock().expect("holds lock") = held;
     }
-    fn unreadable(&self, refuse: bool) {
+    pub(crate) fn unreadable(&self, refuse: bool) {
         self.1.store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 }
