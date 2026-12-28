@@ -9,7 +9,7 @@ repository = "https://github.com/CambrianTech/continuum"
 continuum-kernel = { workspace = true }
 tempfile = { workspace = true } # the names of a camera's files (media/camera_files.rs)
 continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
-continuum-engine = { workspace = true }
+continuum-types = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -41,6 +41,7 @@ ndarray.workspace = true
 num_cpus = { workspace = true }  # CPU count detection
 dirs = { workspace = true }  # User directories for model paths
 candle-core.workspace = true
+candle-nn.workspace = true
 candle-transformers.workspace = true
 tokenizers = { workspace = true, features = ["onig"] }
 pocket-tts = { version = "0.6", default-features = false, optional = true }  # behind feature `pocket-tts`: 0.6 pulls intel-mkl-src even without its mkl feature
@@ -96,9 +97,15 @@ default = []
 # 3D avatars (Bevy renderer, GPU frame conversion); enabled per node by deploy profile.
 avatar-3d = ["dep:bevy", "dep:wgpu", "dep:wgpu-hal"]
 livekit-webrtc = ["dep:livekit"]
-metal = ["continuum-engine/metal", "continuum-frame-block/metal"]
+# Device backends: the voices (ONNX Runtime, candle) run on what this node's hardware runs.
+metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "ort/coreml", "continuum-frame-block/metal"] # Apple GPU
+cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda", "ort/cuda"] # NVIDIA
+rocm = ["ort/rocm"]         # AMD on Linux, ONNX Runtime only
+directml = ["ort/directml"] # any DirectX 12 GPU on Windows, ONNX Runtime only
+openvino = ["ort/openvino"] # Intel CPU, GPU and NPU, ONNX Runtime only
+accelerate = ["candle-core/accelerate", "candle-nn/accelerate", "candle-transformers/accelerate"] # Apple's BLAS for candle on the CPU
 pocket-tts = ["dep:pocket-tts"]
-test-fixtures = ["continuum-engine/test-fixtures", "continuum-frame-block/test-fixtures"]
+test-fixtures = ["continuum-kernel/test-fixtures", "continuum-frame-block/test-fixtures"]
 
 [lints.rust]
 # objc 0.2's msg_send! macro (metal_gpu_convert) uses the deprecated cargo-clippy

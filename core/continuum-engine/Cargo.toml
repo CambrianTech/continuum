@@ -44,14 +44,11 @@ async-trait.workspace = true
 axum = { workspace = true }
 parking_lot.workspace = true
 futures = { workspace = true }  # For VAD block_on in audio thread
-ort.workspace = true  # ONNX Runtime for TTS
 num_cpus = { workspace = true }  # CPU count detection
 dirs = { workspace = true }  # User directories for model paths
 sysinfo = { workspace = true }  # Cross-platform CPU, memory, system resource monitoring
 llama = { workspace = true }
 candle-core.workspace = true
-candle-nn.workspace = true  # For VarBuilder
-candle-transformers.workspace = true
 safetensors.workspace = true  # Model weight files
 half = { workspace = true }                  # f16/bf16 handling for LoRA
 tracing.workspace = true
@@ -89,14 +86,11 @@ futures = { workspace = true }
 
 [features]
 default = []
-# Device backends (root Cargo.toml, "Features"): what this node's hardware runs. The engine owns them for llama,
-# candle and ONNX Runtime; from any crate, `--features continuum-engine/<backend>` selects one.
-metal = ["candle-core/metal", "candle-nn/metal", "candle-transformers/metal", "llama/metal", "ort/coreml"] # Apple GPU
-cuda = ["candle-core/cuda", "candle-nn/cuda", "candle-transformers/cuda", "llama/cuda", "ort/cuda", "continuum-kernel/cuda"] # NVIDIA
+# Device backends (root Cargo.toml, "Features"): what this node's hardware runs. The engine owns them for llama
+# and for reading model files; ONNX Runtime and the voices' are continuum-live's; from any crate, `--features continuum-engine/<backend>` selects one.
+metal = ["candle-core/metal", "llama/metal"] # Apple GPU
+cuda = ["candle-core/cuda", "llama/cuda", "continuum-kernel/cuda"] # NVIDIA
 vulkan = ["llama/vulkan", "continuum-kernel/vulkan"] # llama only: candle has no Vulkan backend
-rocm = ["ort/rocm"]         # AMD on Linux, ONNX Runtime only
-directml = ["ort/directml"] # any DirectX 12 GPU on Windows, ONNX Runtime only
-openvino = ["ort/openvino"] # Intel CPU, GPU and NPU, ONNX Runtime only
-accelerate = ["candle-core/accelerate", "candle-nn/accelerate", "candle-transformers/accelerate"] # Apple's BLAS for candle on the CPU
+accelerate = ["candle-core/accelerate"] # Apple's BLAS for candle on the CPU
 # Build kinds.
 test-fixtures = ["continuum-kernel/test-fixtures", "continuum-types/test-fixtures", "dep:tempfile"]

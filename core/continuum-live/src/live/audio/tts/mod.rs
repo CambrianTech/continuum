@@ -22,6 +22,7 @@ mod piper;
 mod pocket;
 #[cfg(any(test, feature = "test-fixtures"))]
 mod silence;
+mod vendored;
 
 pub use kokoro::KokoroTTS;
 pub use orpheus::OrpheusTts;

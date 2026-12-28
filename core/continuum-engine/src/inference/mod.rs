@@ -10,10 +10,8 @@
 //!
 //! Architecture:
 //!   backends/           — llama.cpp adapter/scheduler, `read_gguf_metadata`
-//!   vendored/           — Vendored llama.cpp / metal helpers
 //!   lora.rs             — LoRA weight loading and merging
 //!   llamacpp_adapter.rs — Production AIProviderAdapter (in-process llama.cpp)
-//!   ort_providers.rs    — ORT (ONNX Runtime) provider helpers
 //!   recipe_budget.rs    — KV cache budget planning per recipe
 //!   footprint_registry/ — VRAM/UMA footprint tracking
 //!   kv_quant.rs         — KV cache quantization helpers
@@ -86,7 +84,6 @@ pub mod llm_module_bus;
 pub mod llm_module_service;
 pub mod lora;
 pub mod model_commands;
-pub mod ort_providers;
 pub mod placement_capture;
 pub mod recipe_budget;
 pub mod request_body;
@@ -106,7 +103,6 @@ pub mod wire_tap;
 pub mod placement_watch;
 pub mod planning;
 pub mod weight_residency;
-pub mod vendored;
 pub mod vision_sidecar;
 pub mod wedge;
 pub mod workload;

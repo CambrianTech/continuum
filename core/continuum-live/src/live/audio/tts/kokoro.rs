@@ -473,7 +473,7 @@ impl TextToSpeech for KokoroTTS {
         // so ORT's implicit CPU EP took every op silently. The helper
         // adds the right EP for the current build (CoreML on Mac,
         // CUDA on Linux+Nvidia) and hard-fails when neither is available.
-        let providers = crate::inference::ort_providers::build_ort_gpu_execution_providers()
+        let providers = crate::live::audio::ort_providers::build_ort_gpu_execution_providers()
             .map_err(|e| {
                 TTSError::ModelNotLoaded(format!("ORT GPU EP setup failed (Kokoro TTS): {e}"))
             })?;

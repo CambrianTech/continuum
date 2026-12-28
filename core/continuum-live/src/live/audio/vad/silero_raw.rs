@@ -161,7 +161,7 @@ impl VoiceActivityDetection for SileroRawVAD {
         // Per architecture, CPU fallback is forbidden — Silero VAD inference
         // must run on GPU. Pre-this-PR Silero never configured an EP at all,
         // so ORT's implicit CPU EP took every op silently.
-        let providers = crate::inference::ort_providers::build_ort_gpu_execution_providers()
+        let providers = crate::live::audio::ort_providers::build_ort_gpu_execution_providers()
             .map_err(|e| {
                 VADError::ModelNotLoaded(format!("ORT GPU EP setup failed (Silero VAD raw): {e}"))
             })?;
