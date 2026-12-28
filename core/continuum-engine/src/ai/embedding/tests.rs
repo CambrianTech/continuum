@@ -304,12 +304,11 @@
             let adapter = Arc::new(FakeEmbedAdapter { embeds: vec![0.5; length] });
             NeuralEmbeddingProvider::new(adapter, CANONICAL_EMBED_MODEL, CANONICAL_EMBED_DIM)
         };
-        let cache = Arc::new(EmbeddingCache::new());
-        let chat = CachingEmbeddingProvider::with_cache(Arc::new(from(2_560)), cache.clone());
+        let chat = CachingEmbeddingProvider::with_cache(Arc::new(from(2_560)), Arc::new(EmbeddingCache::new()));
         let refused = EmbedUnavailable::OtherSpace { declared: CANONICAL_EMBED_DIM, got: 2_560 };
         assert_eq!(chat.embed("hello").await, Err(refused.clone()));
         assert_eq!(chat.embed_many(&["hello".to_owned()]).await, vec![Err(refused)]);
-        assert!(cache.is_empty(), "nothing of another space is kept");
+        assert!(chat.cache.is_empty(), "nothing of another space is kept");
         assert_eq!(from(CANONICAL_EMBED_DIM).embed("hello").await.map(|v| v.len()), Ok(CANONICAL_EMBED_DIM));
         assert_eq!(from(0).embed("hello").await, Err(EmbedUnavailable::Degenerate));
     }

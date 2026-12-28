@@ -183,9 +183,10 @@ impl ServiceModule for FloorFetchModule {
                 }
             }
             let _clear = Clear(in_flight);
+            let from = Source { downloader: continuum_fetch::Downloader::new(client.clone()), client, total_memory, tracker };
             match lacking {
-                Missing::Floor => fetch_floor(&client, total_memory, &tracker).await,
-                Missing::Embedder(repo) => fetch_embedder(&client, repo, total_memory, &tracker).await,
+                Missing::Floor => fetch_floor(&from).await,
+                Missing::Embedder(repo) => fetch_embedder(&from, repo).await,
             }
         });
         Ok(())
@@ -200,16 +201,24 @@ impl ServiceModule for FloorFetchModule {
     }
 }
 
+/// What every fetch here needs: the way out, the machine it must fit, and the host's word on when to ask again.
+struct Source {
+    client: reqwest::Client,
+    downloader: continuum_fetch::Downloader,
+    total_memory: u64,
+    tracker: Arc<parking_lot::Mutex<RateLimitTracker>>,
+}
+
 /// Bring the embedding model from `repo` into its own directory, where its row is looked for. It is used from the next
 /// time an embedder is resolved: a mind already awake keeps the space her vectors are in until this node restarts.
-async fn fetch_embedder(client: &reqwest::Client, repo: &str, total_memory: u64, tracker: &parking_lot::Mutex<RateLimitTracker>) {
+async fn fetch_embedder(from: &Source, repo: &str) {
     let fetched = match crate::paths::ContinuumLayout::home() {
         Ok(layout) => {
             crate::provisioning::model_catalog::provision_model(
-                client,
-                &continuum_fetch::Downloader::new(client.clone()),
+                &from.client,
+                &from.downloader,
                 repo,
-                total_memory,
+                from.total_memory,
                 PowerMode::Comfort,
                 &layout.genome_models().join(crate::ai::embedding::CANONICAL_EMBED_MODEL),
                 &continuum_fetch::NoopProgress,
@@ -217,7 +226,7 @@ async fn fetch_embedder(client: &reqwest::Client, repo: &str, total_memory: u64,
             .await
             .map_err(|error| {
                 if let ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. }) = &error {
-                    tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
+                    from.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
                 }
                 error.to_string()
             })
@@ -237,16 +246,13 @@ async fn fetch_embedder(client: &reqwest::Client, repo: &str, total_memory: u64,
 /// on a tiny box), honoring the host's rate-limit headers. `provision_model` is idempotent,
 /// so a present file is a cache-hit. Standalone (not a method) so the spawned task owns no
 /// `&self`.
-async fn fetch_floor(
-    client: &reqwest::Client,
-    total_memory: u64,
-    tracker: &Arc<parking_lot::Mutex<RateLimitTracker>>,
-) {
+async fn fetch_floor(from: &Source) {
+    let Source { client, downloader, total_memory, tracker } = from;
+    let total_memory = *total_memory;
     let Some(dest_dir) = crate::paths::ContinuumLayout::home().ok().map(|l| l.genome_models()) else {
         continuum_base::probe!(class = "provisioning.floor_fetch.no_home", "no home dir — cannot place a fetched model");
         return;
     };
-    let downloader = continuum_fetch::Downloader::new(client.clone());
     let progress = continuum_fetch::NoopProgress;
     let family = ModelFamily::coder();
 
@@ -264,7 +270,7 @@ async fn fetch_floor(
     for repo in family.ladder.iter().rev() {
         match crate::provisioning::model_catalog::provision_model(
             client,
-            &downloader,
+            downloader,
             repo,
             total_memory,
             PowerMode::Comfort,
