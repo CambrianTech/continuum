@@ -174,7 +174,7 @@ impl ActionCommand for GenomeRecall {
         let registered = manifest.len() as u32;
         let signed_count = alias_by_id.values().filter(|(_, s)| *s).count() as u32;
 
-        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+        let embedder = crate::ai::embedding::resolve_recall_embedder().await;
         let source = std::sync::Arc::new(
             crate::genome::candidate_source_store::GenomeStoreCandidateSource::from_manifest(
                 &manifest,
@@ -211,7 +211,7 @@ impl ActionCommand for GenomeRecall {
             ctx.caller
                 .as_ref()
                 .map(|c| c.peer_id)
-                .unwrap_or_else(|| crate::identity::PeerId::from_uuid(uuid::Uuid::nil())),
+                .unwrap_or_else(|| crate::identity::PeerId::from_uuid(uuid::Uuid::nil())), // no caller: kept as nobody's, which only the owner can replay
         );
         use crate::genome::recall_trait::DemandAlignedRecall as _;
         let pool = engine
@@ -341,7 +341,7 @@ impl ActionCommand for GenomeRecallReplay {
             _ => original,
         };
         let counterfactual = p.policy.is_some();
-        let evaluated_policy = p.policy.unwrap_or(GenomeRecallPolicy {
+        let evaluated_policy = p.policy.unwrap_or(GenomeRecallPolicy { // none asked: the one it was decided by
             weights: [
                 decision.weights.semantic,
                 decision.weights.outcome_history,

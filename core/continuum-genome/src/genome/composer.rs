@@ -296,7 +296,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unrea
         })
         .collect();
     let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
-        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+        let embedder = crate::ai::embedding::resolve_recall_embedder().await;
         Some((embedder.id().to_string(), embedder.embed(perception).await.ok(), embedder.unrelated_null()))
     } else {
         None

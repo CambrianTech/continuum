@@ -8,7 +8,7 @@ impl DataState {
     /// Processes in configurable batch sizes to manage memory.
     /// Generate embeddings for records in a collection that lack one, in batches.
     /// `text_field` names the field to embed; `filter` narrows the records;
-    /// `model` is advisory (the gateway selects the served embed model).
+    /// `model` is advisory (there is one embedder).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn backfill_vectors(
         &self,
@@ -29,23 +29,19 @@ impl DataState {
         use std::time::Instant;
         let start = Instant::now();
 
-        // Embedding is adapter-routed (llama-server /v1/embeddings, task #40) — the
-        // SAME async neural-or-lexical embedder the live recall path uses. Build
-        // it ONCE for the whole backfill. `params.model` is advisory only now;
-        // the served embed model is selected by the gateway. Fail loud if no
-        // embedder can be built (no in-process ONNX fallback).
-        let embedder = continuum_embedding::module::build_adapter_embedder()
-            .await
-            .map_err(|e| format!("vector/backfill: cannot build embedder: {e}"))?;
+        // Stored vectors outlive this call, so they are only ever the embedding model's: never word overlap.
+        let embedder = continuum_embedding::ai::embedding::resolve_recall_embedder().await;
+        if !embedder.is_semantic() {
+            return Err(String::from("vector/backfill: the embedding model is not on this node yet"));
+        }
 
-        // `model` is advisory only now — the served embed model is chosen
-        // by the gateway (task #40). Log when a caller requested a specific model
+        // `model` is advisory: there is one embedder. Log when a caller requested a specific model
         // so the divergence from the old fastembed model-name semantics is visible.
         if let Some(requested) = model.as_deref() {
             log_info!(
                 "data",
                 "vector/backfill",
-                "requested embed model '{}' is advisory; using gateway embedder '{}'",
+                "requested embed model '{}' is advisory; using '{}'",
                 requested,
                 embedder.id()
             );
@@ -103,8 +99,7 @@ impl DataState {
                 continue;
             }
 
-            // Embed each text through the adapter-routed embedder (async,
-            // content-addressed cache, neural-or-lexical — task #40). A text the
+            // Each text through the one embedder (its cache first). A text the
             // embedder gave no vector for is a failure, never written as zeros.
             for (idx, text) in texts_to_embed.iter() {
                 let embedding = match embedder.embed(text).await {
