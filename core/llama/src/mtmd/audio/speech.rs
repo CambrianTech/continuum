@@ -72,6 +72,13 @@ impl MtmdContext {
         })
     }
 
+    /// A voice of her own: a clip of it, mono 32-bit float PCM at the rate the model hears at. The model speaks in the
+    /// voice of the clip; the clip is copied into the model's own form once, here, and not again per line.
+    pub fn voice_of(&self, clip: &[f32]) -> Result<Voice<'_>, SpeechRefused> {
+        let bitmap = unsafe { sys::mtmd_bitmap_init_from_audio(clip.len(), clip.as_ptr()) };
+        NonNull::new(bitmap).map(|bitmap| Voice { bitmap, of: PhantomData }).ok_or(SpeechRefused::Voice)
+    }
+
     /// One of the model's own voices by name.
     pub fn voice(&self, name: &CStr) -> Result<Voice<'_>, SpeechRefused> {
         let bitmap = unsafe { sys::mtmd_gen_audio_get_voice(self.ptr.as_ptr(), name.as_ptr()) };
@@ -83,6 +90,8 @@ impl MtmdContext {
 pub struct Saying<'a> {
     pub text: &'a str,
     pub voice: Option<&'a Voice<'a>>,
+    /// The words of the voice's clip, for a model that clones more closely with them.
+    pub clip_words: Option<&'a CStr>,
     pub seq: sys::llama_seq_id,
 }
 
@@ -123,6 +132,10 @@ impl<'c, 'm> Speaker<'c, 'm> {
         input.speaker_ref = match saying.voice {
             Some(voice) => voice.bitmap.as_ptr(),
             None => std::ptr::null_mut(),
+        };
+        input.speaker_ref_text = match saying.clip_words {
+            Some(words) => words.as_ptr(),
+            None => std::ptr::null(),
         };
         input.out_type = sys::mtmd_helper_gen_audio_outtype_MTMD_HELPER_GEN_AUDIO_OUTTYPE_PCM;
         unsafe { sys::mtmd_helper_gen_audio_reset(self.pipeline.as_ptr()) };
