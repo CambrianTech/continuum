@@ -3,6 +3,7 @@
 //! genome never names the turn machinery. A composer that runs many genes at once meets the
 //! same seam: `with` is her genome, `without` is her genome minus this one gene.
 
+use super::set::{SetExam, TaskSat};
 use super::verdict::ExamSitting;
 use crate::ai::types::ActiveAdapterRequest;
 use async_trait::async_trait;
@@ -21,6 +22,14 @@ pub struct GeneExam {
     pub trained_from: Option<PathBuf>,
 }
 
+/// What a set's sitting says as it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetSaid {
+    /// The tasks are chosen, before the first is sat.
+    Chosen { without_record: u32, excluded: u32 },
+    Sat(TaskSat),
+}
+
 /// Why no sitting happened.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ExamRefusal {
@@ -37,4 +46,8 @@ pub trait ExamHost: Send + Sync + 'static {
     /// sat with the gene and without it, on the live engine, with the same base, tools,
     /// workspace and the rest of her genome.
     async fn sit(&self, exam: &GeneExam) -> Result<ExamSitting, ExamRefusal>;
+
+    /// The set she runs against her base alone: the tasks chosen, then each task sat by every arm on one fork of her,
+    /// said as it is sat. `Ok` when the last was; a refusal after some were sat leaves those said.
+    async fn sit_set(&self, exam: &SetExam, said: &tokio::sync::mpsc::Sender<SetSaid>) -> Result<(), ExamRefusal>;
 }

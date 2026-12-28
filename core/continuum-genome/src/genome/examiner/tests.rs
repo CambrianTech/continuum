@@ -153,6 +153,10 @@ impl ExamHost for FixedHost {
             None => Err(ExamRefusal::Unexaminable("no training provenance".into())),
         }
     }
+
+    async fn sit_set(&self, _: &super::set::SetExam, _: &tokio::sync::mpsc::Sender<super::SetSaid>) -> Result<(), ExamRefusal> {
+        Err(ExamRefusal::NotNow("this host sits single genes".into()))
+    }
 }
 
 // what this catches: the end-to-end examiner on fixture trials. A trained gene is sat,

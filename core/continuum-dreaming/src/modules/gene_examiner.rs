@@ -5,14 +5,18 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
-use crate::genome::examiner::{Examiner, GeneExamReceipt};
+use crate::commands::genome_exam_set::{GenomeExamSet, SetExams};
+use crate::genome::examiner::set::SetExamReceipt;
+use crate::genome::examiner::{ExamHost, Examiner, GeneExamReceipt};
 use crate::genome::gene_trial::GeneTrials;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 
 #[derive(Default)]
-pub struct GeneExaminerModule;
+pub struct GeneExaminerModule {
+    set_exams: Arc<OnceLock<SetExams>>,
+}
 
 #[async_trait]
 impl ServiceModule for GeneExaminerModule {
@@ -20,7 +24,7 @@ impl ServiceModule for GeneExaminerModule {
         ModuleConfig {
             name: "gene-examiner",
             priority: ModulePriority::Background,
-            command_prefixes: &[],
+            command_prefixes: &["genome/exam-set"],
             event_subscriptions: &[],
             needs_dedicated_thread: false,
             max_concurrency: 0,
@@ -30,12 +34,15 @@ impl ServiceModule for GeneExaminerModule {
 
     async fn initialize(&self, ctx: &ModuleContext) -> Result<(), String> {
         let adapter = ctx.storage("the gene examiner")?.adapter("main").await?;
+        let set_receipts = crate::orm::OrmStore::<SetExamReceipt>::new(Arc::clone(&adapter)).await.map_err(|e| e.to_string())?;
         let receipts = crate::orm::OrmStore::<GeneExamReceipt>::new(adapter).await.map_err(|e| e.to_string())?;
+        let host: Arc<dyn ExamHost> = Arc::new(crate::cognition::eval::MindExamHost);
+        self.set_exams.set(SetExams::new(Arc::clone(&host), set_receipts)).map_err(|_| "the gene examiner was started twice".to_string())?;
         let trials = GeneTrials::default_store().ok_or_else(|| "gene examiner: no home for the trial file".to_string())?;
         let examiner = Examiner::new(
             trials,
             receipts,
-            Arc::new(crate::cognition::eval::MindExamHost),
+            host,
             crate::capacity::gossip::this_process_origin(),
         );
         Arc::new(examiner).start();
@@ -44,6 +51,10 @@ impl ServiceModule for GeneExaminerModule {
             "the gene examiner is serving: retention re-run now, then a pass per trial opened"
         );
         Ok(())
+    }
+
+    fn commands(&self) -> Vec<Arc<dyn crate::sdk_codegen::DynCommand>> {
+        vec![Arc::new(GenomeExamSet { exams: Arc::clone(&self.set_exams) })]
     }
 
     async fn handle_command(&self, command: &str, _params: Value) -> Result<CommandResult, String> {

@@ -63,6 +63,9 @@ pub use teacher_serving::{TeacherBatchRequest, TeacherServing};
 mod warm_gate;
 use warm_gate::*;
 mod gene_exam;
+mod exam_seat;
+use exam_seat::ExamSeat;
+mod set_exam;
 pub use gene_exam::MindExamHost;
 pub use teacher_synthesis::*;
 
