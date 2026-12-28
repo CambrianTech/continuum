@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use continuum_host::capacity_space::Space;
+
 /// Minimum free space for a drive to qualify as a usable COLD/frozen tier. Below this
 /// a second drive is too small to hold model artifacts / MoE expert sets, so it does
 /// not change the resolution — the offering degrades exactly as if the drive were
@@ -94,7 +96,22 @@ pub fn detect_drives() -> Vec<DriveInfo> {
         // external APFS offload awaits a container-aware storage identity adapter.
         cold_capacity_is_resolved(disks.list()[index].file_system())
     });
-    infos
+    one_per_shared_capacity(infos, continuum_host::capacity_space::of)
+}
+
+/// One drive per pool of free bytes. A mount drawing from the same capacity as a mount above it (APFS: the Data
+/// volume under `/`) is that drive seen twice: every path resolves to the upper one, and a consumer that walks
+/// the list meets a second full drive with nothing on it (the M5, 2026-12-28: relief ran a pass for
+/// `/System/Volumes/Data` 56 times, found no pool there and said nothing could be done). Two mounts sharing a
+/// capacity side by side both stay: neither holds the other's paths.
+fn one_per_shared_capacity(drives: Vec<DriveInfo>, space: impl Fn(&Path) -> Space) -> Vec<DriveInfo> {
+    let spaces: Vec<Space> = drives.iter().map(|drive| space(&drive.mount)).collect(); // cold: once per drive listing
+    let under_its_own_capacity = |at: usize| {
+        matches!(spaces[at], Space::Shared(_))
+            && drives.iter().zip(&spaces).any(|(above, shared)| *shared == spaces[at] && above.mount != drives[at].mount && drives[at].mount.starts_with(&above.mount))
+    };
+    let seen_twice: Vec<bool> = (0..drives.len()).map(under_its_own_capacity).collect(); // cold: once per drive listing
+    drives.into_iter().zip(seen_twice).filter(|(_, twice)| !twice).map(|(drive, _)| drive).collect() // cold: once per drive listing
 }
 
 fn cold_capacity_is_resolved(file_system: &std::ffi::OsStr) -> bool {
@@ -206,6 +223,25 @@ mod tests {
         let mut missing_system = [drives[1].clone()];
         assign_cold_role(&mut missing_system, os_path, |_| true);
         assert_eq!(missing_system[0].role, DriveRole::System);
+    }
+
+    // what this catches (the M5, 2026-12-28): one pool of free bytes listed as two drives, so relief ran an empty
+    // pass for the second on every frame. The mount under its own capacity goes; side-by-side mounts of one pool,
+    // a mount under a different pool, and mounts that own their capacity all stay.
+    #[test]
+    fn a_mount_under_its_own_capacity_is_not_a_second_drive() {
+        use std::ffi::OsString;
+        let drive = |mount: &str| DriveInfo { mount: PathBuf::from(mount), total_bytes: 1_000, available_bytes: 100, role: DriveRole::System, kind: DriveKind::Flash };
+        let pool = |name: &str| Space::Shared(OsString::from(name));
+        let space = |mount: &Path| match mount.to_str() {
+            Some("/" | "/System/Volumes/Data" | "/System/Volumes/VM") => pool("disk3"),
+            Some("/Volumes/a" | "/Volumes/b") => pool("disk5"),
+            Some("/System/Volumes/Hardware") => pool("disk1"),
+            _ => Space::Own,
+        };
+        let listed = ["/", "/System/Volumes/Data", "/System/Volumes/VM", "/System/Volumes/Hardware", "/Volumes/a", "/Volumes/b", "/Volumes/usb", "/Volumes/usb/inner"].map(drive).to_vec();
+        let kept: Vec<PathBuf> = one_per_shared_capacity(listed, space).into_iter().map(|drive| drive.mount).collect();
+        assert_eq!(kept, ["/", "/System/Volumes/Hardware", "/Volumes/a", "/Volumes/b", "/Volumes/usb", "/Volumes/usb/inner"].map(PathBuf::from));
     }
 
     // what this catches (2026-09-18, the 5090 at 0 bytes free reading Normal): the
