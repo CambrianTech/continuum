@@ -31,7 +31,7 @@ impl Camera {
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).expect("test: a size");
         let opening = camera(source, size, 1).expect("test: a block").opening();
         let of = || Publication { activity: Uuid::from_u128(1), channel: track.into() };
-        rings.open(of(), OpenedRing { reader, per_second: 5, opened_by: opening });
+        rings.open(of(), OpenedRing { reader, per_second: 5, opened_by: opening, clock: () });
         Self { of: of(), opening, writer, seq: 0, _dir: dir }
     }
 

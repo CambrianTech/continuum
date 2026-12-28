@@ -2,7 +2,8 @@
 //! wants what it would make. A voice nobody asked for is not synthesized, and has no ring.
 
 use std::collections::HashMap;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 
 use continuum_flow::dataflow::{Reader, TopicName};
 use continuum_sage::component::Source;
@@ -61,6 +62,11 @@ impl Asked {
         self.0.lock().moved.reader()
     }
 
+    /// Whether `mind` asks `activity` for the `kind` of channel called `name`.
+    fn takes(&self, mind: Uuid, activity: Uuid, kind: ChannelKind, name: &str) -> bool {
+        self.0.lock().asks.get(&mind).and_then(|asks| asks.get(&activity)).is_some_and(|asks| asks.takes(kind, name))
+    }
+
     /// Whether a mind other than `speaker`, in the activity now, asks for the voice or camera `of`.
     pub fn wanted(&self, of: &Publication, kind: ChannelKind, speaker: Uuid) -> bool {
         let hers = self.0.lock();
@@ -69,9 +75,57 @@ impl Asked {
     }
 }
 
+/// The minds here who can be heard, by the name their voice goes by. A voice is made only while it is asked for, so until
+/// then no ring says it is there: this does.
+#[derive(Default)]
+pub struct Speakers {
+    minds: Mutex<HashMap<Uuid, (u64, Arc<str>)>>,
+    /// Whether a voice can be made on this node: said by the speech registry once an engine of its own loaded.
+    voiced: AtomicBool,
+}
+
+/// One mind who can be heard, for as long as this is held.
+pub struct Speaks {
+    speakers: &'static Speakers,
+    mind: Uuid,
+    stay: u64,
+}
+
+impl Speakers {
+    /// A speech engine loaded: these minds can be heard.
+    pub fn have_a_voice(&self) {
+        self.voiced.store(true, Ordering::Relaxed);
+    }
+
+    pub fn here(&'static self, mind: Uuid, name: Arc<str>) -> Speaks {
+        static STAYS: AtomicU64 = AtomicU64::new(0);
+        let stay = STAYS.fetch_add(1, Ordering::Relaxed);
+        self.minds.lock().insert(mind, (stay, name));
+        Speaks { speakers: self, mind, stay }
+    }
+}
+
+impl Drop for Speaks {
+    fn drop(&mut self) {
+        let mut speakers = self.speakers.minds.lock();
+        // started again before this one ended: the newer one can be heard
+        if speakers.get(&self.mind).is_some_and(|(stay, _)| *stay == self.stay) {
+            speakers.remove(&self.mind);
+        }
+    }
+}
+
+/// What of an activity one mind could hear and see and has not opened, each by name, in order.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Unopened {
+    pub voices: Vec<Arc<str>>,
+    pub cameras: Vec<Arc<str>>,
+}
+
 /// The one table of each kind of channel, and what is asked of them.
 #[derive(Clone, Copy)]
 pub struct Channels {
+    pub speakers: &'static Speakers,
     pub voices: &'static VoiceRings,
     pub cameras: &'static LumaRings,
     pub asked: &'static Asked,
@@ -84,12 +138,30 @@ impl Channels {
         offered.extend(self.cameras.channels());
         offered
     }
+
+    /// What `activity` offers `mind` that she has not opened: the others here who can be heard there, and the cameras there.
+    /// Never her own. A fact for her to perceive; opening one is hers.
+    pub fn unopened(&self, mind: Uuid, activity: Uuid) -> Unopened {
+        let speakers = self.speakers.minds.lock().clone(); // cold: once a turn, a name for each mind here, and let go before the audience is asked
+        let own = speakers.get(&mind).map(|(_, name)| Arc::clone(name));
+        let ordered = |names: Vec<Arc<str>>, kind| {
+            let mut names: Vec<_> = names.into_iter().filter(|name| own.as_ref() != Some(name) && !self.asked.takes(mind, activity, kind, name)).collect();
+            names.sort();
+            names.dedup();
+            names
+        };
+        let there = |other: &Uuid| *other != mind && in_audience(activity, *other) == Some(true);
+        let voices = speakers.iter().filter(|(other, _)| self.speakers.voiced.load(Ordering::Relaxed) && there(other)).map(|(_, (_, name))| Arc::clone(name)).collect();
+        let cameras = self.cameras.channels().into_iter().filter(|camera| camera.of.activity == activity).map(|camera| camera.of.channel).collect();
+        Unopened { voices: ordered(voices, ChannelKind::Voice), cameras: ordered(cameras, ChannelKind::Camera) }
+    }
 }
 
 /// This node's.
 pub fn node() -> Channels {
     static ASKED: LazyLock<Asked> = LazyLock::new(Asked::default);
-    Channels { voices: voice_ring::voices(), cameras: luma_ring::rings(), asked: &ASKED }
+    static SPEAKERS: LazyLock<Speakers> = LazyLock::new(Speakers::default);
+    Channels { speakers: &SPEAKERS, voices: voice_ring::voices(), cameras: luma_ring::rings(), asked: &ASKED }
 }
 
 #[cfg(test)]
@@ -107,7 +179,7 @@ mod tests {
         let (asked, voice) = (Asked::default(), Publication { activity: meeting, channel: "asha".into() });
         let wanted = || asked.wanted(&voice, ChannelKind::Voice, asha);
         let says = |mind, asks: Vec<Wanted>| {
-            let mut wants = Wants::default();
+            let mut wants = Wants::of_mind("me".into());
             wants.members(&[meeting]);
             asks.into_iter().for_each(|wanted| wants.open(meeting, wanted).unwrap());
             asked.says(mind, &wants);
@@ -121,7 +193,7 @@ mod tests {
         assert!(wanted());
         says(benchy, vec![Wanted::Every(ChannelKind::Voice)]);
         assert!(wanted());
-        let mut but_asha = Wants::default();
+        let mut but_asha = Wants::of_mind("me".into());
         but_asha.members(&[meeting]);
         but_asha.open(meeting, Wanted::Every(ChannelKind::Voice)).unwrap();
         but_asha.close(meeting, &one("asha")).unwrap();
@@ -133,5 +205,39 @@ mod tests {
         audience::enters(meeting, benchy);
         asked.stopped(benchy);
         assert!(!wanted(), "she stopped");
+    }
+
+    // what this catches (card f9dbacb3: 0 of 43 acts opened anything, since nothing said there was a voice): a mind not told of
+    // another she could hear before anyone listens to her; told of herself, of one in another room, of one she opened, or of
+    // one who stopped.
+    #[test]
+    fn she_is_told_who_could_be_heard_before_anyone_listens() {
+        let channels = Channels {
+            speakers: Box::leak(Box::default()),
+            voices: Box::leak(Box::<VoiceRings>::default()),
+            cameras: Box::leak(Box::<LumaRings>::default()),
+            asked: Box::leak(Box::<Asked>::default()),
+        };
+        let (room, elsewhere) = (Uuid::new_v4(), Uuid::new_v4());
+        let minds = ["asha", "benchy", "eitan", "aris"].map(|name| (Uuid::new_v4(), name));
+        let mut here: Vec<Speaks> = minds.iter().map(|(mind, name)| channels.speakers.here(*mind, (*name).into())).collect();
+        minds[..3].iter().for_each(|(mind, _)| audience::enters(room, *mind));
+        audience::enters(elsewhere, minds[3].0);
+        let told = |mind: usize| channels.unopened(minds[mind].0, room).voices.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        assert!(told(0).is_empty(), "no voice can be made here yet: nobody is offered as one to hear");
+        channels.speakers.have_a_voice();
+        assert_eq!(told(0), ["benchy", "eitan"]);
+        assert_eq!(told(1), ["asha", "eitan"]);
+        let mut wants = Wants::of_mind("asha".into());
+        wants.members(&[room]);
+        wants.open(room, Wanted::One(ChannelKind::Voice, "benchy".into())).unwrap();
+        channels.asked.says(minds[0].0, &wants);
+        assert_eq!(told(0), ["eitan"], "benchy is open to her");
+        let again = channels.speakers.here(minds[2].0, "eitan".into());
+        drop(here.remove(2));
+        assert_eq!(told(0), ["eitan"], "she started again before the old one ended");
+        drop(again);
+        assert!(told(0).is_empty(), "eitan stopped");
+        assert_eq!(channels.unopened(minds[3].0, elsewhere), Unopened::default(), "alone there");
     }
 }

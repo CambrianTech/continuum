@@ -70,6 +70,7 @@ async fn one_camera_two_clocks_and_a_withdrawn_listener() {
             reader,
             per_second: 5,
             opened_by: opening,
+            clock: (),
         },
     );
     let of = publication();
@@ -184,6 +185,7 @@ async fn fourteen_cameras_each_produce_once_for_fourteen_independent_viewers() {
                 reader,
                 per_second: 5,
                 opened_by: opening,
+                clock: (),
             },
         );
         let watches =

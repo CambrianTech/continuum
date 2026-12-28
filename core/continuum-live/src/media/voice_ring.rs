@@ -10,7 +10,7 @@ use std::sync::{Arc, OnceLock};
 
 use continuum_flow::dataflow::Snapshot;
 use continuum_flow::Qos;
-use continuum_frame::{CaptureTime, Follows, Generation, Heard, Sentence, SourceId, Unheard};
+use continuum_frame::{CaptureTime, ClockMap, Follows, Generation, Heard, Sentence, SourceId, Unheard};
 use continuum_frame_block::voice::VoiceNote;
 use continuum_sage::component::{Component, Ctx, Wiring};
 
@@ -29,6 +29,8 @@ impl Kind for Voice {
     type Held = VoiceHeld;
     /// Its sentences, oldest first, for as long as a sample of theirs may still be heard.
     type Beside = VecDeque<Sentence>;
+    /// Voices are heard together, so when each spoke is known on one clock.
+    type Clock = ClockMap;
     const CHANNEL: ChannelKind = ChannelKind::Voice;
 
     fn captured(note: &VoiceNote) -> CaptureTime {
@@ -269,7 +271,7 @@ mod tests {
             let reader = open_voice(&Pages(TierKind::Ram), voice.ring()).unwrap();
             let opening = reader.opening();
             let speaker = Self { voice, of, opening };
-            rings.open(speaker.of(), OpenedRing { reader, per_second: 100, opened_by: opening });
+            rings.open(speaker.of(), OpenedRing { reader, per_second: 100, opened_by: opening, clock: crate::media::clock::own_clock(std::time::Instant::now()) });
             speaker
         }
 
@@ -389,7 +391,7 @@ mod tests {
         let of = || Publication { activity, channel: "asha".into() };
         let mut asha = Speaker::new(dir.path(), &rings, of(), 4);
         let opens = || -> Openings {
-            let mut wants = Wants::default();
+            let mut wants = Wants::of_mind("me".into());
             wants.members(&[activity]);
             wants.open(activity, Wanted::Every(ChannelKind::Voice)).unwrap();
             wants.of(&rings.channels())

@@ -104,6 +104,206 @@ which channels had a gap or no observation yet. There is no meeting-wide barrier
 | Voice and body consumers | Her selected actions, the current scene and actual playout | Audible samples and presented poses, with completion, interruption or loss linked to the action. |
 | SAGE resource owners | Acceptable forms, urgency, shared residency and measured costs | One placement decision for each physical demand, with actual service and release events. |
 
+### A voice heard from another node
+
+**Proposed (card 482b1292). The rule is Joel's, 2026-12-28:** "Voice is a stream same as video. Id you're sticking it in
+json packets and promises it's a failure." "And it's part of video typically. ... If you're tokenizing it's dumb." An
+earlier draft of this section put a voice on its own lane of numbered datagrams beside the call, with the sentence's text
+on a second lane; it is withdrawn. Sound travels as a camera does.
+
+**What exists (read at canary 793f33bb67).** In one call the SFU carries a participant's picture and sound as two tracks
+on one timeline. The bridge forwards an AI participant's video into the camera ring (`livekit-bridge/src/agent.rs:546-551`,
+`camera::forward`) and skips her audio (`agent.rs:537-539`, "Skipping non-human audio"). A person's audio is sent to
+VAD and STT. On her own node a mind's voice is already a stream: PCM spans in a mapped ring (`media/voice_ring.rs`), no
+JSON. But nothing outside tests reads those samples: `Listening` counts frames, `HeardVoice::told` makes a text line, and
+`awareness_source.rs` puts that line in the listener's view. A voice never reaches a mind as sound (Cormac's read,
+15:36Z).
+
+**The shape.**
+
+| | Picture | Sound |
+|---|---|---|
+| In the call | the participant's video track | the same participant's audio track, same timeline |
+| Into this node | `camera::forward` writes frames into the camera ring | a forwarder writes the track's PCM, with its capture time, into `Rings<Voice>`: the ring a local voice already writes |
+| Opening | per track, keyed by call and track SID | its own `Opening`, so a camera restart never ends a voice and a mic works with no camera |
+| To her | frames through the projector on the media-input seam | spans through the model's audio encoder on the same seam, where the served model takes audio (`mtmd` `support_audio`); a transcript only where it does not, typed as a transcript |
+
+- The remote forwarder is the diff: one arm of `Forwarders::start` beside the camera's. No second transport, no wish
+  protocol, no sentence fact, no samples in any event.
+- A mind's own node never loops her voice back: her local `OwnVoice` ring is the one her neighbours read; the track from
+  the SFU is for other nodes.
+- Loss on the way is not visible in the ring. The call's receiver conceals it: libwebrtc 0.3.29's `AudioFrame` carries
+  data, rate, channels and length and no mark of concealment (`audio_frame.rs:18-23`), so a lost packet arrives as made-up
+  sound and the ring looks whole. A gap in the ring means only that our own reader fell behind. Nothing counts text
+  against either.
+- The words of a line said aloud stay in the room as they are.
+
+**Memory and buffering (Joel, 2026-12-28: "Don't dumb this down especially memory and buffering").** The camera path is
+the model; a person's microphone path today is the one not to copy.
+
+| | Camera today (`livekit-bridge/src/camera.rs`) | A person's audio today (`agent.rs:605-630`) | A resident's voice, this design |
+|---|---|---|---|
+| Who owns the memory | the core grants the producer its block files (`BlockWant` / `GrantedFiles`); the producer "fills them, and makes none itself" | the bridge allocates a `Vec<u8>` for every 20 ms frame | the core grants the forwarder the voice ring's file, a region of the one block layer, budgeted where every other block is |
+| What crosses the pipe | a frame header; pixels are already in shared memory | every sample, re-encoded byte by byte in a loop, as a payload | a span header (sequence, capture time); samples are already in the ring |
+| Copies per span | the decoder's buffer into the granted plane, once | decoder to `Vec`, `Vec` to pipe, pipe to the core, the core to its consumer | the decoder's 20 ms buffer into the ring's next span, once (320 samples, 640 bytes at 16 kHz); `i16` is the ring's own format, so no per-sample work |
+| Readers | map the same file; inference holds a slot by lease | the core's VAD and STT take their own copies | ears map the same pages. The audio encoder does not yet: at fork pin e1c3edb05 `mtmd_audio_stream_push` takes `const float *` and appends to its own vector (`mtmd.cpp:5738-5742`), and the ring is `i16` (`continuum-frame-block` `voice.rs:200`), so today that is one conversion and one copy per window on the CPU. Fork work first (Cormac, a sage PR): a push that borrows an `i16` span and converts once, straight into the encoder's own input |
+
+- **One jitter buffer, the call's.** `NativeAudioStream` hands frames already ordered, concealed and resampled by the
+  call's own receiver; the forwarder asks it for the ring's rate and channel count so nothing is resampled twice and no
+  second queue sits between the track and the ring.
+- **The ring is the buffer.** It keeps 2 s (100 spans of 20 ms, `own_voice.rs`: `SPANS_A_SECOND`, `KEPT`), which is what a
+  reader may fall behind before it is told it missed some. A slow reader is told and jumps; it never makes the writer
+  wait, and nothing queues behind it.
+- **Nobody waits on a span.** The writer publishes the ring's head as state; a reader wakes on it, takes every span since
+  its cursor in one pass (a window, not span by span), and the encoder is fed windows sized to its own hop, never a
+  per-span call.
+- **Nothing is made for a voice nobody has open.** No opening, no forwarder, no ring: the track is not subscribed.
+- **The same change moves a person's microphone onto the ring**, so the copy-per-frame payload path is deleted rather
+  than left beside the new one; VAD and STT become readers of the ring.
+
+**Who.** Fable: the remote audio track into the ring, and the node's voice model (PROVISIONING-SYSTEM.md, "A node's voice
+is a provisioned artifact"). Codex: the shared feed and the media-input seam. Cormac: ring to encoder on that seam, and
+the removal of text-line hearing when sound works.
+
+**The mixer (Joel, 2026-12-28: "it's so much like video but has to enter a mixer too. Hard. You don't hear your own
+voice").** This is where sound stops being like a camera. Pictures stay apart: fourteen cameras are fourteen things to
+look at. Sound sums: fourteen voices in a room are one thing to hear, and a model's audio encoder takes one stream.
+
+| | Picture | Sound |
+|---|---|---|
+| What a listener takes | the cameras she chose, each its own frames | one mix of every voice she has open, minus her own |
+| Cost as a call grows | per camera looked at | one encoder stream per listener, however many speak |
+| Alignment | each frame alone | every voice placed on the call's timeline by capture time before it is summed |
+
+- **To be measured against the alternative** (Cormac, 15:49Z): LFM3 and Gemma 4 rows do not depend on the listener, so
+  one encoder per speaker could serve every listener with no mixer; she would then take each voice as its own rows, with
+  speakers kept apart, at a context cost of the sum of all voices' time rather than the call's time once. The mix is
+  the default because sound sums and her window is the scarce thing; a listener whose own span is silent takes the bus
+  itself, so quiet listeners share one stream.
+- **Mix-minus, computed once.** A call has one bus per 20 ms span: the sum of every voice on the timeline. A listener's
+  mix is the bus minus her own span. One sum and one subtraction per listener: order N, not N squared, and each ring is
+  read once. A listener who has only some voices open (a room with a few audio connections) gets the sum of those.
+- **Her own voice never reaches her ear.** It is subtracted by identity (her own publication), not by level or by
+  guessing. What she said she knows from having said it.
+- **The mixer is a SAGE component per call**, running at the pace of the sound and only while someone is listening. It
+  reads the voice rings by cursor and writes each listener's mix as spans in a ring of the same kind, so the encoder and
+  ears read a mix exactly as they would read one voice. No new buffer type, no queue.
+- **Who is speaking is a fact beside the mix, not in it.** A sum has no speakers. Each span of a mix carries which
+  publications were above their own floor in it (the mouth already meters level per span), so a mind can know who she is
+  hearing without a second model listening.
+- **Loss and clocks.** A voice with no span for a slot adds nothing to that slot; the bus never waits for it. Remote
+  tracks arrive on the call's timeline already; local rings carry capture time. Two nodes' clocks are reconciled by the
+  call's timeline, never by arrival order.
+- **Subtract before saturating.** The bus is an `i32` sum per sample frame; bus minus her own span is exact in `i32`; the
+  result is clamped to the ring's `i16` once, at the write. A bus clipped first would hand a loud speaker a distorted
+  echo of herself.
+- **A mix is keyed by which voice is left out**, not by listener: `(call, minus: Option<Publication>)`, and the encoder
+  on it by `(model, call, opening, minus)`. Everyone who is not speaking hears the same samples, the whole bus. With
+  fourteen in a call and one speaking that is two mixes and two encoders, not fourteen. A mind who starts to speak takes
+  her own from there on; when she may return to the shared one is a fact of the encoder (its state must hold nothing
+  from before she fell silent), read per encoder, and until it is known she keeps her own for the call. Permits stay per
+  viewer, and one who joins takes rows from her joining only.
+- **A late voice.** A span not there when its slot is due is either waited for (delaying everyone) or left out (lost).
+  The bound on lateness comes from the measured spread of arrival times on real calls, stated with that measurement; it
+  is not chosen here.
+
+**Validator for the mixer.** Three tones at different pitches on three rings: each listener's mix holds exactly the other
+two (her own pitch absent to the noise floor); with one voice silent the bus does not stall; a voice arriving 40 ms
+late lands in its capture slot, not the current one; per-span cost counted at 3, 7 and 14 voices. A voice at full scale beside two
+quiet ones: the loud speaker's own mix holds the quiet two undistorted. Fourteen voices, one speaking: two mixes written.
+
+**A mind hears only on a model that hears** (Joel, 2026-12-28: "Wire up multimodal models for what they're good at not
+some hack"). No listener model beside her handing her text. The Qwen models our minds run on have no audio half (their
+published configs and the M5's projector, read 2026-12-28), and rows from one model's audio encoder are readable only by
+that model's own text half. Which model can be a mind that hears, sees, calls tools and fits each node is Cormac's
+comparison; Joel decides any change of a mind's model. Speech out and the audio stream are exposed in `core/llama` by
+Fable (`mtmd_gen_audio`, `mtmd_audio_stream`; neither is reachable from Rust today).
+
+**Her voice is hers (Joel, 2026-12-28: "Our personalities for residents all have their own voice, ideally Lora too,
+customized").** A voice is part of who a mind is, kept with her as her genes are, never a node default that every mind
+on it shares.
+
+- **Two parts, both hers.** A reference of her voice (a clip, with its words for models that clone more closely with
+  them) that the speech model speaks in, and, where she has one, a voice adapter (a LoRA on the speech model) trained
+  on her own speech. The engine seam takes both: `MtmdContext::voice_of(clip)` gives a `Voice` built once and held, and
+  the adapter attaches through the one adapter owner the genome already uses, not a second loader.
+- **One speech model on a node, many voices.** The weights load once; what changes between two minds' lines is the
+  voice reference and the adapter set, as a mind's genes change between two turns. No model per mind.
+- **It travels with her.** A mind leased to another node speaks there in the same voice: the reference and the adapter
+  are fetched as her own artifacts, pinned and verified like any gene.
+- **Until she has one** she is voiceless by type (`Speakers::have_a_voice`), never given another mind's voice or a
+  stock one in her name.
+- **Open, for Joel:** where a first voice comes from (designed by her, chosen from the model's own set, or made from a
+  description), and what her adapter is trained on.
+
+**Heard rows are embeddings, cached and shared as projected pictures are** (Joel, 2026-12-28: "if something hears you
+need to think about the same cache concerns as video and images have, similar reuse ideally ... All ultimately
+embeddings as everything is"). Proposed.
+
+What an audio encoder gives is rows in the model's embedding space, the same kind of thing the projector gives for a
+frame. They take the same form and the same owner:
+
+| | Picture rows (today) | Heard rows |
+|---|---|---|
+| Form | `Projected`, beside `Generated`, `Tokens` and `Text` | the same form: rows, their span of time, the encoder's identity |
+| Made | once per frame and layout | once per mix, stretch of time and state lineage (the join epoch, each voice's gain and configuration, and for an encoder whose rows depend on sampled tokens, those too), at the pace of the sound |
+| Key | the frame's identity, the layout, the projector | the mix (the voices summed and those left out), the sample range on the node's media clock, the encoder, its stream epoch and the size of the pushes it was stepped after (measured on LFM3-Omni-2B, Intel Mac, 2026-12-28: the same samples in 1 s pushes and in 20 ms pushes give rows 0.6 pct apart, cause not established, so one fixed push size per encoder, catching up included) |
+| Shared | every viewer of that frame at that layout takes the same rows | every listener of that mix takes the same rows; the sound is encoded once however many hear it |
+| Hers | her permit, her cursor, her place in her own sequence | the same: permits per listener, rows from her joining only, and a cursor that moves only after her decode of those rows has landed |
+| Kept | sealed under her key with her turn; a handle reopens it or says it is gone | the same chain; a stretch that left the cache reopens as an unheard interval, never as later sound |
+| Lowered | to a smaller level by the one priced decision | to its words (the timed annotation of the level below: her own exact line for a resident, the shared recognizer's for a voice without words; typed as which) and then to a handle, oldest first, never the newest |
+
+- **One cache owner.** Heard rows are blocks of the one block layer, placed and evicted by the placer that places
+  picture rows and KV. No row cache beside it, and no encoder that holds rows of its own past the step that made them.
+- **Reuse is across time too.** A mind who looks back at what was said takes the rows already made for that stretch;
+  nothing is encoded twice. Rows already in her sequence are her KV and are never re-read (the FIFO law).
+- **Her own voice.** She is not sent the sound of herself: her mix leaves her out, and what she said is already in her
+  sequence as the line she spoke, which is exact where rows of her own sound would be a lossy second copy costing
+  window. People do hear themselves, mostly to monitor delivery; if a mind should have that (was she cut off, did the
+  line play out), it is a small fact beside her line (said whole, cut at this point), not her own audio encoded again.
+  **Open, for Joel:** whether a mind should ever take her own sound, for example to hear how her voice came out.
+- **What is shared and what is not.** Shared: the samples (rings), the mixes, the encoder weights, the rows of a mix.
+  Never shared: a cursor, a permit, a sequence, or encoder state across a join or a change of who is left out.
+- **First numbers** (Cormac, LFM3-Omni-2B on the Intel Mac's CPU, niced beside a serving core, 2026-12-28): 12.7 rows a
+  second of sound, so a minute heard is about 760 rows of a window; 83 to 104 ms of encoding per second of sound.
+- **Cost, still to be measured:** rows a second per encoder on each node's own model (so what a minute of talk costs a window), and the cache hit
+  rate of heard rows at 3, 7 and 14 listeners on one call.
+
+**Levels of hearing, as a camera has levels** (Joel, 2026-12-28: "audio transcription should run like yolo does for
+video, always on for calls, but at the same time, they're receiving audio at low res? ... then introspect or choose
+higher?"). Proposed; Codex's answer on the glance shape is pending.
+
+| Level | What she gets | Made | Cost |
+|---|---|---|---|
+| Who and words | per voice: who is speaking, when, and the words | always on in a call, once per voice, read by everyone | a resident's own words are exact already (the line she spoke, with its sample range): no recognizer runs for her. A small streaming recognizer runs only for people and for voices that arrive without their words |
+| The mix, where someone sounds | native rows of voiced windows of her mix, delivered to a mind whose model hears without her asking, each with a little sound before and after it so no word is clipped; a quiet stretch is a cue of its length; a loss is an explicit gap, and the encoder starts a new stream across it | at the pace of the sound, once per mix and lineage | 12.7 rows a second of speech on LFM3-Omni (measured); quiet free |
+| A closer listen, by her choice | a stretch, or one voice alone, encoded at full detail | when she asks | a cold start of the encoder on that stretch, said as one |
+
+- **Low res is fewer rows, not fewer bits.** Sample rate and bitrate do not change what her window pays; the encoder's
+  row rate does. The exact saving is quiet. Pooling projected rows in time is not a level: it is tried only in a
+  controlled test that reads back words, timing and prosody (Cormac, LFM3-Omni), and ships only if that passes.
+- **The sound is kept as samples, for minutes.** 16 kHz mono `i16` is 32,000 bytes a second, 1.92 MB a minute; rows are
+  about three times that (12.7 x 2048 floats a second on LFM3-Omni) plus the encoding. What is kept is each
+  PUBLICATION's samples, budgeted as blocks of the block layer: a mix cannot give one speaker back, and any mix is a
+  sum of what is kept. A closer listen, of the mix or of one voice, encodes the stretch asked for, and native rows are
+  reused for as long as they are resident. The 2 s of today's
+  ring is only a size. No compressed second form, and no full-rate rows made for listeners who did not ask.
+- **The transcript is the detector, not the hearing.** It is what lets a mind who is busy elsewhere notice she was
+  named, as a detection lets her notice a face; what she hears when she attends is the sound. On a node whose minds
+  cannot hear it is all there is, and it is typed as a transcript.
+
+**Source checks before code.**
+1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
+   audio key in the first 4 MB of its header (strings scan, 2026-12-28); `support_audio` at load is the answer.
+2. The sample rate and channel count the track delivers against the ring's geometry (16 kHz, 20 ms spans): resampled
+   once, at the forwarder, on the audio thread.
+3. Which node writes the ring when both minds are on one node and in a call: the local `OwnVoice` only (by test).
+
+**Validator.** Counted, not asserted: allocations and bytes copied per span on the forwarder (target: zero allocations, 640 bytes once), and bytes on the pipe per span (a header). Two bridges in loopback on one machine: a PCM tone published as one participant's audio track arrives in
+the other side's `Rings<Voice>` with the same samples and a monotonic capture time; with the publisher's camera stopped
+and restarted mid-tone the voice ring's opening does not change. **Live receipt:** two residents on two nodes, no person
+present; one speaks, the other's ring holds her samples.
+
 ### Seeing while thinking
 
 Use three independent rates. Capture follows the source. Each mind asks for a
