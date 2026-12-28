@@ -50,25 +50,30 @@ if ! command -v cmake >/dev/null 2>&1; then
   exit 1
 fi
 
-# ── submodule presence ───────────────────────────────────────────────
-# A fresh clone may not have the submodule checked out yet. Init it from our
-# fork rather than failing — this is the public-user path.
-if [ ! -f "$SUBMODULE/tools/server/CMakeLists.txt" ]; then
-  echo "→ llama.cpp submodule not populated; initializing core/vendor/llama.cpp …" >&2
-  git -C "$REPO_ROOT" submodule update --init core/vendor/llama.cpp >&2
-fi
-if [ ! -f "$SUBMODULE/tools/server/CMakeLists.txt" ]; then
-  echo "✗ FATAL: llama.cpp submodule missing at $SUBMODULE even after init." >&2
-  exit 1
-fi
-
+# ── engine pin resolution ────────────────────────────────────────────
 # The superproject names the required engine, even when the submodule checkout drifted.
+# Resolved FIRST so every refusal below can carry its sha (card e2944d68).
 ENGINE_PIN="$(git -C "$REPO_ROOT" rev-parse HEAD:core/vendor/llama.cpp)" || exit 1
 if [[ ! "$ENGINE_PIN" =~ ^[0-9a-f]{40}$ ]]; then
   echo "FATAL: cannot resolve the tracked llama.cpp gitlink" >&2
   exit 1
 fi
 SUBMODULE_HEAD="$(git -C "$REPO_ROOT" rev-parse --short "$ENGINE_PIN")" || exit 1
+
+# ── submodule presence ───────────────────────────────────────────────
+# A fresh clone may not have the submodule checked out yet. Init it from our
+# fork rather than failing — this is the public-user path.
+if [ ! -f "$SUBMODULE/tools/server/CMakeLists.txt" ]; then
+  echo "→ llama.cpp submodule not populated; initializing core/vendor/llama.cpp …" >&2
+  git -C "$REPO_ROOT" submodule update --init core/vendor/llama.cpp >&2 \
+    || echo "⚠ init did not complete (no local objects and the remote may not serve this sha by name); the guard below says what stands where" >&2
+fi
+if [ ! -f "$SUBMODULE/tools/server/CMakeLists.txt" ]; then
+  echo "✗ FATAL: llama.cpp submodule missing at $SUBMODULE even after init — expected checkout of $ENGINE_PIN (recorded pin: core/vendor/LLAMA_CPP_PIN)." >&2
+  echo "  If another checkout on this machine holds it, copy by reference:" >&2
+  echo "    git -C \"$REPO_ROOT\" submodule update --init --reference <that-checkout>/core/vendor/llama.cpp core/vendor/llama.cpp" >&2
+  exit 1
+fi
 
 # ── backend detection (mirrors core/llama/build.rs) ──────────────────
 OS="$(uname -s)"
@@ -281,12 +286,34 @@ fi
 
 # ── build ────────────────────────────────────────────────────────────
 # Reusing a verified slot at the pin needs no source checkout mutation. A new build,
-# however, must never stamp another commit (or dirty tracked source) as that pin.
+# however, must never stamp another commit (or dirty tracked source) as that pin — and it
+# may not compile a fork checkout that disagrees with EITHER record of the decision:
+# core/vendor/LLAMA_CPP_PIN is THE DECISION (source-hygiene's vendor_pin test enforces
+# file == gitlink on merged trees), HEAD:core/vendor/llama.cpp is what this tree stamps,
+# and the checkout is what would actually be compiled. 2026-12-27 M5: a worktree whose
+# submodule read "not initialized" deployed only after hand-moving the fork; skipping that
+# step built the previous fork under a new pin and reported success (card e2944d68).
+PIN_FILE="$REPO_ROOT/core/vendor/LLAMA_CPP_PIN"
+if [ ! -f "$PIN_FILE" ]; then
+  echo "✗ FATAL: core/vendor/LLAMA_CPP_PIN is missing from this tree — the pin decision file every canary commit carries; refusing to build without it (gitlink says $ENGINE_PIN)" >&2
+  exit 1
+fi
+PIN_RECORDED="$(tr -d '[:space:]' < "$PIN_FILE")" || { echo "✗ FATAL: cannot read $PIN_FILE" >&2; exit 1; }
+if [ "$PIN_RECORDED" != "$ENGINE_PIN" ]; then
+  echo "✗ FATAL: core/vendor/LLAMA_CPP_PIN records $PIN_RECORDED but this tip's gitlink is $ENGINE_PIN — the tree disagrees with its own pin decision; fix both in one commit before building" >&2
+  exit 1
+fi
+if [ ! -e "$SUBMODULE/.git" ]; then
+  echo "✗ FATAL: core/vendor/llama.cpp is not initialized in this tree (no checkout at all; expected $ENGINE_PIN, recorded pin $PIN_RECORDED)" >&2
+  echo "  align it from any checkout on this machine that holds it:" >&2
+  echo "    git -C \"$REPO_ROOT\" submodule update --init [--reference <that-checkout>/core/vendor/llama.cpp] core/vendor/llama.cpp" >&2
+  exit 1
+fi
 ACTUAL_ENGINE_HEAD="$(git -C "$SUBMODULE" rev-parse HEAD)" || exit 1
 ENGINE_SOURCE_STATUS="$(git -C "$SUBMODULE" status --porcelain --untracked-files=no)" || exit 1
 if [ "$ACTUAL_ENGINE_HEAD" != "$ENGINE_PIN" ] || \
    [ -n "$ENGINE_SOURCE_STATUS" ]; then
-  echo "FATAL: llama.cpp source differs from tracked pin $ENGINE_PIN; preserve local work and align the submodule before building" >&2
+  echo "FATAL: llama.cpp source differs from tracked pin $ENGINE_PIN (checkout is at ${ACTUAL_ENGINE_HEAD:-<none>}; recorded pin $PIN_RECORDED); preserve local work and align the submodule before building" >&2
   exit 1
 fi
 echo "→ building llama-server ($BACKEND, llama.cpp@$SUBMODULE_HEAD) from $SUBMODULE" >&2
