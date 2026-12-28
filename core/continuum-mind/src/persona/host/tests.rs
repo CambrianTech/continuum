@@ -13,10 +13,10 @@
         let plan = plan_named("Atlas");
         let pid = plan.instance.peer_id.as_uuid();
         let mut map = std::collections::HashMap::new();
-        map.insert(pid, SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 });
+        map.insert(pid, SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 , announced_until_ms: 0 });
         assert!(filter_by_backoff_with(9_999, &map, vec![plan]).is_empty(), "inside the backoff: skipped");
         let plan = plan_named("Atlas");
-        map.insert(plan.instance.peer_id.as_uuid(), SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 });
+        map.insert(plan.instance.peer_id.as_uuid(), SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 , announced_until_ms: 0 });
         assert_eq!(filter_by_backoff_with(10_000, &map, vec![plan]).len(), 1, "at expiry: tried again");
         assert_eq!(filter_by_backoff_with(0, &map, vec![plan_named("Demetri")]).len(), 1, "another persona is untouched");
     }
@@ -198,10 +198,10 @@
         assert_eq!(super::backoff_wake_after_with(1_000, &map), None, "no failed seat: no wake");
         let pid_a = Uuid::new_v4();
         let pid_b = Uuid::new_v4();
-        map.insert(pid_a, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 9_000 });
-        map.insert(pid_b, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 5_000 });
+        map.insert(pid_a, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 9_000 , announced_until_ms: 0 });
+        map.insert(pid_b, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 5_000 , announced_until_ms: 0 });
         assert_eq!(super::backoff_wake_after_with(1_000, &map), Some(4_000), "the EARLIEST future deadline");
-        map.insert(pid_a, SlotBackoff { attempts: 2, agent_name: "Delia".into(), until_ms: 500 });
+        map.insert(pid_a, SlotBackoff { attempts: 2, agent_name: "Delia".into(), until_ms: 500 , announced_until_ms: 0 });
         assert_eq!(super::backoff_wake_after_with(1_000, &map), Some(4_000), "a lapsed entry is DUE, never a wake-now");
     }
 
@@ -217,9 +217,9 @@
         let expired = Uuid::new_v4();
         let future = Uuid::new_v4();
         let unnamed = Uuid::new_v4();
-        map.insert(expired, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 900 });
-        map.insert(future, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 9_000 });
-        map.insert(unnamed, SlotBackoff { attempts: 1, agent_name: String::new(), until_ms: 100 });
+        map.insert(expired, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 900 , announced_until_ms: 0 });
+        map.insert(future, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 9_000 , announced_until_ms: 0 });
+        map.insert(unnamed, SlotBackoff { attempts: 1, agent_name: String::new(), until_ms: 100 , announced_until_ms: 0 });
         let due = super::due_return_names_with(1_000, &map);
         assert_eq!(due, vec!["Delia".to_string()], "expired+named only — at expiry itself (until == now) she is due");
     }
