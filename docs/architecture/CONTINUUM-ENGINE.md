@@ -726,7 +726,8 @@ never collapses on its own. **Built** (`continuum-context/src/nav.rs`;
 
 **Proposed.** A frame, a chat image or an audio segment is an item with levels by token
 budget (a glance, grounding at 1,024+ image tokens for UI work, full, an unchanged frame
-as its content hash alone), chosen per mind and task by the same allocation as text.
+as its content hash alone), chosen per mind and task by the same allocation as text. The levels, identity
+and form of a picture in a live call are in [SAGE-MEDIA](SAGE-MEDIA.md#a-picture-in-her-view).
 
 ### The codec invariants
 

@@ -187,6 +187,71 @@ path in `turn_cycle.rs` skips that step. Both reach the same workspace driver.
   disclosure and training. Private material requires consent for learning. Apply
   deletion through the stores that own each retained form.
 
+#### A picture in her view
+
+**Proposed** (Fable, card d81ca3ca). The reductions above are not a second fit. A picture
+is an item of her view, laid out by the one codec ([CONTINUUM-ENGINE section 6](CONTINUUM-ENGINE.md#6-a-minds-context),
+"Media is the same codec"): its source implements `Source` and the view's one allocation
+chooses its level beside her text.
+
+* **Levels.** `Full` is the native rows at the size she asked for. `Summary` is a reduced
+  form of the same field, fewer rows from a shared derivative that already exists, never a
+  crop she did not choose and never a caption. `Pointer` is a handle that names the
+  observation and its capture time and reopens it by a look. A handle whose sample has left
+  the cache reopens as an explicit gap, never as a newer frame.
+* **Identity.** The item's key is the observation: opening, source generation, capture
+  sequence and the form she was given. Equal pixels at another sequence are another item.
+  Its rows are bound after the fit by that key, so a level change of one picture never
+  renumbers another's slot.
+* **When a level changes.** Only at a start, oldest first, like every other item. A level
+  her priced cache decision lowered does not rise in place at a later start (#6673); she
+  raises it by looking again, which appends a new item at her tail. Her newest picture is
+  kept at the level she asked for unless it alone exceeds what her window leaves it; then it
+  arrives at its reduced form with its handle.
+* **Its age is said once**, where the item is appended, as its capture time. A line that is
+  rewritten every turn changes bytes already served.
+* **Form.** A picture's rows are engine rows, never text and never token ids: the item
+  carries the form (`Projected`, beside `Generated`, `Tokens` and `Text`), and its cost is
+  its rows at each level as the projector reports them, never an estimate from characters.
+
+Validator, before code: a replay of one view with three pictures and a question under
+four grants. With room, the next request extends the last byte for byte. Under pressure
+the oldest picture falls to its reduced form, then its handle, before the newest changes
+and the question never moves. A lowered picture stays lowered through a start with room.
+
+#### A picture in a lesson
+
+**Proposed** (Fable, card d81ca3ca). Today a turn whose prompt carries an image's rows is
+not handed to her journal, and its stream's chain ends there
+([IN-PROCESS-LEARNING](IN-PROCESS-LEARNING.md), "Taken at the turn's end"), so nothing she
+does while looking can be learned from as she lived it. To keep such a turn:
+
+* **Image rows are context, never labels.** They have no vocabulary target. A labelled
+  chunk may have image rows before it and inside it; only her own text rows after them
+  carry labels. Predicting the next view is its own lesson with its own target
+  ([LEARNING-FROM-VISION](LEARNING-FROM-VISION.md)) and does not change this.
+* **The frame of a turn names each projected span**: its row range and positions, the
+  observation's identity, crop and fit, and the encoder, projector and precision it was
+  made with. Equal token ids around it do not make an equal prefix.
+* **What is durable is the projected rows**, sealed under her key in the same chain file as
+  the turn's ids, written before the row is admitted. Not the source frame: a frame would
+  need a second encoder pass at replay, and the projector may have changed by then. The
+  bytes are rows by embedding width at the stored precision; that number is measured per
+  model before this is switched on, and the journal's horizon lets go of a chain's image
+  blocks before its ids.
+* **A span whose rows are gone is unavailable.** The chain ends at that turn by name, as it
+  does today, and the lesson reports unavailable, never a measured zero and never a replay
+  with the rows left out.
+* **Whose it is goes with the chain.** A picture from an opening only she may keep makes the
+  chain private from that turn on, as a private block does. Closing the opening ends new
+  delivery; whether the rows already kept may still teach is the grant read again at the
+  lesson, by the owner of that opening.
+
+Validator, before code: a recorded turn with one picture and a labelled reply, replayed
+from its chain on the tiny fixture. The child's loss and adapter gradients equal the full
+replay at the same boundary; with the image block removed the lesson is refused as
+unavailable; with another projector revision named it is refused at that span.
+
 ### Her body can react before her sentence finishes
 
 Let a mind part choose a gaze, expression or gesture without waiting for a language
