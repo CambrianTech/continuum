@@ -124,6 +124,7 @@ pub struct Scene {
     memory: f64,
     /// The samples of one stretch: how many are seen before anything is judged.
     settles: f64,
+    per_second: NonZeroU8,
     now: Vec<f64>,
     moves: Vec<f64>,
 }
@@ -148,9 +149,28 @@ impl Scene {
             far: (2.0 * judged.ln()).sqrt(),
             memory,
             settles: f64::from(slots).min(memory),
+            per_second,
             now: vec![0.0; cells],
             moves: Vec::with_capacity(cells),
         }
+    }
+
+    /// About how many entries a second it was made for.
+    pub fn per_second(&self) -> NonZeroU8 {
+        self.per_second
+    }
+
+    /// Whether entries of `width` by `height` are this picture at another resolution, and if so the size `see` takes from
+    /// now on: a sender lowers and raises its resolution mid-call (WebRTC judges it every 60 frames), and a cell is a share
+    /// of the picture, so what is usual for it holds. The same shape is one whose edges fall within half a cell of these.
+    pub fn takes(&mut self, width: u16, height: u16) -> bool {
+        let (width, height) = (usize::from(width), usize::from(height));
+        let edge = self.down.pixels as f64 * width as f64 / self.across.pixels as f64;
+        let same = width >= self.across.cells && height >= self.down.cells && (edge - height as f64).abs() * self.down.cells as f64 * 2.0 < edge;
+        if same {
+            (self.across.pixels, self.down.pixels) = (width, height);
+        }
+        same
     }
 
     /// The next entry, tight rows of `width` bytes. `None` when it says nothing new, or is not an entry of this size.
@@ -392,6 +412,27 @@ mod tests {
             assert_eq!(told(size), small, "{size:?}");
         }
         assert!(matches!(told((480, 853))[..], [(300, Change::Began(Extent::Part(_))), (_, Change::Settled)]), "a portrait camera");
+    }
+
+    // what this catches (card 092d95f5): a sender's change of resolution taken for something happening, or for another
+    // camera to learn from nothing, blind for the ring's depth. 4:3 is the hard one: its rows fall on a rounding edge.
+    #[test]
+    fn a_picture_at_another_resolution_is_the_same_picture() {
+        for sizes in [[(464, 370), (360, 287), (278, 222)], [(640, 480), (494, 370), (640, 480)], [(853, 480), (640, 360), (496, 278)], [(480, 640), (370, 494), (480, 640)]] {
+            let mut room = Room { seed: 13, noise: 2.0 };
+            let first = sizes[0];
+            let mut scene = Scene::new(first.0 as u16, first.1 as u16, NonZeroU8::new(5).expect("test: 5"), 32);
+            for size in sizes {
+                assert!(scene.takes(size.0 as u16, size.1 as u16), "{size:?} of {first:?}");
+                for _ in 0..40 {
+                    assert_eq!(scene.see(&room.entry_of(size, still)), None, "{size:?} of {first:?}: nothing happened");
+                }
+            }
+            let last = sizes[2];
+            let Some(Change::Began(Extent::Part(place))) = scene.see(&room.entry_of(last, |x, _| if x >= 56 { 40.0 } else { 0.0 })) else { panic!("test: unnoticed at {last:?}") };
+            assert!(place.left > 0.55 && place.right == 1.0, "where they came in: {place:?}");
+            assert!(!scene.takes(last.1 as u16, last.0 as u16), "turned on its side it is another picture");
+        }
     }
 
     // what this catches: an entry of another size read as this one's, past its end.
