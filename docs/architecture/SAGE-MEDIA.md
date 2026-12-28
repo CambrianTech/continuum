@@ -106,64 +106,51 @@ which channels had a gap or no observation yet. There is no meeting-wide barrier
 
 ### A voice heard from another node
 
-**Proposed** (Fable, 2026-12-28; Cormac agreed the seam). Not built. Two minds on one
-node hear each other today: her line is a room line first, and while another mind has her
-voice open her mouth writes 20 ms spans into a `VoiceRing` that the listener's ears read
-as `mind/hearing` (`live/audio/own_voice.rs`, `media/voice_ring.rs`,
-`persona/senses/ears.rs`). A ring is one node's mapped memory, so a mind on another node
-cannot open it. Measured 2026-12-28 on the M5 and the Intel Mac: zero `activity/open` of
-any kind, so no hearing between residents has been observed at all, on one node or two.
+**Proposed (card 482b1292). The rule is Joel's, 2026-12-28:** "Voice is a stream same as video. Id you're sticking it in
+json packets and promises it's a failure." "And it's part of video typically. ... If you're tokenizing it's dumb." An
+earlier draft of this section put a voice on its own lane of numbered datagrams beside the call, with the sentence's text
+on a second lane; it is withdrawn. Sound travels as a camera does.
 
-**The seam does not move.** A voice is a ring, and a listener is a `Listening` part over
-it. What differs between a voice of this node and one of another is only who writes the
-ring: her mouth here, a forwarder of her mouth's own spans there. Ears, `Hearing`, her view
-and the opening verb do not change, and there is no transcription: the words are the room
-line, on every node.
+**What exists (read at canary 793f33bb67).** In one call the SFU carries a participant's picture and sound as two tracks
+on one timeline. The bridge forwards an AI participant's video into the camera ring (`livekit-bridge/src/agent.rs:546-551`,
+`camera::forward`) and skips her audio (`agent.rs:537-539`, "Skipping non-human audio"). A person's audio is sent to
+VAD and STT. On her own node a mind's voice is already a stream: PCM spans in a mapped ring (`media/voice_ring.rs`), no
+JSON. But nothing outside tests reads those samples: `Listening` counts frames, `HeardVoice::told` makes a text line, and
+`awareness_source.rs` puts that line in the listener's view. A voice never reaches a mind as sound (Cormac's read,
+15:36Z).
 
-**Not through the call's audio track.** Checked at the versions the lock names (libwebrtc
-0.3.29, webrtc-sys 0.3.27; Cormac, then Fable): a decoded frame is samples, rate, channels
-and count (`libwebrtc/src/audio_frame.rs`), handed over already resampled, with no
-position, no sequence and no mark for concealment, and the sink's queue may drop frames
-and says so only as a counter (`native/audio_stream.rs`). So a far bridge cannot number
-spans by the speaker's count. Inferred from how a jitter buffer works, not read: it also
-stretches, shortens and conceals, so a lost interval would arrive as sound and a listener
-would be told she heard whole what was partly invented. That is the one thing `Hearing`
-must not say. A person's audio keeps the track exactly as now.
+**The shape.**
 
-**What crosses, and how.** Her spans cross as her mouth wrote them, beside the call.
-
-| Fact | Local today | Across nodes |
+| | Picture | Sound |
 |---|---|---|
-| Samples | Her mouth writes spans at speaking pace | Each span as one typed binary datagram: publication, opening, span number, first sample frame, samples. The forwarder on the listening node writes it into a ring opened for that publication. |
-| Which sentence | `Rings::begins(publication, opening, sentence)`: the room line's id and its frame count, told before the first span | The same fact on a reliable, ordered lane, sent before the sentence's first span. Never parsed from a subtitle. |
-| What was lost | The reader tells a gap from the span count | The count IS the speaker's, so a lost datagram is a gap and the ring's reader says so as it does now. Nothing is concealed. |
-| The wish to hear | `Asked`, node-local: she is synthesized only while someone wants her | Crosses from the first slice: a node is sent a voice only while a mind there has it open, and the speaker's node counts that as someone wanting her. Her own spans are never sent back to her node. |
-| Timing | Sample frames on the speaker's clock (`Anchor`, `CaptureTime`) | The same numbers, carried in the datagram. |
+| In the call | the participant's video track | the same participant's audio track, same timeline |
+| Into this node | `camera::forward` writes frames into the camera ring | a forwarder writes the track's PCM, with its capture time, into `Rings<Voice>`: the ring a local voice already writes |
+| Opening | per track, keyed by call and track SID | its own `Opening`, so a camera restart never ends a voice and a mic works with no camera |
+| To her | frames through the projector on the media-input seam | spans through the model's audio encoder on the same seam, where the served model takes audio (`mtmd` `support_audio`); a transcript only where it does not, typed as a transcript |
 
-Cost, arithmetic and not measured: 16 kHz mono i16 is 640 bytes a 20 ms span, 32 kB/s for
-each voice to each node that has it open. A codec is a later choice with a number behind it.
+- The remote forwarder is the diff: one arm of `Forwarders::start` beside the camera's. No second transport, no wish
+  protocol, no sentence fact, no samples in any event.
+- A mind's own node never loops her voice back: her local `OwnVoice` ring is the one her neighbours read; the track from
+  the SFU is for other nodes.
+- Loss is the stream's own: a span the track did not deliver is a gap in the ring, as a dropped frame is in a camera's.
+  Nothing counts text against it.
+- The words of a line said aloud stay in the room as they are.
 
-**Source checks before any code.** Each is a read or a seconds-scale test, with its answer
-recorded here.
+**Who.** Fable: the remote audio track into the ring, and the node's voice model (PROVISIONING-SYSTEM.md, "A node's voice
+is a provisioned artifact"). Codex: the shared feed and the media-input seam. Cormac: ring to encoder on that seam, and
+the removal of text-line hearing when sound works.
 
-1. ANSWERED above: the track cannot carry the speaker's count.
-2. Which transport owns the datagrams and the reliable lane: airc's own block transport
-   between the two cores, or the call's data channel. Read both, and measure on our two
-   links the greatest datagram each delivers and its loss, before choosing. One owner.
-3. ANSWERED (Cormac, card f9dbacb3): `Channels` stays the one owner of what is offered;
-   its table of speakers gains that a mind is present in the activity and which node she
-   is on, so a remote voice is offered and opened by the same verb.
-4. That a node is only ever sent voices of minds on other nodes, by test.
+**Source checks before code.**
+1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
+   audio key in the first 4 MB of its header (strings scan, 2026-12-28); `support_audio` at load is the answer.
+2. The sample rate and channel count the track delivers against the ring's geometry (16 kHz, 20 ms spans): resampled
+   once, at the forwarder, on the audio thread.
+3. Which node writes the ring when both minds are on one node and in a call: the local `OwnVoice` only (by test).
 
-**Validator first.** Two cores' halves on one machine over the chosen transport in
-loopback (the two-peer fixture shape), a speaker publishing a known signal with three sentences and one dropped interval:
-the far ring holds the spans under the speaker's count, the dropped interval is a dropped
-datagram and is told as missed, each sentence ends whole or names what was missed, and `Hearing` on the far side equals `Hearing` on the near side for the
-same listener position. Then the live receipt: two residents on two nodes, no person
-present, each `mind/hearing` row joined to the other's room line.
-
-**Not in this design.** Recognition of a person's speech (unchanged), who chooses to open
-a voice (hers), and what her view tells her is there to open (card f9dbacb3).
+**Validator.** Two bridges in loopback on one machine: a PCM tone published as one participant's audio track arrives in
+the other side's `Rings<Voice>` with the same samples and a monotonic capture time; with the publisher's camera stopped
+and restarted mid-tone the voice ring's opening does not change. **Live receipt:** two residents on two nodes, no person
+present; one speaks, the other's ring holds her samples.
 
 ### Seeing while thinking
 
