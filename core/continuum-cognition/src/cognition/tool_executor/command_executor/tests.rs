@@ -350,7 +350,7 @@
 
         assert!(is_error, "a verb her gate refuses is an error result: {content}");
         assert!(content.contains("forbidden"), "she is told the gate refused it: {content}");
-        assert!(!content.contains("deploy.md"), "the module never ran, so nothing echoes: {content}");
+        assert!(content.starts_with("refused test/echo("), "one refusal line, no result of the module's: {content}");
         let asked = match asked.lock() {
             Ok(seen) => seen,
             Err(poisoned) => panic!("the gate's record: {poisoned}"),
