@@ -52,7 +52,9 @@ impl VisualProjector {
         VisualPreparer(self.0.clone())
     }
 }
+mod audio;
 mod chunks;
+pub use audio::*;
 pub(crate) use chunks::{retire, Rows};
 pub use chunks::{FrameCost, FrameView, FrameWriter, MediaError, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 use crate::sys;
