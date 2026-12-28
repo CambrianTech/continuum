@@ -13,7 +13,7 @@ fn episodes() -> Vec<Engram> {
 }
 
 /// One lesson as the fixture writes it, for a scripted answer.
-async fn a_lesson() -> crate::ai::types::TextGenerationResponse {
+pub(super) async fn a_lesson() -> crate::ai::types::TextGenerationResponse {
     HeuristicInferenceAdapter::new()
         .generate_text(
             TextGenerationRequest {
@@ -29,7 +29,8 @@ async fn a_lesson() -> crate::ai::types::TextGenerationResponse {
 
 struct Marks {
     end: PassEnd,
-    consolidated: Arc<Mutex<HashMap<Uuid, Arc<HashSet<Uuid>>>>>,
+    digested: Arc<Digested>,
+    admission: Arc<AdmissionState>,
     reviewed: HashSet<Uuid>,
     persona: Uuid,
 }
@@ -39,12 +40,13 @@ async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInfere
     let persona = measured(Uuid::new_v4());
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
     let distiller = SemanticDistiller::new(Arc::clone(&adapter), TWO_EPISODES);
-    let reflector = PersonaReflector { admission: seeded_admission(&[cluster, beliefs].concat()), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
-    let (consolidated, reviewed) = (Arc::default(), Arc::default());
-    let dream = Dream { reflector, distiller, persona_id: persona, consolidated: Arc::clone(&consolidated), reviewed: Arc::clone(&reviewed) };
-    let end = dream_pass(dream, vec![cluster.to_vec()], cluster.to_vec(), None).await;
+    let admission = seeded_admission(&[cluster, beliefs].concat());
+    let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let (digested, reviewed) = (Arc::default(), Arc::default());
+    let dream = Dream { reflector, distiller, persona_id: persona, digested: Arc::clone(&digested), reviewed: Arc::clone(&reviewed) };
+    let end = dream_pass(dream, vec![cluster.to_vec()], None).await;
     let reviewed = reviewed.lock().remove(&persona).into_iter().flatten().collect();
-    Marks { end, consolidated, reviewed, persona }
+    Marks { end, digested, admission, reviewed, persona }
 }
 
 // what this catches (Codex, 2026-12-21, reproduced on f86d7d15a4): four episodes, two shown, all four marked
@@ -54,7 +56,7 @@ async fn episodes_no_generation_was_shown_stay_undigested() {
     let cluster = episodes();
     let marks = dreamt(&cluster, &[], HeuristicInferenceAdapter::new().with_responses(vec![a_lesson().await])).await;
     assert!(matches!(marks.end, PassEnd::Incomplete(_)), "the second half met a failing engine: {:?}", marks.end);
-    let pending: Vec<_> = fresh_episodics(&marks.consolidated, marks.persona, &cluster).iter().map(|e| e.id).collect();
+    let pending: Vec<_> = fresh_episodics(&marks.digested, marks.persona, &marks.admission, &cluster).await.iter().map(|e| e.id).collect();
     assert_eq!(pending, [cluster[2].id, cluster[3].id]);
 }
 
@@ -64,7 +66,7 @@ async fn a_cluster_larger_than_one_generation_is_read_to_its_end() {
     let (cluster, asked) = (episodes(), Arc::new(AtomicUsize::new(0)));
     let marks = dreamt(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked))).await;
     assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
-    assert!(fresh_episodics(&marks.consolidated, marks.persona, &cluster).is_empty());
+    assert!(fresh_episodics(&marks.digested, marks.persona, &marks.admission, &cluster).await.is_empty());
     assert!(asked.load(Ordering::SeqCst) >= 2, "two at a time");
 }
 

@@ -257,6 +257,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         entries: Vec::new(),
         action_statements: Vec::new(),
         last_action: None,
+        active_from_seq: 0,
         action_fps: Vec::new(),
         recent_results: Vec::new(),
         next_action_seq: 1,

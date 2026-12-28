@@ -117,6 +117,29 @@ async fn full_result_drops_out_after_the_persona_settles_but_a_new_act_reactivat
     );
 }
 
+// what this catches (card 1395a52a): what she had settled was not in her checkpoint, so every restart pinned her last
+// result as unanswered again (Delia, IntelMac, 2026-12-27: action #245 after five restarts, answered three times in the
+// same 1,643 characters). An act she had not settled is still waiting for her.
+#[test]
+fn a_restart_keeps_what_she_had_settled() -> Result<(), Box<dyn std::error::Error>> {
+    let restarted = |wm: &WorkingMemory| -> Result<WorkingMemory, serde_json::Error> {
+        let kept = serde_json::to_string(&wm.snapshot())?;
+        let woken = WorkingMemory::new(8);
+        woken.restore(serde_json::from_str(&kept)?);
+        Ok(woken)
+    };
+    let wm = WorkingMemory::new(8);
+    wm.record_receipt("work/get result\nthe card");
+    let woken = restarted(&wm)?;
+    assert!(woken.pinned_active_result_block().is_some(), "interrupted before she answered: still hers to answer");
+    woken.record_settlement("the card is about a hang", None);
+    let woken = restarted(&woken)?;
+    assert!(woken.pinned_active_result_block().is_none(), "answered before the restart: not asked again");
+    woken.record_receipt("code/read result\nnew");
+    assert!(woken.pinned_active_result_block().is_some(), "her next act is active");
+    Ok(())
+}
+
 // what this catches: the ASYNC feedback channel — a dispatched (background) command
 // streams status back by handle CONTINUOUSLY (running → done), updating in place; two
 // concurrent handles don't clobber; the faculty surfaces both so the mind sees what it

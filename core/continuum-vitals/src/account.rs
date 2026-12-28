@@ -15,7 +15,7 @@
 use std::collections::HashMap;
 use std::hash::Hash;
 
-use continuum_engine::inference::engine_turn::{EngineDiverged, Served};
+use continuum_engine::inference::engine_turn::{EngineDiverged, MindReading, Served};
 use uuid::Uuid;
 
 mod held;
@@ -160,6 +160,9 @@ pub struct WindowAccount {
     pub reused_tokens: u64,
     pub fresh_tokens: u64,
     pub generated_tokens: u64,
+    /// What each mind's own acts read inside the window, by mind in order: only minds with an act counted
+    /// ([`MindReading`]), so a mind absent here is unmeasured.
+    pub minds: Vec<MindReading>,
     /// Swaps said inside the window, and their time.
     pub swaps: usize,
     pub swap: std::time::Duration,
@@ -326,6 +329,20 @@ impl Span {
     }
 }
 
+/// What `persona`'s own acts read inside `window`, from `records` (any order): the one mind's row of [`of`]'s `minds`,
+/// without the rest of the account. `acts` is 0 when none of hers finished there.
+pub fn reading<'a, K: 'a>(records: impl Iterator<Item = &'a Record<K>>, persona: Uuid, window: Window) -> MindReading {
+    let mut reading = MindReading::none(persona);
+    for record in records {
+        if let Record::Finished { at, measured, .. } = record {
+            if window.contains(*at) {
+                reading.count(measured);
+            }
+        }
+    }
+    reading
+}
+
 /// The account of `window` from `records` (any order). `now` closes a turn still running when the records end.
 pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) -> WindowAccount {
     let mut spans: HashMap<&K, Span> = HashMap::new();
@@ -379,6 +396,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
         reused_tokens: 0,
         fresh_tokens: 0,
         generated_tokens: 0,
+        minds: Vec::new(),
         swaps: 0,
         swap: std::time::Duration::ZERO,
         swaps_counted: 0,
@@ -416,6 +434,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
 
     let (mut total, mut prefill, mut decode) = (Vec::new(), Vec::new(), Vec::new());
     let mut polls: Vec<(Ms, u64, Option<u64>)> = Vec::new();
+    let mut minds: HashMap<Uuid, MindReading> = HashMap::new();
     for record in records.iter().filter(|record| window.contains(record.at())) {
         match record {
             Record::Finished { measured, .. } if measured.one_off => account.one_off_completions += 1,
@@ -430,6 +449,7 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
                 account.reused_tokens += measured.reused_tokens;
                 account.fresh_tokens += measured.fresh_tokens();
                 account.generated_tokens += measured.generated;
+                minds.entry(measured.persona).or_insert_with(|| MindReading::none(measured.persona)).count(measured);
             }
             Record::Swapped { took, copied, .. } => {
                 account.swaps += 1;
@@ -466,6 +486,8 @@ pub fn of<K: Eq + Hash + Clone>(records: &[Record<K>], window: Window, now: Ms) 
     account.roster = residents.into_iter().collect();
     account.roster.sort_unstable();
     account.residents = account.roster.len();
+    account.minds = minds.into_values().filter(|mind| mind.acts > 0).collect();
+    account.minds.sort_unstable_by_key(|mind| mind.persona);
     account.throughput = Throughput::of(&account.core, account.swaps);
     account
 }
@@ -591,6 +613,33 @@ mod tests {
     }
 
     const MIN: Ms = 60_000;
+
+    // what this catches (the M5, 2026-12-27: a dream review read 296k tokens cold, and a budget sized by "what an act of
+    // hers reads" would have taken that for her size): a one-off turn or the first read after a restart counted as an
+    // act of hers, a rewind left out, or a mind with no act reading as zero. Three acts of hers (two appends at 100
+    // fresh, a rewind at 4,000) beside a one-off and a cold restart of 90,000 each: her reading is 3 acts and 1,400
+    // fresh an act; another mind whose only turn was cold is absent, which is unmeasured.
+    #[test]
+    fn a_minds_reading_counts_her_acts_and_rewinds_never_one_offs_or_a_cold_first_read() {
+        let (her, other) = (Uuid::from_u128(0xa71a5), Uuid::from_u128(0xbe9c4));
+        let with = |persona: Uuid, one_off: bool, start: Start, prompt_tokens: u64, reused_tokens: u64| Served { one_off, start: Some(start), prompt_tokens, reused_tokens, ..turn(persona, MIN) };
+        let records = vec![
+            Record::Finished { at: MIN, turn: 1u64, measured: turn(her, MIN) },
+            Record::Finished { at: 2 * MIN, turn: 2u64, measured: turn(her, MIN) },
+            Record::Finished { at: 3 * MIN, turn: 3u64, measured: with(her, false, Start::Rewind, 10_000, 6_000) },
+            Record::Finished { at: 4 * MIN, turn: 4u64, measured: with(her, true, Start::Restart(Miss::Cold), 90_000, 0) },
+            Record::Finished { at: 5 * MIN, turn: 5u64, measured: with(her, false, Start::Restart(Miss::Cold), 90_000, 0) },
+            Record::Finished { at: 6 * MIN, turn: 6u64, measured: with(other, false, Start::Restart(Miss::Cold), 90_000, 0) },
+        ];
+        let Some(window) = Window::new(0, 10 * MIN) else { panic!("a non-empty window") };
+        let account = of(&records, window, 10 * MIN);
+        assert_eq!(account.minds, vec![MindReading { persona: her, acts: 3, prompt_tokens: 12_000, fresh_tokens: 4_200 }]);
+        assert_eq!(account.minds[0].fresh_per_act(), Some(1_400));
+        assert_eq!(reading(records.iter(), her, window), account.minds[0], "the one mind's read is the account's row");
+        assert_eq!(reading(records.iter(), other, window).fresh_per_act(), None, "no act counted is unmeasured, never zero");
+        let Some(early) = Window::new(0, 2 * MIN) else { panic!("a non-empty window") };
+        assert_eq!(reading(records.iter(), her, early).acts, 1, "only what finished inside the window");
+    }
 
     // what this catches (Codex's line review of the account, 2026-11-30): a turn crossing a window charged wholly to the
     // window it finishes in, and a window with work but no finished turn reading as empty. One turn runs from minute 10
