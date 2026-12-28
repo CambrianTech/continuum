@@ -90,12 +90,6 @@ impl CallManager {
             Ok(result) => {
                 let text = result.text.trim();
                 if !text.is_empty() {
-                    clog_info!(
-                        "[STEP 5] 📝 Whisper transcription DONE: \"{}\" (confidence: {:.2})",
-                        text,
-                        result.confidence
-                    );
-
                     // [STEP 6] Broadcast transcription to all participants
                     let event = TranscriptionEvent {
                         user_id: user_id.clone(),
@@ -180,7 +174,7 @@ impl CallManager {
                 .mixer
                 .get_participant(&handle)
                 .map(|p| p.display_name.clone())
-                .unwrap_or_else(|| user_id.to_string());
+                .unwrap_or_else(|| user_id.to_string());  // unwrap_or_else: someone with no display name in this call is shown by their id
             (handle, display_name)
         };
 
@@ -241,7 +235,7 @@ impl CallManager {
                 .mixer
                 .get_participant(&handle)
                 .map(|p| p.display_name.clone())
-                .unwrap_or_else(|| user_id.to_string());
+                .unwrap_or_else(|| user_id.to_string());  // unwrap_or_else: someone with no display name in this call is shown by their id
             (handle, display_name)
         };
 

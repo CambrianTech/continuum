@@ -403,10 +403,38 @@ pub struct MappedBlock {
     /// How many slots it has.
     pub slots: u8,
     pub generation: u32,
+    pub opened: BlockOpening,
 }
 
-/// The file a video track's ring of recent low-resolution luma lives in, and its shape: every entry is
-/// `width` x `height` bytes of Y, tight rows, upright and full range; the ring holds `slots` of them and is
+/// Why a camera's block was opened, and what the frame that opened it looks like beside the last one written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BlockOpening {
+    pub cause: BlockCause,
+    pub layout: FrameLayout,
+    pub was: Option<FrameLayout>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum BlockCause {
+    /// The track's first frame.
+    First,
+    /// The core did not map the last one.
+    Refused,
+    /// A frame does not fit the last one's slots. A frame that fits never opens another, whatever changed about it.
+    Outgrown,
+}
+
+/// A decoded frame's width, height and bytes from one row to the next of each plane.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrameLayout {
+    pub width: u32,
+    pub height: u32,
+    pub strides: [u32; 3],
+}
+
+/// The file a video track's ring of recent low-resolution luma lives in, and its shape: an entry is at
+/// most `width` x `height` bytes of Y and says its own size, tight rows, upright and full range; the ring holds `slots` of them and is
 /// written about `per_second` times a second, so it spans about `slots / per_second` seconds. The file's length
 /// is each side's own layout of this shape (`continuum_frame::LumaLayout`). `generation` is this binding's.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
