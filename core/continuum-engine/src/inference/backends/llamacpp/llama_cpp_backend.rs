@@ -1,5 +1,5 @@
 use super::*;
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
 
 /// A turn's prompt: its text, how much her mind needs it and which request it is.
 #[derive(Debug, Clone, Copy)]
@@ -699,7 +699,7 @@ impl Keeping {
     /// The ids the engine decoded for her (`held` in all, her prompt `prompt_tokens` of them: a sampled end-of-generation
     /// is never decoded, a token cut at her cap is emitted and never decoded) held as one block in token form, or her ids
     /// saved when the board has no room for it.
-    fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<crate::ai::generated_span::GeneratedSpan> {
+    fn answered(&self, ids: &[i32], held: usize, prompt_tokens: usize, frame: u64) -> Option<continuum_types::ai::generated_span::GeneratedSpan> {
         // the engine holds her prompt and what it decoded: fewer held than her prompt, or more decoded than she was
         // sent, is the engine's defect, said, never clamped into a span she did not write
         let Some(decoded) = held.checked_sub(prompt_tokens).and_then(|n| ids.get(..n)) else {
@@ -714,11 +714,11 @@ impl Keeping {
             }
         };
         let span = match blocks.generated(self.request, decoded, frame) {
-            Ok(block) => crate::ai::generated_span::GeneratedSpan::held(self.request, blocks.revision(), block),
+            Ok(block) => continuum_types::ai::generated_span::GeneratedSpan::held(self.request, blocks.revision(), block),
             Err(refused) => {
                 // the board had no room for its block: her span stays her ids, saved, and is sent as them
                 continuum_base::probe!(class = "blocks.generated.saved", request = %self.request, tokens = decoded.len() as u64, refused = %refused, "her span's block was refused: her span is kept as her ids");
-                crate::ai::generated_span::GeneratedSpan::saved(self.request, blocks.revision(), decoded.into())
+                continuum_types::ai::generated_span::GeneratedSpan::saved(self.request, blocks.revision(), decoded.into())
             }
         };
         Some(span)
@@ -771,7 +771,7 @@ pub struct Answer {
     pub ids: Vec<i32>,
     pub facts: TurnFacts,
     /// Her decoded span as a block in token form, when her act has a stream to keep it in and the node a place for it.
-    pub generated: Option<crate::ai::generated_span::GeneratedSpan>,
+    pub generated: Option<continuum_types::ai::generated_span::GeneratedSpan>,
 }
 
 impl TurnAnswer {

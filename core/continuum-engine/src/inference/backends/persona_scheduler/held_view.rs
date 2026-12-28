@@ -29,7 +29,7 @@ use continuum_context::block::MemoryBlock;
 pub use continuum_types::ai::refusals::ContinuationLost;
 use std::sync::Arc;
 
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
 use crate::inference::backends::llamacpp::TurnBlocks;
 
 /// A form of `what` that could not be read, as the request it refused: no place for it is the board's
@@ -129,7 +129,7 @@ impl HeldViews {
                 PromptPart::Span(span) => {
                     // her ids as the engine decoded them: a held span's block, or a saved span's ids as they are
                     spanned += match span.resident() {
-                        crate::ai::generated_span::Resident::Held(block) => {
+                        continuum_types::ai::generated_span::Resident::Held(block) => {
                             let read = block.tokens(frame, |ids| {
                                 tokens.extend_from_slice(ids);
                                 ids.len()
@@ -137,7 +137,7 @@ impl HeldViews {
                             pieces.push(std::sync::Arc::clone(block));
                             read.map_err(|refused| form_refused("her generated span", &refused))?
                         }
-                        crate::ai::generated_span::Resident::Saved(ids) => {
+                        continuum_types::ai::generated_span::Resident::Saved(ids) => {
                             tokens.extend_from_slice(ids);
                             ids.len()
                         }
@@ -182,7 +182,7 @@ fn settled_seam(model: &Model, tokens: &[i32], prompt: &str, front: &str) -> Opt
 #[derive(Debug, Clone, PartialEq)]
 pub enum PromptPart {
     Text(String),
-    Span(crate::ai::generated_span::GeneratedSpan),
+    Span(continuum_types::ai::generated_span::GeneratedSpan),
     /// Her settled front ends here (`Seams::settled`): a position between pieces, never text.
     Settled,
 }

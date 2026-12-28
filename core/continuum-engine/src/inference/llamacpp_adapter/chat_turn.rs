@@ -15,7 +15,7 @@ use continuum_tool_protocol::GenerationEnd;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::ai::types::{ChatMessage, ToolCall};
+use continuum_types::ai::types::{ChatMessage, ToolCall};
 use crate::inference::native_tool_calls;
 use crate::inference::request_body::{openai_tool_choice, openai_tools, wire_messages};
 use crate::inference::sse_stream::StreamToolAccum;
@@ -26,7 +26,7 @@ pub enum ChatTurnError {
     #[error(transparent)]
     Refused(#[from] llama::ChatRefusal),
     #[error(transparent)]
-    InvalidToolChoice(#[from] crate::ai::types::ToolChoiceError),
+    InvalidToolChoice(#[from] continuum_types::ai::types::ToolChoiceError),
     /// A continuation's render holds its stub turn's mark other than exactly once, so where her turn ends in it
     /// is unknown.
     #[error("the continuation's render holds its stub turn {found} times, not once")]
@@ -106,7 +106,7 @@ pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMess
     if let Some(choice) = &request.tool_choice {
         body["tool_choice"] = openai_tool_choice(choice);
     }
-    if let Some(crate::ai::types::ResponseFormat::JsonSchema { json_schema }) = &request.response_format {
+    if let Some(continuum_types::ai::types::ResponseFormat::JsonSchema { json_schema }) = &request.response_format {
         body["json_schema"] = json_schema.schema.clone();
     }
     if let Some(tail) = request.tail_tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
@@ -169,7 +169,7 @@ pub(super) enum OntoUnlaid {
     Tokens(String),
 }
 
-impl From<OntoUnlaid> for crate::ai::inference_error::InferenceError {
+impl From<OntoUnlaid> for continuum_types::ai::inference_error::InferenceError {
     fn from(refused: OntoUnlaid) -> Self {
         Self::Protocol(refused.to_string()) // cold: a replay arm's refusal, once
     }
@@ -262,7 +262,7 @@ pub(super) fn parse_turn(render: llama::ChatRender, said: llama::Said<'_>, end: 
 /// Whether her turn carries media (an image, audio, or a video the media path refuses): only then
 /// does it take the plain template's media path; every other turn renders through her chat render.
 pub(super) fn carries_media(request: &TextGenerationRequest) -> bool {
-    use crate::ai::types::ContentPart;
+    use continuum_types::ai::types::ContentPart;
     request.messages.iter().any(|message| match &message.content {
         MessageContent::Parts(parts) => parts
             .iter()
@@ -285,7 +285,7 @@ pub(super) fn finish_reason(end: GenerationEnd, called: bool) -> FinishReason {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::ai::types::ToolChoice;
+    use continuum_types::ai::types::ToolChoice;
 
     /// A turn recorded live: the request as cognition sent it, and what she wrote after its generation prompt.
     #[derive(serde::Deserialize)]
@@ -370,11 +370,11 @@ pub(super) mod tests {
             && call.input["file_path"] == "core/continuum-core/src/bin/continuum/graceful_stop/mod.rs"), "{calls:?}");
     }
 
-    fn spec(name: &str) -> crate::ai::types::NativeToolSpec {
-        crate::ai::types::NativeToolSpec {
+    fn spec(name: &str) -> continuum_types::ai::types::NativeToolSpec {
+        continuum_types::ai::types::NativeToolSpec {
             name: name.to_owned(),
             description: format!("{name} does one thing"),
-            input_schema: crate::ai::types::ToolInputSchema {
+            input_schema: continuum_types::ai::types::ToolInputSchema {
                 schema_type: "object".into(),
                 properties: json!({}),
                 required: None,
@@ -447,8 +447,8 @@ pub(super) mod tests {
     fn a_json_schema_reaches_her_template_whole() {
         let schema = json!({"type": "object", "properties": {"lesson": {"type": "string"}}, "required": ["lesson"]});
         let request = TextGenerationRequest {
-            response_format: Some(crate::ai::types::ResponseFormat::JsonSchema {
-                json_schema: crate::ai::types::JsonSchemaFormat { name: "lesson".into(), schema: schema.clone() },
+            response_format: Some(continuum_types::ai::types::ResponseFormat::JsonSchema {
+                json_schema: continuum_types::ai::types::JsonSchemaFormat { name: "lesson".into(), schema: schema.clone() },
             }),
             ..TextGenerationRequest::mint(Vec::new())
         };
@@ -492,14 +492,14 @@ pub(super) mod tests {
     // the chat render.
     #[test]
     fn only_a_turn_with_media_takes_the_media_path() {
-        use crate::ai::types::ContentPart;
+        use continuum_types::ai::types::ContentPart;
         let turn = |content: MessageContent| TextGenerationRequest {
             messages: vec![ChatMessage { role: "user".into(), content, name: None, generated: None  }],
             ..TextGenerationRequest::mint(Vec::new())
         };
         assert!(!carries_media(&turn(MessageContent::Text("hello".into()))));
         assert!(!carries_media(&turn(MessageContent::Parts(vec![ContentPart::Text { text: "hello".into() }]))));
-        let video = crate::ai::types::VideoInput { url: None, base64: None, mime_type: None };
+        let video = continuum_types::ai::types::VideoInput { url: None, base64: None, mime_type: None };
         assert!(carries_media(&turn(MessageContent::Parts(vec![ContentPart::Video { video }]))));
     }
 

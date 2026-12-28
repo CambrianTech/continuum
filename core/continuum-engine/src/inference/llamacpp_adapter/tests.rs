@@ -262,7 +262,7 @@ fn try_new_from_succeeds_with_at_least_one_resolved_path() {
 #[tokio::test]
 #[ignore]
 async fn owned_gene_page_in_changes_output() {
-    use crate::ai::types::ActiveAdapterRequest;
+    use continuum_types::ai::types::ActiveAdapterRequest;
 
     let home = std::env::var("HOME").expect("HOME");
     let env_or = |k: &str, d: String| std::env::var(k).unwrap_or(d);

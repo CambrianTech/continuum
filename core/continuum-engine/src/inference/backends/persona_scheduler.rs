@@ -135,8 +135,8 @@ impl TurnEnd {
 
 impl TurnFacts {
     /// Her turn's token counts as a response reports them.
-    pub fn usage(&self) -> crate::ai::types::UsageMetrics {
-        crate::ai::types::UsageMetrics {
+    pub fn usage(&self) -> continuum_types::ai::types::UsageMetrics {
+        continuum_types::ai::types::UsageMetrics {
             input_tokens: wire_count(self.prompt_tokens),
             output_tokens: wire_count(self.generated),
             total_tokens: wire_count(self.prompt_tokens.saturating_add(self.generated)),
@@ -146,9 +146,9 @@ impl TurnFacts {
 
     /// Her turn's phases as a response reports them: what was reused, what was prefilled and how
     /// fast, what was decoded and how fast.
-    pub fn timing(&self) -> crate::ai::types::GenerationTiming {
+    pub fn timing(&self) -> continuum_types::ai::types::GenerationTiming {
         let prefilled = self.prompt_tokens.saturating_sub(self.reused_tokens);
-        crate::ai::types::GenerationTiming {
+        continuum_types::ai::types::GenerationTiming {
             cached_tokens: wire_count(self.reused_tokens),
             prefill_tokens: wire_count(prefilled),
             prefill_ms: self.prefill.as_secs_f64() * 1000.0,

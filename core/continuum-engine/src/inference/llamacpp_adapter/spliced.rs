@@ -7,7 +7,7 @@
 use serde_json::Value;
 
 use super::chat_turn::{continuation_request, tail_of, thinking_request_of, ChatTurnError};
-use crate::ai::types::TextGenerationRequest;
+use continuum_types::ai::types::TextGenerationRequest;
 use crate::inference::backends::persona_scheduler::PromptPart;
 
 /// Her prompt as parts, and the render of its last part: its generation prompt, grammar and parser are her turn's.
@@ -25,7 +25,7 @@ pub(super) fn spliced(
     render: impl Fn(&Value) -> Result<llama::ChatRender, ChatTurnError>,
 ) -> Result<Option<Spliced>, ChatTurnError> {
     let messages = &request.messages;
-    let spans: Vec<(usize, &crate::ai::generated_span::GeneratedSpan)> = messages
+    let spans: Vec<(usize, &continuum_types::ai::generated_span::GeneratedSpan)> = messages
         .iter()
         .enumerate()
         .filter(|(_, message)| message.role == "assistant")
@@ -93,8 +93,8 @@ mod tests {
     use continuum_tool_protocol::GenerationEnd;
 
     use super::*;
-    use crate::ai::generated_span::GeneratedSpan;
-    use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
+    use continuum_types::ai::generated_span::GeneratedSpan;
+    use continuum_types::ai::types::{ChatMessage, ContentPart, MessageContent};
     use crate::inference::backends::llamacpp::{TurnBlocks, Vocabulary};
     use crate::inference::backends::persona_scheduler::HeldViews;
     use crate::inference::llamacpp_adapter::chat_turn::{parse_turn, tests::recorded, thinking_request, ParsedTurn};
