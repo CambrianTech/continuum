@@ -42,6 +42,10 @@ pub enum MediaError {
     InvalidRows,
     #[error("loaded projector or model changed")]
     BindingChanged,
+    #[error("camera grant or publication retired before visual completion")]
+    DeliveryRetired,
+    #[error("visual walk diverged from the planned frame spans")]
+    SpanMismatch,
     #[error("invalid sequence or batch size")]
     InvalidBatch,
     #[error("native visual batch refused: {0}")]

@@ -160,6 +160,24 @@ fn region_with_saved(saved: Option<Continuation>) -> PerceptionRegion {
 // in B"; once her turn took B in (`perceived`), B is no longer pending, so the same
 // line cannot start a second turn, and its view is emptied.
 #[test]
+fn membership_and_surface_readiness_commute_without_rejoining_on_a_late_frame() {
+    let mut r = region();
+    r.leave(A);
+    r.camera_pending(A, true, 10);
+    assert!(!r.is_in(A));
+    let id = Uuid::from_u128(1234);
+    r.join_observed(A, "studio".into(), Some(id), 11);
+    assert!(r.is_pending(A));
+    assert_eq!(r.pending_speech(A), 0);
+    r.leave(A);
+    r.camera_pending(A, true, 12);
+    r.join_observed(A, "studio".into(), None, 13);
+    assert!(!r.is_pending(A), "a revoked observation cannot wake a new membership");
+    r.camera_pending(A, true, 14);
+    assert!(r.is_pending(A));
+}
+
+#[test]
 fn a_chosen_camera_can_call_in_silence_and_a_chat_cursor_cannot_consume_it() {
     let mut r = region();
     r.join(A, "studio");
@@ -376,6 +394,30 @@ fn her_surprise_is_a_number_with_its_counts_and_only_her_expectations_move_it() 
     assert_eq!(r.views[&A].surprise, once, "a duplicate delivery is counted once");
     r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::from_u128(0xabd) }], 32);
     assert_eq!(r.views[&A].surprise.contradicted, once.contradicted + 1, "a new review counts");
+}
+
+#[test]
+fn reading_chat_between_actions_does_not_rotate_an_unseen_camera() {
+    let mut r = region();
+    r.join(A, "studio");
+    r.join(B, "workshop");
+    r.camera_pending(A, true, 1);
+    r.camera_pending(B, true, 2);
+    r.turned();
+    // A line is read during work elsewhere. No visual walk has consumed either picture.
+    for n in 1..=4 {
+        r.perceived(A, &ActivityCursor { chat_lamport: n, chat_event_id: None, views: Default::default() });
+        r.camera_pending(A, true, 2 + n);
+    }
+    r.turn_ended(TurnEnd::Went);
+    assert!(matches!(r.wake_for(7), Some(Wake::Perceive { activity: A, .. })));
+    r.turned();
+    r.camera_settled(A, true, 8);
+    r.turn_ended(TurnEnd::Went);
+    assert_eq!(r.wake_for(9), Some(Wake::Own));
+    r.turned();
+    r.turn_ended(TurnEnd::Went);
+    assert!(matches!(r.wake_for(10), Some(Wake::Perceive { activity: B, .. })));
 }
 
 #[test]

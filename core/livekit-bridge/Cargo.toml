@@ -35,13 +35,11 @@ futures-util = { workspace = true }
 # Native camera publications and shared GPU forms
 continuum-frame-block.workspace = true
 continuum-pass.workspace = true
-continuum-base.workspace = true
 continuum-host.workspace = true # own_helper: the core that started this bridge
-tempfile.workspace = true
-# A bridge's frame names live in its own directory under a lease; the next bridge removes a gone one's
-continuum-blocks.workspace = true
-uuid.workspace = true
 
 # Logging
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+
+[dev-dependencies]
+tempfile.workspace = true

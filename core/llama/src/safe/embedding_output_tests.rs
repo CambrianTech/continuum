@@ -6,16 +6,27 @@ fn pooled_only_preserves_embedding_and_omits_logits() {
     let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves }).expect("load");
     let tokens = model.tokenize(&"The resident preserves her work. ".repeat(128), true, false).expect("tokenize");
     let width = u32::try_from(tokens.len()).expect("fixture width");
+    // Positive control for the pointer check. Only an unpooled generation graph
+    // produces logits. Both Last graphs omit the LM head in build_logits().
+    {
+        let mut ctx = model.new_context(ContextParams {
+            embeddings: false, pooling_type: PoolingType::None,
+            n_ctx: 64, n_batch: 64, n_ubatch: 64, ..Default::default()
+        }).expect("generation control");
+        ctx.decode(&Batch::for_embedding(vec![tokens[0]])).expect("generation step");
+        // SAFETY: the decoded context is live and the pointer is never dereferenced.
+        assert!(!unsafe { sys::llama_get_logits(ctx.ptr.as_ptr()) }.is_null());
+    }
     let mut outputs = Vec::new();
     for only in [false, false, true, true] {
         let params = ContextParams {
             embeddings: true, pooling_type: PoolingType::Last,
             n_ctx: width, n_batch: width, n_ubatch: width, ..Default::default()
         };
-        let mut ctx = if only { model.new_pooled_context(params).expect("pooled context") } else { model.new_context(params).expect("normal context") };
+        let mut ctx = if only { model.new_embedding_window(params).expect("pooled context") } else { model.new_context(params).expect("normal context") };
         outputs.push(ctx.embed(&tokens).expect("whole sequence"));
         // SAFETY: ctx owns a live context. The returned pointer is only checked for null.
-        assert_eq!(unsafe { sys::llama_get_logits(ctx.ptr.as_ptr()) }.is_null(), only);
+        assert!(unsafe { sys::llama_get_logits(ctx.ptr.as_ptr()) }.is_null(), "pooled logits, independent={only}");
     }
     for (run, output) in outputs.iter().enumerate().skip(1) {
         assert_eq!(outputs[0].len(), output.len());
@@ -37,7 +48,7 @@ fn pooled_embedding_preserves_text_after_interior_nul() {
     assert_eq!(decoded, text);
 
     let width = u32::try_from(tokens.len()).expect("fixture width");
-    let mut ctx = model.new_pooled_context(ContextParams {
+    let mut ctx = model.new_embedding_window(ContextParams {
         n_ctx: width, n_batch: width, n_ubatch: width,
         pooling_type: PoolingType::Last, ..Default::default()
     }).expect("pooled context");
@@ -59,11 +70,22 @@ fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Er
             ..Default::default()
         };
         let projected = planner.quote(params())?;
-        let allocated = model.new_pooled_context(params())?;
+        let mut allocated = model.new_embedding_window(params())?;
         let mut bytes = sys::llama_context_buffer_bytes { host: 0, device: 0 };
         // SAFETY: the allocated context and output buffer live through the call.
         assert!(unsafe { sys::llama_context_get_buffer_bytes(allocated.ptr.as_ptr(), &mut bytes) });
         assert!(bytes.host + bytes.device > 0);
+        let mut tokens = model.tokenize(&"window ".repeat(width as usize), true, false)?;
+        let eos = *tokens.last().expect("tokenized fixture");
+        tokens.truncate(width as usize);
+        assert_eq!(tokens.len(), width as usize);
+        *tokens.last_mut().unwrap() = eos;
+        let output = allocated.embed(&tokens).expect("full width");
+        assert!(output.iter().all(|value| value.is_finite()));
+        // SAFETY: context remains live after the batch.
+        let mut after = sys::llama_context_buffer_bytes { host: 0, device: 0 };
+        assert!(unsafe { sys::llama_context_get_buffer_bytes(allocated.ptr.as_ptr(), &mut after) });
+        assert_eq!((bytes.host, bytes.device), (after.host, after.device), "first batch grew at width {width}");
         assert_eq!((projected.host, projected.device), (bytes.host, bytes.device), "width {width}");
     }
     Ok(())

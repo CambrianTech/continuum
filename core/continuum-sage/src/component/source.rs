@@ -1,5 +1,5 @@
 //! A state said from outside any component: a monitor's poll, a daemon's state, a driver's output.
-//! It claims its topic on a bus under its own name and numbers what it says, so whoever hears it
+//! It claims its topic on a bus, or belongs to the owner that hands it out, under its own name and numbers what it says, so whoever hears it
 //! reads one writer's sequence and nobody hand-builds a run id to say it.
 
 use continuum_flow::dataflow::{OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation, TopicName};

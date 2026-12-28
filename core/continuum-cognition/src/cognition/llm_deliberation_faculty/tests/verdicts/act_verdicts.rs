@@ -492,7 +492,7 @@ fn her_action_stream_reaches_the_prompt() {
     // Made in her activity's room, as every live act is: her view of this activity shows it.
     wm.record_receipt_in("I ran code/list({\"path\":\".\"}) Result: 4 files", ws.activity_room_id);
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
-    wm.record_settlement("listed", Some(ws.activity_room_id));
+    wm.answers("listed", Some(ws.activity_room_id));
     let after = texts(&faculty.prompt_view(&ws));
     assert!(after.iter().any(|t| t.starts_with("[result #1") && t.contains("I ran code/list")), "{after:?}");
     assert!(!after.iter().any(|t| t.starts_with("[result") && t.contains("[unfulfilled]")), "facts are never acts");
@@ -504,6 +504,44 @@ fn her_action_stream_reaches_the_prompt() {
         assert!(Some(void) < act, "{after:?}");
         assert!(after.iter().any(|t| t == "(that was before my first act; my acts follow)"), "{after:?}");
     }
+}
+
+// what this catches (Cormac on #6658): her act in flight is not chosen by room, so an act left unsettled in her
+// mind room reached the prompt of an open room marked Shared: the stream there is open and the capture kept its
+// call and result in words. Through the running prompt, never a view built from its sources. And the same act
+// made in the open room withheld, or its prompt called private.
+#[test]
+fn her_act_left_in_her_mind_room_is_hers_in_the_prompt_of_an_open_room() {
+    use crate::ai::types::TextGenerationRequest;
+    use crate::cognition::working_memory::WorkingMemory;
+    use crate::inference::kept_turns::Privacy;
+    use super::super::prompt::Hers;
+
+    let sent_from = |made_in_her_mind_room: bool| {
+        let persona = Uuid::new_v4();
+        let wm = Arc::new(WorkingMemory::new(8));
+        let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", Arc::new(ScriptedAdapter::new(vec![]))).with_working_memory(Arc::clone(&wm));
+        let ws = Workspace::new("hello room");
+        let room = if made_in_her_mind_room { continuum_base::mind_room::mind_room_id(persona) } else { ws.activity_room_id };
+        wm.record_receipt_in("I ran code/read({\"path\":\"notes.md\"}) Result: what I doubt about my own verdict", room);
+        let mut view = faculty.prompt_view(&ws);
+        let request = TextGenerationRequest { messages: std::mem::take(&mut view.messages), ..TextGenerationRequest::mint(Vec::new()) };
+        (view.refit, request)
+    };
+    let carries = |request: &TextGenerationRequest| request.messages.iter().any(|message| message.content_text().contains("what I doubt"));
+
+    let (refit, request) = sent_from(true);
+    assert!(carries(&request), "her act in flight is in the open room's prompt: one mind, she may think of it anywhere");
+    assert!(matches!(refit.hers, Hers::Read { tail_from: Some(_), .. }), "read, and her tail is hers: {:?}", refit.hers);
+    let sent = refit.hers.as_sent(request.messages.len(), request.messages.len());
+    assert_eq!(sent.privacy(), Privacy::Private, "the engine is told this prompt carries what is hers");
+    assert!(!carries(&sent.projected(&request)), "a capture keeps no word of it");
+
+    let (refit, request) = sent_from(false);
+    assert!(carries(&request));
+    let sent = refit.hers.as_sent(request.messages.len(), request.messages.len());
+    assert_eq!(sent.privacy(), Privacy::Open, "an act made in the open room is the room's");
+    assert!(carries(&sent.projected(&request)), "and is kept as it was sent");
 }
 
 #[tokio::test]

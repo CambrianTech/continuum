@@ -50,17 +50,14 @@ const MAX_IMAGE_BYTES: u64 = crate::media::artifact::MAX_ENCODED_BYTES;
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(export, export_to = "../../../protocol/typescript/vision/VisionLookParams.ts")]
 pub struct VisionLookParams {
-    /// Path to the image file to look at (png/jpg/gif/webp/bmp), as you would
-    /// pass it to code/read.
+    /// Workspace path (PNG, JPEG, GIF, WebP or BMP).
     #[serde(default)]
     pub file_path: String,
-    /// A retained capture reference, usable after its pixels leave the transcript.
-    /// Supply this OR file_path. Reads verify digest and byte length.
+    /// Retained capture, verified by digest and size.
     #[serde(default)]
     #[ts(optional)]
     pub artifact: Option<crate::media::artifact::ImageArtifact>,
-    /// Optional: what to focus on ("count the shapes", "read the chart title").
-    /// Omit for a general description.
+    /// Optional question, e.g. "What is the chart title?"
     #[serde(default)]
     #[ts(optional)]
     pub focus: Option<String>,
@@ -79,10 +76,7 @@ pub struct VisionLookResult {
 }
 
 crate::action_command! {
-    /// LOOK at an image file with your eyes and get a description of what it
-    /// shows. Use for any image in your workspace — screenshots, charts,
-    /// diagrams, photos. Pass `focus` to direct your attention (e.g. "count the
-    /// red shapes"). This runs the image through your own vision system.
+    /// Describe an image. Supply either file_path or artifact. Use focus to inspect a detail.
     pub struct VisionLook {
         executor_slot: Arc<LateBound<CommandExecutor>>,
         code: Arc<crate::modules::code::CodeState>,

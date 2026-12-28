@@ -56,11 +56,13 @@ impl ActionCommand for WorkHeartbeat {
         // holding a card in another — Benchy's `work/heartbeat ✗` on d33e928a from the
         // fleet room, 2026-09-21. The automatic renewal (airc_runtime) already uses the
         // room-scoped form; the manual verb now does the same, and never moves her room.
-        match room_holding_card(&airc, card_id).await {
+        let extended = match room_holding_card(&airc, card_id).await {
             Some(room) => airc.heartbeat_work_claim_in(&room, request).await,
             None => airc.heartbeat_work_claim(request).await,
+        };
+        if let Err(e) = extended {
+            return Err(refused_by_airc(&airc, card_id, &p.card_id, e).await);
         }
-        .map_err(|e| CommandError::Internal(e.to_string()))?;
         Ok(WorkHeartbeatResult { extended: true })
     }
 }

@@ -29,6 +29,7 @@
 //!   `a = 0`, so the next recompute drops it.
 //! - **No perception, no change.** Without a perception embedding, routed genes stay as they were.
 
+use super::known_trials::{Damaged, Known};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -240,19 +241,32 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
     else {
         return Route::Unrouted;
     };
-    let weight = ((similarity - floor) / (1.0 - floor)).clamp(ON_THE_EDGE, AT_THE_CENTER);
+    let weight = depth(similarity, floor);
     let inside = weight > 0.0 || (was_on && similarity >= leave);
     Route::Distance { similarity, floor, leave, weight, inside }
 }
 
+/// PURE: how deep a perception at `similarity` is in a region that begins at `floor`. A cosine rounds past 1, so a gene
+/// signed by one text has an edge just above it: outside is decided by the edge, never by the sign of a quotient whose
+/// two halves are then both negative.
+fn depth(similarity: f32, floor: f32) -> f32 {
+    if similarity <= floor {
+        return ON_THE_EDGE;
+    }
+    if floor >= AT_THE_CENTER {
+        return AT_THE_CENTER; // a region of one point, and the perception on it
+    }
+    ((similarity - floor) / (AT_THE_CENTER - floor)).min(AT_THE_CENTER)
+}
+
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
 /// focused line; empty when nothing was said, and then each gene stays as these blocks hold it, but for one that may run
-/// no more). `None` when her genome cannot be read (no serving base, an unreadable trial
-/// file): the caller then keeps the genome she has, and the reason is on the probe stream. Beside
+/// no more). Refused when her genome cannot be read (no serving base, an unreadable trial
+/// file): the turn is then not sent, and the reason is on the probe stream too. Beside
 /// it, what the blocks of `blocks` hold ([`Composed::held`]: the stream of hers this turn continues, each activity
 /// its own), so a changed set can wait for her view's start there. Read under her own id, a mind with a stream for
 /// each activity held nothing, and every changed set would have re-prefilled the context it reached.
-pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
+pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unread> {
     let persona = blocks.owner();
     let all = her_pool(persona)?;
     // one her blocks hold but may not run counts as gone from her pool: it is not carried on, and her proposal applies
@@ -260,7 +274,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Some(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
+        return Ok(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -282,7 +296,7 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
         })
         .collect();
     let embedded = if candidates.iter().any(|c| c.signature.is_some()) && !perception.trim().is_empty() {
-        let embedder = crate::ai::embedding::resolve_recall_embedder_local().await;
+        let embedder = crate::ai::embedding::resolve_recall_embedder().await;
         Some((embedder.id().to_string(), embedder.embed(perception).await.ok(), embedder.unrelated_null()))
     } else {
         None
@@ -294,41 +308,45 @@ pub async fn compose(blocks: Stream, perception: &str) -> Option<Composed> {
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
     let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
-    Some(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
+    Ok(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
 }
 
-/// Why her genes could not be read.
-#[derive(Debug, thiserror::Error)]
-enum Unread {
+/// Why her genes could not be read. Never that she has none: that is a composition, of nothing.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unread {
     #[error("no model is served yet")]
     NoBase,
     #[error("there is no continuum home")]
     NoHome,
-    #[error("{0}")]
-    Trials(String),
+    #[error(transparent)]
+    Trials(#[from] Damaged),
 }
 
 /// Every gene of `persona`'s on the serving base with its standing.
 fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
     let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
-    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?.load().map_err(Unread::Trials)?;
+    let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?;
+    let trials = Known::of(&trials).read()?;
     Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
 }
 
-/// [`read_pool`], or `None` with the reason on the probe stream.
-fn her_pool(persona: Uuid) -> Option<Vec<(ActiveAdapterRequest, Standing)>> {
-    match read_pool(persona) {
-        Ok(pool) => Some(pool),
-        Err(why) => {
-            continuum_base::probe!(
-                class = "genome.trial.unreadable",
-                persona = %persona,
-                error = %why,
-                "her genes could not be read: this turn keeps the genome she has, which after a restart is none"
-            );
-            None
-        }
-    }
+/// Whether anyone's genes can be read by what is known now: what a turn refused for them waits on. It only looks: a check that
+/// read the file would say what it found, and wake itself (Codex on #6635).
+pub fn readable() -> bool {
+    crate::inference::llama_server::current_serving().active_model.is_some()
+        && crate::genome::gene_trial::GeneTrials::default_store().is_some_and(|trials| Known::of(&trials).said().is_ok())
+}
+
+/// [`read_pool`], with a refusal's reason on the probe stream.
+fn her_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
+    read_pool(persona).inspect_err(|why| {
+        continuum_base::probe!(
+            class = "genome.trial.unreadable",
+            persona = %persona,
+            error = %why,
+            "her genes could not be read: this turn is not sent, neither bare nor in another activity's genes"
+        );
+    })
 }
 
 /// One turn's composition: the phenotype the composer chose, and what the blocks her turn continues hold.

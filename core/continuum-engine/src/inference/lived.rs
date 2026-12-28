@@ -71,6 +71,15 @@ pub struct Lived {
 }
 
 impl Lived {
+    /// This turn as a capture may keep it: without her prompt's ids when it carried what only she may keep.
+    pub(crate) fn kept(&self, keep: Keep) -> Lived {
+        let sent = match keep {
+            Keep::Whole => self.sent.clone(), // cold: once for a captured act, a shared pointer
+            Keep::WithoutPrompt => Sent::Withheld,
+        };
+        Lived { served: self.served.clone(), sent, wrote: Arc::clone(&self.wrote) } // cold: once for a captured act, two short names
+    }
+
     /// What she wrote that the engine decoded, so what her stream holds past her prompt: a sampled end, or the token
     /// her cap cut at, is written and never decoded. `None` when the engine's own counts disagree with it.
     pub fn decoded(&self) -> Option<&[i32]> {
@@ -92,12 +101,35 @@ pub enum Keep {
 #[derive(Debug)]
 pub struct Living {
     pub(crate) served: Served,
+    /// Her whole prompt or its tail, never `Withheld`: what leaves for a capture is cut to what it may keep.
     pub(crate) sent: Sent,
+    /// What the capture watching it may keep; `None` when none watches.
+    pub(crate) capture: Option<Keep>,
+    /// Her stream and whether its prompt was open, for who keeps her turns; `None` when no keeper is seated, and for a
+    /// replay arm, which she did not live.
+    pub(crate) hers: Option<(continuum_base::mind_room::Stream, super::kept_turns::Privacy)>,
 }
 
 impl Living {
     /// The turn ended: the engine counted `prompt_tokens`, her stream held `held`, and she wrote `ids`.
     pub(crate) fn ended(self, prompt_tokens: usize, held: usize, ids: &[i32]) -> Lived {
         Lived { served: Served { prompt_tokens: prompt_tokens as u64, held: held as u64, ..self.served }, sent: self.sent, wrote: ids.into() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches: her journal is handed her whole prompt on every turn, so the copy a capture gets is cut here;
+    // a capture told `WithoutPrompt` must get none of her prompt's ids, and all she wrote
+    #[test]
+    fn a_capture_that_may_not_keep_her_prompt_gets_none_of_its_ids() {
+        let served = Served { stream: uuid::Uuid::nil(), generation: RequestId::mint(), model: "m".into(), vocabulary: 7, genes: String::new(), prompt_tokens: 3, held: 5 };
+        let lived = Lived { served, sent: Sent::Whole([1, 2, 3].into()), wrote: [4, 5].into() };
+        let cut = lived.kept(Keep::WithoutPrompt);
+        assert_eq!(cut.sent, Sent::Withheld);
+        assert_eq!((&cut.wrote[..], &cut.served), (&[4, 5][..], &lived.served));
+        assert_eq!(lived.kept(Keep::Whole), lived, "a capture that may keep it gets the turn as it was");
     }
 }

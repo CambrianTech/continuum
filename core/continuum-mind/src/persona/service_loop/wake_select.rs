@@ -104,9 +104,11 @@ pub(super) async fn await_wake(
         _ = std::future::ready(()), if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced => {
             Wake::Mind { why: "continuing", room: mind.continuing.take().flatten() }
         },
+        // An input refused for capacity is retried when its capacity owner frees.
+        message = deferred_input.when_capacity_frees() => Wake::Retry(message),
         // Her mind's wake is read when she is free and not quiesced: an unread change waits in
         // the state (never lost, never queued) until then.
-        calls = next_calling(&mut mind.calling), if deferred_input.permits_self_tick() && !quiesced => match calls {
+        calls = next_calling(&mut mind.calling, deferred_input), if !quiesced => match calls {
             Some((Calls::Perceive { activity, .. }, camera)) => mind.perceive(activity, camera),
             Some((taken @ (Calls::Continuation { .. } | Calls::Resume), _)) => {
                 let why = if taken == Calls::Resume { "resume" } else { "continuation" };
@@ -117,7 +119,7 @@ pub(super) async fn await_wake(
             Some((Calls::Own, _)) => Wake::Mind { why: "own", room: None },
             None => Wake::Idle,
         },
-        _ = sleep_until_some(mind.perceive_recheck.map(|(at, _)| at)), if deferred_input.permits_self_tick() && !quiesced => {
+        _ = sleep_until_some(mind.perceive_recheck.filter(|(_, room)| deferred_input.permits_perception(*room)).map(|(at, _)| at)), if !quiesced => {
             let activity = mind.perceive_recheck.take().map(|(_, a)| a);
             let still_pending = |a| mind.calling.as_ref().and_then(|c| c.latest()).is_some_and(|c| c.value.pending.contains(&a));
             match activity {
@@ -125,8 +127,6 @@ pub(super) async fn await_wake(
                 _ => Wake::Idle,
             }
         },
-        // An input refused for capacity is retried when its capacity owner frees.
-        message = deferred_input.when_capacity_frees() => Wake::Retry(message),
     };
     mind.woke_since_retry = !matches!(wake, Wake::Retry(_));
     (wake, pending_before_wake)

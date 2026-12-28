@@ -350,3 +350,66 @@ input. Fable reviews this plan and observable behavior; Cormac maps it to README
 promises and supplies IntelMac floor evidence. Record before/after commits,
 responsibility owner, migrated callers, deleted duplication, retained contracts
 and installed result. No stage closes on instructions or green tests alone.
+
+## Can they follow the same moment?
+
+Exercise [the live conversation design](../architecture/SAGE-MEDIA.md#a-mind-in-a-live-conversation).
+The scripted stimuli belong to the environment. Residents control their behavior.
+Keep the transport exercises above distinct from voluntary participation. If no
+resident chooses to speak, a playback test can still validate the device path.
+Leave live speech latency unmeasured in that run.
+
+### Validate the owners before a call
+
+Use the existing component test bus and controllable event order. Advance source
+sequences and presentation frames explicitly. No timing sleeps decide a pass.
+
+| Inject | Required evidence |
+|---|---|
+| Two identical chat lines, one camera event, each order of arrival | The fitted request retains the addressed line by event ID, the image by observation ID and the right tools, activity and genes. Repeat after trimming and a tool result. A late frame belongs to a later decision. |
+| Static capture during a slow visual walk, followed by motion | The available series advances, the number of waiting turns stays bounded, and completing the old walk leaves the newer reason to look intact. |
+| An occupied activity, a silent call and a second viewer of the same source | Only the affected demand parks. Prove independent progress and a single compatible native derivative. Release the capacity owner and verify one resumption. |
+| Two overlapping speakers, delayed video, a missing span and a reconnect | Both hearing cursors advance independently. The gap survives. No word or gesture is joined across an opening change. |
+| A target changes tile, leaves and is replaced under the same display name | Trace the gaze target through the old layout to the original publication. Presentation never follows the replacement. |
+| Yield during synthesis, then deliver a late chunk and a simultaneous head turn | The old utterance and its mouth cues end at the same playout boundary. The head turn and incoming hearing continue. |
+| A false prediction or a revoked view during projection | No predicted frame masquerades as captured evidence. No late delivery, stale pose or leaked lease. |
+| A deliberate pass, then restart. Repeat with a gate refusal or a fault | Only items actually delivered and passed over stay settled. A refused draft leaves its evidence pending. |
+| Chat, picture, tool result, newer picture | With room to fit, the new request preserves the served prefix byte for byte. Under pressure older optional views yield before the latest view and the question remains. |
+| Close a private view after delivery, switch activities and inspect retention | No new delivery. Existing rows, captures and journal entries keep their visibility. No disclosure to the other audience or training without consent. |
+
+### Observe a real call
+
+Run two residents with a third observer at the receiving end. Share an authorized
+screen and an avatar camera. Change anonymous images with identical chat and no
+filename cues. Repeat with a silent source. Present a gesture in forward and
+reverse order with the same final frame. Shuffle timing independently of speech
+and include an unchanged control. Record whether each resident follows an event
+with a look, a sharper crop, a tool action or a voluntary remark. Record no
+observable action separately. Never count a scheduled sample as chosen attention.
+
+Compare matched 15-minute windows on each device. Change one variable at a time.
+First hold cadence fixed and test short sides of 256, 480 and 720 pixels where
+the source permits. Then hold geometry fixed and test 0.5, 1, 2 and 5 samples/s
+where available. These are experimental points. Record actual dimensions and
+cadence at capture, selection and model consumption. Compare the newest frame
+alone with an ordered recent series at equal visual token cost. Repeat under
+concurrent learning and with a second activity. Record the build SHA, branch,
+build time, artifact digest, model, projector and active adapter revisions.
+
+* **Delivery.** Join capture, grant, acquisition, projection and consumed rows
+  by source generation, sequence, viewer and request. Trace the other avatar's
+  presented frame through the receiver's camera path. Sender render alone proves
+  only local output.
+* **Responsiveness.** Measure capture to available view, decision to displayed
+  gaze, speech choice to first audible sample, interruption to last old sample,
+  audio to lip skew and longest service gap per channel. Separate time spent
+  deciding from time spent waiting. Report sample counts, median, p95, worst,
+  lost spans and clock uncertainty. Unknown stays unknown.
+* **Cost.** Record peak simultaneous memory, bytes copied by tier, repeated
+  projections, visual tokens, engine time and cache reuse. Include transitions
+  and outliers. Reject extra work that degrades the other participant's service
+  without a measured benefit.
+* **Understanding and learning.** Use an independently verifiable action or
+  outcome for semantic credit. Compare unseen examples after restart with the
+  frozen adapter under identical retrieval access. Keep exposure, consumption,
+  attention, correct action and retained learning as distinct findings.

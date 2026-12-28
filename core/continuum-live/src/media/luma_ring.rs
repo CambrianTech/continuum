@@ -52,6 +52,7 @@ impl Kind for Luma {
     type Reader = LumaReader;
     type Held = LumaHeld;
     type Beside = Full;
+    type Clock = ();
     const CHANNEL: ChannelKind = ChannelKind::Camera;
 
     fn captured(note: &LumaNote) -> CaptureTime {
@@ -320,7 +321,7 @@ mod tests {
         let rings = LumaRings::default();
         let camera = || Publication { activity: uuid::Uuid::from_u128(1), channel: "camera".into() };
         let of = camera();
-        rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first });
+        rings.open(camera(), OpenedRing { reader, per_second: 5, opened_by: first, clock: () });
         let edge = rings.rings.lock().get(&of).unwrap().edge();
         let mut notes = VecDeque::new();
         for seq in 1..=3u64 {
@@ -371,7 +372,7 @@ mod tests {
             let edge = edge.clone();
             async move { (edge.past(0).await, edge.past(3).await) }
         });
-        rings.open(camera(), OpenedRing { reader: reopened, per_second: 5, opened_by: second });
+        rings.open(camera(), OpenedRing { reader: reopened, per_second: 5, opened_by: second, clock: () });
         assert_eq!(waiting.await.unwrap(), (Some(3), None));
         for note in notes.iter().skip(1) {
             assert!(rings.note(&of, second, *note));

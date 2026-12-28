@@ -45,7 +45,9 @@ pub(super) fn register_serving_daemon(
     // her labelled prefill rows, and those rows' cells are the ones her stream goes on serving from and saves: her
     // context then holds cells computed under an adapter nobody has evaluated (read from source by Cormac, Codex and
     // Fable; the lesson walk already restores her tail for this reason, the in-work step does not). The PR that makes labelled rows learn
-    // on a borrowed branch turns it back on here, from the learner's one policy owner (`learn_policy`).
+    // on a branch beside her stream is #6656; it is turned back on here, from the learner's one policy owner
+    // (`learn_policy`), in its own change, once that fix reads zero on both backends and a mind whose context held
+    // such cells has turned her view over with it off.
     let engine = Arc::new(crate::inference::in_process_engine::InProcessEngine::new(lane_capture, None));
     if crate::inference::in_process_engine::install(Arc::clone(&engine)).is_err() {
         return Err(std::io::Error::other("the node's in-process engine was installed twice"));

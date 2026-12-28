@@ -313,6 +313,17 @@ where
         Ok(self.tier.rewind_from(mind, from, src)?)
     }
 
+    /// The active mind's `work` decoded on `branch`, bound beside her and holding nothing, from her state at `head`, a
+    /// point she took and still holds ([`Execute::submit_branched`]): her own sequence is not written, and the branch
+    /// holds nothing again when this returns. Both sequences' work lands first.
+    pub fn submit_branched(&mut self, branch: PersonaId, head: Option<&T::Checkpoint>, work: T::Work) -> Result<(), DecodeError> {
+        let (on, her) = (self.bound_mind(branch)?, self.active_mind()?);
+        self.tier.settle()?;
+        self.served();
+        self.decoding = None;
+        Ok(self.tier.submit_branched(crate::residency::Branch { donor: her, branch: on, head }, work)?)
+    }
+
     /// Empty `persona`'s sequence, bound here: she holds nothing, and her next step starts at 0.
     pub fn clear_bound(&mut self, persona: PersonaId) -> Result<(), DecodeError> {
         let mind = self.bound_mind(persona)?;

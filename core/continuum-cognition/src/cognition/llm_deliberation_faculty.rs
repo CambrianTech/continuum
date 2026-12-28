@@ -218,15 +218,12 @@ pub struct LlmDeliberationFaculty {
     /// Her views across acts, one per activity (`prompt/views.rs`, `prompt/epoch.rs`): each an epoch
     /// that only appends, turned over when it outgrows her history's grant.
     views: prompt::Views,
-    /// The head her epoch holds (`prompt/tools_epoch.rs`): the tool set it chose and the text it was sent with, one
-    /// value under one lock, changed only where her head is.
-    head: parking_lot::Mutex<crate::cognition::working_memory::held_tools::KeptHead>,
-    /// The head her last offered prompt replaced, until the engine answers or refuses it (`prompt/tools_epoch.rs`).
-    replaced_head: parking_lot::Mutex<Option<prompt::Replaced>>,
+    /// The head each of her streams holds (`prompt/heads.rs`, `prompt/tools_epoch.rs`): per activity, the tool set
+    /// its epoch chose and the text it was sent with, and the head its last offered prompt replaced until the engine
+    /// answers or refuses it. Each is resumed from her checkpoint at its stream's first read.
+    heads: prompt::Heads,
     /// The hands her last request carried, for its receipt (`prompt::surface_receipt`).
     hands_seen: parking_lot::Mutex<Option<prompt::surface_receipt::Seen>>,
-    /// Whether her first offer has read the head her checkpoint kept (`prompt/tools_epoch.rs`).
-    tools_resumed: std::sync::atomic::AtomicBool,
     /// Each standing block's last version per room (`prompt/messages.rs`): a block this
     /// cycle did not gather keeps its place in her view instead of leaving it.
     held_blocks: parking_lot::Mutex<std::collections::HashMap<(Uuid, String), crate::cognition::context_streams::blocks::Grounding>>,
@@ -264,10 +261,8 @@ impl LlmDeliberationFaculty {
             decoding: relaxed_decoding(),
             working_set: None,
             views: prompt::Views::default(),
-            head: parking_lot::Mutex::new(Default::default()),
-            replaced_head: parking_lot::Mutex::new(None),
+            heads: prompt::Heads::default(),
             hands_seen: parking_lot::Mutex::new(None),
-            tools_resumed: std::sync::atomic::AtomicBool::new(false),
             held_blocks: parking_lot::Mutex::new(std::collections::HashMap::new()),
             reading: Default::default(),
             page_owner: PageOwner::Mind,
@@ -682,6 +677,16 @@ pub mod test_support {
         }
     }
 
+    /// Where the scripted engine stands.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Serves {
+        Elsewhere,
+        /// It admits by the engine's exact prompt count (`counts_prompts_exactly`).
+        Counting,
+        /// It is the node's own engine, which counts too and runs her genes (`serves_on_shared_pool`).
+        OnThisNode,
+    }
+
     /// Adapter that replays a canned response sequence and records every
     /// request it received — so a test can assert the agent loop both
     /// re-generated and threaded the tool results back into the re-prompt.
@@ -691,8 +696,7 @@ pub mod test_support {
         pub seen: Mutex<Vec<TextGenerationRequest>>,
         pub rejections: Mutex<VecDeque<crate::ai::inference_error::InferenceError>>,
         pub live_window: Option<u32>,
-        /// The adapter admits by the engine's exact prompt count (`counts_prompts_exactly`).
-        pub counts_exactly: bool,
+        pub serves: Serves,
         /// Where a served prompt stays (`prompt_cache`): `PinnedSlot` makes her act warm her prefix.
         pub prompt_cache: crate::ai::adapter::PromptCache,
         /// The dispatch terms of every request, in order (`generate_admitted`), aligned with `seen`.
@@ -709,7 +713,7 @@ pub mod test_support {
                 seen: Mutex::new(Vec::new()),
                 rejections: Mutex::new(VecDeque::new()),
                 live_window: None,
-                counts_exactly: false,
+                serves: Serves::Elsewhere,
                 prompt_cache: crate::ai::adapter::PromptCache::NotKept,
                 terms_seen: Mutex::new(Vec::new()),
                 window_sequence: Mutex::new(VecDeque::new()),
@@ -754,7 +758,10 @@ pub mod test_support {
             "scripted"
         }
         fn counts_prompts_exactly(&self) -> bool {
-            self.counts_exactly
+            self.serves != Serves::Elsewhere
+        }
+        fn serves_on_shared_pool(&self) -> bool {
+            self.serves == Serves::OnThisNode
         }
         fn prompt_cache(&self) -> crate::ai::adapter::PromptCache {
             self.prompt_cache

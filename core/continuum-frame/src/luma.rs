@@ -1,5 +1,4 @@
-//! A source's recent low-resolution luma: the layout of its ring (Joel, 2026-12-24: "Keep low res y channel
-//! frames array small but available, maybe 5fps").
+//! Shared camera previews. Two samples per second by default, independent of display rate.
 //!
 //! One small block per video source holds the last few reduced Y planes, written by the producer a few times a
 //! second and read where they lie by anything that asks what just happened (change, motion) without touching a
@@ -8,11 +7,12 @@
 //!
 //! The block's layout is [`SlotLayout`]'s; the ring itself is `continuum-frame-block::luma`.
 
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::{CaptureSeq, CaptureTime, SlotLayout, SlotsError};
 
-/// The ring's shape: every entry's size and how many the block holds. Stated once, when the ring is announced.
+/// The ring's shape: the most an entry takes and how many the block holds. Stated once, when the ring is announced. An
+/// entry says its own size: a source that lowers its resolution mid-call writes smaller ones, never upscaled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct LumaGeometry {
     pub width: NonZeroU16,
@@ -36,6 +36,13 @@ pub struct LumaLayout {
     slots: SlotLayout,
 }
 
+impl LumaGeometry {
+    /// Whether an entry of `size` fits a slot. Rows are tight, so its bytes decide.
+    pub fn holds(&self, (width, height): (NonZeroU16, NonZeroU16)) -> bool {
+        u32::from(width.get()) * u32::from(height.get()) <= u32::from(self.width.get()) * u32::from(self.height.get())
+    }
+}
+
 impl LumaLayout {
     /// The layout of a ring of `geometry` on a host whose pages are `page` bytes. An entry is width x height, tight rows.
     pub fn new(geometry: LumaGeometry, page: usize) -> Result<Self, SlotsError> {
@@ -52,11 +59,40 @@ impl LumaLayout {
     }
 }
 
-/// One camera opening's shared luminance demand. None keeps native resolution.
+/// Shared preview geometry for a camera's peripheral ring and automatic model input.
+/// Resolve on the upright frame at use time, including after a track changes layout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Preview {
+    pub long_edge: NonZeroU16,
+}
+
+impl Default for Preview {
+    fn default() -> Self {
+        Self { long_edge: NonZeroU16::MIN.saturating_add(255) }
+    }
+}
+
+impl Preview {
+    pub fn fit(self, (w, h): (NonZeroU32, NonZeroU32)) -> (NonZeroU32, NonZeroU32) {
+        let longest = u64::from(w.max(h).get());
+        let edge = u64::from(self.long_edge.get());
+        if longest <= edge {
+            return (w, h);
+        }
+        let scale = |n: NonZeroU32| {
+            let pixels = (u64::from(n.get()) * edge + longest / 2) / longest;
+            // A subpixel edge still occupies one pixel. The other bound is a u16.
+            NonZeroU32::new(pixels as u32).unwrap_or(NonZeroU32::MIN)
+        };
+        (scale(w), scale(h))
+    }
+}
+
+/// One camera opening's shared luminance demand. The producer never upscales a source.
 /// Pixel rate prices writes, while slot count determines retained history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LumaDemand {
-    pub short_side: Option<NonZeroU16>,
+    pub preview: Option<Preview>,
     pub per_second: std::num::NonZeroU8,
     pub slots: NonZeroU16,
 }
@@ -64,9 +100,9 @@ pub struct LumaDemand {
 impl Default for LumaDemand {
     fn default() -> Self {
         Self {
-            short_side: NonZeroU16::new(480),
-            per_second: std::num::NonZeroU8::new(5).expect("positive camera rate"),
-            slots: NonZeroU16::new(32).expect("positive history depth"),
+            preview: Some(Preview::default()),
+            per_second: std::num::NonZeroU8::MIN.saturating_add(1),
+            slots: NonZeroU16::MIN.saturating_add(31),
         }
     }
 }
@@ -93,9 +129,9 @@ impl LumaDemand {
             R0 | R180 => (width, height),
             R90 | R270 => (height, width),
         };
-        let short = u64::from(std::num::NonZeroU32::new(w.min(h))?.get());
-        let extent = self.short_side.map_or(short, |n| short.min(u64::from(n.get())));
-        let dimension = |n: u32| NonZeroU16::new(u16::try_from((u64::from(n) * extent + short / 2) / short).ok()?);
+        let source = (NonZeroU32::new(w)?, NonZeroU32::new(h)?);
+        let (w, h) = self.preview.map_or(source, |preview| preview.fit(source));
+        let dimension = |n: NonZeroU32| NonZeroU16::new(u16::try_from(n.get()).ok()?);
         Some(LumaOutput {
             geometry: LumaGeometry { width: dimension(w)?, height: dimension(h)?, slots: self.slots },
             per_second: self.per_second,
@@ -104,27 +140,28 @@ impl LumaDemand {
 }
 
 #[test]
-fn actual_flow_uses_both_axes_and_the_requested_cadence() {
+fn actual_flow_uses_both_axes_and_the_requested_cadence() -> Result<(), &'static str> {
     use crate::Rotation::*;
-    for (side, expected) in [(Some(256), (455, 256)), (Some(480), (853, 480)), (None, (1920, 1080))] {
+    for (side, expected) in [(256, (256, 144)), (480, (480, 270)), (1920, (1920, 1080))] {
         for rate in [1, 5, 15] {
             let demand = LumaDemand {
-                short_side: side.and_then(NonZeroU16::new),
-                per_second: std::num::NonZeroU8::new(rate).unwrap(),
-                slots: NonZeroU16::new(7).unwrap(),
+                preview: Some(Preview { long_edge: NonZeroU16::new(side).ok_or("a side")? }),
+                per_second: std::num::NonZeroU8::new(rate).ok_or("a rate")?,
+                slots: NonZeroU16::new(7).ok_or("a depth")?,
             };
             for turn in [R0, R90, R180, R270] {
-                let offered = demand.fit(1920, 1080, turn).unwrap();
+                let offered = demand.fit(1920, 1080, turn).ok_or("a whole frame")?;
                 let g = offered.geometry;
                 let dims = if matches!(turn, R90 | R270) { (expected.1, expected.0) } else { expected };
                 assert_eq!((g.width.get(), g.height.get()), dims);
                 assert_eq!(g.slots.get(), 7);
                 assert_eq!(offered.bytes_per_second(), u64::from(dims.0) * u64::from(dims.1) * u64::from(rate));
-                assert_eq!(demand.fit(320, 180, turn).unwrap().bytes_per_second(), 320 * 180 * u64::from(rate));
+                assert_eq!(demand.fit(320, 180, turn).ok_or("a small frame")?.bytes_per_second(), (if side < 320 { 256 * 144 } else { 320 * 180 }) * u64::from(rate));
             }
             assert!(demand.fit(0, 720, R0).is_none());
             assert!(demand.fit(720, 0, R90).is_none());
-            assert!(demand.fit(u32::MAX, 1, R180).is_none());
+            assert_eq!(demand.fit(u32::MAX, 1, R180).ok_or("a narrow frame")?.geometry.height.get(), 1);
         }
     }
+    Ok(())
 }

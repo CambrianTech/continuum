@@ -84,8 +84,15 @@ impl KeptShadows {
     pub(super) fn last(&self, persona: Uuid) -> Result<Option<PairPaths>, Loaded<std::convert::Infallible>> {
         match self.store.load(&self.key(persona), &self.served).matched() {
             Ok(pair) => Ok(Some(PairPaths { weights: self.dir.join(&pair.0.adapter), moments: self.dir.join(&pair.0.optimizer) })),
-            // Only the lineage key can resume. Leave any older generation untouched.
-            Err(Loaded::Absent) => Ok(None),
+            Err(Loaded::Absent) => {
+                let old = self.before_lineage(persona);
+                if let Ok(pair) = self.store.load(&old, &self.served).matched() {
+                    continuum_base::probe!(class = "learning.in_work.lineage_started", persona = %persona, previous = %old,
+                        weights = %self.dir.join(&pair.0.adapter).display(), moments = %self.dir.join(&pair.0.optimizer).display(),
+                        "pre-lineage generation preserved separately; new learning starts under a distinct key");
+                }
+                Ok(None)
+            }
             Err(reason) => Err(reason),
         }
     }
@@ -166,12 +173,13 @@ mod tests {
         for name in [&pair.adapter, &pair.optimizer] {
             std::fs::write(kept.dir.join(name), b"old").expect("test: previous file");
         }
-        let record = Positional(pair);
-        kept.store.save(&old, &kept.served, &record).expect("test: previous record");
+        let saved = Positional(pair);
+        kept.store.save(&old, &kept.served, &saved).expect("test: previous record");
+        let Positional(pair) = saved;
         assert!(kept.last(HER).expect("test: first start").is_none());
         commit(&kept, dir.path(), HER, b"new").expect("test: commit");
-        assert_eq!(kept.store.load(&old, &kept.served).matched().expect("test: previous record").as_ref(), &record);
-        for name in [&record.0.adapter, &record.0.optimizer] {
+        assert_eq!(kept.store.load(&old, &kept.served).matched().expect("test: previous record").0, pair);
+        for name in [&pair.adapter, &pair.optimizer] {
             assert_eq!(std::fs::read(kept.dir.join(name)).expect("test: previous file"), b"old");
         }
         assert_eq!(next_start(dir.path(), "m", HER).expect("test: new pair").0, b"new");

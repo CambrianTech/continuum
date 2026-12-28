@@ -8,8 +8,9 @@ use std::sync::Arc;
 
 use continuum_flow::dataflow::{Publisher, Snapshot};
 use continuum_flow::Qos;
-use continuum_live::media::channels::{Channels, RosterChanged};
-use continuum_live::media::openings::{NotAMember, Openings, Wanted, Wants, OPENED};
+use continuum_live::media::channels::{Channels, RosterChanged, Speaks};
+use continuum_live::media::openings::{NotTaken, Openings, Wanted, Wants, OPENED};
+use continuum_live::media::perception_registry;
 use continuum_live::media::rings::Mark;
 use continuum_sage::component::{Bus, Component, Ctx, Key, Taken, Wiring};
 use continuum_sage::mind::{Family, MindPart, Says};
@@ -31,10 +32,40 @@ pub struct Choice {
     pub wanted: Wanted,
 }
 
+/// Follow the durable subscription edge even while a turn owns the inbox.
+/// The chooser owns the wait. Dropping her cancels it without keeping her citizen alive.
+pub(super) struct Membership {
+    pub citizen: std::sync::Weak<dyn crate::persona::airc_citizen::AircCitizen>,
+    pub epoch: tokio::sync::watch::Receiver<u64>,
+}
+
+impl Membership {
+    async fn next(mut self, mut stopped: oneshot::Receiver<()>) -> Option<(Self, Vec<Uuid>)> {
+        tokio::select! {
+            _ = &mut stopped => None,
+            next = async {
+                loop {
+                    self.epoch.changed().await.ok()?;
+                    let citizen = self.citizen.upgrade()?;
+                    let rooms = citizen.subscribed_rooms().await.unwrap_or_else(|why| {
+                        continuum_base::probe!(class="mind.channels.membership_unread", persona=%citizen.peer_id(), %why,
+                            "subscription read failed, withdrawing media grants");
+                        Vec::new()
+                    });
+                    if !matches!(self.epoch.has_changed(), Ok(true)) {
+                        return Some(rooms);
+                    }
+                }
+            } => next.map(|rooms| (self, rooms)),
+        }
+    }
+}
+
 pub(super) enum Choosing {
     /// The activities she is in, all of them.
-    Joined(Vec<Uuid>),
-    Chose(Choice, oneshot::Sender<Result<Arc<Openings>, NotAMember>>),
+    Joined(Membership, Vec<Uuid>),
+    Ended(Result<(), continuum_sage::component::Panicked>),
+    Chose(Choice, oneshot::Sender<Result<Arc<Openings>, NotTaken>>),
     /// An activity offers another channel, or one ended.
     Offered,
 }
@@ -60,18 +91,24 @@ pub(super) struct Chooser {
     persona: Uuid,
     channels: Channels,
     wants: Wants,
+    watching: Option<oneshot::Sender<()>>,
     open: Arc<Openings>,
     said: Publisher<Openings>,
+    /// She can be heard while she is here.
+    _speaks: Speaks,
 }
 
 impl Chooser {
-    pub(super) fn new(persona: Uuid, bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
-        let mut wants = Wants::default();
+    /// `name` is what her voice goes by.
+    pub(super) fn new((persona, name): (Uuid, &str), bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
+        let mut wants = Wants::of_mind(name.into());
         wants.members(activities);
-        Ok(Self { offers: Arc::default(), available: bus.publisher(AVAILABLE, Key::ONE)?, persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
+        let said = bus.publisher::<Openings>(OPENED, Key::ONE)?;
+        perception_registry().handle(persona).opens_by(bus.reader(OPENED, Key::ONE));
+        Ok(Self { watching: None, offers: Arc::default(), available: bus.publisher(AVAILABLE, Key::ONE)?, persona, channels, wants, open: Arc::default(), said, _speaks: channels.speakers.here(persona, name.into()) })
     }
 
-    fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {
+    fn choose(&mut self, choice: Choice) -> Result<(), NotTaken> {
         match choice.act {
             Act::Open => self.wants.open(choice.activity, choice.wanted),
             Act::Close => self.wants.close(choice.activity, &choice.wanted),
@@ -94,7 +131,23 @@ impl Component for Chooser {
         let mut asked = None;
         let asks = !matches!(input, Choosing::Offered);
         match input {
-            Choosing::Joined(activities) => self.wants.members(&activities),
+            Choosing::Joined(membership, activities) => {
+                let (stop, stopped) = oneshot::channel();
+                self.watching = Some(stop);
+                if !matches!(membership.epoch.has_changed(), Ok(true)) {
+                    self.wants.members(&activities);
+                }
+                ctx.run(membership.next(stopped), |result| match result {
+                    Ok(Some((watch, rooms))) => Choosing::Joined(watch, rooms),
+                    Ok(None) => Choosing::Ended(Ok(())),
+                    Err(error) => Choosing::Ended(Err(error)),
+                });
+            }
+            Choosing::Ended(Ok(())) => return,
+            Choosing::Ended(Err(_)) => {
+                self.wants.members(&[]);
+                continuum_base::probe!(class="mind.channels.membership_failed", persona=%self.persona, "membership watcher panicked");
+            }
             Choosing::Chose(choice, answer) => asked = Some((self.choose(choice), answer)),
             Choosing::Offered => {}
         }

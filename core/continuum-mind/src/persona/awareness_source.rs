@@ -32,6 +32,14 @@ pub(crate) fn offer_line(held: usize) -> String {
     )
 }
 
+/// What an activity offers her that she has not opened, as one line; none when there is nothing. It states what is there and
+/// the verb, and asks nothing of her.
+fn unopened_line(name: &str, there: &continuum_live::media::channels::Unopened) -> Option<String> {
+    let can = |names: &[Arc<str>], what: &str| (!names.is_empty()).then(|| format!("{} can be {what}", names.join(", ")));
+    let parts: Vec<String> = [can(&there.voices, "heard aloud"), can(&there.cameras, "seen")].into_iter().flatten().collect();
+    (!parts.is_empty()).then(|| format!("{name}: {} (activity/open, kind voice or camera)", parts.join("; ")))
+}
+
 impl AwarenessRagSource {
     pub fn new(persona_id: uuid::Uuid, claims: Option<Arc<dyn AircWorkReader>>) -> Self {
         Self { persona_id, claims }
@@ -83,10 +91,21 @@ impl RagSource for AwarenessRagSource {
         if ctx.persona_id != self.persona_id {
             return RagDelivery::empty(AWARENESS);
         }
-        let Some(snapshot) = crate::persona::senses::of(self.persona_id).and_then(|senses| senses.awareness(ctx.now_ms)) else {
+        let Some(senses) = crate::persona::senses::of(self.persona_id) else {
             return RagDelivery::empty(AWARENESS);
         };
-        let lines = self.lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid())).await;
+        let Some(snapshot) = senses.awareness(ctx.now_ms) else {
+            return RagDelivery::empty(AWARENESS);
+        };
+        let mut lines = self.lines_for_turn(&snapshot, ctx.airc_room.map(|r| r.as_uuid())).await;
+        // who is speaking aloud now, of the voices she opened: what to do about it is hers
+        lines.extend(senses.hearing().0.iter().filter_map(|voice| Some((format!("voice:{}:{}", voice.of.activity, voice.of.channel), voice.told()?))));
+        // who could be heard or seen where she is, and is not yet open to her
+        if let Some(here) = ctx.airc_room.map(|room| room.as_uuid()) {
+            let there = continuum_live::media::channels::node().unopened(self.persona_id, here);
+            let name = snapshot.visible().iter().find(|line| line.activity == here).map_or("Here", |line| line.name.as_str());
+            lines.extend(unopened_line(name, &there).map(|line| (format!("unopened:{here}"), line)));
+        }
         if lines.is_empty() {
             return RagDelivery::empty(AWARENESS);
         }
@@ -123,5 +142,17 @@ mod tests {
         let one = offer_line(1);
         assert!(one.starts_with("[working] you hold 1 card with no note") && one.contains("focus/continue writes one"), "{one}");
         assert!(offer_line(3).contains("3 cards"));
+    }
+
+    // what this catches: a line with nothing in it, or one that leaves out what is there or how it is opened.
+    #[test]
+    fn the_line_names_who_and_the_verb_or_is_not_there() {
+        use continuum_live::media::channels::Unopened;
+        assert_eq!(unopened_line("general", &Unopened::default()), None);
+        let there = Unopened { voices: vec!["Aiko".into(), "Atlas".into()], cameras: vec!["Aris".into()] };
+        assert_eq!(
+            unopened_line("general", &there).as_deref(),
+            Some("general: Aiko, Atlas can be heard aloud; Aris can be seen (activity/open, kind voice or camera)")
+        );
     }
 }

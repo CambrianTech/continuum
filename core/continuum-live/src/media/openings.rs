@@ -217,10 +217,15 @@ impl Asks {
         }
     }
 }
-/// She is not in the activity she asked it of.
+
+/// Why what she asked is not taken.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("you are not in that activity")]
-pub struct NotAMember(pub Uuid);
+pub enum NotTaken {
+    #[error("you are not in that activity")]
+    NotAMember(Uuid),
+    #[error("that is your own voice: you hear others, never yourself")]
+    OwnVoice,
+}
 
 struct Staying {
     stay: Stay,
@@ -230,9 +235,6 @@ struct Staying {
 }
 
 /// Her activities, each with what she asks of it.
-#[derive(Default)]
-pub struct Wants(HashMap<Uuid, Staying>, CameraOffers);
-
 /// Available camera lifetimes and whether each is already selected. No frames,
 /// grants or changing sample clocks enter the attention strip.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -260,35 +262,56 @@ pub(super) struct CameraReach {
     pub selected: usize,
 }
 
+pub struct Wants {
+    /// The name her own voice goes by: "every voice" is every other's.
+    own: Arc<str>,
+    activities: HashMap<Uuid, Staying>,
+    offers: CameraOffers,
+}
+
 impl Wants {
+    pub fn of_mind(own: Arc<str>) -> Self {
+        Self { own, activities: HashMap::new(), offers: CameraOffers::default() }
+    }
+
+    /// Whether the `kind` of channel called `name` is her own voice.
+    fn is_own_voice(&self, kind: ChannelKind, name: &str) -> bool {
+        kind == ChannelKind::Voice && *self.own == *name
+    }
+
     /// The activities she is in, all of them. What she asked of one she left ends with that stay.
     pub fn members(&mut self, activities: &[Uuid]) {
-        self.0.retain(|activity, _| activities.contains(activity));
+        self.activities.retain(|activity, _| activities.contains(activity));
         for activity in activities {
-            self.0.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), asks: Asks::default(), open: Vec::new() });
+            self.activities.entry(*activity).or_insert_with(|| Staying { stay: Stay::begins(), asks: Asks::default(), open: Vec::new() });
         }
     }
 
-    pub fn open(&mut self, activity: Uuid, wanted: Wanted) -> Result<(), NotAMember> {
-        self.0.get_mut(&activity).ok_or(NotAMember(activity))?.asks.say(&wanted, true);
+    pub fn open(&mut self, activity: Uuid, wanted: Wanted) -> Result<(), NotTaken> {
+        if let Wanted::One(kind, name) = &wanted {
+            if self.is_own_voice(*kind, name) {
+                return Err(NotTaken::OwnVoice);
+            }
+        }
+        self.activities.get_mut(&activity).ok_or(NotTaken::NotAMember(activity))?.asks.say(&wanted, true);
         Ok(())
     }
 
     /// She wants it no more. Of every voice, or every camera, she also lets go of those she had asked for by name; one
     /// closed by name stays closed while she keeps the others, and when it begins again, until she opens it.
-    pub fn close(&mut self, activity: Uuid, wanted: &Wanted) -> Result<(), NotAMember> {
-        self.0.get_mut(&activity).ok_or(NotAMember(activity))?.asks.say(wanted, false);
+    pub fn close(&mut self, activity: Uuid, wanted: &Wanted) -> Result<(), NotTaken> {
+        self.activities.get_mut(&activity).ok_or(NotTaken::NotAMember(activity))?.asks.say(wanted, false);
         Ok(())
     }
 
     /// Everything she asks, by activity.
     pub fn asks(&self) -> HashMap<Uuid, Asks> {
-        self.0.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
+        self.activities.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
     }
 
     /// Read immediately after resolving the roster and channels in one pass.
     pub fn take_offers(&mut self) -> CameraOffers {
-        std::mem::take(&mut self.1)
+        std::mem::take(&mut self.offers)
     }
 
     /// What is open to her of what is `offered`.
@@ -297,23 +320,23 @@ impl Wants {
     }
 
     pub(super) fn resolve<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>, reach: &mut CameraReach) -> Openings {
-        self.1.0.clear();
+        self.offers.0.clear();
         let mut open = Vec::new();
         for channel in offered {
             let Some(attendance) = attends(channel.of.activity) else {
                 if channel.kind == ChannelKind::Camera { reach.absent += 1; }
                 continue;
             };
-            let Some(staying) = self.0.get(&attendance.room) else {
+            let Some(staying) = self.activities.get(&attendance.room) else {
                 if channel.kind == ChannelKind::Camera { reach.outside_activity += 1; }
                 continue;
             };
             let selected = staying.asks.takes_in(attendance, channel.kind, &channel.of.channel);
             if channel.kind == ChannelKind::Camera {
                 if selected { reach.selected += 1; } else { reach.available += 1; }
-                self.1.0.entry(attendance.room).or_default().insert(channel.opening, selected);
+                self.offers.0.entry(attendance.room).or_default().insert(channel.opening, selected);
             }
-            if !selected {
+            if !selected || self.is_own_voice(channel.kind, &channel.of.channel) {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
@@ -323,7 +346,7 @@ impl Wants {
                 None => Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, grant: ChannelGrant::begins(attendance), after: *newest }, // hers from now on
             });
         }
-        for staying in self.0.values_mut() {
+        for staying in self.activities.values_mut() {
             staying.open = open.iter().filter(|held| held.stay == staying.stay).cloned().collect();
         }
         Openings(open)
@@ -343,7 +366,7 @@ mod tests {
         let call = Uuid::from_u128(9);
         let camera = offered(call, "desk", ChannelKind::Camera);
         let voice = offered(call, "desk", ChannelKind::Voice);
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("viewer".into());
         let mut reach = CameraReach::default();
         let attendee = Attendance::joined(room);
         wants.members(&[call]);
@@ -374,7 +397,7 @@ mod tests {
     #[test]
     fn camera_availability_is_scoped_and_never_opens_a_channel() {
         let room = Uuid::from_u128(7);
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("viewer".into());
         let cam = offered(room, "desk", ChannelKind::Camera);
         let empty = CameraOffers::default();
         wants.of(Attendance::room_only, [&cam]);
@@ -411,9 +434,9 @@ mod tests {
     #[test]
     fn she_has_open_what_she_asked_for_and_what_begins_later() {
         let (meeting, line) = (Uuid::new_v4(), Uuid::new_v4());
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("me".into());
         wants.members(&[meeting]);
-        assert_eq!(wants.open(line, Wanted::Every(ChannelKind::Voice)), Err(NotAMember(line)));
+        assert_eq!(wants.open(line, Wanted::Every(ChannelKind::Voice)), Err(NotTaken::NotAMember(line)));
         wants.open(meeting, Wanted::Every(ChannelKind::Voice)).unwrap();
         wants.open(meeting, Wanted::One(ChannelKind::Camera, "door".into())).unwrap();
         let (asha, door, yard) = (offered(meeting, "asha", ChannelKind::Voice), offered(meeting, "door", ChannelKind::Camera), offered(meeting, "yard", ChannelKind::Camera));
@@ -427,7 +450,7 @@ mod tests {
     #[test]
     fn a_stay_ends_with_what_she_asked_in_it_and_an_opening_is_only_itself() {
         let (meeting, other) = (Uuid::new_v4(), Uuid::new_v4());
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("me".into());
         wants.members(&[meeting, other]);
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
         let (door, replaced) = (offered(meeting, "door", ChannelKind::Camera), offered(meeting, "door", ChannelKind::Camera));
@@ -448,7 +471,7 @@ mod tests {
     #[test]
     fn a_channel_is_hers_from_the_moment_she_opened_it() {
         let meeting = Uuid::new_v4();
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("me".into());
         wants.members(&[meeting]);
         let door = offered(meeting, "door", ChannelKind::Camera);
         let at = |newest| [Offered { newest: Some(CaptureTime(newest)), ..door.clone() }];
@@ -479,7 +502,7 @@ mod tests {
     fn one_closed_by_name_stays_closed_among_every_one() {
         let (meeting, other) = (Uuid::new_v4(), Uuid::new_v4());
         for kind in [ChannelKind::Camera, ChannelKind::Voice] {
-            let mut wants = Wants::default();
+            let mut wants = Wants::of_mind("me".into());
             wants.members(&[meeting, other]);
             let door = || Wanted::One(kind, "door".into());
             let (yard, both) = ([offered(meeting, "yard", kind)], [offered(meeting, "door", kind), offered(meeting, "yard", kind)]);
@@ -507,7 +530,7 @@ mod tests {
     #[test]
     fn closing_ends_what_it_names() {
         let meeting = Uuid::new_v4();
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("me".into());
         wants.members(&[meeting]);
         let one = |name: &str| Wanted::One(ChannelKind::Voice, name.into());
         let of = [offered(meeting, "asha", ChannelKind::Voice), offered(meeting, "anwen", ChannelKind::Voice)];
@@ -517,5 +540,19 @@ mod tests {
         assert_eq!(names(&wants.of(Attendance::room_only, &of)), ["anwen"]);
         wants.close(meeting, &Wanted::Every(ChannelKind::Voice)).unwrap();
         assert_eq!(wants.of(Attendance::room_only, &of), Openings::default());
+    }
+
+    // what this catches (Fable's trace, 2026-12-28): a mind handed her own voice, by name, or among "every voice" while
+    // another listens to her and her ring is there. Her own camera is not her voice.
+    #[test]
+    fn she_never_hears_herself() {
+        let room = Uuid::new_v4();
+        let mut wants = Wants::of_mind("asha".into());
+        wants.members(&[room]);
+        assert_eq!(wants.open(room, Wanted::One(ChannelKind::Voice, "asha".into())), Err(NotTaken::OwnVoice));
+        assert_eq!(wants.open(room, Wanted::Every(ChannelKind::Voice)), Ok(()));
+        let open = wants.of(Attendance::room_only, &[offered(room, "asha", ChannelKind::Voice), offered(room, "benchy", ChannelKind::Voice)]);
+        assert_eq!(names(&open), ["benchy"]);
+        assert_eq!(wants.open(room, Wanted::One(ChannelKind::Camera, "asha".into())), Ok(()));
     }
 }

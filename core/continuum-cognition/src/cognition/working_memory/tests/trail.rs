@@ -45,9 +45,9 @@ fn recent_results_survive_subsequent_acts_and_stay_bounded() {
     // stays byte-identical (the KV divergence audit, 2026-09-13).
     let head_after_collapse = wm.recent_results_messages().get(1).cloned();
     record_saved(&wm, "[action] code/read(a.rs) fine");
-    wm.record_settlement("one", None);
+    wm.answers("one", None);
     record_saved(&wm, "[action] code/read(b.rs) fine");
-    wm.record_settlement("two", None);
+    wm.answers("two", None);
     assert_eq!(
         wm.recent_results_messages().get(1).cloned(),
         head_after_collapse,
@@ -66,10 +66,10 @@ fn settlement_trail_preserves_corrections_and_later_repeated_reports() {
                   after checking the shared workspace changes against the review requirements.";
     assert!(super::super::super::deliberation_budget::near_identical_substantial(passed, failed));
     let wm = WorkingMemory::new(8);
-    wm.record_settlement(passed, None);
+    wm.answers(passed, None);
     wm.record_receipt("code/read found the regression");
-    wm.record_settlement(failed, None);
-    wm.record_settlement(passed, None);
+    wm.answers(failed, None);
+    wm.answers(passed, None);
     let entries = wm.recent_entries();
     assert_eq!(
         entries.iter().map(|entry| &entry.kind).collect::<Vec<_>>(),
@@ -148,7 +148,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
     wm.record("thinking about the tokenizer", uuid::Uuid::nil());
     wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
-    wm.record_settlement("shared the plan", None);
+    wm.answers("shared the plan", None);
     wm.note_action_fingerprint("code/list|{\"path\":\".\"}");
     // A dispatched compile still Running at snapshot time — only its LABEL
     // survives, not evidence about later completion or side effects.
@@ -257,6 +257,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         entries: Vec::new(),
         action_statements: Vec::new(),
         last_action: None,
+        active_from_seq: 0,
         action_fps: Vec::new(),
         recent_results: Vec::new(),
         next_action_seq: 1,
@@ -271,6 +272,7 @@ fn volatile_snapshot_round_trips_and_renders_the_interruption() {
         receipt_children: Default::default(),
         open_views: Vec::new(),
         act_times: Default::default(),
+        heads: Vec::new(),
         held_tools: None,
         sent_head: None,
         unread: Vec::new(),

@@ -153,6 +153,7 @@ mod ending;
 pub(in crate::inference::backends::persona_scheduler) mod history;
 mod lane;
 mod learning;
+mod lesson_head;
 mod lesson_stream;
 mod walk;
 mod in_work;
@@ -225,6 +226,8 @@ struct Driver<'c, 'm> {
     parked: HashMap<PersonaId, Mind>,
     /// Admitted anonymous turns that still own their native blocks, across all transfer states.
     live_one_offs: HashSet<PersonaId>,
+    /// The lesson streams reading pages of the stream their turn was lived on (`driver/lesson_head.rs`).
+    heads: Vec<lesson_head::Head>,
     /// Where decoded tokens and answer ends go (4.16); the engine thread never does text work.
     emit: Outbox<emit::Out>,
     /// Where each GPU step's span and each finished turn's row go; measured and written off this
@@ -277,7 +280,7 @@ struct Driver<'c, 'm> {
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
 /// each verified first (her model through the manifest, her token history's length and checksum
 /// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
-/// earlier core held): the deepest is tried first, and the first that verifies is hers. An entry that
+/// earlier core held): the latest publication is tried first, and the first that verifies is hers. An entry that
 /// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
 /// with none verified she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
@@ -295,15 +298,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
-    let mut minds = minds;
-    minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
-    let mut parked = HashMap::new();
-    for mind in minds {
-        let id = PersonaId(mind.persona);
+    preserve::resume_published(minds, |id, mind| {
         let epoch = Epoch(mind.epoch);
-        if parked.contains_key(&id) {
-            continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
-        }
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
@@ -314,7 +310,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
                 let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
-                parked.insert(id, Mind::new(id, epoch, parts));
+                Some(Mind::new(id, epoch, parts))
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
             // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
@@ -323,15 +319,16 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
                     "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
                 preserved.retire(&mind);
+                None
             }
             Err(refused) => {
                 log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
                 preserved.hold(mind);
+                None
             }
         }
-    }
-    parked
+    })
 }
 
 /// What the driver thread starts with: the incarnation it serves as, where it publishes what the engine
@@ -468,6 +465,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         engine: PersonaEngine::new(tier),
         parked,
         live_one_offs: HashSet::new(),
+        heads: Vec::new(),
         emit: Outbox::new(emit),
         record: Outbox::new(record),
         pager: residency::sayer(&stages_on),

@@ -41,6 +41,7 @@ use crate::cognition::engram::{AdmissionDecision, AdmissionDropReason, Engram, E
 use crate::runtime::brain_region::{BrainRegion, CadenceHint, ComputeClass, MemoryClass, Orientation, PressureProfile, PressureSignalKind, RegionContext, RegionId, TickOutcome};
 
 mod consolidate;
+mod digested;
 mod distiller;
 mod lesson;
 mod lesson_room;
@@ -56,6 +57,7 @@ pub use region::*;
 pub use review_boundary_ledger::*;
 pub use running::EngineReady;
 use passes::*;
+use digested::Digested;
 use running::{Asked, PassEnd, PassKind, Passes, Permit, Unfinished, Until};
 use lesson::DistilledLesson;
 pub use lesson::UnreadableLesson;

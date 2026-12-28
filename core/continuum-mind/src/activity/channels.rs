@@ -5,7 +5,7 @@
 
 use super::*;
 use crate::persona::senses::{Act, Choice};
-use continuum_live::media::openings::{ChannelKind, NotAMember, Wanted};
+use continuum_live::media::openings::{ChannelKind, NotTaken, Wanted};
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 pub struct ActivityChannelParams {
@@ -43,9 +43,10 @@ async fn choose(registry: &PersonaAircRuntimeRegistry, ctx: &Ctx, p: ActivityCha
         None => Wanted::Every(p.kind),
     };
     let stopped = || CommandError::Internal("your senses stopped before taking your choice".into());
-    let open = senses.choose(Choice { activity, act, wanted }).await.ok_or_else(stopped)?.map_err(|NotAMember(_)| {
+    let open = senses.choose(Choice { activity, act, wanted }).await.ok_or_else(stopped)?.map_err(|why| match why {
         // the room resolved, so she is subscribed: her senses were told of fewer rooms than her airc handle has
-        CommandError::Invalid("your senses have not taken in that you are in that activity; ask again".into())
+        NotTaken::NotAMember(_) => CommandError::Invalid("your senses have not taken in that you are in that activity; ask again".into()),
+        NotTaken::OwnVoice => CommandError::Invalid(why.to_string()),
     })?;
     let open = open.0.iter().filter(|open| open.grant.room() == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
     Ok(ActivityChannelsResult { open })

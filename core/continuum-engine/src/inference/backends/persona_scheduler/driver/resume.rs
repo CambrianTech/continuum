@@ -11,6 +11,12 @@ impl Driver<'_, '_> {
         self.agree_with_the_engine(turn)?;
         let basis = turn.basis.clone();
         let her = self.engine.active_mut().ok_or(TurnError::NoneActive)?;
+        // a stream back from her saved files says what it holds once, before its first turn is kept
+        if let (Some(stream), Some(keeper)) = (turn.req.stream.resident(), crate::inference::kept_turns::keeper()) {
+            if let Some((generation, ids)) = her.parts_mut().tokens.restored_through() {
+                keeper.holds(crate::inference::kept_turns::Held { stream, generation, ids: ids.into() }); // cold: once for a restored stream, what it held
+            }
+        }
         let decision = reuse_for(her, &turn.prompt, &basis, turn.visual.is_some());
         // an act following a generation of hers starts at or past it or is refused: her stream moved between her acts
         // (a rewind below it, a restore, a genes change), and prefilling what she wrote again is what it exists to end
@@ -109,6 +115,9 @@ impl Driver<'_, '_> {
                 end
             }
             None => {
+                if let Some(her) = self.engine.active() {
+                    self.let_go(her); // lessons reading her pages (`lesson_head.rs`)
+                }
                 self.engine.clear_active()?;
                 self.record(|her| her.tokens.cut(0))?;
                 0

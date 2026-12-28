@@ -775,3 +775,117 @@
         assert!(!after.matches_sample(&sample, Latest));
         assert!(buffer.matching_head(&sample, Latest).is_none());
     }
+
+/// What a mind may look at: only what she has open now, whatever her buffer still holds.
+mod granted {
+    use super::*;
+    use crate::media::openings::{Attendance, ChannelKind, Offered, Wanted, Wants, OPENED};
+    use crate::media::perception_registry::{attendance, audience};
+    use crate::media::rings::Publication;
+    use continuum_flow::dataflow::{state, OwnerId, Provenance, Publisher, RunId, StageId, StageIncarnation};
+    use uuid::Uuid;
+
+    /// A mind in the call of `desk`, who says what she has open as her senses do.
+    struct Mind {
+        id: Uuid,
+        wants: Wants,
+        said: Publisher<Openings>,
+        times: u64,
+        buffer: PerceptionBuffer,
+        desk: VideoSource,
+    }
+
+    impl Mind {
+        fn in_a_call() -> Self {
+            let id = Uuid::new_v4();
+            let desk = VideoSource { room: Uuid::new_v4(), call: Uuid::new_v4(), ..source("joel") };
+            audience::enters_call(desk.call, id, desk.room);
+            let mut wants = Wants::of_mind("viewer".into());
+            wants.members(&[desk.room]);
+            let (said, opened) = state(OPENED);
+            let buffer = PerceptionBuffer::new(AMBIENT);
+            buffer.opens_by(opened);
+            Self { id, wants, said, times: 0, buffer, desk }
+        }
+
+        /// Her senses say what is open to her of the desk's camera, as `camera` offers it, its newest frame `newest`.
+        fn says(&mut self, camera: Opening, newest: Option<continuum_frame::CaptureTime>) {
+            let of = Publication { activity: self.desk.call, channel: Arc::clone(&self.desk.track) };
+            let offered = Offered { of, kind: ChannelKind::Camera, opening: camera, newest };
+            let id = self.id;
+            let open = self.wants.of(|call| attendance(call, id), [&offered]);
+            self.times += 1;
+            let incarnation = StageIncarnation { stage: StageId::named("openings"), owner: OwnerId(id), epoch: 1 };
+            self.said.publish(open, Provenance { by: RunId { incarnation, seq: self.times }, from: Vec::new() });
+        }
+
+        /// How many pictures a look at everyone in the desk's room gives her, and how many cameras she is told of.
+        async fn sees(&self) -> (usize, usize) {
+            let looked = self.buffer.look(self.id, self.desk.room, LookScope::Everyone, LookFidelity::Full, &SharedCompute::new()).await;
+            (looked.len(), self.buffer.sources_for(self.id).len())
+        }
+
+        fn shows(&self, frame: MediaFrame) {
+            self.buffer.seed_frame_for_test(self.desk.to_owned(), frame);
+        }
+
+        fn camera_is(&mut self, open: bool) {
+            let desk = Wanted::One(ChannelKind::Camera, Arc::clone(&self.desk.track));
+            let chose = if open { self.wants.open(self.desk.room, desk) } else { self.wants.close(self.desk.room, &desk) };
+            chose.expect("test: she is in the room");
+        }
+    }
+
+    // what this catches (Codex on #6676): being in the call and still holding the bytes taken for the camera being open.
+    // Closed, its last frame is held and not shown; opened again, only what was captured since is hers.
+    #[tokio::test]
+    async fn a_camera_she_closed_is_not_seen_though_its_frame_is_held() {
+        let (mut mind, mut cam) = (Mind::in_a_call(), camera(4));
+        mind.says(cam.opening(), None);
+        let first = shot(&mut cam, 1, 80);
+        let at = first.planes().expect("test: a camera's frame").frame().desc.captured_at;
+        mind.shows(first);
+        assert_eq!(mind.sees().await, (1, 1), "open: she sees it");
+        mind.camera_is(false);
+        mind.says(cam.opening(), Some(at));
+        assert_eq!((mind.sees().await, mind.buffer.len()), ((0, 0), 1), "closed: held, and not hers");
+        mind.camera_is(true);
+        mind.says(cam.opening(), Some(at));
+        assert_eq!(mind.sees().await, (0, 0), "opened again: the frame from before is still not hers");
+        mind.shows(shot(&mut cam, 2, 90));
+        assert_eq!(mind.sees().await, (1, 1), "the next one is");
+    }
+
+    // what this catches: a camera that took a closed one's name shown under the grant to the first, or the first's last
+    // frame shown under the grant to the second.
+    #[tokio::test]
+    async fn a_frame_is_seen_only_under_the_opening_it_came_from() {
+        let (mut mind, mut first, mut second) = (Mind::in_a_call(), camera(3), camera(3));
+        mind.says(first.opening(), None);
+        mind.shows(shot(&mut first, 1, 80));
+        mind.says(second.opening(), None);
+        assert_eq!(mind.sees().await, (0, 0), "the first one's frame, the second's grant");
+        mind.shows(shot(&mut second, 1, 90));
+        assert_eq!(mind.sees().await, (1, 1));
+    }
+
+    // what this catches: a grant that outlives her place in the call, or the senses that said it.
+    #[tokio::test]
+    async fn leaving_the_call_or_stopping_ends_every_grant() {
+        let (mut mind, mut cam) = (Mind::in_a_call(), camera(3));
+        assert!(Attendance::room_only(mind.desk.room) != attendance(mind.desk.call, mind.id), "a call's place, not a room's");
+        mind.shows(shot(&mut cam, 1, 80));
+        assert_eq!(mind.sees().await, (0, 0), "nothing said yet: nothing is open");
+        mind.says(cam.opening(), None);
+        assert_eq!(mind.sees().await, (1, 1));
+        audience::leaves(mind.desk.call, mind.id);
+        assert_eq!(mind.sees().await, (0, 0), "she left");
+        audience::enters_call(mind.desk.call, mind.id, mind.desk.room);
+        assert_eq!(mind.sees().await, (0, 0), "back, and what was open was open to her last visit");
+        mind.says(cam.opening(), None);
+        assert_eq!(mind.sees().await, (1, 1));
+        let Mind { said, buffer, id, .. } = mind;
+        drop(said);
+        assert!(buffer.sources_for(id).is_empty(), "her senses stopped");
+    }
+}

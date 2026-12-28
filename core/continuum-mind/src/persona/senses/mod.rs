@@ -20,6 +20,7 @@ pub const CAMERA_CHANGED: continuum_flow::dataflow::TopicName = continuum_flow::
 mod digest;
 mod ears;
 mod sight;
+pub(crate) use sight::TurnSight;
 pub use sight::{CameraChanges, CAMERAS};
 mod worker;
 
@@ -31,7 +32,7 @@ use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
-use continuum_live::media::openings::{NotAMember, Openings};
+use continuum_live::media::openings::{NotTaken, Openings};
 use continuum_live::media::hearing::Hearing;
 use continuum_sage::component::{Bus, Key, Need, StateReader, Taken, Teller};
 use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
@@ -124,12 +125,21 @@ impl Handle {
         reader.latest().map(|snapshot| snapshot.value)
     }
 
+    /// Start from the priming snapshot. Later inbox refreshes cannot overwrite a newer channel set.
+    pub(crate) async fn follow_channels(
+        &self, citizen: &Arc<dyn crate::persona::airc_citizen::AircCitizen>,
+        epoch: tokio::sync::watch::Receiver<u64>, rooms: &[Uuid],
+    ) -> bool {
+        let watch = chooser::Membership { citizen: Arc::downgrade(citizen), epoch };
+        self.chooser.tell(chooser::Choosing::Joined(watch, rooms.to_vec())).await
+    }
+
     /// Hand her senses one of her acts; false when they have stopped. Her memberships reach her
     /// thread first, so a room she joins is threaded before her senses hear it.
     pub async fn tell(&self, act: Sensed) -> bool {
         if let Sensed::Joined(rooms) = &act {
             let rooms: Vec<Uuid> = rooms.iter().map(|(room, _)| *room).collect();
-            if !self.chooser.tell(chooser::Choosing::Joined(rooms.clone())).await || !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
+            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
                 return false;
             }
         }
@@ -137,7 +147,7 @@ impl Handle {
     }
 
     /// Her act on what an activity offers, and everything open to her after it. `None` when she has stopped.
-    pub async fn choose(&self, choice: Choice) -> Option<Result<Arc<Openings>, NotAMember>> {
+    pub async fn choose(&self, choice: Choice) -> Option<Result<Arc<Openings>, NotTaken>> {
         let (answer, chose) = tokio::sync::oneshot::channel();
         if !self.chooser.tell(chooser::Choosing::Chose(choice, answer)).await {
             return None;
@@ -261,7 +271,7 @@ pub fn start(
     // feed before she threads it.
     let activities = region.activities();
     let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
-    let chooser = chooser::Chooser::new(persona, &bus, continuum_live::media::channels::node(), &activities)?;
+    let chooser = chooser::Chooser::new((persona, agent_name), &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
 
         persona,

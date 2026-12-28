@@ -121,13 +121,17 @@ impl ResourcePool for AircWorktreePool {
         };
         for home in homes {
             let Some(home_arg) = home.to_str() else { continue }; // a non-UTF-8 home is never handed to airc
-            let outcome = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], bound) {
-                Captured::Exited { code: Some(0), .. } => "ok",
-                Captured::Exited { .. } => "failed",
-                Captured::TimedOut => "timed_out",
-                Captured::Unstartable { .. } => "unstartable",
+            // A drain that did not finish says why: its exit code and what it wrote last (the M5, 2026-12-28: four
+            // drains answered only "failed" at High disk pressure, and nothing recorded the reason).
+            let (outcome, code, said) = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], bound) {
+                // A pass that finished says what it swept on its last stdout line (airc card b8945f5c: removed, kept by
+                // reason, unjudged), so a drain that freed little is explained as well as one that failed.
+                Captured::Exited { code: Some(0), stdout, .. } => ("ok", Some(0), last_lines(&stdout)),
+                Captured::Exited { code, stderr, .. } => ("failed", code, last_lines(&stderr)),
+                Captured::TimedOut => ("timed_out", None, String::new()),
+                Captured::Unstartable { error } => ("unstartable", None, error),
             };
-            continuum_base::probe!(class = "disk.airc_worktrees.drained", home = %home.display(), outcome, "airc drained the checkouts of its finished cards");
+            continuum_base::probe!(class = "disk.airc_worktrees.drained", home = %home.display(), outcome, code = ?code, said = %said, "airc drained the checkouts of its finished cards");
         }
         // what went, whatever each drain answered: one cut off mid-pass has still removed what it took
         let freed = removed(&sized);
@@ -142,6 +146,12 @@ impl ResourcePool for AircWorktreePool {
     }
 }
 
+/// The end of what a drain wrote: its last three lines, where a command says what it did or what stopped it.
+fn last_lines(written: &str) -> String {
+    let lines: Vec<&str> = written.lines().filter(|line| !line.trim().is_empty()).collect(); // cold: once per drain, minutes apart
+    lines[lines.len().saturating_sub(3)..].join(" | ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::disk_reporters::dir_size_bytes;
@@ -150,6 +160,15 @@ mod tests {
     fn run(dir: &Path, args: &[&str]) {
         let ok = std::process::Command::new("git").arg("-C").arg(dir).args(args).output().expect("git runs").status.success(); // expect: the test needs git
         assert!(ok, "git {args:?}");
+    }
+
+    // what this catches: a failed drain whose reason is lost (the M5, 2026-12-28: "failed" four times, no cause). The
+    // probe carries the end of what the command wrote, blank lines dropped, and nothing at all is still no panic.
+    #[test]
+    fn a_failed_drain_says_its_last_lines() {
+        assert_eq!(last_lines("reading the board\n\nremoving 6f1a\nerror: worktree is locked\n"), "reading the board | removing 6f1a | error: worktree is locked");
+        assert_eq!(last_lines("a\nb\nc\nd"), "b | c | d");
+        assert_eq!(last_lines(""), "");
     }
 
     // what this catches: the drain run under the account home, which knows no project's cards, so

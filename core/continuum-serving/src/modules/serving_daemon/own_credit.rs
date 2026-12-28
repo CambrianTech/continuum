@@ -39,14 +39,6 @@ impl OwnCredit {
         }
     }
 
-    /// The planning arm this credit selects, for the `serving.plan.branch` probe.
-    pub(super) fn arm(self) -> &'static str {
-        match self {
-            Self::Included { .. } => "at_rest",
-            Self::ToApply => "stable",
-        }
-    }
-
     /// The bytes the budget already credited back (0 when none were).
     pub(super) fn own_bytes(self) -> u64 {
         match self {
@@ -129,17 +121,42 @@ impl CreditedReadings {
     }
 }
 
-/// The planning arm, chosen by the credit fact: the incumbent's bytes are credited exactly once,
-/// by the ledger (`Included`) or here (`ToApply`), never both.
+/// A published plan is a preference. Only a verified live predecessor can
+/// return weights to a budget for which the ledger has no measurement yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PlanCredit {
+    Included,
+    Cold,
+    Inherited,
+}
+
+impl PlanCredit {
+    pub(super) fn resolve(credit: OwnCredit, preferred: Option<&str>, live: Option<&str>) -> Self {
+        match credit {
+            OwnCredit::Included { .. } => Self::Included,
+            OwnCredit::ToApply if live.is_some() && live == preferred => Self::Inherited,
+            OwnCredit::ToApply => Self::Cold,
+        }
+    }
+
+    pub(super) fn arm(self) -> &'static str {
+        match self {
+            Self::Included => "at_rest",
+            Self::Cold => "cold",
+            Self::Inherited => "stable",
+        }
+    }
+}
+
 pub(super) fn plan_by_credit(
-    credit: OwnCredit,
+    credit: PlanCredit,
     budget: &HostBudget,
     candidates: &[ModelFootprint],
     incumbent: Option<&str>,
     demand: &ServingDemand,
 ) -> Option<TracedPlan> {
     match credit {
-        OwnCredit::Included { .. } => plan_serving_at_rest_traced(budget, candidates, incumbent, demand),
-        OwnCredit::ToApply => plan_serving_stable_traced(budget, candidates, incumbent, demand),
+        PlanCredit::Included | PlanCredit::Cold => plan_serving_at_rest_traced(budget, candidates, incumbent, demand),
+        PlanCredit::Inherited => plan_serving_stable_traced(budget, candidates, incumbent, demand),
     }
 }

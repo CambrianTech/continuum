@@ -28,6 +28,8 @@ use std::num::NonZeroU64;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::lived::Served;
+
 pub use continuum_persona_engine::persona::PersonaId;
 pub use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_flow::dataflow::TopicName;
@@ -177,11 +179,30 @@ pub struct Learn {
     pub admission: Box<dyn ReplyAdmission>,
 }
 
-/// One lesson as the engine learns it: the conversation she was served and the reply to learn. The
-/// engine renders it with her chat template. Assistant messages marked `"train": false` are
-/// context; the last assistant message is the reply.
+/// One lesson as the engine learns it (IN-PROCESS-LEARNING.md, "A lesson is the tokens she lived").
 #[derive(Debug, Clone, PartialEq)]
-pub struct Lesson {
+pub enum Lesson {
+    /// Coursework: a conversation, rendered with her chat template.
+    Told(Told),
+    /// A turn of her own: the ids she was served and the ids she wrote, handed down as they are and never rendered.
+    Lived(LivedLesson),
+}
+
+/// A turn of hers in tokens, and where it was served: what the engine must be to read them, and which stream of hers held
+/// them. `served` says whose turn it was, not that `tokens` is all she was sent: spans that are hers alone may be out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LivedLesson {
+    pub served: Arc<Served>,
+    /// Her prompt, then every id she wrote to the token that ended it.
+    pub tokens: Arc<[i32]>,
+    /// The first id she wrote; everything before it is context.
+    pub reply_from: usize,
+}
+
+/// The conversation she was served and the reply to learn. The engine renders it with her chat template. Assistant
+/// messages marked `"train": false` are context; the last assistant message is the reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Told {
     pub messages: Vec<serde_json::Value>,
     /// The tools she was offered, as served (none for a conversation without tools).
     pub tools: Option<serde_json::Value>,

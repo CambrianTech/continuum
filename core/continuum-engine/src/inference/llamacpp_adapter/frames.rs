@@ -93,6 +93,10 @@ pub struct CameraViews {
 }
 
 impl CameraViews {
+    pub fn belongs_to(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> bool {
+        self.scope.viewer == viewer && self.scope.room == room
+    }
+
     pub fn new(viewer: uuid::Uuid, room: uuid::Uuid, views: Arc<[Box<dyn FrameSource>]>) -> Self {
         Self { scope: CameraScope { viewer, room }, views }
     }

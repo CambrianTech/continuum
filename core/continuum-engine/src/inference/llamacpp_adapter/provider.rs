@@ -460,6 +460,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let prompt_for_blocking = prompt;
         let (stable_for_blocking, settled_for_blocking) = (stable_prefix, settled_prefix);
         let after_for_blocking = dispatched.terms().after;
+        let privacy_for_blocking = dispatched.terms().privacy;
         let onto_for_blocking = onto_prefix;
         let frames = request.frames.take();
         let spliced_for_blocking = spliced_parts;
@@ -527,7 +528,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                                 Some(parts) => crate::inference::backends::llamacpp::PromptText::Spliced { parts },
                                 None => crate::inference::backends::llamacpp::PromptText::Whole { text: &prompt_for_blocking, stable_prefix: stable_for_blocking.as_ref().and_then(|view| view.of(&prompt_for_blocking)), settled_prefix: settled_for_blocking.as_ref().and_then(|front| front.of(&prompt_for_blocking)) },
                             },
-                        }, urgency, request: request_for_blocking },
+                        }, urgency, request: request_for_blocking, privacy: privacy_for_blocking },
                         max_tokens,
                         sampler,
                         &stop_refs,

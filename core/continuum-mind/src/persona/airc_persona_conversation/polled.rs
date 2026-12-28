@@ -286,11 +286,20 @@ impl AircPersonaConversation {
     /// attaches any new one, and her inbox is fed from the one feed alone (object model 5.7).
     /// An empty membership parks here. The existing epoch is also how this state resumes.
     pub(super) async fn refresh_membership(&mut self) -> Result<bool, String> {
+        // Subscribe before reading. The chooser follows this independently of inbox demand.
+        let watch = self.mind.as_ref().filter(|_| self.rooms.is_none()).map(|mind| {
+            (mind.handle().clone(), self.runtime.membership_epoch())
+        });
         let rooms = self
             .runtime
             .subscribed_rooms()
             .await
             .map_err(|e| format!("subscription set read failed: {e}"))?;
+        if let Some((handle, epoch)) = watch {
+            if !handle.follow_channels(&self.runtime, epoch, &rooms).await {
+                return Err("channel chooser stopped during prime".into());
+            }
+        }
         let active = !rooms.is_empty();
         if active {
             // THE ONE FEED: the core's single attach per room, with its persisted cursor and

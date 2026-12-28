@@ -133,6 +133,11 @@ pub(super) struct Optimized {
 }
 
 impl Learning {
+    /// The stream the open walk learns on.
+    pub(super) fn walking_as(&self) -> Option<PersonaId> {
+        self.walk.as_ref().map(Walk::stream)
+    }
+
     /// A slice of a lesson's context prefill ran in the job being worked.
     pub(super) fn prefilled(&mut self, slice: Prefilled) {
         self.prefilled = Some(slice);
@@ -809,7 +814,7 @@ mod tests {
 
     #[test]
     fn a_shorter_lesson_with_a_longer_reply_needs_a_new_gradient_quote() {
-        let lesson = |total: usize, prefix: usize| Rendered { tokens: vec![1; total].into(), reply_from: prefix };
+        let lesson = |total: usize, prefix: usize| Rendered { tokens: vec![1; total].into(), reply_from: prefix, lived_on: None };
         let seat = lesson(12, 8).rows().expect("test: measured");
         for fits in [lesson(12, 8), lesson(10, 6), lesson(11, 9)] {
             assert_eq!(past_seat(&fits, seat), None);
@@ -825,7 +830,7 @@ mod tests {
     // her reply's first token, or restores anything but the exact tail she held.
     #[test]
     fn her_reply_learns_from_the_prefix_she_holds_and_restores_her_tail() {
-        let rendered = Rendered { tokens: vec![1, 2, 3, 4, 50, 51].into(), reply_from: 4 };
+        let rendered = Rendered { tokens: [1, 2, 3, 4, 50, 51].into(), reply_from: 4, lived_on: None };
         let held = [1, 2, 9, 9];
         let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &held, &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
         assert_eq!(reply.n_cached, 2, "learned from the prefix she holds");
@@ -895,7 +900,7 @@ mod tests {
     // its first token would never be a target.
     #[test]
     fn a_lesson_she_holds_whole_still_learns_her_reply_from_its_first_token() {
-        let rendered = Rendered { tokens: vec![1, 2, 3, 50].into(), reply_from: 3 };
+        let rendered = Rendered { tokens: [1, 2, 3, 50].into(), reply_from: 3, lived_on: None };
         let reply = reply_for(mind_of(PersonaId(uuid::Uuid::nil())), &[1, 2, 3, 50, 7], &rendered, std::num::NonZeroU32::MIN).expect("test: a reply");
         assert_eq!(reply.n_cached, 2);
         assert_eq!(reply.labels, vec![Label::Target(50), Label::Unlabelled]);

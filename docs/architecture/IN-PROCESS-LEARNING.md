@@ -267,7 +267,8 @@ inside an indexer pool, the donor moved on, cut below the head, a regroup pendin
 K/V and next logits unchanged, then the M5: prefilled context rows per lesson and time to the first trained row,
 before and after, on the 35B.
 
-**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; not built). The borrow above is
+**One fork verb, three callers** (design, Fable with Codex and Cormac, 2026-12-27; built for her in-work rows,
+below, on fork d7dc7c326c; the lesson caller is `driver/lesson_head.rs`, not yet wired to a seated lesson). The borrow above is
 not a lesson's own mechanism. Three things need a stream that begins as a copy of a resident stream's past and then
 goes its own way, and each was about to build it: a lesson (above); a replay arm, which asks what she would have
 answered had an earlier item of her view been different; and a one-off of hers (a review, a dream) whose prompt opens
@@ -321,6 +322,26 @@ the first changed tool with her stream (the M5: 2,252 of 502,068 and of 198,313 
 owner's to price (Codex owns the pricing): keeping the checkpoint a turn was served from when that turn is accepted as a lesson, by
 reference, against the read it saves; and the order lessons are taken in (Cormac's `next_lesson`), which decides how
 many meet a parent that still holds their past.
+
+**Her work learns beside her stream** (Fable, Codex and Cormac, 2026-12-27; card e3b4760d). A labelled row adds her
+shadow to what the row computes, so its K/V cells and the recurrent state after it are not what her worn genes
+compute. In-work learning labelled her newest prefill rows on her own sequence, so those cells stayed in her context,
+were attended by every row after them and were saved with her. Codex measured it on a small model (two arms that
+differ only in whether the middle eight rows learned: the next served row's logits moved 0.000228, and 0 with the
+rate at 1e-15); on the M5 one mind held 3,737 such steps when her thoughts degraded (inferred as the cause, not
+proven), and in-work learning was switched off there (#6654).
+
+So a chunk that learns is the second caller of the fork verb above. Her stream decodes the chunk unlabelled, like
+any other; her point before it is taken first into one buffer kept for her; then the same rows are decoded with their
+labels on a branch, a sequence bound beside her that takes her state at that point, commits the step into her shadow
+and is emptied before anything else runs (`Execute::submit_branched`, the tier's one verb for it on every backend;
+`driver/in_work/branch.rs`). The branch holds nothing between steps and leaves its stream at the next switch as a
+finished one-off does. It costs the labelled rows a second decode and one checkpoint take a step. A chunk whose
+branch cannot be had (every stream taken, her point refused) is served and not learned, said as
+`learning.in_work.unlearned` with its reason; her turn never waits and no mind at work is moved out for a branch.
+A branch that will not empty stays on the lease list of `driver/lesson_head.rs`, so her next cut lets it go first.
+The gate is `tests/shadow_cells.rs` in `continuum-persona-llama`: the row served after a step reads the same whether
+or not that step learned, on Metal and CUDA. Not built: both decodes in one engine step.
 
 **One shadow for all of her streams** (Fable and Codex, 2026-12-19). Her shadow is a part of her genome (above),
 so it is one per mind. Built for her in-work shadow: the driver holds it under her own id, one for every stream of
@@ -395,16 +416,28 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 1. **Taken at the turn's end, in the node.** The engine already says a turn in ids as it ends (`Lived`: `Served`, `Sent`,
    `wrote`; built, #6619). Her training journal takes it there, beside the capture and never through it. Nothing is
    rendered, and nothing is read back from a log.
-2. **Kept as bytes, by her journal, until learned or withdrawn.** Per stream, the ids since its last whole prompt are one
-   append-only file of native `i32`; a staged turn names a range of it. A row holds the reference (stream, first and last
-   token, and the generation that wrote the file, so numbers reused after a rewind or a new start name nothing old), the
-   count, a digest, and `Served`; never ids as text. The bytes are durable before the row is admitted, so a row
-   always reads. **A restart does not break the chain** (Fable): a stream resumes in place holding its ids, so its file is
-   compared with them, count and digest, and goes on where it was; the first turn after a restart is then readable. A stream
-   with no file is seeded from the ids the engine holds, and since nobody recorded their origin they count as hers alone (4)
-   until her next whole prompt. A range is let go when no row names it and the stream has a newer whole prompt. This is a tracked class
-   with its own horizon, exactly those two conditions, so relief can never take what a row still names.
-3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. A mind with no
+   The hand-over is `inference::kept_turns` (built; a keeper is seated by the journal's component, not yet): the keeper
+   the node seats once is told every turn of a resident stream as it ends, captured or not, with whether the owner of its
+   prompt said it carried a private block (`DispatchTerms::privacy`; her mind room's stream is always private), and is told
+   once, before a restored stream's first turn, what it holds through its last answered generation. A turn it is not told
+   of (a prompt with an image's rows, a replay arm) ends that stream's chain by itself: the next act names a generation
+   the chain does not end with. What keeping a turn with pictures would hold is proposed in
+   [SAGE-MEDIA](SAGE-MEDIA.md#a-picture-in-a-lesson).
+2. **Kept as bytes, by her journal, until learned or withdrawn** (`continuum-lived`, built; nothing writes it yet). A chain
+   is a stream's turns since a whole prompt, one append-only file of native `i32`, a frame to a turn. A row holds the turn's
+   name (stream, file, place, where her reply begins, its end), so a file begun after a rewind or a new start names nothing
+   old; never ids as text, and never a digest of them: the row is plain, and a short private text can be guessed against its
+   digest. The seal proves the bytes instead (3). They are durable before the row is admitted, so a row always reads. A turn
+   that does not begin where the chain ended (ids missing, or her stream rewound) ends it by name, and the next begins at a
+   whole prompt. **A restart does not break the chain** (Fable): the ids the stream holds as its first turn begins are
+   compared with the file's, and it goes on where it was. Whose the content is goes with the chain, sealed with it: once
+   anything only she may keep was in view (4), no later turn of that chain is taught, after a restart either. A stream with
+   no file that matches waits for her next whole prompt. A file is let go when no row
+   names it, nothing in the process is using it, and the stream has a newer chain. This is a tracked class with its own
+   horizon, exactly those conditions, so relief can never take what a row still names. The engine hands a turn to her journal
+   and to nobody else: raw ids are on no bus (Codex).
+3. **Sealed, every byte, under her key** (`mind_seal`), private blocks or not: one rule, no second path. The seal binds the
+   stream, the file, the turn's place and its counts, so a frame altered, moved or renamed does not open. A mind with no
    seal on this node has no lived lessons there.
 4. **Her private blocks are out unless she says otherwise.** PRIVACY-OF-THOUGHT 5: no training on private content without
    her consent, per item. So the record marks the spans her private blocks filled, as the prompt was laid, and a lesson is
@@ -446,7 +479,7 @@ refuse a private prompt. A lesson is her record of her own work, and her journal
 
 *What would refute it, before any of it runs on a node.*
 - The same turn, its lesson's ids against the ids served: equal to the last one, and no split at 70 or 2,252.
-- A cold start after every capture is deleted: the staged lesson still reads, to its digest. One of two rows naming a range
+- A cold start after every capture is deleted: the staged lesson still reads, every id. One of two rows naming a range
   is learned, and the other still reads.
 - A synthetic secret in a private block, never a real one: absent from the lesson's ids, from every probe and from every
   file unsealed. The same secret echoed by her in reasoning, in a call she made to herself, in its result, and so in her next

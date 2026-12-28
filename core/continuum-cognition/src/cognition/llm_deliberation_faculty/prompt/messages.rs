@@ -168,7 +168,7 @@ impl LlmDeliberationFaculty {
         let mut arrived = None;
         for update in ws.room_updates.iter() {
             let key = update.event_id.to_string();
-            if turns.iter().any(|turn| turn.key == key) {
+            if stimulus.as_ref().is_some_and(|ask| ask.key == key) || turns.iter().any(|turn| turn.key == key) {
                 continue;
             }
             let line = update.render_room_update();
@@ -421,7 +421,7 @@ impl LlmDeliberationFaculty {
             let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id, activity: crate::cognition::context_streams::activity::of_step(ws) };
             Some(crate::cognition::context_streams::tail::Acted {
                 seq,
-                newest: actions.newest(),
+                newest: actions.newest(seq),
                 words,
                 calls,
                 results,
@@ -451,6 +451,8 @@ impl LlmDeliberationFaculty {
         }
         let tail = crate::cognition::context_streams::tail::Tail::of(
             self.persona_id,
+            // who may read this turn's room; her act carries its own, from the room it was made in
+            crate::cognition::context_streams::visibility_in(self.persona_id, Some(ws.activity_room_id)),
             crate::cognition::context_streams::tail::Parts {
                 framing,
                 ask: stimulus,
@@ -482,6 +484,7 @@ impl LlmDeliberationFaculty {
             },
             result_pointers: Vec::new(),
             grounding_at: 0,
+            hers: Default::default(), // unread until her view is laid
             stimulus: None,
             latest_result: Vec::new(),
             action_statement: None,

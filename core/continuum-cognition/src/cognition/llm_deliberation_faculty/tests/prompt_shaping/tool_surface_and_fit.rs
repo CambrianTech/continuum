@@ -117,6 +117,7 @@ fn fit_receipt_names_what_it_dropped_and_when_it_emptied_the_history() {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
+        hers: Default::default(),
         grounding_at: 0,
         history,
         stimulus: Some(stimulus.clone()),
@@ -170,6 +171,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
                     streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
                     result_pointers: Vec::new(),
                     input_identity: [0; 32],
+                    hers: Default::default(),
                     grounding_at: 0,
                     history: msgs[..n].to_vec(),
                     stimulus: None,
@@ -216,6 +218,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
                 streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
                 result_pointers: Vec::new(),
                 input_identity: [0; 32],
+                hers: Default::default(),
                 grounding_at: 0,
                 history: clustered,
                 stimulus: None,
@@ -242,6 +245,7 @@ fn fit_drops_whole_oldest_messages_and_opens_on_a_cluster_opener() {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32],
+        hers: Default::default(),
         grounding_at: 0,
         history: vec![
             ChatMessage::text("user", "old situation ".repeat(30)),
@@ -272,6 +276,7 @@ fn the_pinned_result_rides_last_and_nothing_rides_after_the_ask() {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
+        hers: Default::default(),
         history: vec![ChatMessage::text("user", "[work turn] fix the bug")],
         stimulus: Some(ChatMessage::text("user", "the ask")),
         latest_result: result.then(|| ChatMessage::text("user", "Full result of your most recent action")).into_iter().collect(), action_statement: None, pricing: PromptCalibration::default(),
@@ -303,6 +308,7 @@ fn continuity_followup_keeps_completed_action_evidence() {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
+        hers: Default::default(),
         history, stimulus: None, latest_result: Vec::new(), action_statement: None, pricing: PromptCalibration::default(),
     };
     assert!(prompt.recent_move_evidence().tokens >= expected,
@@ -318,6 +324,7 @@ fn continuity_insufficient_capacity_refuses_instead_of_dropping_evidence() {
         streams: crate::cognition::llm_deliberation_faculty::prompt::Streams::empty(),
         result_pointers: Vec::new(),
         input_identity: [0; 32], grounding_at: 0,
+        hers: Default::default(),
         history: vec![
             ChatMessage::text("user", "Write the requested file. ".repeat(30)),
             ChatMessage::text("assistant", "calling code/write: completed.py ".repeat(30)),
@@ -408,7 +415,7 @@ fn tools_within(faculty: &LlmDeliberationFaculty, ws: &Workspace, window: u32) -
     use continuum_context::ladder::Leveled;
     let charge = |tokens: usize| tokens as u32;
     let offer = faculty.offer_of(faculty.hands(ws), &charge);
-    let held_menu = faculty.head.lock().tools.as_ref().map(|held| held.menu().clone());
+    let held_menu = faculty.held_head(crate::cognition::context_streams::activity::of_step(ws)).tools.as_ref().map(|held| held.menu().clone());
     let framing = faculty.framing_offer(ws, offer.names(), held_menu.as_ref(), &charge);
     let reply = continuum_context::flex::FlexClaim { source_id: id::REPLY.to_owned(), priority: 8, floor_tokens: 0, min_tokens: 0, max_tokens: 0, required: true };
     let act = allocate(
@@ -688,10 +695,10 @@ fn a_verb_registered_under_her_held_head_joins_her_menu_at_its_next_epoch() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     let rebuilt = || LlmDeliberationFaculty::new(Uuid::new_v4(), "Asha", "You are Asha.", adapter.clone()).with_tools(raw.clone());
     let after = rebuilt().with_working_memory(Arc::clone(&memory));
-    served_tools_view(&after, &ws, 200_000);
+    let again = served_tools_view(&after, &ws, 200_000);
     let resumed = memory.held_tools().expect("her head is still held");
     assert_eq!(resumed.listed, held.listed, "her menu lists what her epoch listed");
-    assert_eq!(after.compose_system_split(&resumed.menu, None).stable, head, "the head she holds renders byte for byte");
+    assert_eq!(again.system, head, "the head she holds is sent byte for byte");
     // a head that begins an epoch lists every verb she is authorized for
     let fresh = rebuilt();
     let begun = fresh.compose_system_split(&held.menu, None).stable;
@@ -741,7 +748,7 @@ fn a_build_that_changes_a_held_verb_leaves_the_head_she_holds_byte_for_byte() {
     after.commit_tools(head.expect("admitted tools"));
     let names = after.surface.names_of(&adopted);
     assert!(names.contains(&changed) && !names.contains(&removed), "{names:?}");
-    assert_eq!(after.head_changes(), None, "nothing is left to say");
+    assert_eq!(after.head_changes(crate::cognition::context_streams::activity::of_step(&ws)), None, "nothing is left to say");
 }
 
 // what this catches (Aris on the M5, 2026-12-27): a head kept byte for byte through a build that made one of its verbs
@@ -791,7 +798,7 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     // the turned head is hers once served (`served_tools_view` committed it): the same refusal, still on record or told
     // again, turns nothing a second time
     assert!(next.pending_tools.is_none(), "the served act committed the head it turned");
-    assert_eq!(after.head_changes(), None, "her head now says the verb as it is: nothing is left to say");
+    assert_eq!(after.head_changes(crate::cognition::context_streams::activity::of_step(&ws)), None, "her head now says the verb as it is: nothing is left to say");
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "the refusal on record does not turn the head that answers it");
     resumed.tool_head().refused_for(&Unmet { verb: changed.into(), field: "added_by_this_build".into() });
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");

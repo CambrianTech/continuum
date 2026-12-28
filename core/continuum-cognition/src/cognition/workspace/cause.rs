@@ -90,28 +90,87 @@ impl std::fmt::Debug for CameraStimulus {
 }
 
 impl Burst {
-    /// Bind the mind's chosen views to the event that prompted this look.
-    pub fn with_camera(mut self, source: TurnSource, selection: continuum_live::media::CameraSelection) -> Self {
-        self.camera = Some(CameraStimulus { source: CameraCause::Room(source), selection });
-        self
+    /// A selected live observation fixes the activity across fits and tool
+    /// continuations, even once consumed. The checkout remains in her hands.
+    /// A wake alone has no such authority. Dispatch still checks the grant.
+    pub(crate) fn observing_in(&self, viewer: Uuid) -> Option<Uuid> {
+        let camera = self.camera.as_ref()?;
+        let room = self.room.as_uuid();
+        camera.selection.belongs_to(viewer, room).then_some(room)
     }
 
-    /// A silent look carries its own perception turn. Bind it in one operation
-    /// so the caller cannot accidentally use the last speaker as the image slot.
+    /// Keep an outstanding fit intact through retries, including silent ones.
+    pub(crate) fn can_refresh_view(&self) -> bool {
+        self.camera.as_ref().is_none_or(|c| c.selection.pending().is_none())
+    }
+
+    /// Only a newly admitted line in this activity can be the speaker.
+    pub(crate) fn fresh_view_source(&self, start: usize) -> Option<TurnSource> {
+        let room = self.room.as_uuid();
+        let line = self.room_updates.get(start..)?.iter().rev()
+            .find(|line| line.room_id == room && line.work.is_none() && !line.event_id.is_nil())?;
+        Some(TurnSource { room, event: line.event_id, lamport: line.lamport })
+    }
+
+    /// Keep the speaker as the required Ask. The camera notice is independent
+    /// evidence and never a second speaker or a replacement for the question.
+    pub fn attach_view(&mut self, source: TurnSource, views: continuum_live::media::NoticedViews) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
+        let (id, selection) = views.into_parts();
+        let cause = CameraCause::Room(source);
+        if source.room == self.room.as_uuid() && !id.is_nil() && !source.event.is_nil()
+            && !self.turns.iter().any(|turn| turn.source == Some(source))
+            && self.camera.as_ref().is_none_or(|c| c.selection.pending().is_none())
+        {
+            if let Some(line) = self.room_updates.iter().rev().find(|line| {
+                line.room_id == source.room && line.event_id == source.event && line.lamport == source.lamport && line.work.is_none()
+            }) {
+                // Move the incoming line into the attributed prompt. Its shared
+                // record stays in the activity history. The act's cause is unchanged.
+                self.turns.push(BurstTurn::attributed(false, line.peer_id.to_string(), line.render_content(), None).from_event(source));
+                self.camera = Some(CameraStimulus { source: cause, selection });
+                return Ok(());
+            }
+        }
+        if self.camera.is_some() || source.room != self.room.as_uuid() || id.is_nil() || stimulus_position(&self.turns, Some(cause)).is_none() {
+            return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
+                "camera requires one identifiable incoming turn".into(),
+            ));
+        }
+        self.camera = Some(CameraStimulus { source: cause, selection });
+        Ok(())
+    }
+    /// A silent camera owns one perception slot across an ongoing act.
+    /// Only its provenance changes. Speech, causal root and rendered text stay put.
+    fn place_notice(&mut self, id: uuid::Uuid) -> bool {
+        if id.is_nil() || !self.can_refresh_view() {
+            return false;
+        }
+        let mut notices = self.turns.iter_mut().filter(|t| t.notice.is_some());
+        if let Some(turn) = notices.next() {
+            if notices.next().is_some() || turn.is_self || turn.voice != TurnVoice::Perception
+                || turn.source.is_some() || turn.notice == Some(id)
+            {
+                return false;
+            }
+            turn.notice = Some(id);
+        } else {
+            let turn = BurstTurn::noticed(id, "A view from your open camera.");
+            turn.write_line(&mut self.rendered);
+            self.turns.push(turn);
+        }
+        true
+    }
+
     pub fn attach_notice(
         &mut self,
         views: continuum_live::media::NoticedViews,
-        content: impl Into<String>,
     ) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
         let (id, selection) = views.into_parts();
-        if self.camera.is_some() || id.is_nil() || self.turns.iter().any(|turn| turn.notice.is_some()) {
+        if !self.place_notice(id) {
             return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
                 "a burst needs one unambiguous camera stimulus".into(),
             ));
         }
-        let turn = BurstTurn::noticed(id, content);
-        turn.write_line(&mut self.rendered);
-        self.turns.push(turn);
         self.camera = Some(CameraStimulus { source: CameraCause::Notice(id), selection });
         Ok(())
     }
@@ -507,6 +566,55 @@ mod stimulus_tests {
     use super::*;
 
     #[test]
+    fn silent_updates_reuse_one_slot_and_leave_the_original_turn_alone() {
+        let mut burst = Burst::from("original question");
+        let initial = burst.turns.len();
+        let first = uuid::Uuid::new_v4();
+        assert!(!burst.place_notice(uuid::Uuid::nil()));
+        assert!(burst.place_notice(first));
+        assert!(!burst.place_notice(first));
+        let text = burst.rendered.clone();
+        for _ in 0..32 {
+            let next = uuid::Uuid::new_v4();
+            assert!(burst.place_notice(next));
+            assert_eq!(burst.turns.len(), initial + 1);
+            assert_eq!(burst.rendered, text);
+            assert_eq!(stimulus_position(&burst.turns, Some(CameraCause::Notice(next))), Some(initial));
+            assert_eq!(stimulus_position(&burst.turns, Some(CameraCause::Notice(first))), None);
+        }
+        burst.turns.push(BurstTurn::noticed(first, "ambiguous"));
+        assert!(!burst.place_notice(uuid::Uuid::new_v4()));
+    }
+
+    #[test]
+    fn a_visual_refresh_tracks_new_same_room_input_even_when_words_repeat() {
+        let mut burst = Burst::from("original question");
+        let room = burst.room.as_uuid();
+        let line = |room_id, lamport| Arc::new(crate::cognition::conversation::IncomingMessage {
+            event_id: uuid::Uuid::new_v4(), room_id, lamport, peer_id: uuid::Uuid::new_v4(),
+            work: None, media: Vec::new(), text: "what changed?".into(),
+        });
+        let first = line(room, 1);
+        let next = line(room, 2);
+        burst.room_updates = Arc::new(vec![first, Arc::clone(&next), line(uuid::Uuid::new_v4(), 3)]);
+        assert_eq!(burst.fresh_view_source(1), Some(TurnSource { room, event: next.event_id, lamport: 2 }));
+        assert_eq!(burst.fresh_view_source(2), None);
+        assert_eq!(burst.fresh_view_source(3), None);
+    }
+
+    #[test]
+    fn a_later_speaker_cannot_inherit_a_camera_or_displace_its_question() {
+        let source = TurnSource { room: uuid::Uuid::new_v4(), event: uuid::Uuid::new_v4(), lamport: 8 };
+        let selected = Some(CameraCause::Room(source));
+        let question = BurstTurn::attributed(false, "first", "what changed?", None).from_event(source);
+        let mut turns = vec![question.clone(), BurstTurn::attributed(false, "second", "hello", None)];
+        assert_eq!(stimulus_position(&turns, None), Some(1));
+        assert_eq!(stimulus_position(&turns, selected), Some(0));
+        turns.push(question);
+        assert_eq!(stimulus_position(&turns, selected), None);
+    }
+
+    #[test]
     fn silent_notice_and_speech_have_independent_identities() {
         let event = TurnSource { room: uuid::Uuid::new_v4(), event: uuid::Uuid::new_v4(), lamport: 8 };
         let selected = Some(CameraCause::Notice(event.event));
@@ -545,7 +653,7 @@ impl Workspace {
                 "camera selection no longer belongs to this stimulus".into(),
             ));
         }
-        Ok(Some(&camera.selection))
+        Ok(camera.selection.pending())
     }
 
     /// TEST-ONLY faculty-isolation shorthand. Production has no roomless

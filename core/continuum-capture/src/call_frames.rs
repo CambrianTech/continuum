@@ -90,7 +90,7 @@ impl CapturedTerms {
 
     /// The terms to dispatch a replay under: what the call ran under, with the replay engine's own admission.
     pub fn terms(self) -> continuum_engine::ai::types::DispatchTerms {
-        continuum_engine::ai::types::DispatchTerms { admission: None, think: self.think, after: self.after }
+        continuum_engine::ai::types::DispatchTerms { admission: None, think: self.think, after: self.after, privacy: continuum_engine::inference::kept_turns::Privacy::Private }
     }
 }
 

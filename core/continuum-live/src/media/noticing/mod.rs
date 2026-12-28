@@ -20,7 +20,7 @@ pub const NOTICED: TopicName = TopicName("live/camera/noticed");
 use std::collections::HashMap;
 use std::num::NonZeroU8;
 
-use continuum_frame::{CaptureSeq, CaptureTime, Generation, SourceId};
+use continuum_frame::{CaptureSeq, CaptureTime, Generation, LumaGeometry, SourceId};
 use uuid::Uuid;
 
 use super::frame_block::Opening;
@@ -93,8 +93,7 @@ impl Watch {
                 Some(known) => Watched { cursor: camera.cursor, ..known },
                 None => {
                     let Some(per_second) = NonZeroU8::new(camera.per_second) else { continue }; // announced as never written
-                    let size = camera.geometry;
-                    Watched { cursor: camera.cursor, generation, scene: Scene::new(size.width.get(), size.height.get(), per_second, size.slots.get()), happening: None }
+                    Watched { cursor: camera.cursor, generation, scene: scene_of(camera.geometry, per_second), happening: None }
                 }
             };
             let (of, opening) = (camera.of.clone(), camera.cursor.opening);
@@ -105,6 +104,11 @@ impl Watch {
             camera.each(|held, missed| {
                 let entry = held.entry();
                 let sample = || SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at, full_frame: entry.full_frame };
+                let size = held.geometry();
+                if !watched.scene.takes(size.width.get(), size.height.get()) {
+                    // another shape is another picture, and what was happening in the last one ended with it
+                    (watched.scene, watched.happening) = (scene_of(size, watched.scene.per_second()), None);
+                }
                 let Some(change) = watched.scene.see(held.luma()) else {
                     if entry.full_frame {
                         latest = Some((sample(), missed));
@@ -126,6 +130,10 @@ impl Watch {
         }
         noticed
     }
+}
+
+fn scene_of(size: LumaGeometry, per_second: NonZeroU8) -> Scene {
+    Scene::new(size.width.get(), size.height.get(), per_second, size.slots.get())
 }
 
 #[cfg(test)]

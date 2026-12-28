@@ -192,7 +192,7 @@ use super::*;
         for _ in 0..4 {
             memory.record_receipt_typed(&[], &"s".repeat(cap / 2), None, saved("5000000000000002"));
         }
-        memory.record_settlement("done", None);
+        memory.answers("done", None);
         memory.evict_resident_results_over(0, &|_, _| true);
         assert!(
             named_handles(&checkpoint_of(&memory)).contains("c011a75ed0000001"),

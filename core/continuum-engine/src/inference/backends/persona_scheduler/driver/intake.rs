@@ -141,6 +141,7 @@ impl Driver<'_, '_> {
         // cost two whole copies at every stop, and a pool with no room for her refused the bind, so she was not saved,
         // and the manifest kept an entry whose KV file her last restore had moved away (the M5's 18:57Z stop,
         // 2026-12-11: 75ece751 and 647b292b resumed cold and re-prefilled 166k tokens in 453 s).
+        self.let_go(id); // a lesson reading her pages lets go before she is handed over: the child before its parent
         if !self.parked.contains_key(&id) {
             self.switch_to(id, Tenure::Resident)?;
             if self.engine.retire_active()?.is_some() {

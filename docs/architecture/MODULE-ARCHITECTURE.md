@@ -333,6 +333,41 @@ The kernel handles both:
 
 Same `ServiceModule` contract; two compilation paths to it.
 
+### 9.0 Crates By Layer, Each Named For Its Noun
+
+Joel, 2026-12-27: *"The crates are supposed to be modular and not this annoying mess"*; *"more of a slim base, more for
+shared base types etc, sage, maybe even another for sage efficiency and an engine that's its own thing"*; *"the nouns
+of the modules naturally emerge."* So a crate is one noun, and it names only crates of the layers above it in this
+table. Where a lower one needs a higher one, the lower one owns a trait and the higher one implements it.
+
+| Layer | Its noun | What is in it | Card |
+|---|---|---|---|
+| base | time, bytes, the host | `base`, `host`, `flow`. Nothing of ours above a primitive | there |
+| types | a request, an answer, a model, an adapter | what everything says to everything: no HTTP, no airc, no llama | dee88481, Cormac |
+| sage | a component, a decision, a turn of the clock | `sage` | there |
+| memory | a byte, its holder, its move | `sage/place`, `blocks`, and the kernel's resources, system_resources, paging, gpu, governor | 8c8508cf, open |
+| engine | a model running and learning | `llama`, `persona-llama`, the backends and the lane, the in-process engine | 0f711b91, Fable |
+| serving | the choice of an engine, here or on another node | capacity, planning, slots, turn admission, llama_server, the HTTP adapters | 1c5ee1a2, Codex |
+| store | a row | the orm, out of the kernel | f6fda277, open |
+| kernel | a command, an event, a route | runtime, routing, identity | what is left |
+| mind, hands, media, grid | as §9.2 | they name types and sage, never the engine | after |
+| core | the program | it alone names everything, and seats the engine | last |
+
+*Measured before* (`cargo metadata` and line counts, 9021bc2c83, 2026-12-27): 65 crates, 886k lines. 23 reach llama. The
+longest chain is 15. `continuum-engine` is 148k lines, and 21 crates of 490k lines rebuild with it, while about 57 of its
+files name llama. On the Windows build of that day none of the 21 began until llama's 79 minutes were over.
+*Done when* 4 crates reach llama and a check on `cargo metadata` in source-hygiene refuses an upward name.
+
+**Making a cut.** One noun, one PR, and a pure move: `git mv`, every caller changed in the same PR, test counts equal, no
+behaviour changed beside it. The PR lists `old path -> new path` for each module that moved. No alias is left for an old
+path. First post what the piece names above itself, with counts; those names are the work, the move is not.
+**No crate re-exports another whole.** `pub use continuum_engine::*` makes a crate look as if it owned the engine and hides
+what it needs; 13 such lines stood on 2026-12-27. A cut removes the ones that name it.
+
+**Bringing your open branch across.** Do not rebase and do not cut fresh. Merge canary once the cut is in: git follows the
+renames, so your edits land in the moved files. Then `cargo check` names each old path left, and the PR's list says the new
+one. A branch with much open in a piece says so on its card before the cut, and lands first or hands its author the files.
+
 ### 9.1 Grows And Shrinks
 
 Continuum grows by installing modules:

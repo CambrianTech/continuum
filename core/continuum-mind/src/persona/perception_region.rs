@@ -289,6 +289,14 @@ impl PerceptionRegion {
         self.views.entry(activity).or_insert_with(|| blank(name.into(), self.offers.available(activity)));
     }
 
+    /// A selected still may already be available when membership reaches this
+    /// worker. Only the membership event may create the activity. Re-read the
+    /// live choice here so a revoked offer cannot be replayed on rejoin.
+    pub(super) fn join_observed(&mut self, room: Uuid, name: String, selected: Option<Uuid>, now: u64) {
+        self.join(room, name);
+        self.camera_pending(room, selected.is_some(), now);
+    }
+
     /// Every activity she is in.
     pub fn activities(&self) -> Vec<Uuid> {
         self.views.keys().copied().collect()
@@ -585,7 +593,11 @@ impl PerceptionRegion {
     }
 
     pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor) {
-        self.served(activity);
+        // Chat can arrive between actions in another activity. It settles the line,
+        // but only camera_settled can rotate a view still awaiting visual service.
+        if !self.views.get(&activity).is_some_and(|view| view.camera) {
+            self.served(activity);
+        }
         self.state.perceived(activity, cursor);
         if let Some(view) = self.views.get_mut(&activity) {
             view.camera_available = false;

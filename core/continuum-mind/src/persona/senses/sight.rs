@@ -42,7 +42,9 @@ impl Component for Sight {
         if let Some(overrun) = self.slack.heard(event.revision.through) {
             ctx.resize(NOTICED, overrun.holds);
         }
+        let id = event.value.id;
         if let Some(signal) = CameraSignal::receive(self.viewer, event.value, &self.opened) {
+            continuum_base::probe!(class="mind.sight.received", persona=%self.viewer, room=%signal.channel_grant().room(), %id, "a camera change reached its current viewer");
             ctx.emit(&mut self.changes, signal);
         }
     }
@@ -113,6 +115,51 @@ impl CameraChanges {
 
     fn next(&self, room: Uuid) -> Option<Arc<Offer>> {
         Channel::next(self.0.values(), room)
+    }
+}
+
+/// Only a receipt survives rendering. The scheduler owns all surface leases.
+pub(crate) struct TurnSight {
+    mind: super::Handle,
+    room: Uuid,
+    id: Uuid,
+    receipt: continuum_engine::inference::llamacpp_adapter::frames::delivery::Consumption,
+}
+
+impl TurnSight {
+    pub(crate) async fn bind(
+        persona: Uuid,
+        room: Uuid,
+        burst: &mut crate::cognition::workspace::Burst,
+        speaker: Option<crate::cognition::workspace::TurnSource>,
+    ) -> Option<Self> {
+        if speaker.is_some_and(|source| source.room != room) {
+            return None;
+        }
+        let mind = super::of(persona)?;
+        let views = mind.glance(room).await?;
+        let (id, receipt) = views.consumption();
+        let result = match speaker {
+            Some(source) => burst.attach_view(source, views),
+            None => burst.attach_notice(views),
+        };
+        if let Err(error) = result {
+            continuum_base::probe!(class="mind.sight.binding_failed", %persona, %room, %id, %error, "could not place a camera observation");
+            mind.missed_camera(room, id).await;
+            return None;
+        }
+        continuum_base::probe!(class="mind.sight.bound", %persona, %room, %id, event=?speaker.map(|s| s.event), "a view joined her turn");
+        Some(Self { mind, room, id, receipt })
+    }
+
+    pub(crate) async fn finish(self) {
+        let Self { mind, room, id, receipt } = self;
+        if receipt.observed() {
+            mind.considered_camera(room, id).await;
+        } else {
+            continuum_base::probe!(class="mind.sight.unconsumed", %room, %id, "the visual walk did not finish");
+            mind.missed_camera(room, id).await;
+        }
     }
 }
 
@@ -229,7 +276,7 @@ impl Watching {
         signal: Arc<CameraSignal>,
         observation: Observation,
         ctx: &Ctx<Owner>,
-    ) -> Option<Uuid> {
+    ) -> Option<(Uuid, Uuid)> {
         let notice = signal.current()?;
         let view = self.views.get_mut(&notice.sample.of)?;
         if !Arc::ptr_eq(&view.channel.changes.while_open()?.value, &signal) {
@@ -250,7 +297,7 @@ impl Watching {
             })),
             ctx.provenance(),
         );
-        Some(view.channel.grant.room())
+        Some((view.channel.grant.room(), id))
     }
 
     pub(super) fn retire(&mut self, room: Uuid, id: Uuid, ctx: &Ctx<Owner>) -> bool {

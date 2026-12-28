@@ -74,7 +74,7 @@ impl VisualTurn {
             }
             SightStep::Complete { span, next, cost } => {
                 if next != span.positions.end || cost.total_rows.get() != span.rows.end {
-                    return Err(MediaError::BindingChanged.into());
+                    return Err(MediaError::SpanMismatch.into());
                 }
                 (span, Some((next, cost)))
             }

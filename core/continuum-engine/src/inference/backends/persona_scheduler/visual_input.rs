@@ -64,7 +64,7 @@ impl VisualPlan {
         if self.permits.iter().all(|permit| permit.current()) {
             Ok(())
         } else {
-            Err(MediaError::BindingChanged)
+            Err(MediaError::DeliveryRetired)
         }
     }
 
@@ -104,7 +104,7 @@ impl VisualInput {
 
         let native = plan.segments.iter().filter(|s| s.span.frame.is_some()).count();
         if native != plan.permits.len() {
-            return Err(MediaError::BindingChanged);
+            return Err(MediaError::SpanMismatch);
         }
         plan.validate()?;
         let images = plan.images()?;
@@ -203,7 +203,7 @@ impl VisualCursor {
             || expected.image_rows != actual.image_rows
             || complete != (self.next + 1 == self.plan.segments.len())
         {
-            return Err(MediaError::BindingChanged);
+            return Err(MediaError::SpanMismatch);
         }
         let at = |p: Pos| {
             self.start
@@ -236,6 +236,22 @@ mod tests {
             frame: None,
         }
     }
+    #[test]
+    fn a_retired_camera_cannot_complete_or_claim_the_model_changed() {
+        use crate::inference::llamacpp_adapter::frames::delivery::{Binding, Consumption};
+        let mut binding = Binding::new(1);
+        let receipt = Consumption::default();
+        let plan = VisualPlan {
+            permits: vec![binding.permit(&1).unwrap().tracked(receipt.clone())],
+            segments: Vec::new(),
+            text: Vec::new(),
+        };
+        assert_eq!(plan.validate(), Ok(()));
+        binding.replace(2);
+        assert_eq!(plan.validate(), Err(MediaError::DeliveryRetired));
+        assert!(!receipt.observed());
+    }
+
     #[test]
     fn mixed_rows_do_not_shift_labels_after_a_frame() {
         let segments = vec![
@@ -271,7 +287,7 @@ mod tests {
         assert!(cursor.accept(&frame, false).is_err());
         assert_eq!(cursor.accept(&first, false).unwrap(), &[50, 51]);
         assert!(cursor.accept(&first, false).is_err());
-        assert!(cursor.accept(&frame, true).is_err());
+        assert_eq!(cursor.accept(&frame, true), Err(MediaError::SpanMismatch));
         assert!(cursor.consumed().is_err());
         assert!(!receipt.observed());
         let mut stale = frame.clone();

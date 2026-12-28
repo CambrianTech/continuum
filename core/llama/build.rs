@@ -178,7 +178,11 @@ fn main() {
         };
         // CMP0091 NEW so CMAKE_MSVC_RUNTIME_LIBRARY is honored (not the legacy
         // /MD-baked-into-flags path).
-        cfg.define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
+        // cmake-rs supplies CMAKE_CXX_FLAGS, replacing the MSVC default. The native
+        // library throws on refused LoRA admission. Its own C++ frames need
+        // destructor unwinding even when the Rust-facing wrappers enable it.
+        cfg.cxxflag("/EHsc")
+            .define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
             .define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
     }
 

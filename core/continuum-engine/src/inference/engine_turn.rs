@@ -104,6 +104,51 @@ impl Served {
     pub fn fresh_tokens(&self) -> u64 {
         self.prompt_tokens.saturating_sub(self.reused_tokens)
     }
+
+    /// Whether this turn measures what an act of hers reads: her own act (a one-off turn, a dream or a probe, is none
+    /// of hers), whose prefill started, and not the first read after a restart dropped her (`Restart(Cold)` reads her
+    /// whole history once, which no act of hers costs again). A rewind is an act's cost and counts.
+    pub fn measures_an_act(&self) -> bool {
+        !self.one_off && self.start.is_some_and(|start| start != Start::Restart(Miss::Cold))
+    }
+}
+
+/// The node topic a mind's reading per act is kept on: one value per mind (keyed by her), replaced as her acts finish.
+pub const ENGINE_MIND_READING: TopicName = TopicName("engine/mind_reading");
+
+/// What a mind's own acts read fresh over the account's window: the size an act of hers is, measured. Counted by the
+/// node's account from `engine/turn` ([`Served::measures_an_act`]) and kept on [`ENGINE_MIND_READING`], so a part that
+/// sizes work by her own acts (a dream review's budget) reads it there and names no accounting type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+pub struct MindReading {
+    pub persona: Uuid,
+    pub acts: u64,
+    pub prompt_tokens: u64,
+    pub fresh_tokens: u64,
+}
+
+impl MindReading {
+    /// No act of `persona`'s counted yet.
+    pub fn none(persona: Uuid) -> Self {
+        Self { persona, acts: 0, prompt_tokens: 0, fresh_tokens: 0 }
+    }
+
+    /// Count `served` when it is hers and measures an act; whether it was counted.
+    pub fn count(&mut self, served: &Served) -> bool {
+        let counted = served.persona == self.persona && served.measures_an_act();
+        if counted {
+            self.acts += 1;
+            self.prompt_tokens += served.prompt_tokens;
+            self.fresh_tokens += served.fresh_tokens();
+        }
+        counted
+    }
+
+    /// Fresh tokens one act of hers reads, as the mean over the acts counted. `None` with no act counted: she is
+    /// unmeasured, which is never zero.
+    pub fn fresh_per_act(&self) -> Option<u64> {
+        self.fresh_tokens.checked_div(self.acts)
+    }
 }
 
 /// Her new prompt left what she held at `shared`: everything after it is prefilled again.

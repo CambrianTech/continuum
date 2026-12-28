@@ -104,7 +104,7 @@ fn loaded() -> SeatState {
 }
 
 fn lesson() -> Lesson {
-    Lesson { messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})], tools: None }
+    Lesson::Told(crate::inference::learning::Told { messages: vec![serde_json::json!({"role": "assistant", "content": "Topeka."})], tools: None })
 }
 
 /// A seat measured, loaded and seated, holding its three guards.

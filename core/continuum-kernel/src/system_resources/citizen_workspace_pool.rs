@@ -91,7 +91,7 @@ use crate::paging::pool::ResourcePool;
 use crate::system_resources::disk_reporters::TrackedDir;
 
 pub(crate) mod cargo_target;
-pub(crate) use cargo_target::is_cargo_target;
+pub(crate) use cargo_target::{is_cargo_target, is_cargo_target_under};
 use cargo_target::{hold_cargo_locks, take_target, ResidueKept, CARGO_CACHEDIR_SIGNATURE, PARKED_PREFIX};
 #[cfg(test)]
 use cargo_target::HeldCargoLocks;

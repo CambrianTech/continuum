@@ -441,21 +441,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         );
         return Momentum::Rest;
     }
-    // A picture belongs to this activity and has its own turn. No speaker is
-    // invented. The selected opening is rechecked at acquisition and dispatch.
-    let mut camera = None;
-    if let Some(mind) = crate::persona::senses::of(ctx.identity.peer_id.as_uuid()) {
-        if let Some(views) = mind.glance(tick_room).await {
-            let (id, receipt) = views.consumption();
-            match burst.attach_notice(views, "A view from your open camera.") {
-                Ok(()) => camera = Some((mind, (id, receipt))),
-                Err(error) => {
-                    continuum_base::probe!(class="mind.sight.binding_failed", %tick_room, %id, %error, "could not place a camera observation");
-                    mind.missed_camera(tick_room, id).await;
-                }
-            }
-        }
-    }
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), tick_room, &mut burst, None).await;
     // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
     // hand this turn a token sink so the deliberation faculty forwards each decoded
     // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards
@@ -496,15 +482,8 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         crate::cognition::act_observe::SettleStep::from_settled(outcome)
     };
     cycle.set_token_sink(None);
-    // Language can fail after seeing. Text alone, a dropped fit or a
-    // partial visual walk cannot settle the camera that woke this turn.
-    if let Some((mind, (id, receipt))) = camera {
-        if receipt.observed() {
-            mind.considered_camera(tick_room, id).await;
-        } else {
-            continuum_base::probe!(class="mind.sight.unconsumed", %tick_room, %id, "the visual walk did not finish");
-            mind.missed_camera(tick_room, id).await;
-        }
+    if let Some(camera) = camera {
+        camera.finish().await;
     }
     if let Err(lost) = forwarder.await {
         continuum_base::probe!(class = "persona.selftick.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the self-tick's token forwarder ended abnormally");
@@ -518,7 +497,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
         (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
-        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her, .. }, _) => Momentum::Slept,
+        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her | crate::cognition::workspace::PassBy::Empty, .. }, _) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(
                 class = "persona.selftick.rested_on_repeat",

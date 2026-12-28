@@ -151,7 +151,9 @@ impl ActionCommand for WorkRelease {
                 })
                 .await;
         }
-        attempt.map_err(|e| CommandError::Internal(e.to_string()))?;
+        if let Err(e) = attempt {
+            return Err(refused_by_airc(&airc, card_id, &p.card_id, e).await);
+        }
         crate::persona::work_board::her_boards::wrote_card(&airc, card_id).await;
         crate::persona::held_claims::forget(airc.peer_id().as_uuid(), airc.home(), card_id.as_uuid());
         Ok(WorkReleaseResult { released: true })

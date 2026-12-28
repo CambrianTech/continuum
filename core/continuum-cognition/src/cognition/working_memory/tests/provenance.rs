@@ -106,7 +106,7 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     assert!(typed.active_action_observations(seq).is_empty());
     assert!(typed.active_action_native_calls(seq).is_empty());
     typed.set_scope(None);
-    typed.record_settlement("observed", None);
+    typed.answers("observed", None);
     assert!(typed.active_action_observations(seq).is_empty());
     typed.record_receipt_typed(&[obs], "new result", None, crate::ai::types::ResultCustody::Unsaved);
     assert!(typed.active_action_observations(seq).is_empty());
@@ -198,7 +198,7 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
     for _ in 0..4 {
         record_saved(&restored, &"x".repeat(BODY));
     }
-    restored.record_settlement("reported", None);
+    restored.answers("reported", None);
     shed(&restored, 0);
     assert!(restored.recent_results_messages().join("\n").contains(
         &format!("[result #1; room {room_a}; operation code/search, code/read; saved: tool_output({{\"outputId\":\"search-output\"}}) — collapsed]")
@@ -232,7 +232,7 @@ fn result_provenance_survives_cross_activity_render_and_checkpoint() {
         );
     };
     assert_whole_or_handle(&memory);
-    memory.record_settlement("work remains on this card", None);
+    memory.answers("work remains on this card", None);
     assert_whole_or_handle(&memory);
     let restarted = WorkingMemory::new(8);
     restarted.restore(memory.snapshot());

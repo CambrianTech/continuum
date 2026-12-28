@@ -316,7 +316,7 @@ mod tests {
         let restored = WorkingMemory::new(32);
         restored.restore(serde_json::from_value(snap).unwrap());
         assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));
-        restored.record_settlement("done", None);
+        restored.answers("done", None);
         assert!(mutated_workspace(&restored.recent_entries(), ConcernPhase::JustSettled));
         restored.record_receipt_typed(&[act("code/read", None)], "read completed", None, ResultCustody::Unsaved);
         assert!(!mutated_workspace(&restored.recent_entries(), ConcernPhase::Ongoing));

@@ -127,7 +127,7 @@ mod tests {
             kind: ChannelKind::Camera,
             newest: None,
         };
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("viewer".into());
         wants.members(&[room]);
         // Live attendance opens the camera without a tool call.
         let (mut owner, reader) = state(OPENED);
@@ -153,7 +153,7 @@ mod tests {
         let mut writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
         let luma = open_luma(&pages, &AnnouncedLuma { path, source, generation, geometry }).unwrap();
         let rings = luma_ring::rings();
-        rings.open(channel.of.clone(), OpenedRing { reader: luma, per_second: 5, opened_by: cam.opening() });
+        rings.open(channel.of.clone(), OpenedRing { reader: luma, per_second: 5, opened_by: cam.opening(), clock: () });
         let channels = crate::media::channels::node();
         let asked = crate::media::channels::Asked::default();
         asked.says(viewer, &wants);
@@ -221,7 +221,7 @@ mod tests {
                 moment: CameraMoment::Exact,
                 observation,
                 crop: continuum_frame::Region::WHOLE,
-                size,
+                size: crate::media::ViewSize::Requested(size.0, size.1),
             };
             let (cause, selection) = signal
                 .select_views(vec![choice])
@@ -232,7 +232,8 @@ mod tests {
                 TextGenerationRequest::mint(vec![ChatMessage::text("user", "What changed?")]);
             request.persona_id = Some(viewer.to_string());
             request.room_id = Some(room.to_string());
-            selection.attach(&mut request, 0).unwrap();
+            selection.pending().expect("unseen view").attach(&mut request, 0).unwrap();
+            assert!(selection.clone().pending().is_some(), "attachment alone cannot retire a view");
             assert!(request.frames.is_some());
             assert!(
                 matches!(&request.messages[0].content, continuum_engine::ai::MessageContent::Text(text) if text == "What changed?")
@@ -312,7 +313,7 @@ mod tests {
             );
         };
         let receive = || CameraSignal::receive(viewer, Arc::clone(&event), &reader);
-        let mut wants = Wants::default();
+        let mut wants = Wants::of_mind("viewer".into());
         wants.members(&[activity]);
         wants
             .open(activity, Wanted::Every(ChannelKind::Camera))

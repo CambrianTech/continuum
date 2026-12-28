@@ -14,6 +14,11 @@ impl LlmDeliberationFaculty {
         // `.await` below; a swap that happens after this load takes effect on the
         // NEXT turn. See [`ModelBinding`].
         let loaded = self.binding.load_full();
+        let readiness_at = |window: u32| crate::cognition::workspace::CapacityReadiness::new(self.persona_id, self.binding.clone(), loaded.clone(), window);
+        // Before anything is held for this act. Genes run only where this node's engine serves her: elsewhere there are none.
+        if let Some(why) = self.genome.why_unread().filter(|_| loaded.adapter.serves_on_shared_pool()) {
+            return Some(Contribution::genes_unread_refused(why).with_capacity_readiness(Arc::new(readiness_at(loaded.context_window).with_genes())));
+        }
         // Repair a cold remote route before sampling its window or building the
         // prompt. The same act then acquires its selected home lane's admission;
         // no remote-sized request is replayed on a smaller local window.
@@ -80,12 +85,7 @@ impl LlmDeliberationFaculty {
         };
         let decided_window = decided.tokens();
         let mut rendered_lease = act_hold.as_ref().map(crate::capacity::window_grant::ActHold::lease);
-        let capacity_readiness = Arc::new(crate::cognition::workspace::CapacityReadiness::new(
-            self.persona_id,
-            self.binding.clone(),
-            loaded.clone(),
-            decided_window,
-        ));
+        let capacity_readiness = Arc::new(readiness_at(decided_window));
         let binding = {
             // ONE live source, no clamp. The window this turn budgets to is the live
             // served window of the lane THIS persona is actually on — and the ADAPTER
@@ -322,6 +322,13 @@ impl LlmDeliberationFaculty {
                 if let Err(error) = choice.attach(&mut request, at) {
                     return Some(Contribution::deliberation_fault(error.to_string()));
                 }
+                // Join each fitted attempt to its actual root, independently of the
+                // frame generation selected at acquisition. No prompt text is logged.
+                if let Some(root) = ws.stimulus_index().and_then(|index| ws.turns.get(index)) {
+                    continuum_base::probe!(class="mind.sight.fitted", request=%request.request_id,
+                        room=%ws.activity_room_id, event=?root.source.map(|s| s.event), notice=?root.notice,
+                        slot=at as u64, "a camera selection survived this fit");
+                }
             }
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
@@ -344,7 +351,7 @@ impl LlmDeliberationFaculty {
                 view_len = view.refit.view_len as u64, settled_len = view.refit.settled_len as u64,
                 shown_epoch = ?request.shown.as_ref().map(|shown| shown.epoch), shown_new = ?request.shown.as_ref().map(|shown| shown.new.len()),
                 shown_uncovered = ?request.shown.as_ref().map(|shown| shown.uncovered),
-                hands = ?hands.set, hands_head = hands.head as u64, hands_tail = hands.tail as u64, hands_spelled = ?hands.spelled,
+                hands = ?hands.set, hands_head = hands.head as u64, hands_tail = hands.tail as u64, hands_spelled = ?hands.spelled, head = ?view.pending_tools.as_ref().map(|head| head.how()),
                 activity = %activity.0, first_request = %tried.first, attempt = tried.ordinal, decided = ?request.fresh.as_ref().and_then(|fresh| fresh.decided.as_ref()),
                 attributed = ?request.fresh.as_ref().and_then(|fresh| fresh.attributed.as_ref()).map(continuum_context::view::Attributed::counts),
                 "the seams this act's prompt carries");
@@ -376,7 +383,7 @@ impl LlmDeliberationFaculty {
             let activity = crate::cognition::context_streams::activity::of_step(ws);
             self.view_offered(activity, &mut view);
             let result = self
-                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected }, receipts)
+                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected, hers: &view.refit.hers, fitted: view.messages.len() }, receipts)
                 .await?;
             gen_await_ms = gen_await_ms.saturating_add(started.elapsed().as_millis() as u64);
             // refused before the engine held any of it: her next render judges her tail afresh. Any other failure
@@ -515,7 +522,7 @@ impl LlmDeliberationFaculty {
                     return Some(self.grant_moved_refused(rendered, current, capacity_readiness.as_ref().clone().with_fit_window(fit_window))) // cold: a capacity refusal ends the act unsent
                 }
                 Err(crate::ai::inference_error::InferenceError::NoPlace { bytes, tier, consumer }) => {
-                    continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier,
+                    continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier, consumer = %consumer, room = %ws.room_id,
                         "the board had no room for her prompt's forms: parked until it has, never resent into the refusal");
                     let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(crate::cognition::workspace::Room { bytes: bytes as u64, tier, consumer }); // cold: the board had no room, the act parks unsent
                     return Some(Contribution::no_place_refused(bytes as u64).with_capacity_readiness(Arc::new(readiness)));

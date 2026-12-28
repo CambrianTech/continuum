@@ -102,7 +102,7 @@ impl KvMemory {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
         }
         let file = home.takeover.open(kept, &home.file(mind))?;
-        let region = Region::mapped(TierKind::Unified, file.path(), len).map_err(|refused| io::Error::other(refused.to_string()))?; // cold: a refusal
+        let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
         let at = region.as_ptr();
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), file }, at, len))
     }

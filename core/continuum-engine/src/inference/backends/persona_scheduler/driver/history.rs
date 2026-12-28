@@ -39,6 +39,15 @@ pub(super) struct History {
 struct Answered {
     request: RequestId,
     end: usize,
+    said: Said,
+}
+
+/// Whether who keeps her turns heard this mark's generation end: it did as the engine answered it, and has not of one
+/// her stop handed over, until her stream's first turn since says what she holds through it (`kept_turns::Held`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Said {
+    Answered,
+    Restored,
 }
 
 /// The place each of her kept checkpoints is handed over as, in `kept`'s order.
@@ -209,12 +218,20 @@ impl History {
 
     /// Her turn for `request` was answered: her blocks end with it now.
     pub(super) fn answered(&mut self, request: RequestId) {
-        self.answered = Some(Answered { request, end: self.held.len() });
+        self.answered = Some(Answered { request, end: self.held.len(), said: Said::Answered });
     }
 
     /// Her last answered generation and where it ends, while it stands.
     pub(super) fn mark(&self) -> Option<(RequestId, usize)> {
         self.answered.as_ref().map(|mark| (mark.request, mark.end))
+    }
+
+    /// The generation her stop handed over and every id she holds through it, once: at her stream's first turn since
+    /// she came back, for who keeps her turns. `None` after, and when she came back with no mark.
+    pub(super) fn restored_through(&mut self) -> Option<(RequestId, &[i32])> {
+        let mark = self.answered.as_mut().filter(|mark| mark.said == Said::Restored)?;
+        mark.said = Said::Answered;
+        Some((mark.request, self.held.get(..mark.end)?))
     }
 
     /// Her history back from a restart with the mark her stop handed over. A mark past the tokens she came back with
@@ -224,7 +241,7 @@ impl History {
             None => None,
             // bounded by what she holds, her end is a position in her tokens
             Some((request, end)) => match self.held.get(..end as usize).filter(|_| end <= self.held.len() as u64) {
-                Some(through) => Some(Answered { request, end: through.len() }),
+                Some(through) => Some(Answered { request, end: through.len(), said: Said::Restored }),
                 None => return Err(MarkPastHeld { end, held: self.held.len() }),
             },
         };
@@ -562,6 +579,11 @@ mod tests {
         let mut restored = History::from(vec![1, 2, 3, 4]);
         assert_eq!(restored.ending_with(handed), Ok(()));
         assert_eq!(restored.follows(first), Ok(3), "after a restart, followed at its end as before it");
+        // what this catches: who keeps her turns must hear what a restored stream holds through its mark exactly once,
+        // and never of a mark the engine itself answered (it was handed that turn as it ended)
+        assert_eq!(restored.restored_through(), Some((first, &[1, 2, 3][..])), "through her mark, not what lies past it");
+        assert_eq!(restored.restored_through(), None, "said once");
+        assert_eq!(history.restored_through(), None, "a mark answered here was never restored");
         let mut short = History::from(vec![1, 2]);
         assert_eq!(short.ending_with(handed), Err(MarkPastHeld { end: 3, held: 2 }), "a mark past what she came back with is refused");
         assert_eq!(short.follows(first), Err(ContinuationLost::NothingHeld));

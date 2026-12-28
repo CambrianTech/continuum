@@ -201,8 +201,15 @@ pub(super) struct WholeWindows {
 }
 
 impl WholeWindows {
+    pub(super) fn verified_window(footprint: Option<&ModelFootprint>, trained: u32) -> u32 {
+        match footprint {
+            Some(fp) => trained.min(fp.context_window),
+            None => trained,
+        }
+    }
+
     pub(super) fn that_fit(footprint: Option<&ModelFootprint>, trained: u32, rooms: Rooms, host_cache_bytes: u64, roster: u32, cost: Option<&StreamCost>) -> Self {
-        let window = footprint.map_or(trained, |footprint| trained.min(footprint.context_window)); // map_or: no footprint read yet serves the trained window
+        let window = Self::verified_window(footprint, trained);
         let fits = |streams: u32| match (cost, footprint) {
             (Some(cost), Some(footprint)) if cost.holding == KvHolding::PerMind => {
                 cost.bytes_for(streams).is_some_and(|bytes| rooms.hold(footprint.weights_bytes.saturating_add(bytes), host_cache_bytes))

@@ -454,13 +454,13 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Ok(blocks);
         };
         let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
-        let bytes = PersonaBlocks::storage_bytes(self.ctx);
-        if bytes == 0 {
-            return Err(refused(mind, "this context has no storage for her KV file"));
-        }
-        // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        // Rust drops locals in reverse declaration order. Keep the mapping alive on every
+        // refusal, including a record that fails verification after its storage is attached.
+        let mut memory;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
+        let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
+        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        memory = mapped;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;

@@ -150,6 +150,8 @@ pub(super) async fn settle_to_outcome<'c>(
                 turn_acts: turn_acts.clone(),
             };
         }
+        let between_actions = !first_step && conversation.is_some();
+        let prior_updates = burst.room_updates.len();
         if !first_step {
             if let (Some(input), Some(body)) = (conversation.as_deref_mut(), cycle.acting()) {
                 let received = input.perceive_ready().await;
@@ -343,6 +345,12 @@ pub(super) async fn settle_to_outcome<'c>(
         // Elapse → loud infra outcome; the drive ends; the hold RELEASES; resume
         // retries; nothing stays silently becalmed again.
         let acting_persona = cycle.acting().map(|body| body.persona_id);
+        let sight = if let Some(persona) = acting_persona.filter(|_| between_actions && burst.can_refresh_view()) {
+            let speaker = burst.fresh_view_source(prior_updates);
+            crate::cognition::extensions::refresh_sight(persona, &mut burst, speaker).await
+        } else {
+            None
+        };
         // A generation the deadline dropped in flight leaves no receipt, but it reached the
         // model: counted below so the step is never classified as a lane wait (card 843d5570;
         // enrico 2026-10-26, Eitan's generation ran on slot 1 for 75 min, was extended twice,
@@ -380,6 +388,9 @@ pub(super) async fn settle_to_outcome<'c>(
                 )
             }
         };
+        if let Some(finish) = sight {
+            finish.await;
+        }
         // This act's model wall-time, captured before the accumulate consumes
         // the metrics — the pace row below splits act time into model vs
         // residue with it.

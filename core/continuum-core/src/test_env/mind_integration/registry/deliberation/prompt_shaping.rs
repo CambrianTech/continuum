@@ -13,6 +13,7 @@ use super::*;
 // the evictable path. regression for #392 / run-18057-f1
 #[tokio::test]
 async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
+    use base64::Engine as _;
     use crate::ai::types::MessageContent;
     use crate::ai::types::{ContentPart, ToolCall, ToolResult};
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
@@ -311,7 +312,7 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
         assert_eq!(returned_wire[at]["tool_calls"][index]["id"], call.id);
         assert_eq!(returned_wire[at + 1 + index]["tool_call_id"], call.id);
     }
-    wm.set_scope(None);
+    assert!(wm.active_action_full().map(|(shown, _)| wm.settles(shown)).is_some(), "hers until she answers");
     wm.record_settlement("observed", None);
     assert!(faculty
         .active_visual_feedback(&binding)

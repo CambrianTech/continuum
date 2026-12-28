@@ -128,7 +128,9 @@ impl Component for Senses {
         match input {
             Sensed::Camera(event) => return self.cameras.notice(event, ctx),
             Sensed::Surface(Ok(Some((signal, observation)))) => {
-                let Some(room) = self.cameras.ready(signal, observation, ctx) else { return };
+                let Some((room, id)) = self.cameras.ready(signal, observation, ctx) else { return };
+                continuum_base::probe!(class="mind.sight.ready", persona=%self.identity.id, %room, %id,
+                    member=self.region.is_in(room), "the selected camera has a surface for this notice");
                 self.region.camera_pending(room, true, now);
             }
             Sensed::Surface(Ok(None)) => return,
@@ -157,7 +159,14 @@ impl Component for Senses {
             }
             Sensed::Joined(rooms) => {
                 for (room, name) in rooms {
-                    self.region.join(room, name);
+                    let selected = self.cameras.selected(room);
+                    // The chooser sees membership before this component does. A still
+                    // may already be ready and no later frame need ever arrive.
+                    self.region.join_observed(room, name, selected, now);
+                    if let Some(id) = selected {
+                        continuum_base::probe!(class="mind.sight.joined", persona=%self.identity.id, %room, %id,
+                            "membership and an authorized camera observation are both present");
+                    }
                 }
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
             }
@@ -344,6 +353,10 @@ impl Senses {
         let calling = Calling { wake, camera, pending: self.pending() };
         if calling == self.published {
             return;
+        }
+        if self.published.camera.is_some() != calling.camera.is_some() {
+            continuum_base::probe!(class="mind.sight.calling", persona=%self.identity.id,
+                prior=?self.published.camera, current=?calling.camera, "camera participation in the wake changed");
         }
         self.published = calling.clone();
         ctx.publish(&mut self.calling, calling);

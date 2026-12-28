@@ -209,7 +209,7 @@ mod tests {
         let (shared, private) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let wm = WorkingMemory::new(16);
         wm.record_action_statement("I will review the PR", shared);
-        wm.record_settlement("worried the review missed the base", Some(private));
+        wm.answers("worried the review missed the base", Some(private));
         wm.record_action_statement("posting the verdict", shared);
         wm.record_action_statement("I doubt my own verdict", private);
         let whole = wm.snapshot();

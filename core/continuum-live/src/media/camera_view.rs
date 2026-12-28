@@ -46,7 +46,7 @@ impl FrameSource for CameraView {
         let view = FrameView {
             surface: lease.frame().desc,
             region: choice.crop,
-            size: choice.size,
+            size: choice.size.resolve(lease.frame().desc.upright_size()),
         };
         let (source, frame) = lease
             .for_fit(view.region)

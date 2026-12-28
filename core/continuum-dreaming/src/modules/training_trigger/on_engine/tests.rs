@@ -169,7 +169,7 @@ mod whole_loop {
         let port: Arc<dyn LearnPort> = kept.clone(); // the engine the test plays
         state.seat_bucket(&port, &key).await.expect("test: the bucket seats");
         match kept.0.lock().first() {
-            Some(Learning::Measure(measure)) => assert_eq!(measure.sized_for.messages[0]["content"], "What is the capital of Ohio?", "sized for the lesson that is one"),
+            Some(Learning::Measure(measure)) => assert_eq!(told(&measure.sized_for).map(|said| &said[0]["content"]), Some(&serde_json::json!("What is the capital of Ohio?")), "sized for the lesson that is one"),
             _ => panic!("test: measured"),
         }
         assert_eq!(state.counts_of(&key).await.expect("test: read").len(), 1, "neither the flattened turn nor the silence waits");
@@ -195,7 +195,7 @@ mod whole_loop {
         let none = HashMap::new();
         while let Some(lived::Found { at, lesson, accepted_at, .. }) = TrainingTriggerState::next_lived(&store, &mut rows, |rows| next_lesson(rows, &none, &none)).await.expect("test: the journal answers") {
             assert!(!accepted_at.is_empty(), "it says when it was accepted");
-            asked.push((at.learned, lesson.messages[0]["content"].as_str().map(str::to_owned)));
+            asked.push((at.learned, told(&lesson).and_then(|said| said[0]["content"].as_str()).map(str::to_owned)));
             store.record_learned(at.submission, at.learned + 1).await.expect("test: learned");
             rows = state.counts_of(&key).await.expect("test: read");
         }

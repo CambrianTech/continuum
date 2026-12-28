@@ -1,13 +1,19 @@
 //! Real native adapter and tier. Run with CONTINUUM_TEST_MODEL set to a small attention model.
+//!
+//! Her labelled rows are decoded as production decodes them (`Execute::submit_branched`, the driver's
+//! `in_work/branch.rs`): served unlabelled on her sequence, then again with their labels on a branch that takes
+//! her point before them and is emptied after its step.
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
-use continuum_persona_engine::residency::{Direction, Execute, Tier};
+use continuum_persona_engine::residency::{Branch, Direction, Execute, Tier};
 use continuum_persona_llama::{base_genes, KvHome, Learns, LiveFiles, Step, Tokens, UnifiedTier};
 use llama::{
-    ContextParams, FlashAttn, FreshGeometry, KvLayout, Model, ModelParams, Optimizer, Pos, Shadow,
-    Walk,
+    ContextParams, FlashAttn, FreshGeometry, KvLayout, Model, ModelParams, Optimizer,
+    PersonaCheckpoint, Pos, Shadow, Walk,
 };
 use std::sync::Arc;
 
+// what this catches: a cell her shadow touched left in her own context (card e3b4760d): the row served after a
+// training step must read the same cells whether or not the step before it learned.
 #[test]
 #[ignore = "requires CONTINUUM_TEST_MODEL"]
 fn a_private_update_must_not_change_the_next_unlabelled_decode(
@@ -55,7 +61,7 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
             pooling_type: llama::PoolingType::None,
             n_batch: 64,
             n_ubatch: 64,
-            n_seq_max: 1,
+            n_seq_max: 2,
             kv: KvLayout::Streams,
             flash_attn: FlashAttn::Enabled,
             ..ContextParams::default()
@@ -68,6 +74,13 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
         };
         let mut blocks = tier.blocks_for(id)?;
         let _landed = tier.begin(id, &mut blocks, Direction::In)?;
+        let branch = MindId {
+            persona: PersonaId(uuid::Uuid::new_v4()),
+            epoch: Epoch(1),
+        };
+        let mut beside = tier.blocks_for(branch)?;
+        let _bound = tier.begin(branch, &mut beside, Direction::In)?;
+        let mut point = PersonaCheckpoint::new().ok_or("no checkpoint buffer")?;
         struct Fixture;
         impl llama::OptimizerLease for Fixture {
             fn admit(&self, _: llama::Slot, _: u64) -> bool {
@@ -80,25 +93,52 @@ fn a_private_update_must_not_change_the_next_unlabelled_decode(
         let prompt: Arc<[i32]> = (1..=17).collect::<Vec<_>>().into();
         for (pos, end, labelled) in [(0u16, 8usize, true), (8, 16, label_middle), (16, 17, false)] {
             let learns = labelled.then(|| Learns {
-                shadow: current.clone(),
+                shadow: Arc::clone(&current),
                 weight: 1.0,
                 newest: std::num::NonZeroU32::new(7).unwrap(),
             });
+            let span = || Tokens::Span {
+                of: Arc::clone(&prompt),
+                from: usize::from(pos),
+                to: end,
+            };
+            // her point before the rows, taken before they are served
+            let head = match (&learns, pos) {
+                (Some(_), 1..) => {
+                    assert_eq!(tier.checkpoint(id, &mut point)?, u32::from(pos) - 1);
+                    Some(&point)
+                }
+                _ => None,
+            };
             tier.submit(
                 id,
                 Step {
-                    tokens: Tokens::Span {
-                        of: prompt.clone(),
-                        from: usize::from(pos),
-                        to: end,
-                    },
+                    tokens: span(),
                     from: Pos::at(pos),
                     logits_at_end: end == prompt.len(),
                     genes: base_genes(),
-                    learns,
+                    learns: None,
                 },
             )?;
             tier.settle()?;
+            if let Some(learns) = learns {
+                tier.submit_branched(
+                    Branch {
+                        donor: id,
+                        branch,
+                        head,
+                    },
+                    Step {
+                        tokens: span(),
+                        from: Pos::at(pos),
+                        logits_at_end: false,
+                        genes: base_genes(),
+                        learns: Some(learns),
+                    },
+                )?;
+                assert_eq!(tier.holds(branch)?, 0, "the branch holds nothing after its step");
+                assert_eq!(tier.holds(id)?, u32::try_from(end)?, "her own rows stay");
+            }
             if pos == 0 {
                 assert_eq!(tier.committed(id, &current)?, 1);
             }

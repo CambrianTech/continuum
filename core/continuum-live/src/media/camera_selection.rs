@@ -17,16 +17,36 @@ pub enum CameraMoment {
     Latest,
 }
 
+/// The model receives either the acquired upright geometry or the exact
+/// output requested by a consumer. A notice can predate a layout change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewSize {
+    Preview(continuum_frame::Preview),
+    Native,
+    Requested(NonZeroU32, NonZeroU32),
+}
+
+impl ViewSize {
+    pub(super) fn resolve(self, acquired: (NonZeroU32, NonZeroU32)) -> (NonZeroU32, NonZeroU32) {
+        match self {
+            Self::Preview(preview) => preview.fit(acquired),
+            Self::Native => acquired,
+            Self::Requested(width, height) => (width, height),
+        }
+    }
+}
+
 pub struct ChosenView {
     pub moment: CameraMoment,
     pub observation: Observation,
     pub crop: Region,
-    pub size: (NonZeroU32, NonZeroU32),
+    pub size: ViewSize,
 }
 
 #[derive(Clone)]
 pub struct CameraSelection {
     camera: CameraViews,
+    receipt: Consumption,
 }
 
 use continuum_engine::inference::llamacpp_adapter::frames::delivery::Consumption;
@@ -34,7 +54,6 @@ use continuum_engine::inference::llamacpp_adapter::frames::delivery::Consumption
 /// The trigger and the resulting look travel together. Other authorized
 /// viewpoints may supply context but cannot stand in for the named camera.
 pub struct NoticedViews {
-    receipt: Consumption,
     notice: Uuid,
     selection: CameraSelection,
 }
@@ -42,7 +61,7 @@ pub struct NoticedViews {
 impl NoticedViews {
     /// Retain only the id and completion bit when the views move into a burst.
     pub fn consumption(&self) -> (Uuid, Consumption) {
-        (self.notice, self.receipt.clone())
+        (self.notice, self.selection.receipt.clone())
     }
 
     pub fn into_parts(self) -> (Uuid, CameraSelection) {
@@ -61,12 +80,11 @@ impl super::noticing::CameraSignal {
     /// Follow the live publication that caused this look. Its observation
     /// carries only a descriptor. The projector fits its upright extent.
     pub fn glance(&self, observation: Observation) -> Result<NoticedViews, InferenceError> {
-        let size = observation.surface().upright_size();
         self.select_views(vec![ChosenView {
             moment: CameraMoment::Latest,
             observation,
             crop: Region::WHOLE,
-            size,
+            size: ViewSize::Preview(continuum_frame::Preview::default()),
         }])
     }
 
@@ -84,17 +102,22 @@ impl super::noticing::CameraSignal {
         // Recheck her original stay after queueing and before any projection.
         // Publishing and rejoining the same channel does not revive an old request.
         let receipt = Consumption::default();
-        let selection = CameraSelection::select(self, room, choices, &receipt)?;
-        Ok(NoticedViews { notice: notice.id, selection, receipt })
+        let selection = CameraSelection::select(self, room, choices, receipt)?;
+        Ok(NoticedViews { notice: notice.id, selection })
     }
 }
 
 impl CameraSelection {
+    /// Routing identity only. Acquisition and dispatch still check the live grant.
+    pub fn belongs_to(&self, viewer: Uuid, room: Uuid) -> bool {
+        self.camera.belongs_to(viewer, room)
+    }
+
     fn select(
         signal: &super::noticing::CameraSignal,
         room: Uuid,
         choices: Vec<ChosenView>,
-        receipt: &Consumption,
+        receipt: Consumption,
     ) -> Result<Self, InferenceError> {
         let viewer = signal.viewer();
         if viewer.is_nil() || room.is_nil() || choices.is_empty() {
@@ -115,7 +138,14 @@ impl CameraSelection {
         }
         Ok(Self {
             camera: CameraViews::new(viewer, room, views.into()),
+            receipt,
         })
+    }
+
+    /// A follow-up in the same burst shares the original delivery receipt.
+    /// A refit still needs the selection until the lane consumes its rows.
+    pub fn pending(&self) -> Option<&Self> {
+        (!self.receipt.observed()).then_some(self)
     }
 
     /// The fit supplies the exact message, never a text search. A re-fit
@@ -146,8 +176,12 @@ fn refits_keep_tools_and_genes_without_leasing_or_serializing_frames() {
     }
     let (viewer, room) = (Uuid::from_u128(5), Uuid::from_u128(9));
     let choice = CameraSelection {
+        receipt: Consumption::default(),
         camera: CameraViews::new(viewer, room, vec![Box::new(Cold) as Box<dyn FrameSource>].into()),
     };
+    assert!(choice.belongs_to(viewer, room));
+    assert!(!choice.belongs_to(room, room));
+    assert!(!choice.belongs_to(viewer, viewer));
     let mut request = TextGenerationRequest::mint(vec![
         ChatMessage::text("user", "same"),
         ChatMessage::text("assistant", "same"),
@@ -198,5 +232,20 @@ fn refits_keep_tools_and_genes_without_leasing_or_serializing_frames() {
         assert_eq!(gene.scale, 0.375);
         assert!(r.frames.is_some());
         assert!(serde_json::to_value(r).unwrap().get("frames").is_none());
+    }
+}
+
+#[test]
+fn a_native_glance_follows_the_acquired_layout_while_a_requested_size_stays_fixed() {
+    use std::num::NonZeroU32;
+    let extent = |w, h| (NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
+    let preview = ViewSize::Preview(continuum_frame::Preview::default());
+    assert_eq!(preview.resolve(extent(464, 370)), extent(256, 204));
+    assert_eq!(preview.resolve(extent(370, 464)), extent(204, 256));
+    assert_eq!(preview.resolve(extent(232, 185)), extent(232, 185));
+    let target = ViewSize::Requested(extent(256, 128).0, extent(256, 128).1);
+    for incoming in [extent(464, 370), extent(232, 185), extent(370, 464)] {
+        assert_eq!(ViewSize::Native.resolve(incoming), incoming);
+        assert_eq!(target.resolve(incoming), extent(256, 128));
     }
 }
