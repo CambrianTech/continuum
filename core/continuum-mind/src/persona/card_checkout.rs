@@ -38,22 +38,36 @@ impl Staging {
         "Your claim is held, but its workspace is unavailable. Report this substrate fault; after it is repaired, call work/claim on this card again to retry provisioning. Do not use code/shell to create or bind the missing workspace."
     }
 
-    /// What she reads when a staging on her TURN changed something or failed; `None` when it was
-    /// routine. A claim returns the same facts in its receipt (`work::ClaimWorkspace`); a turn has
-    /// no receipt, so before this a checkout staged again under her arrived without its arrival
-    /// notice, and a failed one left her hands at home with only a probe (card 7aea2a6d).
-    pub fn notice(&self) -> Option<String> {
+    /// What a turn says to her about a staging it ran, by what the turn then BOUND (`bound`: its hands
+    /// reached the card's checkout); `None` when nothing changed for her. A claim returns these facts
+    /// in its receipt (`work::ClaimWorkspace`); a turn has no receipt, so before this a checkout
+    /// staged again under her arrived without its arrival notice, and a failed one left the turn
+    /// with no hands on the card and only a probe (card 7aea2a6d). Where she stands is never said
+    /// from the staging alone: a failed staging over a checkout the turn still bound changed
+    /// nothing she acts on (Codex on #6699).
+    pub fn said(&self, bound: bool) -> Option<Said> {
         match self {
             Staging::Ordinary => None,
-            Staging::Ready { arrival, .. } => arrival.as_ref().and_then(|arrival| arrival.notice()),
-            Staging::Failed { stage, error } => Some(format!(
-                "[workspace] The checkout of your held card could not be staged on this node ({stage}: {error}). \
-                 Your hands stand in your home workspace this turn, so anything you write lands there and not in \
-                 the card. {}",
+            Staging::Ready { arrival, .. } => arrival.as_ref().and_then(|arrival| arrival.notice()).map(Said::Arrived),
+            Staging::Failed { .. } if bound => None,
+            Staging::Failed { stage, error } => Some(Said::Unusable(format!(
+                "[workspace] The checkout of your held card could not be staged on this node ({stage}: {error}), \
+                 and this turn has no hands on the card: code tools refuse on it, so nothing you write lands in \
+                 the card or in your home workspace. {}",
                 Self::recovery()
-            )),
+            ))),
         }
     }
+}
+
+/// What a turn tells her about a staging it ran ([`Staging::said`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    /// The staging failed and the turn has no hands on the card. True of THAT turn only: it is
+    /// pinned for it alone, and a later turn that binds says nothing of it.
+    Unusable(String),
+    /// The checkout arrived changed (her branch put back, commits set aside): an event, named by its branch.
+    Arrived(String),
 }
 
 static STAGER: parking_lot::RwLock<Option<CardStager>> = parking_lot::RwLock::new(None);
@@ -129,7 +143,7 @@ fn checkout_present(path: &Path) -> bool {
 /// Three trees go to the stager: one that is MISSING (retired under disk pressure, or never
 /// staged on this node: she held the card before she came here), a linked worktree that can
 /// migrate to a card clone, and a clone with no creation anchor. `None` means nothing was tried
-/// this turn; `Some` is the stager's own answer, which the turn tells her ([`Staging::notice`]).
+/// this turn; `Some` is the stager's own answer, which the turn tells her ([`Staging::said`]).
 ///
 /// Gated so a tree that cannot migrate is not restaged on every turn (Fable on #5132: each
 /// try is a GitHub fetch, a submodule pass and a branch arrival). A linked worktree is tried
@@ -208,7 +222,7 @@ pub fn gym_workspace(home: &Path, peer: Uuid) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::{checkout_present, off_creation_anchor, Staging};
+    use super::{checkout_present, off_creation_anchor, Said, Staging};
     use crate::persona::workspace_transfer::ArrivalOutcome;
 
     // what this catches (card 7aea2a6d): a checkout staged again on her turn dropped what the
@@ -217,10 +231,12 @@ mod tests {
     #[test]
     fn a_staging_on_her_turn_tells_her_what_failed_or_moved_and_nothing_when_routine() {
         let failed = Staging::Failed { stage: "clone", error: "remote unreachable".to_owned() };
-        let Some(told) = failed.notice() else { panic!("a failed staging says nothing") };
+        let Some(Said::Unusable(told)) = failed.said(false) else { panic!("a failed staging that left the turn no hands says nothing") };
         assert!(told.contains("clone: remote unreachable"), "{told}");
-        assert!(told.contains("home workspace"), "{told}");
+        assert!(told.contains("code tools refuse"), "{told}");
         assert!(told.ends_with(Staging::recovery()), "{told}");
+        // Codex on #6699: where she stands comes from what the turn bound, never from the staging alone
+        assert_eq!(failed.said(true), None, "a failed staging over a checkout the turn still bound changed nothing for her");
 
         let path = std::path::PathBuf::from("card");
         let branch = || "card/abc".to_owned();
@@ -228,9 +244,9 @@ mod tests {
             path: path.clone(),
             arrival: Some(ArrivalOutcome::Current { branch: branch(), sha: "1a2b".to_owned() }),
         };
-        assert_eq!(routine.notice(), None);
-        assert_eq!(Staging::Ready { path: path.clone(), arrival: None }.notice(), None);
-        assert_eq!(Staging::Ordinary.notice(), None);
+        assert_eq!(routine.said(true), None);
+        assert_eq!(Staging::Ready { path: path.clone(), arrival: None }.said(true), None);
+        assert_eq!(Staging::Ordinary.said(false), None);
 
         let moved = ArrivalOutcome::Realigned {
             branch: branch(),
@@ -238,9 +254,9 @@ mod tests {
             stranded: "refs/stranded/x".to_owned(),
             own_commits: 2,
         };
-        let told = Staging::Ready { path, arrival: Some(moved.clone()) }.notice();
-        assert_eq!(told, moved.notice());
-        assert!(told.is_some_and(|told| told.contains("refs/stranded/x")));
+        let told = Staging::Ready { path, arrival: Some(moved.clone()) }.said(true);
+        assert_eq!(told, moved.notice().map(Said::Arrived));
+        assert!(matches!(told, Some(Said::Arrived(told)) if told.contains("refs/stranded/x")));
     }
 
     // what this catches (card 7f824214, Codex on #5873): a held turn and a submit handed an
