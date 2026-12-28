@@ -10,6 +10,7 @@ use continuum_flow::dataflow::{Publisher, Snapshot};
 use continuum_flow::Qos;
 use continuum_live::media::channels::{Channels, RosterChanged};
 use continuum_live::media::openings::{NotAMember, Openings, Wanted, Wants, OPENED};
+use continuum_live::media::perception_registry;
 use continuum_live::media::rings::Mark;
 use continuum_sage::component::{Bus, Component, Ctx, Key, Taken, Wiring};
 use continuum_sage::mind::{Family, MindPart, Says};
@@ -68,7 +69,9 @@ impl Chooser {
     pub(super) fn new(persona: Uuid, bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
         let mut wants = Wants::default();
         wants.members(activities);
-        Ok(Self { offers: Arc::default(), available: bus.publisher(AVAILABLE, Key::ONE)?, persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
+        let said = bus.publisher::<Openings>(OPENED, Key::ONE)?;
+        perception_registry().handle(persona).opens_by(bus.reader(OPENED, Key::ONE));
+        Ok(Self { offers: Arc::default(), available: bus.publisher(AVAILABLE, Key::ONE)?, persona, channels, wants, open: Arc::default(), said })
     }
 
     fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {

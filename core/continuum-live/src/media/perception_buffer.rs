@@ -12,6 +12,7 @@
 //! these percepts under the flexbox RAG budget so perception never dominates context
 //! ([[perception-feedback-must-not-blow-rag]]).
 
+use continuum_flow::dataflow::Reader;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -20,6 +21,7 @@ use std::sync::Arc;
 use super::frame::{FrameDescriber, MediaFrame};
 use super::frame_block::{Close, Opening};
 use super::image_ops::DestSize;
+use super::openings::{ChannelGrant, Openings};
 use crate::runtime::SharedCompute;
 
 /// The airc participant identity (peer id) a frame belongs to. Never a parallel
@@ -265,6 +267,8 @@ pub enum LookScope {
     Source(ParticipantId),
     /// A single publication. A participant may have several cameras and calls.
     Track(VideoSource),
+    /// These publications, taken at one moment.
+    Among(Vec<VideoSource>),
     /// Every participant's most-current frame — the contact-sheet / gallery.
     Everyone,
 }
@@ -274,6 +278,7 @@ impl LookScope {
         source.room == room && match self {
             Self::Source(id) => source.participant.as_ref() == id.as_str(),
             Self::Track(track) => track == source,
+            Self::Among(tracks) => tracks.contains(source),
             Self::Everyone => true,
         }
     }
@@ -349,6 +354,8 @@ pub struct PerceptionBuffer {
     /// to baseline, never to infinity.
     min_warm_interval_ms: u64,
     baseline_warm_interval_ms: u64,
+    /// What she has open, read where she says it ([`Self::opens_by`]): never a copy of it.
+    opened: Mutex<Option<Reader<Openings>>>,
 }
 
 impl PerceptionBuffer {
@@ -359,6 +366,7 @@ impl PerceptionBuffer {
             ring_capacity: ambient_history(),
             min_warm_interval_ms: AMBIENT_WARM_MIN_INTERVAL_MS,
             baseline_warm_interval_ms: AMBIENT_WARM_BASELINE_INTERVAL_MS,
+            opened: Mutex::default(),
         }
     }
 
@@ -553,9 +561,10 @@ impl PerceptionBuffer {
 
         let mut out = Vec::with_capacity(targets.len());
         for (source, frame) in targets {
-            // An authenticated tool caller may have left a call since delivery.
+            // A frame outlives the choice that brought it: she may have closed the camera, or left, since.
             let observation = Observation::at(&source, &frame);
-            if observation.as_ref().is_some_and(|view| !view.visible_to(viewer)) {
+            let grant = observation.as_ref().map(|view| self.granted(viewer, view));
+            if grant == Some(None) {
                 continue;
             }
             let pixels = match fidelity {
@@ -563,17 +572,17 @@ impl PerceptionBuffer {
                 LookFidelity::Res(dest) => LookPixels::Scaled(frame.scaled(compute, None, dest).await),
                 LookFidelity::Full => LookPixels::Full(frame.full(compute, "image/*").await),
             };
-            out.push(LookImage {
+            out.push((grant, LookImage {
                 observation,
                 source,
                 content_hash: frame.content_hash().to_string(),
                 fidelity,
                 pixels,
-            });
+            }));
         }
-        // Membership can change while any of the gallery views resolves.
-        out.retain(|image| image.observation.as_ref().is_none_or(|view| view.visible_to(viewer)));
-        out
+        // Her choices can change while any of the views resolves: only what the same choice still holds is shown.
+        out.retain(|(grant, image)| image.observation.as_ref().map(|view| self.granted(viewer, view)) == *grant);
+        out.into_iter().map(|(_, image)| image).collect()
     }
 
     /// Resolve the publication on this viewer's buffer, without materializing
@@ -602,6 +611,30 @@ impl PerceptionBuffer {
             (a.call, &a.participant, &a.track).cmp(&(b.call, &b.participant, &b.track))
         });
         views
+    }
+
+    /// Told what she has open, by the part of her that holds it: what a look may take ([`Self::look`]). Nothing is told of a
+    /// buffer whose mind has not started, and nothing is open to it.
+    pub fn opens_by(&self, opened: Reader<Openings>) {
+        *self.opened.lock() = Some(opened);
+    }
+
+    /// Her grant to `view`: the camera is open to her in this opening, by a choice that still stands, and she is in its
+    /// call. `None` once she closed it, left, stopped, or another publication took its name.
+    fn granted(&self, viewer: uuid::Uuid, view: &Observation) -> Option<ChannelGrant> {
+        let opened = self.opened.lock().as_ref()?.while_open()?;
+        view.grant_in(&opened.value).filter(|grant| super::perception_registry::attendance(view.source.call, viewer) == Some(grant.attendance))
+    }
+
+    /// Every camera `viewer` could look at now, in any activity, in a stable order.
+    pub fn sources_for(&self, viewer: uuid::Uuid) -> Vec<VideoSource> {
+        let mut sources: Vec<_> = self.rings.lock().iter()
+            .filter(|(source, ring)| ring.head().is_some_and(|frame| Observation::at(source, frame).is_none_or(|view| self.granted(viewer, &view).is_some())))
+            .map(|(source, _)| source)
+            .cloned()
+            .collect();
+        sources.sort_unstable_by(|a, b| (a.room, a.call, &a.participant, &a.track).cmp(&(b.room, b.call, &b.participant, &b.track)));
+        sources
     }
 
     pub(super) fn withdraw(&self) {
