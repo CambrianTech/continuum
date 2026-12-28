@@ -197,8 +197,9 @@ chooses its level beside her text.
 * **Levels.** `Full` is the native rows at the size she asked for. `Summary` is a reduced
   form of the same field, fewer rows from a shared derivative that already exists, never a
   crop she did not choose and never a caption. `Pointer` is a handle that names the
-  observation and its capture time and reopens it by a look. A handle whose sample has left
-  the cache reopens as an explicit gap, never as a newer frame.
+  observation and its capture time and reopens it by a look. That look asks for her grant
+  then, like any look: a camera she has closed since is refused, never reopened from cache.
+  A handle whose sample has left the cache reopens as an explicit gap, never as a newer frame.
 * **Identity.** The item's key is the observation: opening, source generation, capture
   sequence and the form she was given. Equal pixels at another sequence are another item.
   Its rows are bound after the fit by that key, so a level change of one picture never
@@ -235,22 +236,37 @@ does while looking can be learned from as she lived it. To keep such a turn:
   made with. Equal token ids around it do not make an equal prefix.
 * **What is durable is the projected rows**, sealed under her key in the same chain file as
   the turn's ids, written before the row is admitted. Not the source frame: a frame would
-  need a second encoder pass at replay, and the projector may have changed by then. The
-  bytes are rows by embedding width at the stored precision; that number is measured per
-  model before this is switched on, and the journal's horizon lets go of a chain's image
-  blocks before its ids.
-* **A span whose rows are gone is unavailable.** The chain ends at that turn by name, as it
-  does today, and the lesson reports unavailable, never a measured zero and never a replay
-  with the rows left out.
-* **Whose it is goes with the chain.** A picture from an opening only she may keep makes the
-  chain private from that turn on, as a private block does. Closing the opening ends new
-  delivery; whether the rows already kept may still teach is the grant read again at the
-  lesson, by the owner of that opening.
+  need a second encoder pass at replay, and the projector may have changed by then. That is
+  a reason of cost and exactness only. Projected rows are still a picture of whoever was
+  shown, and are kept under the same permission a frame would need. The bytes are rows by
+  embedding width at the stored precision; that number is measured per model before this is
+  switched on.
+* **A span whose rows are gone ends the chain there, for every later turn too.** Each later
+  turn was computed over those rows, so its ids alone replay nothing. The chain is let go
+  from that turn on as one: the horizon never drops an image block and keeps the ids after
+  it. A lesson that reaches a missing span reports unavailable, never a measured zero and
+  never a replay with the rows left out.
+* **Being allowed to look is not being allowed to keep or to learn.** An opening is the
+  viewer's: it says she chose to look, and it is live state, gone when the camera closes or
+  the core restarts. The yes to be kept and learned from belongs to whoever is shown, the
+  camera's publisher, and has a durable record of its own: publisher and activity, to keep
+  and to learn. No record means no. It is read before the rows are sealed, since keeping
+  them is already the act that needs it, and read again at the lesson, which may run days
+  later. Withdrawing it deletes the kept rows through her journal and refuses later
+  lessons. It does not undo a gene that already learned from them, and the record says so.
+* **Whose it is goes with the chain.** A picture only she may keep makes the chain private
+  from that turn on, as a private block does.
+* **This is not the next-view lesson's rule.** [LEARNING-FROM-VISION](LEARNING-FROM-VISION.md)
+  keeps no frame and no rows to learn from: its target is a live lease, and an evicted pair
+  is gone. That holds for predicting the next view. The rows kept here are a turn's own
+  context, kept so that her words in that turn can be replayed exactly.
 
 Validator, before code: a recorded turn with one picture and a labelled reply, replayed
 from its chain on the tiny fixture. The child's loss and adapter gradients equal the full
 replay at the same boundary; with the image block removed the lesson is refused as
-unavailable; with another projector revision named it is refused at that span.
+unavailable, and so is a later text-only turn of the same chain; with another projector
+revision named it is refused at that span; with no keep record for the publisher nothing
+is sealed, and with the record withdrawn the rows are gone and the lesson is refused.
 
 ### Her body can react before her sentence finishes
 
