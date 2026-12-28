@@ -83,9 +83,14 @@ impl MappedRegion {
     /// left as it was, so the region returned has no other holder and no earlier byte. For a file only its maker
     /// knows the use of (which slots of a frame block a reader still holds is a table in the producer): a file an
     /// earlier maker left under the name may still be mapped by readers the new maker knows nothing of.
+    /// One that was made and then could not be mapped is removed: its caller was given nothing to remove it by.
     pub fn create_new(path: &Path, len: usize) -> io::Result<Self> {
         let len = sized(len)?;
-        Self::over(OpenOptions::new().read(true).write(true).create_new(true).open(path)?, len)
+        let made = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        Self::over(made, len).map_err(|unmapped| match std::fs::remove_file(path) {
+            Ok(()) => unmapped,
+            Err(left) => io::Error::new(unmapped.kind(), format!("{unmapped}; and its file stays: {left}")),
+        })
     }
 
     /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a
@@ -273,6 +278,9 @@ mod tests {
         let none = dir.path().join("none");
         assert_eq!(MappedRegion::create_new(&none, 0).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
         assert!(!none.exists(), "zero bytes made no file");
+        // no address space is this large, so the file is made and its mapping refused
+        assert!(MappedRegion::create_new(&none, 1 << 62).is_err());
+        assert!(!none.exists(), "a file that could not be mapped keeps no name");
     }
 
     #[test]

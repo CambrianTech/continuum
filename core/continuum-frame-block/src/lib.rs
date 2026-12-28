@@ -694,4 +694,38 @@ mod tests {
         drop(held);
         assert_eq!(released.lock().unwrap().len(), 2, "each frame is still given back, once");
     }
+
+    // what this catches (eac427a2): a producer that fills a block its owner made writing outside it, making or stretching
+    // its file, or taking one that cannot hold the slots it is said to have. The owner reads each frame from its own mapping.
+    #[test]
+    fn a_producer_fills_the_block_its_owner_made_and_makes_none() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let slot_len = slot_bytes(pixels(), size(), &STRIDES).ok_or("a slot")?;
+        let len = usize::try_from(2 * slot_len)?.next_multiple_of(continuum_host::page::size()?);
+        let path = dir.path().join("granted");
+        let owner = continuum_host::mapped_region::MappedRegion::create_new(&path, len)?;
+        let granted = Announced { path: path.clone(), len: len as u64, slot_len, slots: 2, source: SourceId(3), generation: Generation(9) };
+        let released = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&released);
+        let reader = Reader::over(owner, &granted, move |release| sink.lock().unwrap().push(release)); // the one lock, in one test's thread
+
+        let mut producer = Writer::fill(granted.clone())?;
+        let first = reader.admit(sent(&write(&mut producer, 1)?), ArrivalTime(0))?;
+        let second = reader.admit(sent(&write(&mut producer, 2)?), ArrivalTime(0))?;
+        assert!(as_written(1, &first) && as_written(2, &second));
+        assert_eq!(write(&mut producer, 3).err(), Some(Skipped::Held), "both slots are the reader's");
+        drop(first);
+        let back = released.lock().unwrap().pop().ok_or("a release")?;
+        assert!(producer.release(back) && write(&mut producer, 4).is_ok());
+
+        let refused = |granted: Announced| Writer::fill(granted).err().map(|error| error.kind());
+        assert_eq!(refused(Announced { slots: 200, ..granted.clone() }), Some(std::io::ErrorKind::InvalidInput));
+        assert_eq!(refused(Announced { slots: 0, ..granted.clone() }), Some(std::io::ErrorKind::InvalidInput));
+        assert_eq!(refused(Announced { len: 2 * len as u64, ..granted.clone() }), Some(std::io::ErrorKind::InvalidData), "said longer than it is");
+        assert_eq!(std::fs::metadata(&path)?.len(), len as u64, "nothing stretched it");
+        let missing = dir.path().join("missing");
+        assert_eq!(refused(Announced { path: missing.clone(), ..granted }), Some(std::io::ErrorKind::NotFound));
+        assert!(!missing.exists(), "and nothing made one");
+        Ok(())
+    }
 }

@@ -110,8 +110,24 @@ impl Writer {
         let len = len
             .checked_next_multiple_of(continuum_host::page::size()?)
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a frame block longer than this address space"))?;
-        let region = MappedRegion::create_new(&new.path, len)?;
-        Ok(Self {
+        Ok(Self::empty(MappedRegion::create_new(&new.path, len)?, new))
+    }
+
+    /// Fill the block its owner made for this producer alone and `announced` to it. Nothing is created or extended, and
+    /// a file too short for the slots it is said to have is refused.
+    pub fn fill(announced: Announced) -> io::Result<Self> {
+        let holds = announced.slot_len.checked_mul(u64::from(announced.slots)).is_some_and(|slots| (1..=announced.len).contains(&slots));
+        if !holds {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "a frame block that does not hold its slots"));
+        }
+        let region = announced.map()?;
+        let Announced { path, slot_len, slots, source, generation, .. } = announced;
+        Ok(Self::empty(region, NewBlock { path, source, generation, slot_len, slots }))
+    }
+
+    /// Over `region`, with no frame in any slot.
+    fn empty(region: MappedRegion, new: NewBlock) -> Self {
+        Self {
             region,
             path: new.path,
             source: new.source,
@@ -119,7 +135,7 @@ impl Writer {
             slot_len: new.slot_len,
             held: vec![None; usize::from(new.slots)],
             counts: Counts::default(),
-        })
+        }
     }
 
     pub fn path(&self) -> &Path {
