@@ -236,6 +236,37 @@ on it shares.
 - **Open, for Joel:** where a first voice comes from (designed by her, chosen from the model's own set, or made from a
   description), and what her adapter is trained on.
 
+**Heard rows are embeddings, cached and shared as projected pictures are** (Joel, 2026-12-28: "if something hears you
+need to think about the same cache concerns as video and images have, similar reuse ideally ... All ultimately
+embeddings as everything is"). Proposed.
+
+What an audio encoder gives is rows in the model's embedding space, the same kind of thing the projector gives for a
+frame. They take the same form and the same owner:
+
+| | Picture rows (today) | Heard rows |
+|---|---|---|
+| Form | `Projected`, beside `Generated`, `Tokens` and `Text` | the same form: rows, their span of time, the encoder's identity |
+| Made | once per frame and layout | once per mix and stretch of time, at the pace of the sound |
+| Key | the frame's identity, the layout, the projector | the mix (the voices summed and those left out), the sample range on the node's media clock, the encoder and its stream epoch |
+| Shared | every viewer of that frame at that layout takes the same rows | every listener of that mix takes the same rows; the sound is encoded once however many hear it |
+| Hers | her permit, her cursor, her place in her own sequence | the same: permits per listener, a cursor per listener, rows from her joining only |
+| Kept | sealed under her key with her turn; a handle reopens it or says it is gone | the same chain; a stretch that left the cache reopens as an unheard interval, never as later sound |
+| Lowered | to a smaller level by the one priced decision | to its words (a transcript the same model made, typed as one) and then to a handle, oldest first, never the newest |
+
+- **One cache owner.** Heard rows are blocks of the one block layer, placed and evicted by the placer that places
+  picture rows and KV. No row cache beside it, and no encoder that holds rows of its own past the step that made them.
+- **Reuse is across time too.** A mind who looks back at what was said takes the rows already made for that stretch;
+  nothing is encoded twice. Rows already in her sequence are her KV and are never re-read (the FIFO law).
+- **Her own voice.** She is not sent the sound of herself: her mix leaves her out, and what she said is already in her
+  sequence as the line she spoke, which is exact where rows of her own sound would be a lossy second copy costing
+  window. People do hear themselves, mostly to monitor delivery; if a mind should have that (was she cut off, did the
+  line play out), it is a small fact beside her line (said whole, cut at this point), not her own audio encoded again.
+  **Open, for Joel:** whether a mind should ever take her own sound, for example to hear how her voice came out.
+- **What is shared and what is not.** Shared: the samples (rings), the mixes, the encoder weights, the rows of a mix.
+  Never shared: a cursor, a permit, a sequence, or encoder state across a join or a change of who is left out.
+- **Cost, to be measured first:** rows a second per encoder (so what a minute of talk costs a window), and the cache hit
+  rate of heard rows at 3, 7 and 14 listeners on one call.
+
 **Source checks before code.**
 1. Does the served model take audio? The M5's projector (`mmproj-Qwen4-35B-A3B-Q8_0.gguf`) names a vision encoder and no
    audio key in the first 4 MB of its header (strings scan, 2026-12-28); `support_audio` at load is the answer.
