@@ -704,12 +704,12 @@ mod tests {
         let len = usize::try_from(2 * slot_len)?.next_multiple_of(continuum_host::page::size()?);
         let path = dir.path().join("granted");
         let owner = continuum_host::mapped_region::MappedRegion::create_new(&path, len)?;
-        let granted = Announced { path: path.clone(), len: len as u64, slot_len, slots: 2, source: SourceId(3), generation: Generation(9) };
+        let granted = || Announced { path: path.clone(), len: len as u64, slot_len, slots: 2, source: SourceId(3), generation: Generation(9) };
         let released = Arc::new(Mutex::new(Vec::new()));
         let sink = Arc::clone(&released);
-        let reader = Reader::over(owner, &granted, move |release| sink.lock().unwrap().push(release)); // the one lock, in one test's thread
+        let reader = Reader::over(owner, &granted(), move |release| sink.lock().unwrap().push(release)); // the one lock, in one test's thread
 
-        let mut producer = Writer::fill(granted.clone())?;
+        let mut producer = Writer::fill(granted())?;
         let first = reader.admit(sent(&write(&mut producer, 1)?), ArrivalTime(0))?;
         let second = reader.admit(sent(&write(&mut producer, 2)?), ArrivalTime(0))?;
         assert!(as_written(1, &first) && as_written(2, &second));
@@ -719,12 +719,12 @@ mod tests {
         assert!(producer.release(back) && write(&mut producer, 4).is_ok());
 
         let refused = |granted: Announced| Writer::fill(granted).err().map(|error| error.kind());
-        assert_eq!(refused(Announced { slots: 200, ..granted.clone() }), Some(std::io::ErrorKind::InvalidInput));
-        assert_eq!(refused(Announced { slots: 0, ..granted.clone() }), Some(std::io::ErrorKind::InvalidInput));
-        assert_eq!(refused(Announced { len: 2 * len as u64, ..granted.clone() }), Some(std::io::ErrorKind::InvalidData), "said longer than it is");
+        assert_eq!(refused(Announced { slots: 200, ..granted() }), Some(std::io::ErrorKind::InvalidInput));
+        assert_eq!(refused(Announced { slots: 0, ..granted() }), Some(std::io::ErrorKind::InvalidInput));
+        assert_eq!(refused(Announced { len: 2 * len as u64, ..granted() }), Some(std::io::ErrorKind::InvalidData), "said longer than it is");
         assert_eq!(std::fs::metadata(&path)?.len(), len as u64, "nothing stretched it");
         let missing = dir.path().join("missing");
-        assert_eq!(refused(Announced { path: missing.clone(), ..granted }), Some(std::io::ErrorKind::NotFound));
+        assert_eq!(refused(Announced { path: missing.clone(), ..granted() }), Some(std::io::ErrorKind::NotFound));
         assert!(!missing.exists(), "and nothing made one");
         Ok(())
     }

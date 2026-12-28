@@ -87,10 +87,11 @@ impl MappedRegion {
     pub fn create_new(path: &Path, len: usize) -> io::Result<Self> {
         let len = sized(len)?;
         let made = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
-        Self::over(made, len).map_err(|unmapped| match std::fs::remove_file(path) {
-            Ok(()) => unmapped,
-            Err(left) => io::Error::new(unmapped.kind(), format!("{unmapped}; and its file stays: {left}")),
-        })
+        let mapped = Self::over(made, len);
+        if mapped.is_err() {
+            std::fs::remove_file(path)?;
+        }
+        mapped
     }
 
     /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a

@@ -140,7 +140,7 @@ impl LumaOpen<'_> {
 }
 
 /// Where a consumer finds a ring: what the producer announced.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct AnnouncedLuma {
     pub path: PathBuf,
     pub source: SourceId,
@@ -372,11 +372,11 @@ mod tests {
         let dir = tempfile::tempdir()?;
         let side = |n: u16| NonZeroU16::new(n).ok_or("a size");
         let geometry = LumaGeometry { width: side(5)?, height: side(3)?, slots: side(2)? };
-        let granted = AnnouncedLuma { path: dir.path().join("granted"), source: SourceId(7), generation: Generation(2), geometry };
-        assert!(LumaWriter::fill(granted.clone()).is_err(), "its owner makes it first");
+        let granted = || AnnouncedLuma { path: dir.path().join("granted"), source: SourceId(7), generation: Generation(2), geometry };
+        assert!(LumaWriter::fill(granted()).is_err(), "its owner makes it first");
         let layout = LumaLayout::new(geometry, continuum_host::page::size()?)?;
-        let reader = LumaReader::over(MappedRegion::create_new(&granted.path, layout.slots().len())?, &granted)?;
-        let mut producer = LumaWriter::fill(granted)?;
+        let reader = LumaReader::over(MappedRegion::create_new(&granted().path, layout.slots().len())?, &granted())?;
+        let mut producer = LumaWriter::fill(granted())?;
         let (first, second) = (push(&mut producer, 1)?, push(&mut producer, 2)?);
         assert_ne!(first.slot, second.slot, "both slots were free");
         for (note, seq) in [(first, 1), (second, 2)] {

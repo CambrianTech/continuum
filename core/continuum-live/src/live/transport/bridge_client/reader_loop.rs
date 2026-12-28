@@ -659,7 +659,7 @@ mod tests {
     }
 
     /// Ask for a block of `slots` slots as want `want` of the camera on channel 7, and what the bridge is answered.
-    fn ask(tracks: &mut Tracks, sent: &Queued, call_id: &str, want: u32, slots: u8) -> Option<BlockAnswer> {
+    fn ask((tracks, sent): (&mut Tracks, &Queued), call_id: &str, want: u32, slots: u8) -> Option<BlockAnswer> {
         use continuum_bridge_protocol::{BlockCause, BlockOpening, FrameLayout, LumaRing};
         let layout = FrameLayout { width: 8, height: 8, strides: [8, 4, 4] };
         let wanted = BridgeEvent::BlockWanted {
@@ -684,20 +684,20 @@ mod tests {
         let (connection, sent) = Connection::unconnected();
         let mut tracks = reading(connection, root.path())?;
         let call = uuid::Uuid::from_u128(9).to_string();
-        assert!(matches!(ask(&mut tracks, &sent, "not a call", 1, 3), Some(BlockAnswer::Refused { want: 1, short: None, .. })));
+        assert!(matches!(ask((&mut tracks, &sent), "not a call", 1, 3), Some(BlockAnswer::Refused { want: 1, short: None, .. })));
         assert!(tracks.bound.is_empty());
 
-        let Some(BlockAnswer::Granted { want: 2, files: GrantedFiles { generation, frames, len, luma } }) = ask(&mut tracks, &sent, &call, 2, 3) else { return Err("a grant".into()) };
+        let Some(BlockAnswer::Granted { want: 2, files: GrantedFiles { generation, frames, len, luma } }) = ask((&mut tracks, &sent), &call, 2, 3) else { return Err("a grant".into()) };
         assert_eq!((std::fs::metadata(&frames)?.len(), std::path::Path::new(&luma).exists()), (len, true));
         let opening = |tracks: &Tracks| tracks.bound.get(&7).and_then(|track| track.block.as_ref()).map(|block| block.opening());
         let first = opening(&tracks);
         assert!(first.is_some());
 
-        assert!(matches!(ask(&mut tracks, &sent, &call, 3, 0), Some(BlockAnswer::Refused { want: 3, .. })), "no slots");
+        assert!(matches!(ask((&mut tracks, &sent), &call, 3, 0), Some(BlockAnswer::Refused { want: 3, .. })), "no slots");
         assert_eq!(opening(&tracks), first, "it goes on in the files it has");
         assert!(std::path::Path::new(&frames).exists());
 
-        let Some(BlockAnswer::Granted { want: 4, files: GrantedFiles { generation: next, .. } }) = ask(&mut tracks, &sent, &call, 4, 3) else { return Err("a second grant".into()) };
+        let Some(BlockAnswer::Granted { want: 4, files: GrantedFiles { generation: next, .. } }) = ask((&mut tracks, &sent), &call, 4, 3) else { return Err("a second grant".into()) };
         assert!(next != generation && opening(&tracks) != first);
         assert!(!std::path::Path::new(&frames).exists(), "the files before it lost their names with their binding");
 

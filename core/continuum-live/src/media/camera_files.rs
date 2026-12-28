@@ -4,8 +4,6 @@
 //! 5090's drive filled and its core died, 2026-12-28). The files, their claims and their readers are `continuum_blocks`'
 //! and `continuum_frame_block`'s; this makes the two a camera needs together, or neither.
 
-use std::path::Path;
-
 use continuum_blocks::{Instance, RegionRefusal, Regions};
 use continuum_frame::{Generation, LumaGeometry, SourceId};
 use continuum_frame_block::luma::AnnouncedLuma;
@@ -57,40 +55,23 @@ pub struct CameraFiles {
     pub names: Names,
 }
 
-/// Make both files in `place`, their bytes claimed on the drive and in memory before a producer can write one. They are
-/// this generation's alone: `place` is this run's, and a generation it already has is refused.
+/// Make both files in `place`, their bytes claimed on the drive and in memory before a producer can write one.
 pub fn make(place: &Instance, regions: &dyn Regions, wanted: Wanted, released: impl Fn(Release) + Send + Sync + 'static) -> Result<CameraFiles, Unmade> {
     let Wanted { source, generation, slot_len, slots, ring: geometry } = wanted;
-    let names = Names::new(place.dir(), generation)?; // dropped by any refusal below, after the regions made in it
-    let new = NewBlock { path: names.0.join("frames"), source, generation, slot_len, slots };
+    let names = Names(tempfile::tempdir_in(place.dir())?); // dropped by any refusal below, after the regions made in it
+    let new = NewBlock { path: names.0.path().join("frames"), source, generation, slot_len, slots };
     let len = new.len()?;
     let block = Announced { path: new.path, len: len as u64, slot_len, slots, source, generation };
-    let ring = AnnouncedLuma { path: names.0.join("luma"), source, generation, geometry };
+    let ring = AnnouncedLuma { path: names.0.path().join("luma"), source, generation, geometry };
     let reader = Reader::over(regions.create_named(&block.path, len)?, &block, released);
     let luma = LumaReader::over(regions.create_named(&ring.path, ring.len()?)?, &ring)?;
     Ok(CameraFiles { reader, luma, block, ring, names })
 }
 
-/// The directory a camera's files are named in. Dropping it takes the names away; who has them mapped keeps them.
+/// The directory a camera's files are named in. Dropping it takes the names away; who has them mapped keeps them. Names it
+/// could not take go with `place` when the next one is joined, and the `frame-blocks` disk row weighs them until then.
 #[derive(Debug)]
-pub struct Names(std::path::PathBuf);
-
-impl Names {
-    fn new(place: &Path, generation: Generation) -> std::io::Result<Self> {
-        let dir = place.join(generation.0.to_string());
-        std::fs::create_dir(&dir)?;
-        Ok(Self(dir))
-    }
-}
-
-impl Drop for Names {
-    fn drop(&mut self) {
-        match std::fs::remove_dir_all(&self.0) {
-            // names left behind go with this place when the next one is joined, and `frame-blocks` weighs them until then
-            Ok(()) | Err(_) => {}
-        }
-    }
-}
+pub struct Names(tempfile::TempDir);
 
 #[cfg(test)]
 mod tests {
@@ -98,6 +79,7 @@ mod tests {
     use continuum_blocks::fixtures::Pages;
     use continuum_blocks::{Region, TierKind};
     use std::num::NonZeroU16;
+    use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -169,8 +151,7 @@ mod tests {
         }
         let board = Board { room: 2, held: Arc::default() };
         let made = make(&place, &board, wanted(1)?, |_| {})?;
-        assert!(matches!(make(&place, &board, wanted(1)?, |_| {}), Err(Unmade::File(taken)) if taken.kind() == std::io::ErrorKind::AlreadyExists), "a generation is made once");
-        assert_eq!(named(&place)?, 1, "and that refusal took nothing of the first");
+        assert_eq!((board.held.load(Ordering::Relaxed), named(&place)?), (2, 1));
         drop(made);
         assert_eq!((board.held.load(Ordering::Relaxed), named(&place)?), (0, 0));
         Ok(())

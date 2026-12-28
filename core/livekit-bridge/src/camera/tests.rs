@@ -67,7 +67,7 @@ impl Core {
                 heard.push(match kind {
                     MediaKind::VideoBlock => Heard::Frame(reader.admit(header::parse_frame(channel, payload)?, ArrivalTime(140))?),
                     MediaKind::VideoLuma => Heard::Note(header::parse_luma_note(channel, payload)?),
-                    other => return Err(format!("unexpected {other:?}").into()),
+                    other => panic!("test: unexpected {other:?}"),
                 });
                 continue;
             }
@@ -78,7 +78,7 @@ impl Core {
                     heard.push(Heard::Wanted(block));
                 }
                 BridgeEvent::MediaChannelClosed { channel: 7 } => heard.push(Heard::Closed),
-                other => return Err(format!("unexpected {other:?}").into()),
+                other => panic!("test: unexpected {other:?}"),
             }
         }
         Ok(heard)
@@ -136,7 +136,7 @@ impl Call {
     fn frame(&mut self, image: &dyn VideoBuffer, seq: u64) -> Result<Lease, Box<dyn std::error::Error>> {
         match self.sample(image, seq, Sample::Full)?.pop() {
             Some(Heard::Frame(lease)) => Ok(lease),
-            _ => Err(format!("frame {seq} was not sent").into()),
+            _ => Err("the frame was not sent".into()),
         }
     }
 }
