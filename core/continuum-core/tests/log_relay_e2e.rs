@@ -5,6 +5,7 @@
 //! ending with its engine. The relay runs only where the host hands it the engine's stderr (unix).
 #![cfg(unix)]
 
+use continuum_core::inference::engine_residency::EngineProcess as _;
 use std::path::Path;
 use std::process::Stdio;
 use std::sync::Arc;

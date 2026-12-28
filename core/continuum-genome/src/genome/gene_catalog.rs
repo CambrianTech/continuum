@@ -3,6 +3,7 @@
 //! the engine identity the change was read under. The engine decides what changes and asks here
 //! through [`GenomeCatalog`]; nothing else mutates its catalog.
 
+use crate::inference::engine_residency::EngineProcess as _;
 use std::collections::HashMap;
 use std::sync::Arc;
 

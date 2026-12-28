@@ -8,6 +8,7 @@
 //! failed handoff reopens it) and owned by the handing-off process, so an owner that dies without
 //! reopening never leaves training closed: its death, verified by pid and start time, reopens it.
 
+use crate::inference::engine_residency::EngineProcess as _;
 use uuid::Uuid;
 
 use crate::inference::engine_residency::{Liveness, ProcessIncarnation, ProcessProbe};

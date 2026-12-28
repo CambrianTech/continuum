@@ -1,4 +1,5 @@
 //! Shared serving identity and restoration checks for explicit maintenance callers.
+use continuum_core::inference::engine_residency::EngineProcess as _;
 use super::*;
 use continuum_cli_lifecycle::supervisor_install::maintenance::LegacySchedulerWindow;
 use continuum_core::inference::engine_slots::MaintenanceEngines;

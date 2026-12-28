@@ -2,6 +2,7 @@
 //! process group that outlives this core, which this core then follows like any later core
 //! would; or, on a host with no handoff, to this core's own capped pump.
 
+use crate::inference::engine_residency::EngineProcess as _;
 use crate::inference::child_log::{self, LineWatch};
 use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::stderr_relay::{follow, process};

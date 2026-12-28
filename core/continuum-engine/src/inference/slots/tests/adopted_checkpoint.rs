@@ -1,3 +1,4 @@
+use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 use axum::{extract::Path, http::StatusCode, routing::post, Json, Router};
 use std::sync::atomic::{AtomicUsize, Ordering};

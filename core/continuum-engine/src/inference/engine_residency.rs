@@ -30,19 +30,9 @@
 use continuum_base::time::EpochMs;
 use std::path::{Path, PathBuf};
 
+pub use continuum_types::ai::grant_lease::EngineIncarnation;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-
-/// One engine process: its pid, its OS start time, and the port it serves. A binding is only
-/// ever recorded with a NONZERO start time; `started_s == 0` (a lane record from before the
-/// field) cannot be verified either way and reads as [`Liveness::Unknown`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
-pub struct EngineIncarnation {
-    pub pid: u32,
-    /// OS process start time, seconds since the Unix epoch (sysinfo's `start_time`).
-    pub started_s: u64,
-    pub port: u16,
-}
 
 /// Is this incarnation the process running now? THREE answers, not two (Codex on #4531): an OS
 /// inspection that could not read the process is not proof that it died.
@@ -143,10 +133,21 @@ impl ProcessIncarnation {
     }
 }
 
-impl EngineIncarnation {
+/// An incarnation as the process it is: asked of the operating system, never of the record.
+pub trait EngineProcess: Sized {
     /// The incarnation of the process `pid` serving `port` right now, only when its start time
     /// is readable (a binding without one could never be verified or released).
-    pub fn of(pid: u32, port: u16) -> Option<Self> {
+    fn of(pid: u32, port: u16) -> Option<Self>;
+    /// The engine's process, read by the one liveness rule.
+    fn process(&self) -> ProcessIncarnation;
+    fn liveness_with(&self, probe: impl Fn(u32) -> ProcessProbe) -> Liveness;
+    fn liveness(&self) -> Liveness;
+    /// The root url every in-process client addresses this engine by.
+    fn root_url(&self) -> String;
+}
+
+impl EngineProcess for EngineIncarnation {
+    fn of(pid: u32, port: u16) -> Option<Self> {
         process_start_s(pid).map(|started_s| Self {
             pid,
             started_s,
@@ -154,21 +155,19 @@ impl EngineIncarnation {
         })
     }
 
-    /// The engine's process, read by the one liveness rule.
-    pub fn process(&self) -> ProcessIncarnation {
+    fn process(&self) -> ProcessIncarnation {
         ProcessIncarnation { pid: self.pid, started_s: self.started_s }
     }
 
-    pub fn liveness_with(&self, probe: impl Fn(u32) -> ProcessProbe) -> Liveness {
+    fn liveness_with(&self, probe: impl Fn(u32) -> ProcessProbe) -> Liveness {
         self.process().liveness_with(probe)
     }
 
-    pub fn liveness(&self) -> Liveness {
+    fn liveness(&self) -> Liveness {
         self.process().liveness()
     }
 
-    /// The root url every in-process client addresses this engine by.
-    pub fn root_url(&self) -> String {
+    fn root_url(&self) -> String {
         format!("http://127.0.0.1:{}", self.port)
     }
 }

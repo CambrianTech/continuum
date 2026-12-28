@@ -10,6 +10,7 @@
 //! routes answers [`LedgerAnswer::NoLedger`]; a malformed answer is an error, never an empty
 //! ledger.
 
+use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 
 /// The engine's ledger identity: an id it mints once at start, so a restarted engine is a new

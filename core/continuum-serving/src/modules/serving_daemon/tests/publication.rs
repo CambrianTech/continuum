@@ -1,5 +1,6 @@
 #![cfg(test)]
 
+use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 
 // what this catches (the M5, 2026-10-11 01:41Z: the plan moved 2,2,1,1,1,1 lanes in 40 s,

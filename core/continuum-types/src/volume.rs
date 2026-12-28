@@ -2,7 +2,7 @@
 //! for that drive, the flash tier's scratch on it). It is the id the OS itself gives the volume (`dev`;
 //! the volume serial on Windows, `continuum_host::file_identity`), so it is `Copy`, needs no table, and
 //! two paths on one drive name one volume. Where it is mounted is the drive inventory's fact
-//! ([`super::drives::DriveInfo::volume`]), read there, never kept here.
+//! (`DriveInfo::volume`), read there, never kept here.
 
 use std::path::Path;
 
@@ -27,15 +27,15 @@ impl Volume {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 impl Volume {
     /// The volume the system temp directory is on: where every test's temp dir and scratch is.
     /// A volume no drive has: a test's second axis on the one real disk it has.
-    pub(crate) fn fake(id: u64) -> Self {
+    pub fn fake(id: u64) -> Self {
         Self(id)
     }
 
-    pub(crate) fn temp() -> Self {
+    pub fn temp() -> Self {
         match Self::of(&std::env::temp_dir()) {
             Ok(volume) => volume,
             Err(error) => panic!("test: the temp dir's volume: {error}"),

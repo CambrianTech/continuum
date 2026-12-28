@@ -26,6 +26,7 @@ use std::time::Instant;
 use llama::Model;
 
 use continuum_context::block::MemoryBlock;
+pub use continuum_types::ai::refusals::ContinuationLost;
 use std::sync::Arc;
 
 use crate::ai::inference_error::InferenceError;
@@ -53,27 +54,6 @@ enum Held {
     /// rendering, so no whole render is matched against them. Held for its lifetime, never read: owning the pieces is
     /// what keeps them alive.
     Spliced { _alive: Vec<Arc<MemoryBlock>> },
-}
-
-/// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
-/// her caller renders her whole prompt once (a start).
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum ContinuationLost {
-    #[error("no act of hers is held on this stream")]
-    NothingHeld,
-    #[error("her stream's last answered generation is {held:?}, not {asked:?}")]
-    OtherGeneration { held: RequestId, asked: RequestId },
-    /// No mind of hers is on this engine, bound or parked.
-    #[error("no mind of hers is on this engine")]
-    NotResident,
-    /// The engine holds her stream only through `shared` of the `seam` tokens the act appends after (a rewind,
-    /// a restore or a genes change between her acts).
-    #[error("the engine holds her stream through {shared} tokens, not the {seam} this act appends after")]
-    StreamMoved { shared: usize, seam: usize },
-    /// The tail does not open at the end of her turn: its first token is not the template's end-of-turn, so the
-    /// seam would hold her turn's end twice or never.
-    #[error("the tail does not open with her turn's end")]
-    SeamUnmarked,
 }
 
 /// Each stream's held state, one entry a stream, replaced at every act: bounded by the streams this engine

@@ -1,3 +1,4 @@
+use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 
 impl EngineGeneration {

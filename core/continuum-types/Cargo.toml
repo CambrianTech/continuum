@@ -1,0 +1,30 @@
+[package]
+name = "continuum-types"
+version = "0.1.0"
+edition = "2021"
+description = "What everything says to everything: a request, an answer, a model, an adapter (MODULE-ARCHITECTURE.md 9.0). No http, no airc, no llama."
+
+[dependencies]
+continuum-base = { workspace = true }
+continuum-host = { workspace = true } # the volume a path is on, as the OS names it
+continuum-tool-protocol = { workspace = true } # how a tool call reads and ends
+continuum-persona-engine = { workspace = true } # the activity a turn's fresh text is of
+continuum-blocks = { workspace = true } # the tier an engine found no room on; leaves with the memory cut
+continuum-context = { workspace = true } # what of a mind's view a request carries; leaves with the mind's cut
+async-trait = { workspace = true }
+dashmap = { workspace = true } # each open generation's sink
+schemars = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+ts-rs = { workspace = true }
+uuid = { workspace = true }
+
+[dev-dependencies]
+futures = { workspace = true }
+tempfile = { workspace = true }
+
+[features]
+test-fixtures = []

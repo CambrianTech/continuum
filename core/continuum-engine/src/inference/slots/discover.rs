@@ -6,6 +6,7 @@
 //! request, and the one growth relaunch was refused ("adopted checkpoint requires a known pool"):
 //! every resident's window stayed ~24k and Benchy's view turned over on 5 of 10 acts.
 
+use crate::inference::engine_residency::EngineProcess as _;
 use super::*;
 
 /// Why discovery came back without a pool (card 394017ed, f3ba3b56 item 5). A request refuses

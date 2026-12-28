@@ -16,6 +16,7 @@
 //! [`WeightResidency::observed_placement`]: crate::inference::weight_residency::WeightResidency::observed_placement
 //! [`main_lane_placement`]: super::main_lane_placement
 
+use crate::inference::engine_residency::EngineProcess as _;
 use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::llama_server::LanePlacement;
