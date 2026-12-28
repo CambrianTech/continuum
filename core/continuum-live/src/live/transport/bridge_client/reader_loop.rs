@@ -279,9 +279,8 @@ impl Tracks {
                 continuum_bridge_protocol::BlockAnswer::Refused { want: want.want, short }
             }
         };
-        // wire protocol: control on the bridge socket is JSON. A want that cannot be answered would be waited on for good,
-        // so the connection ends, which answers all of it.
-        let Ok(payload) = serde_json::to_vec(&answer) else { return self.owed.end() };
+        // A want that cannot be answered would be waited on for good, so the connection ends, which answers all of it.
+        let Ok(payload) = serde_json::to_vec(&answer) else { return self.owed.end() }; // wire protocol: control on the bridge socket is JSON
         self.owed.queue.owe(MediaFrame::new(continuum_bridge_protocol::MediaKind::VideoBlockAnswer, channel, None, payload, "block-answer"));
     }
 
