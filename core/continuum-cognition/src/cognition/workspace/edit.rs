@@ -110,6 +110,8 @@ pub enum Decision {
 #[serde(rename_all = "kebab-case")]
 pub enum PassBy {
     Her,
+    /// The generation came back with nothing in it: no choice is read into that, hers or a gate's.
+    Empty,
     Gate { gate: Gate, marker: String },
 }
 
@@ -147,6 +149,7 @@ impl PassBy {
     pub fn decided_by(&self) -> &'static str {
         match self {
             PassBy::Her => "her",
+            PassBy::Empty => "empty",
             PassBy::Gate { gate, .. } => gate.name(),
         }
     }
@@ -154,7 +157,7 @@ impl PassBy {
     /// The gate that decided this pass; `None` when it was hers.
     pub fn gate(&self) -> Option<Gate> {
         match self {
-            PassBy::Her => None,
+            PassBy::Her | PassBy::Empty => None,
             PassBy::Gate { gate, .. } => Some(*gate),
         }
     }
@@ -162,8 +165,8 @@ impl PassBy {
 
 impl Decision {
     /// A bare pass with no stated reason — the anonymous silence a plain `PASS`
-    /// token or an empty generation resolves to. Convenience so the common
-    /// construction stays terse and every reasoned pass is visibly the exception.
+    /// token resolves to. Convenience so the common construction stays terse and
+    /// every reasoned pass is visibly the exception.
     pub fn pass() -> Self {
         Decision::Pass { reason: None, by: PassBy::Her }
     }

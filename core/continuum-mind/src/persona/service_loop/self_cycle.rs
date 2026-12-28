@@ -493,7 +493,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
         (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
-        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her, .. }, _) => Momentum::Slept,
+        (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her | crate::cognition::workspace::PassBy::Empty, .. }, _) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(
                 class = "persona.selftick.rested_on_repeat",
