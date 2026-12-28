@@ -233,6 +233,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           NATIVE_KEY: native-${{ matrix.platform }}-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'core/llama/build.rs', 'core/llama/cpu_target.rs', 'core/llama/msvc_cache.rs', 'core/llama/native_output.rs', 'tools/scripts/lib/cuda-targets.sh', 'tools/scripts/lib/core-features.sh', 'tools/scripts/lib/windows-build-env.sh', 'tools/scripts/generated/manifest.windows.ps1') }}
         run: |
           set -uo pipefail
@@ -310,6 +311,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           source tools/scripts/lib/published-archive.sh
@@ -364,6 +366,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ENGINE_KEY: published-engine-windows-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'tools/scripts/lib/win-engine.ps1', 'tools/scripts/lib/cuda-targets.ps1', 'tools/scripts/lib/install-common.ps1', 'tools/scripts/lib/cuda-targets.sh', 'core/llama/cpu_target_cli.rs') }}-cuda${{ env.CUDA_VERSION }}-sm${{ env.CUDA_COMPUTE_CAP }}-image${{ steps.runner-image.outputs.version }}-cmake${{ steps.runner-image.outputs.cmake }}
         run: |
           set -uo pipefail
@@ -407,6 +410,7 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           source tools/scripts/lib/published-archive.sh

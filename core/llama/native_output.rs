@@ -5,6 +5,10 @@
 //! 161912882115, 2026-12-28). A directory named by [`DIR_ENV`] holds that output beside the identity of everything that decides
 //! its bytes. The same identity: what is there is linked and nothing is compiled. Any difference: it is built there again.
 //! The fork with edits of its own has no identity, so it is always built, in Cargo's directory.
+//!
+//! One build owns the directory from here until its link is done, and a build script cannot hold it that long, so only a CI job
+//! may name one: its runner builds one thing. Sharing between a node's worktrees needs a directory per identity, never
+//! rewritten (card c71e1387; Codex on #6723).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,6 +61,10 @@ impl Kept {
     pub fn asked(fork: &Path, toolchain: &str) -> Option<Self> {
         println!("cargo:rerun-if-env-changed={DIR_ENV}");
         let dir = PathBuf::from(env::var_os(DIR_ENV).filter(|dir| !dir.is_empty())?);
+        if env::var_os("GITHUB_ACTIONS").is_none() {
+            println!("cargo:warning={DIR_ENV} is not taken: builds that share it would replace the libraries another is linking");
+            return None;
+        }
         let Some(commit) = commit_of(fork) else {
             println!("cargo:warning=the engine is compiled here and not kept: the fork's tree is not one commit");
             return None;
@@ -67,9 +75,6 @@ impl Kept {
     /// The output's directory, built by `build` unless it already is this build's.
     pub fn output(&self, build: impl FnOnce(&Path) -> PathBuf) -> io::Result<PathBuf> {
         fs::create_dir_all(&self.dir)?;
-        // two builds of one node share the directory: the second waits, then finds the first's
-        let lock = fs::File::create(self.dir.join("native.lock"))?;
-        lock.lock()?;
         println!("cargo:rerun-if-changed={}", self.dir.join(msvc_cache::STAMP).display()); // gone or another's: look again
         if msvc_cache::holds(&self.dir, &self.identity)? {
             return Ok(self.dir.clone());
