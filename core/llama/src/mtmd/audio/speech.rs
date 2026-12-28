@@ -163,13 +163,21 @@ pub enum Read<'s, 'c, 'm> {
     Whole(Speaking<'s, 'c, 'm>),
 }
 
-/// What the context holds for a line's next frame. A pipeline that makes its sound while its prompt is read decodes
-/// nothing through the context, so there is nothing to sample and no state to hand it.
+/// What the context holds for a line's next frame, each read on its own: the pipeline alone knows which it uses, and
+/// refuses a step that lacks what it needs. A pipeline that makes its sound while its prompt is read decodes nothing
+/// through the context, so there may be neither.
 #[derive(Clone, Copy)]
-enum Drives {
-    /// The context decoded the prompt: a token is sampled from its last row, and the frame is made from this state.
-    Backbone(NonNull<f32>),
-    Prompt,
+struct Drives {
+    /// The context has logits: a token is sampled from its last row for each frame.
+    sampled: Sampled,
+    /// The hidden state the next frame is made from: the context's after the prompt, then each frame's own.
+    state: Option<NonNull<f32>>,
+}
+
+#[derive(Clone, Copy)]
+enum Sampled {
+    FromLogits,
+    Nothing,
 }
 
 impl<'s, 'c, 'm> Reading<'s, 'c, 'm> {
@@ -181,15 +189,12 @@ impl<'s, 'c, 'm> Reading<'s, 'c, 'm> {
                 let lctx = self.speaker.lctx.as_ptr();
                 // the whole-buffer readers answer null where the row readers report an error
                 let (logits, states) = unsafe { (sys::llama_get_logits(lctx), sys::llama_get_embeddings(lctx)) };
-                let drives = match (logits.is_null(), states.is_null()) {
-                    (true, _) => Drives::Prompt,
-                    (false, true) => return Err(SpeechRefused::NoState),
-                    (false, false) => {
-                        let state = unsafe { sys::llama_get_embeddings_ith(lctx, -1) };
-                        Drives::Backbone(NonNull::new(state).ok_or(SpeechRefused::NoState)?)
-                    }
+                let sampled = if logits.is_null() { Sampled::Nothing } else { Sampled::FromLogits };
+                let state = match states.is_null() {
+                    true => None,
+                    false => Some(NonNull::new(unsafe { sys::llama_get_embeddings_ith(lctx, -1) }).ok_or(SpeechRefused::NoState)?),
                 };
-                Ok(Read::Whole(Speaking { speaker: self.speaker, drives }))
+                Ok(Read::Whole(Speaking { speaker: self.speaker, drives: Drives { sampled, state } }))
             }
             left if left > 0 => Ok(Read::More(self)),
             status => Err(SpeechRefused::Status(status)),
@@ -223,20 +228,25 @@ impl<'s, 'c, 'm> Speaking<'s, 'c, 'm> {
         u32::try_from(frames).ok().and_then(NonZeroU32::new)
     }
 
-    /// Make the next frame. Where the context decoded the prompt, the token is sampled here from its last row, as the
-    /// pipeline expects; where it did not, nothing is sampled and the sampler is left as it was.
+    /// Make the next frame. Where the context has logits, the token is sampled here from its last row, as the pipeline
+    /// expects; where it has none, nothing is sampled and the sampler is left as it was.
     pub fn frame(self, sampler: &mut Sampler) -> Result<Frame<'s, 'c, 'm>, SpeechRefused> {
-        let (sampled, state) = match self.drives {
-            Drives::Backbone(state) => (sampler.sample(self.speaker.lctx, -1), state.as_ptr().cast_const()),
-            Drives::Prompt => (sys::LLAMA_TOKEN_NULL, std::ptr::null()),
+        let sampled = match self.drives.sampled {
+            Sampled::FromLogits => sampler.sample(self.speaker.lctx, -1),
+            Sampled::Nothing => sys::LLAMA_TOKEN_NULL,
+        };
+        let state = match self.drives.state {
+            Some(state) => state.as_ptr().cast_const(),
+            None => std::ptr::null(),
         };
         let (mut next, mut ended) = (std::ptr::null(), false);
         let status = unsafe { sys::mtmd_helper_gen_audio_step_gen(self.speaker.pipeline.as_ptr(), sampled, state, &mut next, &mut ended) };
         if status != 0 {
             return Err(SpeechRefused::Status(status));
         }
-        match (NonNull::new(next.cast_mut()), ended, self.drives) {
-            (Some(state), false, Drives::Backbone(_)) => Ok(Frame::Made(Speaking { speaker: self.speaker, drives: Drives::Backbone(state) })),
+        // the state a frame gives back is the pipeline's own, kept as given until the next step
+        match (NonNull::new(next.cast_mut()), ended) {
+            (Some(state), false) => Ok(Frame::Made(Speaking { speaker: self.speaker, drives: Drives { sampled: self.drives.sampled, state: Some(state) } })),
             _ => Ok(Frame::Ended(Spoken { speaker: self.speaker })),
         }
     }
