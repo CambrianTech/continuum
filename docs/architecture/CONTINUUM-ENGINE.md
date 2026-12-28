@@ -645,6 +645,51 @@ window a step while a start shrinks it; residency keeps warm the KV of a context
   21:16:57Z, view 155,173 of 181,901 granted, one act's append measured at 96,862 chars, re-prefilled 54,701 tokens to
   restore 1,195 chars.
 
+#### Her work in hand: what no decision lowers
+
+**Built.** Her work in hand is data her sources mark on their items (`Item::in_hand`), read off state her memory
+already keeps (`working_memory/in_hand.rs`, `InHand`): the read of each file she is editing where her hands stand, and
+her own note on what each edit did. A start keeps those whole beside her newest (`view/allot.rs`), and the cache
+decision never collapses them (`cases::start`, `protected`). It is never a separate allowance: each is charged to its
+source's grant like any item.
+
+**Why a view well under its window is still collapsed.** Holding has a price per act (above), so the decision cuts
+when the cut has paid, wherever the wall is. The M5, 2026-12-28, 5e8913d956, all three collapses of 10:51-12:03Z
+(`delib.view.cache`):
+
+| When | Held of allowed (tokens) | Freed | Re-prefilled | Price per held token an act | Pays after | Held as laid |
+|---|---|---|---|---|---|---|
+| 11:07:42Z | 58,081 of 59,120 | 37,591 | 14,956 | 0.00719 | 55 acts | 112 acts |
+| 11:18:31Z | 476,052 of 481,628 | 352,080 | 59,454 | 0.00507 | 33 acts | 84 acts |
+| 11:35:19Z | 416,146 of 843,311 | 375,211 | 26,329 | 0.01004 | 7 acts | 144 acts |
+
+The third is the case in question: 49 pct of what she was allowed, and the cut had paid twenty times over. That is the
+rule working. What the rule does not yet know is one kind of work in hand.
+
+**Proposed (2026-12-28, with Cormac and Codex): the newest note on a card she holds is in hand.** A mind who holds a
+card writes notes on it as she goes (`work/note`): where she is, what she ruled out, what is next. That note is her own
+statement of her work in progress, and nothing else in her view says it; lowered to a summary, she reads the card again
+and starts the step over (the same loss as the "item 4 is done" note of 2026-11-14 that `InHand::notes` was built for,
+on a card instead of a file).
+
+- **The fact and its owner.** `InHand` gains her held notes: for each card she holds now, her newest note on it made
+  under her present claim. One item per held card, so the protected set grows with the cards she holds and never with
+  her acts.
+- **Keyed by the claim, never by the card's name or the call's text.** An act that is a note on a card records its
+  typed subject when it is made (the card and the claim it was made under, from the command's own parameters), beside
+  the verbs an act record already carries (`ActionRecord::verbs`). Her act log today holds only the call as text
+  (`operation`), and a subject parsed back out of it would be a second owner of the fact.
+- **Both ways.** Protection is read each act from her claims, so it ends by itself: a newer note on the same card under
+  the same claim takes its place, and a claim that is released, ended or replaced by a new one (the card changed hands
+  and came back) protects nothing. From her next decision the old note is priced like any item.
+- **Nothing is added about her.** The note is the item she already holds, kept at its whole; no line restates it and
+  nothing re-sends it (THE-WHOLE-MIND §7, "Nothing is added about her").
+- **Measured where it can fail.** Every collapse reports how many held cards had their newest note lowered
+  (`delib.view.cache`); the number is 0, and anything else is a defect with the card and claim named.
+- **Validator first** (`continuum-context` replay, seconds): a held card's note behind large results, under a priced
+  cut and under an overflow start, stays whole; with a newer note the older one is collapsible; after release, and
+  after a new claim on the same card, the old note is collapsible; two held cards keep one note each.
+
 #### The object map of a mind's context (2026-12-05)
 
 `continuum-context` holds about 130 public types in 40 files. Charted by purpose and data, they fall into eight
