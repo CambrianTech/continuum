@@ -241,9 +241,22 @@ fn route(candidate: &Candidate<'_>, need: Option<&Need<'_>>, was_on: bool) -> Ro
     else {
         return Route::Unrouted;
     };
-    let weight = ((similarity - floor) / (1.0 - floor)).clamp(ON_THE_EDGE, AT_THE_CENTER);
+    let weight = depth(similarity, floor);
     let inside = weight > 0.0 || (was_on && similarity >= leave);
     Route::Distance { similarity, floor, leave, weight, inside }
+}
+
+/// PURE: how deep a perception at `similarity` is in a region that begins at `floor`. A cosine rounds past 1, so a gene
+/// signed by one text has an edge just above it: outside is decided by the edge, never by the sign of a quotient whose
+/// two halves are then both negative.
+fn depth(similarity: f32, floor: f32) -> f32 {
+    if similarity <= floor {
+        return ON_THE_EDGE;
+    }
+    if floor >= AT_THE_CENTER {
+        return AT_THE_CENTER; // a region of one point, and the perception on it
+    }
+    ((similarity - floor) / (AT_THE_CENTER - floor)).min(AT_THE_CENTER)
 }
 
 /// Her phenotype for the next turn, composed from `perception` (what her mind is on: the turn's
