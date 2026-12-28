@@ -235,6 +235,8 @@ enum Unmade {
     Call(#[from] uuid::Error),
     #[error("a luma ring with a zero dimension or no slots")]
     Ring,
+    #[error("the camera files' place has a name that is not UTF-8, so the bridge cannot be told it")]
+    Path,
     #[error("the node's regions could not be reached: {0}")]
     Node(#[from] continuum_kernel::resources::topology::NoNode),
     #[error(transparent)]
@@ -250,7 +252,7 @@ impl Unmade {
                 TierKind::Flash => continuum_bridge_protocol::Short::Drive { bytes: *bytes as u64 },
                 TierKind::Vram | TierKind::Unified | TierKind::Ram | TierKind::Pinned => continuum_bridge_protocol::Short::Memory { bytes: *bytes as u64 },
             }),
-            Self::Call(_) | Self::Ring | Self::Node(_) | Self::Files(_) => None,
+            Self::Call(_) | Self::Ring | Self::Path | Self::Node(_) | Self::Files(_) => None,
         }
     }
 }
@@ -277,7 +279,9 @@ impl Tracks {
                 continuum_bridge_protocol::BlockAnswer::Refused { want: want.want, short }
             }
         };
-        let Ok(payload) = serde_json::to_vec(&answer) else { return }; // wire protocol: the answer's strings and numbers always encode
+        // wire protocol: control on the bridge socket is JSON. A want that cannot be answered would be waited on for good,
+        // so the connection ends, which answers all of it.
+        let Ok(payload) = serde_json::to_vec(&answer) else { return self.owed.end() };
         self.owed.queue.owe(MediaFrame::new(continuum_bridge_protocol::MediaKind::VideoBlockAnswer, channel, None, payload, "block-answer"));
     }
 
@@ -306,6 +310,16 @@ impl Tracks {
             owed.queue.owe(MediaFrame::new(continuum_bridge_protocol::MediaKind::VideoBlockRelease, channel, None, payload, "frame-release"));
         };
         let CameraFiles { reader, luma, block, ring, names } = camera_files::make(place, (self.regions)()?.as_ref(), wanted, released)?;
+        let told = |path: &std::path::Path| path.to_str().map(str::to_owned).ok_or(Unmade::Path);
+        let granted = continuum_bridge_protocol::BlockAnswer::Granted {
+            want: want.want,
+            files: continuum_bridge_protocol::GrantedFiles {
+                generation: wanted.generation.0,
+                frames: told(&block.path)?,
+                len: block.len,
+                luma: told(&ring.path)?,
+            },
+        };
         continuum_base::probe!(
             class = "live.camera.block_opened",
             call = %call,
@@ -319,15 +333,6 @@ impl Tracks {
             slots = u64::from(want.slots),
             "a camera's frames have a new block: its first, or a frame that outgrew the last"
         );
-        let granted = continuum_bridge_protocol::BlockAnswer::Granted {
-            want: want.want,
-            files: continuum_bridge_protocol::GrantedFiles {
-                generation: wanted.generation.0,
-                frames: block.path.to_string_lossy().into_owned(),
-                len: block.len,
-                luma: ring.path.to_string_lossy().into_owned(),
-            },
-        };
         let opened_by = reader.opening();
         let track_sid: std::sync::Arc<str> = seen.track_sid.into();
         // the track's last files, if any, close here, before the ring of its new ones opens
