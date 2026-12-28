@@ -389,7 +389,7 @@ mod tests {
         let of = || Publication { activity, channel: "asha".into() };
         let mut asha = Speaker::new(dir.path(), &rings, of(), 4);
         let opens = || -> Openings {
-            let mut wants = Wants::default();
+            let mut wants = Wants::of_mind("me".into());
             wants.members(&[activity]);
             wants.open(activity, Wanted::Every(ChannelKind::Voice)).unwrap();
             wants.of(&rings.channels())
