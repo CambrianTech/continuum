@@ -246,12 +246,12 @@ frame. They take the same form and the same owner:
 | | Picture rows (today) | Heard rows |
 |---|---|---|
 | Form | `Projected`, beside `Generated`, `Tokens` and `Text` | the same form: rows, their span of time, the encoder's identity |
-| Made | once per frame and layout | once per mix and stretch of time, at the pace of the sound |
+| Made | once per frame and layout | once per mix, stretch of time and state lineage (the join epoch, each voice's gain and configuration, and for an encoder whose rows depend on sampled tokens, those too), at the pace of the sound |
 | Key | the frame's identity, the layout, the projector | the mix (the voices summed and those left out), the sample range on the node's media clock, the encoder, its stream epoch and the size of the pushes it was stepped after (measured on LFM3-Omni-2B, Intel Mac, 2026-12-28: the same samples in 1 s pushes and in 20 ms pushes give rows 0.6 pct apart, cause not established, so one fixed push size per encoder, catching up included) |
 | Shared | every viewer of that frame at that layout takes the same rows | every listener of that mix takes the same rows; the sound is encoded once however many hear it |
-| Hers | her permit, her cursor, her place in her own sequence | the same: permits per listener, a cursor per listener, rows from her joining only |
+| Hers | her permit, her cursor, her place in her own sequence | the same: permits per listener, rows from her joining only, and a cursor that moves only after her decode of those rows has landed |
 | Kept | sealed under her key with her turn; a handle reopens it or says it is gone | the same chain; a stretch that left the cache reopens as an unheard interval, never as later sound |
-| Lowered | to a smaller level by the one priced decision | to its words (a transcript the same model made, typed as one) and then to a handle, oldest first, never the newest |
+| Lowered | to a smaller level by the one priced decision | to its words (the timed annotation of the level below: her own exact line for a resident, the shared recognizer's for a voice without words; typed as which) and then to a handle, oldest first, never the newest |
 
 - **One cache owner.** Heard rows are blocks of the one block layer, placed and evicted by the placer that places
   picture rows and KV. No row cache beside it, and no encoder that holds rows of its own past the step that made them.
@@ -276,15 +276,17 @@ higher?"). Proposed; Codex's answer on the glance shape is pending.
 | Level | What she gets | Made | Cost |
 |---|---|---|---|
 | Who and words | per voice: who is speaking, when, and the words | always on in a call, once per voice, read by everyone | a resident's own words are exact already (the line she spoke, with its sample range): no recognizer runs for her. A small streaming recognizer runs only for people and for voices that arrive without their words |
-| The mix, where someone sounds | rows of her mix only for spans above a speaker's floor; a silent stretch is a typed gap of that length and costs no rows | at the pace of the sound, once per mix | 12.7 rows a second of speech on LFM3-Omni (measured); silence free |
+| The mix, where someone sounds | native rows of voiced windows of her mix, delivered to a mind whose model hears without her asking, each with a little sound before and after it so no word is clipped; a quiet stretch is a cue of its length; a loss is an explicit gap, and the encoder starts a new stream across it | at the pace of the sound, once per mix and lineage | 12.7 rows a second of speech on LFM3-Omni (measured); quiet free |
 | A closer listen, by her choice | a stretch, or one voice alone, encoded at full detail | when she asks | a cold start of the encoder on that stretch, said as one |
 
 - **Low res is fewer rows, not fewer bits.** Sample rate and bitrate do not change what her window pays; the encoder's
-  row rate does. The exact saving is silence. Rows pooled in time (every second or fourth) are a guess until read back:
-  the same speech at full and pooled rows, counting the words the text half still gets (Cormac measures, LFM3-Omni).
+  row rate does. The exact saving is quiet. Pooling projected rows in time is not a level: it is tried only in a
+  controlled test that reads back words, timing and prosody (Cormac, LFM3-Omni), and ships only if that passes.
 - **The sound is kept as samples, for minutes.** 16 kHz mono `i16` is 32,000 bytes a second, 1.92 MB a minute; rows are
-  about three times that (12.7 x 2048 floats a second on LFM3-Omni) plus the encoding. So a mix keeps minutes of samples
-  as blocks of the block layer, budgeted there, and a closer listen encodes the stretch asked for. The 2 s of today's
+  about three times that (12.7 x 2048 floats a second on LFM3-Omni) plus the encoding. What is kept is each
+  PUBLICATION's samples, budgeted as blocks of the block layer: a mix cannot give one speaker back, and any mix is a
+  sum of what is kept. A closer listen, of the mix or of one voice, encodes the stretch asked for, and native rows are
+  reused for as long as they are resident. The 2 s of today's
   ring is only a size. No compressed second form, and no full-rate rows made for listeners who did not ask.
 - **The transcript is the detector, not the hearing.** It is what lets a mind who is busy elsewhere notice she was
   named, as a detection lets her notice a face; what she hears when she attends is the sound. On a node whose minds
