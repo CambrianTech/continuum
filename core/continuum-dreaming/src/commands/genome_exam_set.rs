@@ -176,7 +176,7 @@ crate::action_command! {
     /// lane for as long as it sits, and decides nothing about any gene.
     pub struct GenomeExamSet {
         /// Filled when the examiner starts.
-        pub sitter: Arc<OnceLock<Running<SetSitter>>>,
+        sitter: Arc<OnceLock<Running<SetSitter>>>,
     }
     name: "genome/exam-set",
     access: Privileged,
