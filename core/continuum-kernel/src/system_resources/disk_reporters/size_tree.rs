@@ -134,10 +134,33 @@ struct NodeWalk {
     deferred_descents: Vec<(PathBuf, PathBuf)>,
 }
 
-/// Walk `path`, skipping `skip` (its child nodes) and never following a link; a directory `claim` names is
-/// measured whole and reported apart (and still counted in `own`). A directory below the class's root counts its own
-/// entry, so that entry leaves with it when it is removed and only its node is re-walked.
-fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_itself: bool, budget: &mut u64) -> NodeWalk {
+/// What a descent carries through the recursion (card a90fc524 Req 2 keeps the pass's credit line here): whom this
+/// class claims directories for, whether `path` counts its own entry, and the credits left. Values that travel
+/// together are one struct; the budget stays an `Option` — `None` is steady state (no cap), and absence is never
+/// defaulted into a MAX sentinel standing in for "unlimited".
+struct Walk<'a> {
+    claim: Option<Claim<'a>>,
+    budget: &'a mut Option<u64>,
+}
+
+impl Walk<'_> {
+    /// Spend one credit; steady state (`None`) spends nothing.
+    fn spend(&mut self) {
+        if let Some(left) = self.budget.as_mut() {
+            *left = left.saturating_sub(1);
+        }
+    }
+
+    /// Whether this pass's credits are spent: further descents wait as dirty nodes of their own (Req 2).
+    fn spent(&self) -> bool {
+        self.budget.is_some_and(|left| left == 0)
+    }
+}
+
+/// Walk `path`, skipping `skip` (its child nodes) and never following a link; a directory the carry's `claim` names
+/// is measured whole and reported apart (and still counted in `own`). A directory below the class's root counts its
+/// own entry, so that entry leaves with it when it is removed and only its node is re-walked.
+fn walk_node(path: &Path, skip: &[PathBuf], counts_itself: bool, carry: &mut Walk<'_>) -> NodeWalk {
     let mut found = NodeWalk { own: TreeWalk::default(), subdirs: Vec::new(), claimed: Vec::new(), repositories: Vec::new(), deferred_descents: Vec::new() };
     let Ok(entries) = std::fs::read_dir(path) else { return found };
     found.own.entries = u64::from(counts_itself);
@@ -151,35 +174,35 @@ fn walk_node(path: &Path, skip: &[PathBuf], claim: Option<Claim<'_>>, counts_its
             Ok(metadata) if metadata.is_file() => {
                 found.own.entries = found.own.entries.saturating_add(1);
                 found.own.bytes = found.own.bytes.saturating_add(metadata.len());
-                *budget = budget.saturating_sub(1); // the stat is this pass's price (Req 2)
+                carry.spend(); // the stat is this pass's price (Req 2)
                 continue;
             }
             // a link, a junction, another kind or an entry gone meanwhile: one entry holding no bytes of its own
             _ => {
                 found.own.entries = found.own.entries.saturating_add(1);
-                *budget = budget.saturating_sub(1);
+                carry.spend();
                 continue;
             }
         }
         // Cold-start credits (card a90fc524 Req 2): past the line, further descents wait as dirty nodes of their own
         // while the level being counted finishes — no entry is skipped between passes. A completed tree never spends
-        // them: steady-state passes carry u64::MAX and this check never fires.
-        if *budget == 0 {
+        // them: steady-state passes carry None and this check never fires.
+        if carry.spent() {
             found.deferred_descents.push((path.to_path_buf(), child));
             continue;
         }
-        *budget = budget.saturating_sub(1); // the descent itself costs one credit
+        carry.spend(); // the descent itself costs one credit
         if child.join(".git").exists() {
             found.repositories.push(child.clone());
         }
-        let below = match claim.and_then(|claim| claim(&child)) {
+        let below = match carry.claim.and_then(|owner_claim| owner_claim(&child)) {
             Some((owner, derived)) => {
                 let walk = super::walk_tree(&child);
                 found.claimed.push(Claimed { path: child.clone(), owner, derived, walk });
                 TreeWalk { bytes: walk.bytes, entries: walk.entries.saturating_add(1) }
             }
             None => {
-                let mut deeper = walk_node(&child, &[], claim, true, budget);
+                let mut deeper = walk_node(&child, &[], true, carry);
                 found.claimed.append(&mut deeper.claimed);
                 found.repositories.append(&mut deeper.repositories);
                 found.deferred_descents.append(&mut deeper.deferred_descents);
@@ -249,10 +272,13 @@ impl SizeTree {
             root.path.clone()
         };
         let dirty = work.len();
-        let mut credits = budget.unwrap_or(u64::MAX);
+        // The credit line stays an Option all the way down: None is steady state (no cap), Some(credits) cold start —
+        // absence is never defaulted into a quantity (card a90fc524 Req 2).
+        let mut credits = budget;
         let walked: Vec<(PathBuf, NodeWalk)> = work.into_iter().map(|(path, skip)| {
             let counts_itself = path != root_path;
-            let walk = walk_node(&path, &skip, claim, counts_itself, &mut credits);
+            let mut descent = Walk { claim, budget: &mut credits };
+            let walk = walk_node(&path, &skip, counts_itself, &mut descent);
             (path, walk)
         }).collect();
         let mut root = self.0.lock();
@@ -439,7 +465,7 @@ mod tests {
 
         // A file root never spends credits and never reports Partial (card a90fc524 Req 3).
         let file = tempfile::NamedTempFile::new().unwrap();
-        let mut file_tree = SizeTree::new(file.path().to_path_buf());
+        let file_tree = SizeTree::new(file.path().to_path_buf());
         file_tree.note_whole_walked();
         assert_eq!(file_tree.coverage(), Coverage::Complete);
     }

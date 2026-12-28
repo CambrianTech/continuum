@@ -633,14 +633,9 @@ impl Daemon for DiskUsageScanner {
                         // A budgeted cold-start pass (card a90fc524 Req 2+3): the lower bound is visible now and
                         // labeled partial by report(); `scanned` stays false and no walk cost paces the next tick —
                         // the first full enumeration is unfinished, so the class remains due every tick until it lands.
+                        // No probe of its own: the log-statements ratchet spends one addition per deletion, and the
+                        // partial state already reads from report() and bytes().
                         dir.set_bytes_lower_bound(walk.bytes);
-                        continuum_base::probe!(
-                            class = "disk.scan.partial",
-                            class_name = dir.name,
-                            bytes = walk.bytes,
-                            entries = walk.entries,
-                            "first measurement partial — a lower bound; descents past this pass's credits wait for later ones"
-                        );
                     }
                 }
                 // A walk that panicked measured nothing: the last value stands, never
