@@ -124,7 +124,9 @@ impl ResourcePool for AircWorktreePool {
             // A drain that did not finish says why: its exit code and what it wrote last (the M5, 2026-12-28: four
             // drains answered only "failed" at High disk pressure, and nothing recorded the reason).
             let (outcome, code, said) = match capture("airc", &["work", "cleanup", "--force", "--home", home_arg], bound) {
-                Captured::Exited { code: Some(0), .. } => ("ok", Some(0), String::new()),
+                // A pass that finished says what it swept on its last stdout line (airc card b8945f5c: removed, kept by
+                // reason, unjudged), so a drain that freed little is explained as well as one that failed.
+                Captured::Exited { code: Some(0), stdout, .. } => ("ok", Some(0), last_lines(&stdout)),
                 Captured::Exited { code, stderr, .. } => ("failed", code, last_lines(&stderr)),
                 Captured::TimedOut => ("timed_out", None, String::new()),
                 Captured::Unstartable { error } => ("unstartable", None, error),
@@ -144,9 +146,9 @@ impl ResourcePool for AircWorktreePool {
     }
 }
 
-/// The end of what a failed drain wrote: its last three lines, where a command says what stopped it.
-fn last_lines(stderr: &str) -> String {
-    let lines: Vec<&str> = stderr.lines().filter(|line| !line.trim().is_empty()).collect(); // cold: once per failed drain
+/// The end of what a drain wrote: its last three lines, where a command says what it did or what stopped it.
+fn last_lines(written: &str) -> String {
+    let lines: Vec<&str> = written.lines().filter(|line| !line.trim().is_empty()).collect(); // cold: once per drain, minutes apart
     lines[lines.len().saturating_sub(3)..].join(" | ")
 }
 
