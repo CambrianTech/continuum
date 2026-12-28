@@ -110,7 +110,7 @@ fn shared(before: &[String], after: &[String]) -> usize {
 fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
     let memory = WorkingMemory::new(8);
     memory.record_receipt("I ran code/list Result: 4 files");
-    memory.record_settlement("listed", None);
+    memory.answers("listed", None);
     let memory_streams = MemoryStreams::of(&memory, uuid::Uuid::nil(), continuum_persona_engine::protocol::ActivityId(uuid::Uuid::from_u128(1)));
     let first = streams(0, "RECALL: the repro lives in tests/");
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &ordered(&first, &memory_streams, conversation_first), whole)
@@ -119,7 +119,7 @@ fn two_acts_and_a_turnover(conversation_first: bool) -> (usize, usize, usize) {
 
     // Her next act: another result, the room slid by one turn, recall says something new.
     memory.record_receipt("I ran code/read(main.rs) Result: 120 lines");
-    memory.record_settlement("read it", None);
+    memory.answers("read it", None);
     let next = streams(1, "RECALL: main.rs calls the parser");
     let sources = ordered(&next, &memory_streams, conversation_first);
     view.advance(&sources);
@@ -341,7 +341,7 @@ fn what_is_hers_in_a_prompt_is_what_was_rendered_into_it_whatever_her_view_does_
     let mind = continuum_base::mind_room::mind_room_id(persona);
     let memory = WorkingMemory::new(8);
     memory.record_receipt_in("I ran code/list Result: 4 files", mind);
-    memory.record_settlement("listed", Some(mind));
+    memory.answers("listed", Some(mind));
     let memory_streams = MemoryStreams::of(&memory, persona, crate::cognition::context_streams::activity::of_room(mind));
     let first = streams(0, "RECALL: the repro lives in tests/");
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &LlmDeliberationFaculty::view_sources(&first, Some(&memory_streams)), whole)
@@ -356,7 +356,7 @@ fn what_is_hers_in_a_prompt_is_what_was_rendered_into_it_whatever_her_view_does_
 
     // her tail changes inside the epoch, then her view starts again without her acts: read now, it holds nothing private
     memory.record_receipt_in("I ran code/read Result: 9 lines", mind);
-    memory.record_settlement("read it", Some(mind));
+    memory.answers("read it", Some(mind));
     view.advance(&LlmDeliberationFaculty::view_sources(&streams(1, "RECALL: main.rs calls the parser"), Some(&memory_streams)));
     let (shed, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &LlmDeliberationFaculty::view_sources(&first, None), whole).expect("test: one grant per source");
     assert_eq!(super::super::Hers::of(Some(&shed)).as_sent(fitted, fitted).privacy(), Privacy::Open, "a read of her view as the request leaves says open");

@@ -30,7 +30,7 @@ fn her_actions_say_honestly_what_has_executed() {
     assert!(rendered(&memory).contains("nothing has executed yet"));
 
     memory.record_receipt_in("I ran code/shell(ls) Result: ok", ROOM);
-    memory.record_settlement("listed", Some(ROOM));
+    memory.answers("listed", Some(ROOM));
     memory.record_fact("chose silence — said nothing to the room");
     memory.record_fact("chose silence — said nothing to the room (again)");
     assert!(!memory.has_receipt(), "precondition: the receipt's ring entry aged out");
@@ -57,7 +57,7 @@ fn her_view_survives_a_restart_in_her_checkpoint() {
 
     let memory = WorkingMemory::new(8);
     memory.record_receipt_in("I ran code/list Result: 4 files", ROOM);
-    memory.record_settlement("listed", Some(ROOM));
+    memory.answers("listed", Some(ROOM));
     let actions = Actions { memory: &memory, persona: uuid::Uuid::nil(), activity: ACTIVITY };
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
@@ -121,7 +121,7 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
 
     let memory = WorkingMemory::new(8);
     memory.record_receipt_in("I ran code/list Result: 4 files", ROOM);
-    memory.record_settlement("listed the four files", Some(ROOM));
+    memory.answers("listed the four files", Some(ROOM));
     let actions = Actions { memory: &memory, persona: uuid::Uuid::nil(), activity: ACTIVITY };
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap();
@@ -175,7 +175,7 @@ fn a_view_from_an_older_build_is_dropped_and_authoritative_state_survives() {
 fn an_unsaved_result_never_collapses_to_a_line_nothing_reopens() {
     let memory = WorkingMemory::new(8);
     memory.record_receipt_in("I ran code/shell(cat Cargo.toml) Result: [package] name = \"x\"", ROOM);
-    memory.record_settlement("read the manifest", Some(ROOM));
+    memory.answers("read the manifest", Some(ROOM));
     let (acts, _) = memory.action_renderings();
     let act = acts.last().expect("the act is on record");
     assert!(act.stored.is_none(), "an unsaved result is resident: nothing to load");
@@ -329,9 +329,9 @@ fn a_restore_keeps_her_thoughts_and_settlements_in_order_under_the_same_keys() {
     use super::thoughts::Thoughts;
     let memory = WorkingMemory::new(8);
     memory.record("checking the parser branch", uuid::Uuid::nil());
-    memory.record_settlement("the regression tests failed", Some(ROOM));
+    memory.answers("the regression tests failed", Some(ROOM));
     memory.record("so the fix is at checks.py:118", uuid::Uuid::nil());
-    memory.record_settlement("the regression tests passed", Some(ROOM));
+    memory.answers("the regression tests passed", Some(ROOM));
     let chain = |memory: &WorkingMemory| {
         Thoughts { memory, persona: uuid::Uuid::nil(), activity: ACTIVITY }.items().into_iter().map(|item| (item.key().to_owned(), item.id(), item.full().text.clone())).collect::<Vec<_>>()
     };
@@ -384,7 +384,7 @@ fn a_repeated_settlement_reaches_her_view_as_its_own_occurrence() {
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&thoughts as &dyn Source<_>], whole).unwrap(); // unwrap: one grant per claim cannot mismatch
     for state in ["passed", "failed", "passed"] {
-        memory.record_settlement(&format!("all regression tests {state}"), Some(ROOM));
+        memory.answers(&format!("all regression tests {state}"), Some(ROOM));
         view.advance(&[&thoughts as &dyn Source<_>]);
     }
     let text = view.render().map(|m: &super::ContextMessage| m.text.clone()).collect::<Vec<_>>().join("\n");
@@ -411,10 +411,10 @@ fn her_unchanged_reread_reaches_her_view_as_a_repeat_and_an_undeclared_act_never
     // Each act settles before the next, as her turn does: an act still in flight rides whole
     // after her view, so it enters the actions stream once it is settled.
     memory.record_receipt_typed(&[act("read_file", Some("src/parse.rs"))], &body, Some(ROOM), unsaved());
-    memory.record_settlement("read", Some(ROOM));
+    memory.answers("read", Some(ROOM));
     assert_eq!(view.advance(&[&actions as &dyn Source<_>]).repeats, 0);
     memory.record_receipt_typed(&[act("read_file", Some("src/parse.rs"))], &body, Some(ROOM), unsaved());
-    memory.record_settlement("read again", Some(ROOM));
+    memory.answers("read again", Some(ROOM));
     assert_eq!(view.advance(&[&actions as &dyn Source<_>]).repeats, 1);
     let text = view.render().map(|m: &super::ContextMessage| m.text.clone()).collect::<Vec<_>>().join("\n");
     assert_eq!(text.matches(body.as_str()).count(), 1, "the whole arrives once");
@@ -425,7 +425,7 @@ fn her_unchanged_reread_reaches_her_view_as_a_repeat_and_an_undeclared_act_never
     let (mut view, _) = View::start(&continuum_context::cost::Chars, Vec::new(), &[&actions as &dyn Source<_>], whole).unwrap(); // unwrap: one grant per claim cannot mismatch
     for _ in 0..2 {
         memory.record_receipt_typed(&[act("code/write", Some("src/parse.rs"))], "wrote 40 lines", None, unsaved());
-        memory.record_settlement("wrote", Some(ROOM));
+        memory.answers("wrote", Some(ROOM));
         assert_eq!(view.advance(&[&actions as &dyn Source<_>]).repeats, 0, "an undeclared act is never a repeat");
     }
 
@@ -438,7 +438,7 @@ fn her_unchanged_reread_reaches_her_view_as_a_repeat_and_an_undeclared_act_never
     let mut repeats = 0;
     for _ in 0..2 {
         memory.record_receipt_typed(&[act("git_status", None)], &status, Some(ROOM), unsaved());
-        memory.record_settlement("checked", Some(ROOM));
+        memory.answers("checked", Some(ROOM));
         repeats += view.advance(&[&actions as &dyn Source<_>]).repeats;
     }
     assert_eq!(repeats, 1, "an unchanged status, asked again, arrives as a repeat");
@@ -534,7 +534,7 @@ mod activity_views {
     fn a_single_view_from_before_activities_is_dropped_never_bound() {
         let memory = WorkingMemory::new(8);
         memory.record_receipt_in("I ran code/list Result: 4 files", ROOM);
-        memory.record_settlement("listed the four files", Some(ROOM));
+        memory.answers("listed the four files", Some(ROOM));
         // The older shape: one `context_view` at the snapshot's top level, no views by activity.
         let view = serde_json::to_string(&view_of("from before activities", Visibility::Shared)).expect("encode the view");
         let current = serde_json::to_string(&memory.snapshot()).expect("encode");
@@ -577,7 +577,7 @@ mod activity_views {
         memory.record("in B: the review wants a test", room_b);
         memory.record_receipt_in("I ran code/read parse.rs", room_a);
         memory.record_receipt_in("I ran work/get 6342", room_b);
-        memory.record_settlement("A: fixed at checks.py:118", Some(room_a));
+        memory.answers("A: fixed at checks.py:118", Some(room_a));
         let render = |activity| {
             let streams = super::super::MemoryStreams::of(&memory, uuid::Uuid::nil(), activity);
             let texts: Vec<String> = streams.thoughts.items().into_iter().chain(streams.actions.items()).map(|item| item.full().text.clone()).collect();

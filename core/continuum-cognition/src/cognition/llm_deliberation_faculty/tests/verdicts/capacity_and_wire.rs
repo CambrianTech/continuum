@@ -528,7 +528,7 @@ async fn tool_use_response_becomes_an_act_verdict() {
     memory.set_scope(Some("task-b".into()));
     assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "another task cannot inherit it");
     memory.set_scope(Some("task-a".into()));
-    memory.record_settlement("finished", Some(room));
+    memory.answers("finished", Some(room));
     assert!(faculty.messages_unfitted(&ws, None).action_statement.is_none(), "settlement ends this decision");
 }
 

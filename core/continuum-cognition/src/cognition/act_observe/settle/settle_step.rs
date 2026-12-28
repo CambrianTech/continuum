@@ -179,6 +179,9 @@ pub async fn settle_step(
                 // Whole: what of it her trail shows is the trail's levels in her view's one
                 // allocation, never a head cut at a window share here (FLOW §2d).
                 body.working_memory.record_settlement(&text, Some(ws.activity_room_id));
+                if let Some(through) = through {
+                    body.working_memory.settles(through);
+                }
                 // Unfulfilled-promise backstop (#122): a Speak that NARRATES action
                 // (first-person intent + fence) which nothing lifted/executed —
                 // reaching this arm means no format recognized it — leaves her
@@ -371,7 +374,7 @@ pub async fn settle_step(
         Some(Decision::Pass { reason, by }) => {
             // Her own choice closes what she was shown; a gate's refusal of her draft, or an empty generation, is none.
             if let (crate::cognition::workspace::PassBy::Her, Some(body), Some(through)) = (&by, cycle.acting(), through) {
-                body.working_memory.passed_on(through);
+                body.working_memory.settles(through);
             }
             SettleStep::Passed { reason, by }
         }
