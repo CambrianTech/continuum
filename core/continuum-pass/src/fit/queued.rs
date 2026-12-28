@@ -1,8 +1,35 @@
 //! The fit as an owned submission: everything it touches, kept through the device's work (see [`crate::queued`]).
 
-use super::{Fit, FitRefused, Fitting};
+use super::{Fit, FitRefused, Fitting, Plan};
 use crate::queued::{Hold, Lands, Queues};
-use crate::{Ran, Read, Refused, Scope, Slot};
+use crate::{Addressed, Ran, Read, Refused, Scope, Slot};
+use continuum_blocks::Region;
+use continuum_host::mapped_region::Mapping;
+
+/// A plan and one exclusive set of its intermediate rows, borrowed for one submission. A [`Fitting`] owns the two
+/// together; an owner that keeps them apart (a layout's plan shared by every frame, the rows lent to one frame at
+/// a time) brings them here.
+pub struct Rows<'a> {
+    plan: &'a Plan,
+    working: &'a mut Addressed<Region>,
+}
+
+impl<'a> Rows<'a> {
+    /// Refused when `working` holds fewer bytes than the plan's passes write between them.
+    pub fn new(plan: &'a Plan, working: &'a mut Addressed<Region>) -> Result<Self, FitRefused> {
+        match working.mapped_len() {
+            holds if holds < plan.working_bytes => Err(FitRefused::WorkingShort { holds, writes: plan.working_bytes }),
+            _ => Ok(Self { plan, working }),
+        }
+    }
+}
+
+impl Fitting {
+    /// This fitting's plan and rows, for one submission.
+    pub fn rows(&mut self) -> Rows<'_> {
+        Rows { plan: &self.plan, working: &mut self.working }
+    }
+}
 
 /// Everything one fit touches, owned: the frame it reads, its plan and scratch, and where the fitted frame goes.
 pub struct Submission<D: Queues, H: Hold> {
@@ -42,12 +69,12 @@ impl<D: Queues> Fit<D> {
     /// the graph that reads it). Refused before any device work.
     ///
     /// # Safety
-    /// As [`Queues::begin`]: `source`, `fitting` and the lent range stay where they are, written by nobody else,
-    /// until the device has ended the work this returns, or it is dropped uncommitted.
-    pub unsafe fn begin_into<H: Hold>(&self, device: &D, source: &H, fitting: &mut Fitting, fitted: D::Lent<'_>) -> Result<D::Begun, FitRefused> {
-        fitting.plan.holds(source.view().len(), D::lent_len(&fitted))?;
-        let Fitting { plan, working } = fitting;
-        let super::Plan { steps, .. } = plan.as_ref();
+    /// As [`Queues::begin`]: `source`, the plan and rows of `rows`, and the lent range stay where they are,
+    /// written by nobody else, until the device has ended the work this returns, or it is dropped uncommitted.
+    pub unsafe fn begin_into<H: Hold>(&self, device: &D, source: &H, rows: Rows<'_>, fitted: D::Lent<'_>) -> Result<D::Begun, FitRefused> {
+        let Rows { plan, working } = rows;
+        plan.holds(source.view().len(), D::lent_len(&fitted))?;
+        let Plan { steps, .. } = plan;
         let shared = [Read::View(source.view()), Read::Tables(&plan.tables)];
         let mut scope = Scope { shared: &shared, held: &mut [crate::Writable::Scratch(working)], lent: &mut [fitted] };
         // SAFETY: the caller's promise is `Queues::begin`'s
@@ -62,7 +89,7 @@ impl<D: Queues> Fit<D> {
         let begun = {
             let Submission { source, fitting, into } = &mut submission;
             // SAFETY: the submission owns all three ranges through Landing::land.
-            unsafe { self.begin_into(device, source, fitting, D::lend(into)) }
+            unsafe { self.begin_into(device, source, fitting.rows(), D::lend(into)) }
         };
         match begun {
             Ok(begun) => {

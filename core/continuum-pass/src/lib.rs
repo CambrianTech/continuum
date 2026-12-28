@@ -160,6 +160,8 @@ pub enum NotAddressable {
     PastItsMapping,
     /// A lent range starts or ends inside one of the words a kernel addresses it by.
     SplitsAWord,
+    /// A lent buffer, or the queue its owner reads it on, belongs to another device than this adapter's.
+    AnothersDevice,
 }
 
 /// The regions one submission works on: those only read, which other submissions may read meanwhile, and those

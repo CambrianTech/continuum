@@ -37,7 +37,7 @@ mod queued; // the fit as an owned submission that nobody waits on
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Landed, Submission, Unqueued};
+pub use queued::{Landed, Rows, Submission, Unqueued};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
