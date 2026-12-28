@@ -654,7 +654,7 @@ build_core_bins() {
   # --timings: every deploy leaves which crates it rebuilt and how long each took, in
   # $CARGO_TARGET_DIR/cargo-timings/ (cargo-timing.html is the last build; dated copies beside it). The crate cuts
   # are judged by this, never by a guess at what is slow (Joel, 2026-12-28: "We have slowed to a slog").
-  cargo build --timings --manifest-path "$CORE_MANIFEST" "${bin_args[@]}" $PROFILE_FLAG $features
+  cargo build --manifest-path "$CORE_MANIFEST" --timings "${bin_args[@]}" $PROFILE_FLAG $features
 }
 
 # ── #296 swept-artifact guard ────────────────────────────────────────
