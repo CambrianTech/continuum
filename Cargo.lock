@@ -3159,15 +3159,21 @@ name = "continuum-embedding"
 version = "0.1.0"
 dependencies = [
  "async-trait",
- "continuum-engine",
+ "continuum-base",
+ "continuum-host",
  "continuum-kernel",
- "continuum-memory",
+ "continuum-types",
+ "futures",
  "inventory",
+ "rayon",
  "schemars",
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
  "ts-rs 12.0.1",
+ "uuid",
+ "wide",
 ]
 
 [[package]]
@@ -3187,6 +3193,7 @@ dependencies = [
  "continuum-blocks",
  "continuum-cli-lifecycle",
  "continuum-context",
+ "continuum-embedding",
  "continuum-flow",
  "continuum-host",
  "continuum-kernel",
@@ -3234,7 +3241,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "continuum-base",
- "continuum-engine",
+ "continuum-embedding",
  "continuum-kernel",
  "dashmap",
  "serde",
@@ -3626,7 +3633,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "continuum-base",
- "continuum-engine",
+ "continuum-embedding",
  "continuum-kernel",
  "dashmap",
  "inventory",
@@ -3996,7 +4003,7 @@ dependencies = [
  "async-trait",
  "chrono",
  "continuum-base",
- "continuum-embedding",
+ "continuum-engine",
  "continuum-genome",
  "continuum-kernel",
  "dashmap",
