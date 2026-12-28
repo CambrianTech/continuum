@@ -478,4 +478,17 @@ fn a_filed_verdict_moves_the_obligation_out_of_owed() {
     let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 6_000).expect("rooted");
     assert!(h.obligations.is_empty(), "a verdict on the latest submission settles it: {:?}", h.obligations);
     assert_eq!(h.settled_obligations.len(), 1);
+
+    // Fable's first point on 04938ae4: a FAILED verdict on HER card is the one landed verdict that
+    // still owes an act — rendered as the send-back it is, never under "nothing owed". (The review-card
+    // half stays settled whatever its outcome: her filed verdict settles what she owed.)
+    let mut sent_back = fresh;
+    sent_back.review_id = airc_work::WorkReviewId::from_uuid(Uuid::from_u128(94));
+    sent_back.outcome = airc_work::WorkReviewOutcome::Failed;
+    note_owned(me, &owned, &[sent_back], 6_500);
+    let h = compose(me, TornBy::Periodic, Some(std::path::Path::new("root")), None, 7_000).expect("rooted");
+    assert!(h.obligations.is_empty(), "{:?}", h.obligations);
+    let line = render_on_wake(&h, "abc", 7_000);
+    assert!(!line.contains("you owe nothing more"), "{line}");
+    assert!(line.contains("Failed") && line.contains("owes the fix and a resubmission"), "{line}");
 }

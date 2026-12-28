@@ -107,9 +107,13 @@ pub struct Handoff {
     pub staged: Option<Staged>,
     /// Review cards she holds (owed by her) and her own cards in Review (owed to her).
     pub obligations: Vec<airc_lib::WorkCard>,
-    /// Obligations whose verdict has already landed at the seam: rendered as decided — at most
-    /// awaiting merge/closure — never as owed. `serde(default)` so a record written before this
-    /// field still reads (empty), and an old reader ignores it.
+    /// Obligations whose verdict has already landed at the seam, each with the outcome that decided it
+    /// (a Failed one on her own card renders as the send-back it is — Fable's send-back of 04938ae4).
+    /// The record rides in VolatileSnapshot, which has NO version to bump: its documented compatibility
+    /// is additive `serde(default)` fields — "None on snapshots from before this field" describes every
+    /// field of the snapshot, including `handoff` itself — and the only version-guarded format nearby
+    /// (the checkpoint-adoption plan) guards its own file. An older saved record therefore reads with
+    /// this empty; said in the PR as well.
     #[serde(default)]
     pub settled_obligations: Vec<SettledObligation>,
 }
@@ -602,15 +606,35 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             out.push_str(&format!("\n   - {who} {id8} ({})", card.title.trim()));
         }
     }
-    if !h.settled_obligations.is_empty() {
+    // A FAILED verdict on HER card is the one landed verdict that still owes an act — the fix and a
+    // resubmission (Fable's send-back of 04938ae4): it gets its own line, never under "nothing owed".
+    // The review-card half stays settled whatever its outcome: her filed verdict settles what she owed.
+    let decided: Vec<&SettledObligation> = h
+        .settled_obligations
+        .iter()
+        .filter(|s| s.card.reviews.is_some() || s.outcome != airc_work::WorkReviewOutcome::Failed)
+        .collect();
+    let send_backs: Vec<&SettledObligation> = h
+        .settled_obligations
+        .iter()
+        .filter(|s| s.card.reviews.is_none() && s.outcome == airc_work::WorkReviewOutcome::Failed)
+        .collect();
+    if !decided.is_empty() {
         out.push_str("\n  Obligations already decided at the seam — nothing owed, do not re-act on them:");
-        for settled in &h.settled_obligations {
+        for settled in decided {
             let id8 = airc_core::shown_id::shown_form(settled.card.card_id.as_uuid());
             if settled.card.reviews.is_some() {
                 out.push_str(&format!("\n   - review card {id8} ({}): a {:?} verdict landed {} — it waits on merge or closure at most; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
             } else {
                 out.push_str(&format!("\n   - your card {id8} ({}): a {:?} verdict landed {} — what follows (merge or resubmission) is the board's to say; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
             }
+        }
+    }
+    if !send_backs.is_empty() {
+        out.push_str("\n  A verdict landed that DOES owe you an act:");
+        for settled in send_backs {
+            let id8 = airc_core::shown_id::shown_form(settled.card.card_id.as_uuid());
+            out.push_str(&format!("\n   - your card {id8} ({}): a Failed verdict landed {} — you owe the fix and a resubmission; re-read the review before acting.", settled.card.title.trim(), ago_phrase(settled.at_ms, now_ms)));
         }
     }
     out.push_str(
