@@ -41,6 +41,11 @@ pub enum Voiceless {
     Unmade(#[from] Unmade),
 }
 
+/// How many spans a voice ring of `a_second` spans a second keeps: as long as her own does.
+pub(crate) fn kept(a_second: u32) -> Option<NonZeroU16> {
+    u16::try_from(a_second * u32::from(KEPT.get()) / u32::from(SPANS_A_SECOND)).ok().and_then(NonZeroU16::new)
+}
+
 pub struct OwnVoice {
     of: Publication,
     opening: Opening,

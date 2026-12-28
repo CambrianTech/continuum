@@ -263,58 +263,6 @@ mod tests {
     // Bridge protocol tests
     // =========================================================================
 
-    /// Test audio frame encoding/decoding through the bridge protocol.
-    /// Verifies PCM survives the JSON + binary payload round-trip.
-    #[test]
-    fn test_bridge_audio_frame_roundtrip() {
-        use continuum_bridge_protocol::{decode_frame, encode_frame, BridgeEvent};
-
-        // Create test audio
-        let gen = TestAudioGenerator::new(AUDIO_SAMPLE_RATE);
-        let samples = gen.generate_formant_speech(1600, Vowel::A);
-
-        // Encode as bridge event + binary payload
-        let event = BridgeEvent::AudioFrame {
-            call_id: "test-call".to_string(),
-            speaker_id: "test-speaker".to_string(),
-            speaker_name: "Test".to_string(),
-            track_sid: "TR_123".to_string(),
-            sample_count: samples.len() as u32,
-        };
-
-        let json = serde_json::to_vec(&event).unwrap();
-        let pcm_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let frame = encode_frame(&json, Some(&pcm_bytes));
-
-        // Decode
-        let len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-        let (decoded_json, decoded_bin) = decode_frame(&frame[4..4 + len]);
-
-        let decoded_event: BridgeEvent = serde_json::from_slice(decoded_json).unwrap();
-        let decoded_samples: Vec<i16> = decoded_bin
-            .unwrap()
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect();
-
-        // Verify
-        assert_eq!(
-            decoded_samples, samples,
-            "PCM samples corrupted in round-trip"
-        );
-        match decoded_event {
-            BridgeEvent::AudioFrame {
-                sample_count,
-                speaker_name,
-                ..
-            } => {
-                assert_eq!(sample_count, samples.len() as u32);
-                assert_eq!(speaker_name, "Test");
-            }
-            _ => panic!("Wrong event type decoded"),
-        }
-    }
-
     /// Test video frame encoding/decoding through the bridge protocol.
     /// Verifies RGBA pixels survive the binary payload round-trip.
     #[test]

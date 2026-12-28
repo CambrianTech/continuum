@@ -1,5 +1,7 @@
 use super::*;
 
+mod voice_tracks; // a voice that comes from a call: its ring made here, opened once the bridge has it mapped
+
 pub(super) fn reader_loop(
     mut stream: Stream,
     connection: &Arc<Connection>,
@@ -7,8 +9,6 @@ pub(super) fn reader_loop(
     let mut buf = vec![0u8; 4 * 1024 * 1024];
     let mut data = Vec::new();
 
-    // Audio processing state per speaker (call_id + speaker_id → VAD state)
-    let mut audio_processors: HashMap<String, AudioProcessor> = HashMap::new();
     // Inbound binary media channels (bound once via MediaChannelOpened).
     let mut tracks = Tracks { bound: HashMap::new(), owed: Arc::clone(connection), regions: crate::media::frame_block::node, place: None, join: crate::media::camera_files::place };
 
@@ -57,6 +57,7 @@ pub(super) fn reader_loop(
                         call,
                         block,
                         names,
+                        voice,
                     }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
@@ -147,9 +148,26 @@ pub(super) fn reader_loop(
                                 );
                             }
                         }
+                        // The note names a span already in the voice's ring: indexed, never read or copied here.
+                        continuum_bridge_protocol::MediaKind::VoiceSpan => {
+                            let noted = continuum_frame_block::header::parse_voice_note(channel, payload).map(|note| match voice {
+                                Some(voice_tracks::Voice::Open { of, opening }) => crate::media::voice_ring::voices().note(of, *opening, note),
+                                Some(voice_tracks::Voice::Made { .. }) | None => false,
+                            });
+                            if !matches!(noted, Ok(true)) {
+                                continuum_base::probe!(
+                                    class = "live.voice_ring.note_dropped",
+                                    channel = u64::from(channel),
+                                    track_sid = track_sid.as_ref(),
+                                    unreadable = noted.is_err(),
+                                    "a voice note was dropped: unreadable, or its voice has no ring open"
+                                );
+                            }
+                        }
                         continuum_bridge_protocol::MediaKind::VideoRgba
                         | continuum_bridge_protocol::MediaKind::VideoBlockRelease
-                        | continuum_bridge_protocol::MediaKind::VideoBlockAnswer => {} // never reached: `takes` refused them above
+                        | continuum_bridge_protocol::MediaKind::VideoBlockAnswer
+                        | continuum_bridge_protocol::MediaKind::VoiceAnswer => {} // never reached: `takes` refused them above
                     },
                     None => {
                         clog_warn!("🌉 media frame on unbound in-channel {channel} — dropped");
@@ -162,7 +180,7 @@ pub(super) fn reader_loop(
             let frame_data = data[4..4 + frame_len].to_vec();
             data.drain(..4 + frame_len);
 
-            let (json_bytes, binary) = continuum_bridge_protocol::decode_frame(&frame_data);
+            let (json_bytes, _) = continuum_bridge_protocol::decode_frame(&frame_data); // no event of this build carries a payload
 
             // Try as BridgeResponse first (has request_id)
             if let Ok(response) = serde_json::from_slice::<BridgeResponse>(json_bytes) {
@@ -178,7 +196,7 @@ pub(super) fn reader_loop(
 
             // Try as BridgeEvent (pushed from bridge)
             if let Ok(event) = serde_json::from_slice::<BridgeEvent>(json_bytes) {
-                handle_bridge_event(event, binary, &mut audio_processors, &mut tracks);
+                handle_bridge_event(event, &mut tracks);
             }
         }
     }
@@ -216,8 +234,8 @@ struct Tracks {
 /// Whether a channel bound to `bound` takes a frame of `kind`: its own kind, and a video channel also the notes
 /// of its luma ring. A kind the core only sends is taken by no channel.
 fn takes(bound: continuum_bridge_protocol::MediaKind, kind: continuum_bridge_protocol::MediaKind) -> bool {
-    use continuum_bridge_protocol::MediaKind::{AudioPcm, VideoBlock, VideoLuma};
-    matches!((bound, kind), (AudioPcm, AudioPcm) | (VideoBlock, VideoBlock | VideoLuma))
+    use continuum_bridge_protocol::MediaKind::{AudioPcm, VideoBlock, VideoLuma, VoiceSpan};
+    matches!((bound, kind), (AudioPcm, AudioPcm) | (VideoBlock, VideoBlock | VideoLuma) | (VoiceSpan, VoiceSpan))
 }
 
 /// Who a video track's frames are of.
@@ -246,15 +264,31 @@ enum Unmade {
 impl Unmade {
     /// What had no room, when that is why.
     fn short(&self) -> Option<continuum_bridge_protocol::Short> {
-        use continuum_blocks::{RegionRefusal::NoRoom, TierKind};
         match self {
-            Self::Files(crate::media::camera_files::Unmade::Refused(NoRoom { bytes, tier })) => Some(match tier {
-                TierKind::Flash => continuum_bridge_protocol::Short::Drive { bytes: *bytes as u64 },
-                TierKind::Vram | TierKind::Unified | TierKind::Ram | TierKind::Pinned => continuum_bridge_protocol::Short::Memory { bytes: *bytes as u64 },
-            }),
-            Self::Call(_) | Self::Ring | Self::Path | Self::Node(_) | Self::Files(_) => None,
+            Self::Files(files) => short_of(files),
+            Self::Call(_) | Self::Ring | Self::Path | Self::Node(_) => None,
         }
     }
+}
+
+/// What a producer's files had no room in, when that is why they were not made.
+fn short_of(unmade: &crate::media::camera_files::Unmade) -> Option<continuum_bridge_protocol::Short> {
+    use continuum_blocks::{RegionRefusal::NoRoom, TierKind};
+    match unmade {
+        crate::media::camera_files::Unmade::Refused(NoRoom { bytes, tier }) => Some(match tier {
+            TierKind::Flash => continuum_bridge_protocol::Short::Drive { bytes: *bytes as u64 },
+            TierKind::Vram | TierKind::Unified | TierKind::Ram | TierKind::Pinned => continuum_bridge_protocol::Short::Memory { bytes: *bytes as u64 },
+        }),
+        _ => None, // every other refusal is told by its own probe
+    }
+}
+
+/// This connection's place for the names of the files its producers fill, joined at its first one.
+fn joined(place: &mut Option<continuum_blocks::Instance>, join: fn() -> std::io::Result<continuum_blocks::Instance>) -> std::io::Result<&continuum_blocks::Instance> {
+    Ok(match place {
+        Some(place) => place,
+        none => none.insert(join()?),
+    })
 }
 
 impl Tracks {
@@ -290,10 +324,7 @@ impl Tracks {
         let call = uuid::Uuid::parse_str(&seen.call_id)?;
         let side = |n| NonZeroU16::new(n).ok_or(Unmade::Ring);
         let ring = continuum_frame::LumaGeometry { width: side(want.ring.width)?, height: side(want.ring.height)?, slots: side(want.ring.slots)? };
-        let place = match &mut self.place {
-            Some(place) => place,
-            none => none.insert((self.join)().map_err(camera_files::Unmade::File)?),
-        };
+        let place = joined(&mut self.place, self.join).map_err(camera_files::Unmade::File)?;
         let wanted = Wanted {
             source: continuum_frame::SourceId(u32::from(channel)),
             generation: camera_files::next_generation(),
@@ -349,6 +380,7 @@ impl Tracks {
                 },
                 block: Some(reader),
                 names: Some(names),
+                voice: None,
             },
         );
         crate::media::luma_ring::rings().open(
@@ -369,6 +401,8 @@ struct PublishedTrack {
     block: Option<crate::media::frame_block::Reader>,
     /// The names of its files, until the bridge's first word of them says it has both mapped.
     names: Option<crate::media::camera_files::Names>,
+    /// A voice track's ring. Its listeners keep what they hold of it after the track is gone.
+    voice: Option<voice_tracks::Voice>,
 }
 
 impl Drop for PublishedTrack {
@@ -378,6 +412,9 @@ impl Drop for PublishedTrack {
     /// perception, handed what it did to the ring, is the one that says so. A track that mapped no block
     /// showed nothing and opened no ring: it has nothing to close.
     fn drop(&mut self) {
+        if let Some(voice_tracks::Voice::Open { of, opening }) = &self.voice {
+            crate::media::voice_ring::voices().close(of, *opening); // her listeners are told; a ring never opened has none
+        }
         let Some(block) = &self.block else { return };
         use crate::media::perception_ingest::{try_enqueue, IngestFrame, TrackClosed, VideoUpdate};
         let opening = block.opening();
@@ -399,34 +436,9 @@ pub fn install_human_audio_forwarder(tx: tokio::sync::mpsc::Sender<HumanAudioChu
     let _ = HUMAN_AUDIO_TX.set(tx);
 }
 
-/// Per-speaker audio processing state for the LEGACY JSON AudioFrame arm
-/// (kept as wire-compat while older bridges drain; the binary plane's
-/// per-channel state lives in [`InMediaBinding`]). track_sid was dropped when
-/// the accumulate-into-VAD path moved to the CallServer — routing needs only
-/// call + speaker identity.
-pub(super) struct AudioProcessor {
-    pub(super) call_id: String,
-    pub(super) speaker_id: String,
-    pub(super) speaker_name: String,
-    pub(super) frame_count: u64,
-}
-
-impl AudioProcessor {
-    pub(super) fn new(call_id: String, speaker_id: String, speaker_name: String) -> Self {
-        Self {
-            call_id,
-            speaker_id,
-            speaker_name,
-            frame_count: 0,
-        }
-    }
-}
-
 /// Handle a pushed event from the bridge.
 fn handle_bridge_event(
     event: BridgeEvent,
-    binary: Option<&[u8]>,
-    processors: &mut HashMap<String, AudioProcessor>,
     tracks: &mut Tracks,
 ) {
     match event {
@@ -436,6 +448,10 @@ fn handle_bridge_event(
         BridgeEvent::BlockWanted { channel, call_id, speaker_id, speaker_name, track_sid, block } => {
             tracks.grant(channel, Seen { call_id, speaker_id, speaker_name, track_sid }, block);
         }
+        BridgeEvent::VoiceWanted { channel, call_id, speaker_id, speaker_name, track_sid, voice } => {
+            tracks.grant_voice(channel, Seen { call_id, speaker_id, speaker_name, track_sid }, voice);
+        }
+        BridgeEvent::VoiceFilled { channel, want, clock } => tracks.voice_filled(channel, want, clock),
         BridgeEvent::MediaChannelOpened {
             channel,
             kind,
@@ -475,6 +491,7 @@ fn handle_bridge_event(
                     call,
                     block: None,
                     names: None,
+                    voice: None,
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,
@@ -485,69 +502,6 @@ fn handle_bridge_event(
                     },
                 },
             );
-        }
-        BridgeEvent::AudioFrame {
-            call_id,
-            speaker_id,
-            speaker_name,
-            track_sid: _,
-            sample_count: _,
-        } => {
-            // Decode PCM samples from binary payload
-            let samples: Vec<i16> = match binary {
-                Some(bytes) => bytes
-                    .chunks_exact(2)
-                    .map(|c| i16::from_le_bytes([c[0], c[1]]))
-                    .collect(),
-                None => return, // No audio data
-            };
-
-            let key = format!("{}:{}", call_id, speaker_id);
-            // its first frame is logged just below
-            let processor = processors
-                .entry(key)
-                .or_insert_with(|| AudioProcessor::new(call_id.clone(), speaker_id.clone(), speaker_name.clone()));
-
-            processor.frame_count += 1;
-            if processor.frame_count == 1 || processor.frame_count % 3000 == 0 {
-                let max_amp = samples.iter().map(|s| s.unsigned_abs()).max();
-                clog_info!(
-                    "🎤 Audio frame #{} from '{}': {} samples, max_amp={:?}",
-                    processor.frame_count,
-                    processor.speaker_name,
-                    samples.len(),
-                    max_amp
-                );
-            }
-
-            // THE WIRE THAT WAS NEVER RUN (closed 2026-09-01): these frames
-            // used to accumulate into perfect VAD-sized chunks and die in a
-            // TODO — the bridge heard the first audio frame and citizens never
-            // answered speech, because the pipeline simply STOPPED here. Now
-            // each frame forwards to the CallServer's existing VAD →
-            // speech-end → transcription path (the human's handle + VAD were
-            // minted by her WS-control join all along). This loop is a plain
-            // thread, so the hop to async land is one bounded channel; a full
-            // channel drops the frame (stay current, never backlog — the same
-            // rule the transcription semaphore applies downstream).
-            if let Some(tx) = HUMAN_AUDIO_TX.get() {
-                let chunk = HumanAudioChunk {
-                    call_id: processor.call_id.as_str().into(),
-                    user_id: processor.speaker_id.as_str().into(),
-                    samples,
-                };
-                if tx.try_send(chunk).is_err() && processor.frame_count % 500 == 1 {
-                    clog_warn!(
-                        "🎤 human-audio forwarder saturated — dropping frames from '{}' to stay current",
-                        processor.speaker_name
-                    );
-                }
-            } else if processor.frame_count == 1 {
-                clog_warn!(
-                    "🎤 no human-audio forwarder installed — speech from '{}' cannot reach STT",
-                    processor.speaker_name
-                );
-            }
         }
         BridgeEvent::ParticipantJoined {
             call_id,
@@ -570,9 +524,6 @@ fn handle_bridge_event(
                 continuum_base::shown_text::shown_text(&call_id),
                 continuum_base::shown_text::shown_text(&identity)
             );
-            // Clean up audio processor for this speaker
-            let key = format!("{}:{}", call_id, identity);
-            processors.remove(&key);
         }
         BridgeEvent::ListenerReady { call_id, join } => {
             tracks.owed.rooms.lock().ready(&call_id, join);
@@ -591,12 +542,9 @@ fn handle_bridge_event(
                 continuum_base::shown_text::shown_text(&call_id),
                 reason
             );
-            // The end of an earlier room of this call, said after its next one was ready, ends nothing here:
-            // the call's processors are hearing the room it has now.
+            // The end of an earlier room of this call, said after its next one was ready, ends nothing here.
             let ended_its_room = tracks.owed.rooms.lock().ended(&call_id, join, end);
             if ended_its_room {
-                // Clean up all processors for this call
-                processors.retain(|k, _| !k.starts_with(&format!("{}:", call_id)));
                 if matches!(end, RoomEnd::Replaced | RoomEnd::Ended) {
                     continuum_base::probe!(
                         class = "live.rooms.over",
@@ -667,7 +615,7 @@ mod tests {
             track_sid: "camera".into(),
             block: BlockWant { want, slot_len: 4096, slots, ring: LumaRing { width: 8, height: 8, slots: 4, per_second: 5 }, opened: BlockOpening { cause: BlockCause::First, layout, was: None } },
         };
-        handle_bridge_event(wanted, None, &mut HashMap::new(), tracks);
+        handle_bridge_event(wanted, tracks);
         let answers: Vec<_> = sent.drain().into_iter().filter(|frame| frame.header[5] == MediaKind::VideoBlockAnswer as u8).collect();
         assert!(answers.len() <= 1, "one answer to one want");
         answers.first().and_then(|frame| serde_json::from_slice(&frame.payload).ok())
@@ -719,7 +667,7 @@ mod tests {
         connection.changed.hear(counted).unwrap();
         let root = tempfile::tempdir().unwrap();
         let mut tracks = reading(Arc::clone(&connection), root.path()).unwrap();
-        let mut hear = |event| handle_bridge_event(event, None, &mut HashMap::new(), &mut tracks);
+        let mut hear = |event| handle_bridge_event(event, &mut tracks);
         let wanted: std::collections::HashSet<String> = ["call".to_string()].into();
 
         let join = continuum_bridge_protocol::ListenerJoin(1);

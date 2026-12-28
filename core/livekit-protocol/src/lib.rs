@@ -147,7 +147,8 @@ pub struct Protocol(pub u32);
 
 /// This build's media plane. A changed payload is a new number. 2: an [`MediaKind::AudioPcm`] payload the core sends is an
 /// utterance, its id first ([`voice_payload`]). 3: a video track asks for its files and the core makes them ([`BlockWant`]).
-pub const PROTOCOL: Protocol = Protocol(3);
+/// 4: a voice track that is not a person's asks for its ring ([`VoiceWant`]); the JSON `AudioFrame` event is gone.
+pub const PROTOCOL: Protocol = Protocol(4);
 
 /// The two sides do not read the media plane alike.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -199,16 +200,6 @@ pub enum Playout {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
 pub enum BridgeEvent {
-    /// Raw audio from a human participant (for VAD → STT processing).
-    /// Binary payload: i16 PCM samples (little-endian).
-    AudioFrame {
-        call_id: String,
-        speaker_id: String,
-        speaker_name: String,
-        track_sid: String,
-        sample_count: u32,
-    },
-
     /// Bind a BRIDGE-assigned inbound media channel (binary plane,
     /// 2026-09-01): after this, `(call_id, track_sid, kind)`'s media arrives
     /// as [`MEDIA_MAGIC`] binary frames on `channel` — identity once, then
@@ -234,6 +225,20 @@ pub enum BridgeEvent {
         track_sid: String,
         block: BlockWant,
     },
+
+    /// A voice track that is not a person's asks for the ring its samples go in. The core makes it, binds the track to
+    /// `channel` and answers with [`MediaKind::VoiceAnswer`]. Nothing of the voice is heard until then.
+    VoiceWanted {
+        channel: u16,
+        call_id: String,
+        speaker_id: String,
+        speaker_name: String,
+        track_sid: String,
+        voice: VoiceWant,
+    },
+
+    /// The bridge has the ring of `want` mapped, and says how its clock lies on the core's: listeners may open the voice.
+    VoiceFilled { channel: u16, want: u32, clock: BridgeClock },
 
     /// Stop accepting frames from this channel and release its publication.
     MediaChannelClosed { channel: u16 },
@@ -428,6 +433,48 @@ pub struct GrantedFiles {
     pub luma: String,
 }
 
+/// The ring a voice track needs: spans of at most `span` sample frames, `channels` samples to a frame, `rate` frames a
+/// second. How many spans it keeps is the core's to say.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceWant {
+    /// Which of the track's wants this is. An answer names it; one to an earlier want is void.
+    pub want: u32,
+    pub rate: u32,
+    pub channels: u16,
+    pub span: u16,
+}
+
+/// The core's answer to a [`VoiceWant`], the payload of [`MediaKind::VoiceAnswer`]: said once per want, never per span.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceAnswer {
+    /// The ring of `slots` spans is made at `ring`, its room claimed, for this track alone to fill. `generation` is its
+    /// own: every note carries it. `at` is the core's media clock, in microseconds, as it answered.
+    Granted { want: u32, generation: u32, ring: String, slots: u16, at: u64 },
+    Refused { want: u32, why: VoiceRefused },
+}
+
+/// Why a voice has no ring.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VoiceRefused {
+    /// The core speaks this voice itself: the track is its own, come back from the call, and is not forwarded.
+    Local,
+    /// No room. A later want may be granted.
+    Short(Short),
+    /// The core's `live.voice.ring_refused` says why.
+    Unmade,
+}
+
+/// The bridge's clock on the core's: `captured` on the bridge's was `arrived` on the core's, give or take `uncertain`,
+/// all in microseconds. Measured across one want and its answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgeClock {
+    pub captured: u64,
+    pub arrived: u64,
+    pub uncertain: u64,
+}
+
 /// What a refused block had no room in, and how many bytes it asked there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -492,6 +539,10 @@ pub enum MediaKind {
     VideoBlockAnswer = 5,
     /// The bridge wrote one entry of the channel's luma ring: which slot, which capture. No pixels.
     VideoLuma = 6,
+    /// The bridge wrote one span of the channel's voice ring: which slot, which sample frames, when. No samples.
+    VoiceSpan = 7,
+    /// The core's answer to a voice track's [`VoiceWant`]: a [`VoiceAnswer`], as JSON.
+    VoiceAnswer = 8,
 }
 
 impl MediaKind {
@@ -503,6 +554,8 @@ impl MediaKind {
             4 => Some(Self::VideoBlockRelease),
             5 => Some(Self::VideoBlockAnswer),
             6 => Some(Self::VideoLuma),
+            7 => Some(Self::VoiceSpan),
+            8 => Some(Self::VoiceAnswer),
             _ => None,
         }
     }
