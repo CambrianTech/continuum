@@ -230,6 +230,13 @@ fn main() {
         cfg.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
     }
 
+    // The engine's Metal backend is built and linked: what `metal_frame` (a camera frame fitted into the projector
+    // input) is compiled for. One fact, said once here, as `llama_cuda` is below.
+    let metal = cfg!(feature = "metal") && target_os == "macos";
+    println!("cargo:rustc-check-cfg=cfg(llama_metal)");
+    if metal {
+        println!("cargo:rustc-cfg=llama_metal");
+    }
     let cuda = cfg!(feature = "cuda") && (target_os == "linux" || target_env == "msvc");
     println!("cargo:rustc-check-cfg=cfg(llama_cuda)");
     if cuda {
@@ -495,6 +502,8 @@ fn main() {
     if cfg!(feature = "metal") && target_os == "macos" {
         let metal_header = submodule.join("ggml").join("include").join("ggml-metal.h");
         builder = builder.header(metal_header.to_str().unwrap());
+        let frame_header = submodule.join("ggml").join("include").join("ggml-metal-frame.h");
+        builder = builder.header(frame_header.to_str().unwrap());
     }
     if cuda {
         let cuda_header = submodule.join("ggml").join("include").join("ggml-cuda.h");

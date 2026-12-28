@@ -33,21 +33,13 @@ pub use llama::{FrameInput, FramePermit, FrameView, FrameWriter, MediaError};
 /// knows its fitted dimensions, device and memory tiers.
 pub fn native_input(view: FrameView, frame: llama::Framed, source: impl llama::FrameHold) -> FrameInput {
     FrameInput::new(view, move |owner, target| {
-        #[cfg(feature = "cuda")]
-        {
-            use continuum_kernel::resources::topology::Topology;
-            let fits = owner.cuda_fits(|tier| {
-                let regions = Topology::node(tier)
-                    .map_err(|e| MediaError::FramePreparation(e.to_string()))?;
-                Ok(Arc::new(regions))
-            })?;
-            fits.prepare(view, frame, source, target)
-        }
-        #[cfg(not(feature = "cuda"))]
-        {
-            let _ = (owner, target, frame, source);
-            Err(MediaError::UnsupportedFrame)
-        }
+        use continuum_kernel::resources::topology::Topology;
+        // which device fits it is the projector's fact (llama knows what it was built with); the node's tiers are ours
+        let tiers = |tier| match Topology::node(tier) {
+            Ok(regions) => Ok(Arc::new(regions) as Arc<dyn continuum_blocks::Regions>),
+            Err(e) => Err(MediaError::FramePreparation(e.to_string())),
+        };
+        owner.frame_writer(tiers, llama::HeldFrame { view, frame, source, target })
     })
 }
 

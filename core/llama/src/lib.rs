@@ -67,11 +67,13 @@ pub mod sys {
 
 #[cfg(llama_cuda)]
 pub mod cuda_frame;
+#[cfg(llama_metal)]
+pub mod metal_frame;
 mod mtmd;
 mod safe;
 mod decode_boundary;
 pub mod projector;
-pub use mtmd::{FrameCost, FrameInput, FramePermit, FrameView, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
+pub use mtmd::{FrameCost, FrameInput, FramePermit, FrameView, FrameWriter, HeldFrame, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 pub use safe::*;
 mod frame_fits;
 pub use frame_fits::{FrameDevice, FrameFits, Lent, Prepare};
