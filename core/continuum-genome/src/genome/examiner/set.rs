@@ -200,12 +200,17 @@ impl Paired {
     /// as unevenly or more.
     fn chance(self) -> f64 {
         let (differed, fewer) = (self.only_with + self.only_without, self.only_with.min(self.only_without));
-        let (mut term, mut tail) = (0.5f64.powi(differed as i32), 0.0); // a task count: far inside i32
+        // each of `differed` coins halves the count of ways. Halved as the count grows, never all at once: half to the
+        // power of 1,075 is zero, and a zero read as a chance calls an even split certain
+        let (mut ways, mut tail, mut coins) = (1.0f64, 0.0f64, differed);
         for k in 0..=fewer {
-            tail += term;
-            term *= f64::from(differed - k) / f64::from(k + 1);
+            tail += ways;
+            ways *= f64::from(differed - k) / f64::from(k + 1);
+            while coins > 0 && tail >= 1.0 {
+                (ways, tail, coins) = (ways / 2.0, tail / 2.0, coins - 1);
+            }
         }
-        (2.0 * tail).min(1.0)
+        (2.0 * (0..coins).fold(tail, |tail, _| tail / 2.0)).min(1.0)
     }
 
     pub fn effect(self) -> SetEffect {
@@ -351,6 +356,12 @@ mod tests {
         assert_eq!(split(0, 7).effect(), SetEffect::Harms { chance: 0.015625 });
         assert_eq!(split(5, 5).effect(), SetEffect::NoneSeen { chance: 1.0 });
         assert!(matches!(split(8, 4).effect(), SetEffect::NoneSeen { chance } if (chance - 0.387_695_312_5).abs() < 1e-12));
+        // a long sitting (Codex on #6705): 1,099 that differed, one apart, were called with a chance of 0.0
+        for (more, fewer) in [(550, 549), (549, 550), (500, 499), (40_000, 40_000)] {
+            assert_eq!(split(more, fewer).effect(), SetEffect::NoneSeen { chance: 1.0 }, "{more} and {fewer}");
+        }
+        assert!(matches!(split(600, 499).effect(), SetEffect::Helps { chance } if (chance - 0.002541611689236497).abs() < 1e-12), "{:?}", split(600, 499).effect());
+        assert!(matches!(split(0, 3_000).effect(), SetEffect::Harms { .. }), "all on one side");
         let rows = [sat(true, false), sat(true, true), sat(false, true), sat(false, false)];
         assert_eq!(Paired::of(&rows, SetArm::Set), Paired { both: 1, neither: 1, only_with: 1, only_without: 1 });
         assert_eq!(Paired::of(&rows, SetArm::PlacedOnly), Paired::default(), "an arm that did not sit pairs nothing");

@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use continuum_base::time::EpochMs;
 use continuum_flow::Qos;
-use continuum_sage::component::{Component, Ctx, Inbox, Panicked, Running, Wiring};
+use continuum_sage::component::{Component, Ctx, Inbox, Key, Panicked, Running, Wiring};
 use tokio::sync::oneshot;
 
 use crate::genome::examiner::set::{verify, FrozenGene, NotFrozen, SetExam, SetExamReceipt, SetSitting};
@@ -56,6 +56,8 @@ struct Sitting {
     id: Uuid,
     exam: Arc<SetExam>,
     receipt: SetExamReceipt,
+    /// How often its last word was refused by the store. It is held until it is written.
+    refused: u32,
 }
 
 /// Why a set is not sat.
@@ -73,6 +75,8 @@ pub enum Sits {
     Verified(Result<(), NotFrozen>),
     Said(SetSaid),
     Ended(Result<Result<(), ExamRefusal>, Panicked>),
+    /// Write the last word again.
+    Keep,
 }
 
 impl SetSitter {
@@ -89,7 +93,7 @@ impl SetSitter {
         let exam = Arc::new(exam);
         let genes = Arc::clone(&exam);
         ctx.off(move || verify(&genes.genes), Sits::Verified);
-        self.sitting = Some(Sitting { id, exam, receipt });
+        self.sitting = Some(Sitting { id, exam, receipt, refused: 0 });
         Ok(id)
     }
 
@@ -99,9 +103,10 @@ impl SetSitter {
         ctx.run(async move { host.sit_set(&exam, &Keeper(inbox)).await }, Sits::Ended);
     }
 
-    /// Write the receipt as it now stands. One that ended is let go.
-    async fn keep(&mut self) {
-        let Some(Sitting { id, receipt, .. }) = &self.sitting else { return };
+    /// Write the receipt as it now stands. One that ended is let go once that is written, and not before: a store that
+    /// refuses is asked again, later each time, and until then no other set is sat over it.
+    async fn keep(&mut self, ctx: &mut Ctx<Self>) {
+        let Some(Sitting { id, receipt, refused, .. }) = &mut self.sitting else { return };
         let kept = self.receipts.update(*id, receipt).await;
         continuum_base::probe!(
             class = "genome.examiner.set",
@@ -109,19 +114,25 @@ impl SetSitter {
             persona = %receipt.persona_id,
             sat = receipt.sat.len() as u64,
             sitting = ?receipt.sitting,
-            error = ?kept.err(),
+            refused = u64::from(*refused),
+            error = ?kept.as_ref().err(),
             "a set's exam wrote its receipt"
         );
-        if receipt.sitting != SetSitting::Sitting {
-            self.sitting = None;
+        match (receipt.sitting == SetSitting::Sitting, kept) {
+            (true, _) => {} // the next task writes it whole
+            (false, Ok(())) => self.sitting = None,
+            (false, Err(_)) => {
+                *refused += 1;
+                ctx.after(Key::ONE, std::time::Duration::from_millis(100) * *refused, Sits::Keep);
+            }
         }
     }
 
-    async fn ends(&mut self, how: SetSitting) {
+    async fn ends(&mut self, how: SetSitting, ctx: &mut Ctx<Self>) {
         if let Some(sitting) = &mut self.sitting {
             sitting.receipt.sitting = how;
         }
-        self.keep().await;
+        self.keep(ctx).await;
     }
 }
 
@@ -156,16 +167,17 @@ impl Component for SetSitter {
                     self.run(&sitting.exam, ctx);
                 }
             }
-            Sits::Verified(Err(why)) => self.ends(SetSitting::Stopped { why: why.to_string() }).await,
+            Sits::Verified(Err(why)) => self.ends(SetSitting::Stopped { why: why.to_string() }, ctx).await,
             Sits::Said(what) => {
                 if let Some(Sitting { receipt, .. }) = &mut self.sitting {
                     receipt.takes(what);
                 }
-                self.keep().await;
+                self.keep(ctx).await;
             }
-            Sits::Ended(Ok(Ok(()))) => self.ends(SetSitting::Finished).await,
-            Sits::Ended(Ok(Err(ExamRefusal::NotNow(why) | ExamRefusal::Unexaminable(why)))) => self.ends(SetSitting::Stopped { why }).await,
-            Sits::Ended(Err(Panicked)) => self.ends(SetSitting::Stopped { why: "the sitting panicked".into() }).await,
+            Sits::Keep => self.keep(ctx).await,
+            Sits::Ended(Ok(Ok(()))) => self.ends(SetSitting::Finished, ctx).await,
+            Sits::Ended(Ok(Err(ExamRefusal::NotNow(why) | ExamRefusal::Unexaminable(why)))) => self.ends(SetSitting::Stopped { why }, ctx).await,
+            Sits::Ended(Err(Panicked)) => self.ends(SetSitting::Stopped { why: "the sitting panicked".into() }, ctx).await,
         }
     }
 }
@@ -270,6 +282,73 @@ mod tests {
             assert_eq!((kept.sat.len(), kept.without_record, kept.excluded), (2, 2, 1));
             assert_eq!(kept.paired(SetArm::Set, None).only_without, 2);
             assert_eq!(kept.sitting == SetSitting::Finished, !faults, "{:?}", kept.sitting);
+        }
+    }
+
+    /// Its receipt's row is gone when it ends: the store refuses the last word.
+    struct RowGone {
+        receipts: OrmStore<SetExamReceipt>,
+        gone: tokio::sync::mpsc::UnboundedSender<Uuid>,
+    }
+
+    #[async_trait::async_trait]
+    impl ExamHost for RowGone {
+        async fn sit(&self, _: &GeneExam) -> Result<ExamSitting, ExamRefusal> {
+            Err(ExamRefusal::NotNow("this host sits sets".into()))
+        }
+
+        async fn sit_set(&self, _: &SetExam, _: &dyn SetHears) -> Result<(), ExamRefusal> {
+            for (id, _) in self.receipts.find_all().await.expect("test: reads") {
+                assert!(self.receipts.delete(id).await.expect("test: deletes"));
+                self.gone.send(id).expect("test: waited for");
+            }
+            Ok(())
+        }
+    }
+
+    // what this catches (Codex on #6705): a sitting let go when its last word was not written, so its receipt says for ever
+    // that it still sits, and another set sat over it.
+    #[tokio::test]
+    async fn a_last_word_the_store_refused_is_written_when_it_can_be() {
+        let (adapter, tmp) = crate::orm::store::fresh_adapter().await;
+        let receipts = OrmStore::<SetExamReceipt>::new(adapter).await.expect("test: a store");
+        let path = tmp.path().join("gene.gguf");
+        std::fs::write(&path, b"abc").expect("test: a file");
+        let sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let set = || SetExam {
+            persona: Uuid::new_v4(),
+            base_model_id: "base".into(),
+            genes: vec![FrozenGene { path: path.clone(), sha256: sha256.into(), scale: 0.5, unplaced: false, trained_from: None }],
+            sets: Vec::new(),
+            at_most: NonZeroU32::MIN,
+        };
+        let (gone, mut taken) = tokio::sync::mpsc::unbounded_channel();
+        let kept = receipts.clone();
+        let host = Arc::new(RowGone { receipts: receipts.clone(), gone });
+        let running = start(SetSitter::new(host, kept), &continuum_sage::component::Bus::new(), OwnerId(Uuid::nil()), 0);
+        let ask = |exam: SetExam| {
+            let (answer, begun) = oneshot::channel();
+            let sitter = running.teller();
+            async move {
+                assert!(sitter.tell(Sits::Sit(exam, answer)).await);
+                begun.await.expect("test: answered")
+            }
+        };
+        let id = ask(set()).await.expect("test: begun");
+        assert_eq!(taken.recv().await, Some(id));
+        for _ in 0..50 {
+            assert!(matches!(ask(set()).await, Err(NotSat::Busy(held)) if held == id), "its last word is not written yet");
+        }
+        let unended = SetExamReceipt::begun(&set(), 0);
+        receipts.save(id, &unended).await.expect("test: the store takes it again");
+        let ended = async {
+            while receipts.find_by_id(id).await.expect("test: reads").expect("test: there").sitting != SetSitting::Finished {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(60), ended).await.expect("test: written once it could be");
+        while matches!(ask(set()).await, Err(NotSat::Busy(_))) {
+            tokio::task::yield_now().await;
         }
     }
 }
