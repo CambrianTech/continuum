@@ -156,9 +156,7 @@ impl Component for Projection {
             return;
         }
         let request = job.turn.request;
-        let error = |why: InferenceError| {
-            let _ = reply.send(TokenEvent::Error(why));
-        };
+        let error = |why: InferenceError| super::driver::tell(&reply, TokenEvent::Error(why));
         let Some(mut encoder) = self.encoder.take() else {
             return error(Unprojected::Worker.into());
         };

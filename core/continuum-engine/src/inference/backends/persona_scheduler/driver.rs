@@ -738,7 +738,7 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
 
 /// A gene set's identity: sorted `id:scale`, comma-joined; empty is the base model.
 /// Tell a turn's caller `event`. A caller that hung up has gone, and the probe says so.
-fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEvent) {
+pub(super) fn tell(caller: &tokio::sync::mpsc::UnboundedSender<TokenEvent>, event: TokenEvent) {
     if caller.send(event).is_err() {
         continuum_base::probe!(class = "persona.engine.caller_gone", "a turn's caller hung up before its answer");
     }
