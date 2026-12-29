@@ -23,12 +23,12 @@ use std::time::Duration;
 use super::measured::Chunk;
 
 /// The cost of a token in the part of one depth band that was read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DepthBand {
-    /// The depths chunks covered in this band, `from` inclusive to `to` exclusive: the band's own bounds only
-    /// where chunks reached them. A gap between two chunks inside one band is not told apart from it.
-    pub from: u64,
-    pub to: u64,
+    /// The depths chunks read in this band, as spans `(from, to)`, `to` exclusive, shallowest first; spans that
+    /// touch are one. A depth between two spans was not read: [`DepthCost::read`] prices it at this band's median
+    /// all the same, and a caller who needs coverage reads it here.
+    pub spans: Vec<(u64, u64)>,
     /// The chunks that read any of it, and the tokens of theirs that lie in it.
     pub steps: u64,
     pub tokens: u64,
@@ -58,16 +58,22 @@ pub struct DepthCost {
 }
 
 impl DepthCost {
-    /// The time to read the tokens from depth `from` to `to`, each at the median of the band it lies in. `None`
-    /// when the span is empty or any token of it lies at a depth no kept chunk read.
+    /// An estimate of the time to read the tokens from depth `from` to `to`, each at the median of the band it
+    /// lies in. Within one band (one doubling of depth) a gap between the shallowest and the deepest token read is
+    /// priced at that band's median: the estimate holds across it, and a read resumed past a gap still gets an
+    /// answer. It is no guarantee the depths were read; [`DepthBand::spans`] says which were. `None` when the span
+    /// is empty, or reaches a band nothing was read in, or runs shallower or deeper than a band was read.
     pub fn read(&self, from: u64, to: u64) -> Option<Duration> {
         if from >= to {
             return None;
         }
         let (mut at, mut micros) = (from, 0u64);
         while at < to {
-            let band = self.bands.iter().find(|band| band.from <= at && at < band.to)?;
-            let tokens = to.min(band.to) - at;
+            let (band, deepest) = self.bands.iter().find_map(|band| {
+                let (shallowest, deepest) = (band.spans.first()?.0, band.spans.last()?.1);
+                (shallowest <= at && at < deepest).then_some((band, deepest))
+            })?;
+            let tokens = to.min(deepest) - at;
             micros = micros.checked_add(tokens.checked_mul(band.median_us_per_token)?)?;
             at += tokens;
         }
@@ -112,12 +118,28 @@ fn floor_of(bucket: u16) -> u64 {
 /// One band's kept chunks.
 #[derive(Debug, Clone)]
 struct Kept {
-    /// The depths chunks covered in it.
-    covered: (u64, u64),
+    /// The depths chunks read in it: disjoint spans by their start, merged where they touch. One span while a
+    /// prompt is read through; more only where reads began apart and have not met.
+    spans: BTreeMap<u64, u64>,
     steps: u64,
     tokens: u64,
     /// How many tokens were read at each [`bucket`] of cost.
     costs: BTreeMap<u16, u64>,
+}
+
+impl Kept {
+    /// Take `read` into the spans, joining every span it overlaps or touches.
+    fn cover(&mut self, read: (u64, u64)) {
+        let (mut from, mut to) = read;
+        while let Some((&start, &end)) = self.spans.range(..=to).next_back() {
+            if end < from {
+                break;
+            }
+            self.spans.remove(&start);
+            (from, to) = (from.min(start), to.max(end));
+        }
+        self.spans.insert(from, to);
+    }
 }
 
 /// The kept chunks of one Core or one mind.
@@ -144,8 +166,8 @@ impl DepthBands {
         for index in band_of(at)..=band_of(end - 1) {
             let (low, high) = band_bounds(index);
             let read = (at.max(low), end.min(high));
-            let kept = self.bands.entry(index).or_insert(Kept { covered: read, steps: 0, tokens: 0, costs: BTreeMap::new() });
-            kept.covered = (kept.covered.0.min(read.0), kept.covered.1.max(read.1));
+            let kept = self.bands.entry(index).or_insert(Kept { spans: BTreeMap::new(), steps: 0, tokens: 0, costs: BTreeMap::new() });
+            kept.cover(read);
             kept.steps += 1;
             kept.tokens += read.1 - read.0;
             *kept.costs.entry(bucket(cost)).or_default() += read.1 - read.0;
@@ -165,7 +187,7 @@ impl DepthBands {
         let bands = self
             .bands
             .values()
-            .filter_map(|kept| Some(DepthBand { from: kept.covered.0, to: kept.covered.1, steps: kept.steps, tokens: kept.tokens, median_us_per_token: median(kept)? }))
+            .filter_map(|kept| Some(DepthBand { spans: kept.spans.iter().map(|(from, to)| (*from, *to)).collect(), steps: kept.steps, tokens: kept.tokens, median_us_per_token: median(kept)? }))
             .collect();
         Some(DepthCost { steps: self.steps, shallowest: self.shallowest, deepest: self.deepest, bands, fit: self.fit() })
     }
@@ -229,7 +251,7 @@ mod tests {
             steps.push(step(at, (512, 512 * 3_300)));
         }
         let Some(cost) = ledger(&steps).measured() else { panic!("steps were kept") };
-        let at = |depth: u64| cost.bands.iter().find(|band| band.from <= depth && depth < band.to).map(|band| band.median_us_per_token);
+        let at = |depth: u64| cost.bands.iter().find(|band| band.spans.iter().any(|span| span.0 <= depth && depth < span.1)).map(|band| band.median_us_per_token);
         assert!(at(20_000).is_some_and(|cost| near(cost, 2_500)), "{:?}", at(20_000));
         assert!(at(100_000).is_some_and(|cost| near(cost, 3_300)), "{:?}", at(100_000));
         assert_eq!(at(50_000), None, "between the two runs nothing was read");
@@ -267,7 +289,7 @@ mod tests {
         let Some(cost) = kept.measured() else { panic!("chunks were kept") };
         assert_eq!(cost.steps, 4);
         let Some(band) = cost.bands.first() else { panic!("one band was read") };
-        assert_eq!((band.from, band.to, band.steps, band.tokens), (4_096, 6_979, 4, 2_883));
+        assert_eq!((band.spans.as_slice(), band.steps, band.tokens), ([(4_096, 6_979)].as_slice(), 4, 2_883));
         assert!(near(band.median_us_per_token, 2_000), "{band:?}");
     }
 
@@ -291,8 +313,8 @@ mod tests {
             shallowest: 1_100,
             deepest: 2_100,
             bands: vec![
-                DepthBand { from: 1_024, to: 2_048, steps: 1, tokens: 1_024, median_us_per_token: 10 },
-                DepthBand { from: 2_048, to: 4_096, steps: 1, tokens: 2_048, median_us_per_token: 30 },
+                DepthBand { spans: vec![(1_024, 2_048)], steps: 1, tokens: 1_024, median_us_per_token: 10 },
+                DepthBand { spans: vec![(2_048, 4_096)], steps: 1, tokens: 2_048, median_us_per_token: 30 },
             ],
             fit: None,
         };
@@ -322,7 +344,26 @@ mod tests {
     }
 
     #[test]
-fn the_deepest_band_and_a_chunk_past_the_last_depth_do_not_overflow() {
+    fn a_gap_inside_a_band_is_priced_as_an_estimate_and_shown_as_unread() {
+        // what this catches: Codex's second review of #6736 with Cormac's answer as the caller: chunks at 4096 and
+        // 5632 share a band; the result must not say 4608 to 5632 was read, and the estimate must still price it
+        let mut kept = ledger(&[step(4_096, (512, 512 * 20)), step(5_632, (512, 512 * 20))]);
+        let Some(apart) = kept.measured() else { panic!("chunks were kept") };
+        assert_eq!(apart.bands.first().map(|band| band.spans.as_slice()), Some([(4_096, 4_608), (5_632, 6_144)].as_slice()));
+        assert_eq!(apart.read(4_096, 4_608), Some(Duration::from_micros(512 * 20)));
+        assert_eq!(apart.read(4_608, 5_632), Some(Duration::from_micros(1_024 * 20)), "the gap, at the band's median");
+        assert_eq!(apart.read(4_096, 6_144), Some(Duration::from_micros(2_048 * 20)));
+        assert_eq!(apart.read(4_096, 6_145), None, "deeper than the band was read");
+        assert_eq!(apart.read(4_095, 4_608), None, "shallower than any band was read");
+        kept.observe(step(5_120, (512, 512 * 20)));
+        kept.observe(step(4_608, (512, 512 * 20)));
+        let Some(met) = kept.measured() else { panic!("chunks were kept") };
+        assert_eq!(met.bands.first().map(|band| band.spans.as_slice()), Some([(4_096, 6_144)].as_slice()), "reads that meet are one span");
+        assert_eq!(met.read(4_096, 6_144), Some(Duration::from_micros(2_048 * 20)));
+    }
+
+    #[test]
+    fn the_deepest_band_and_a_chunk_past_the_last_depth_do_not_overflow() {
         // what this catches: the last band's upper bound shifted out of a u64, and `at + tokens` wrapping on a public u64
         assert_eq!(ledger(&[step(u64::MAX - 100, (512, 512 * 20))]).measured(), None, "it would wrap");
         assert_eq!(ledger(&[step(DEEPEST - 511, (512, 512 * 20))]).measured(), None, "it would end past the deepest depth");
