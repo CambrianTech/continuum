@@ -116,28 +116,29 @@ impl Burst {
     /// evidence and never a second speaker or a replacement for the question.
     pub fn attach_view(&mut self, source: TurnSource, views: continuum_live::media::NoticedViews) -> Result<(), continuum_engine::ai::inference_error::InferenceError> {
         let (id, selection) = views.into_parts();
-        let cause = CameraCause::Room(source);
-        if source.room == self.room.as_uuid() && !id.is_nil() && !source.event.is_nil()
-            && !self.turns.iter().any(|turn| turn.source == Some(source))
-            && self.camera.as_ref().is_none_or(|c| c.selection.pending().is_none())
-        {
-            if let Some(line) = self.room_updates.iter().rev().find(|line| {
-                line.room_id == source.room && line.event_id == source.event && line.lamport == source.lamport && line.work.is_none()
-            }) {
-                // Move the incoming line into the attributed prompt. Its shared
-                // record stays in the activity history. The act's cause is unchanged.
-                self.turns.push(BurstTurn::attributed(false, line.peer_id.to_string(), line.render_content(), None).from_event(source));
-                self.camera = Some(CameraStimulus { source: cause, selection });
-                return Ok(());
-            }
-        }
-        if self.camera.is_some() || source.room != self.room.as_uuid() || id.is_nil() || stimulus_position(&self.turns, Some(cause)).is_none() {
+        if !self.place_view_source(source, id) {
             return Err(continuum_engine::ai::inference_error::InferenceError::Protocol(
                 "camera requires one identifiable incoming turn".into(),
             ));
         }
-        self.camera = Some(CameraStimulus { source: cause, selection });
+        self.camera = Some(CameraStimulus { source: CameraCause::Room(source), selection });
         Ok(())
+    }
+
+    // A consumed selection no longer owns the slot, whether the next line
+    // has already been attributed or is still in the room's update stream.
+    fn place_view_source(&mut self, source: TurnSource, id: Uuid) -> bool {
+        if !self.can_refresh_view() || source.room != self.room.as_uuid() || id.is_nil() || source.event.is_nil() {
+            return false;
+        }
+        if self.turns.iter().any(|turn| turn.source == Some(source)) {
+            return stimulus_position(&self.turns, Some(CameraCause::Room(source))).is_some();
+        }
+        let Some(line) = self.room_updates.iter().rev().find(|line| {
+            line.room_id == source.room && line.event_id == source.event && line.lamport == source.lamport && line.work.is_none()
+        }) else { return false };
+        self.turns.push(BurstTurn::attributed(false, line.peer_id.to_string(), line.render_content(), None).from_event(source));
+        true
     }
     /// A silent camera owns one perception slot across an ongoing act.
     /// Only its provenance changes. Speech, causal root and rendered text stay put.
@@ -612,6 +613,14 @@ mod stimulus_tests {
         assert_eq!(burst.fresh_view_source(1), Some(TurnSource { room, event: next.event_id, lamport: 2 }));
         assert_eq!(burst.fresh_view_source(2), None);
         assert_eq!(burst.fresh_view_source(3), None);
+        let source = TurnSource { room, event: next.event_id, lamport: 2 };
+        let count = burst.turns.len();
+        assert!(burst.place_view_source(source, Uuid::new_v4()));
+        assert!(burst.place_view_source(source, Uuid::new_v4()));
+        assert_eq!(burst.turns.len(), count + 1);
+        assert!(!burst.place_view_source(TurnSource { room: Uuid::new_v4(), ..source }, Uuid::new_v4()));
+        burst.turns.push(burst.turns[count].clone());
+        assert!(!burst.place_view_source(source, Uuid::new_v4()));
     }
 
     #[test]
