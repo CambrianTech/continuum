@@ -1,6 +1,14 @@
 //! Coordinate conversion at real text boundaries. Image patches have no token id.
 //! The caller holds the projector revision with the model basis.
 use std::ops::Range;
+
+/// What an image takes of a sequence: rows in memory, and positions, which are fewer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Extent {
+    pub rows: usize,
+    pub positions: usize,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Boundary {
     pub text: usize,
@@ -48,13 +56,8 @@ impl<F: PartialEq> Layout<F> {
             positions: end.positions.checked_add(delta)?,
         })
     }
-    pub fn append_image(
-        &mut self,
-        at: usize,
-        rows: usize,
-        positions: usize,
-        frame: Option<F>,
-    ) -> Option<()> {
+    pub fn append_image(&mut self, at: usize, takes: Extent, frame: Option<F>) -> Option<()> {
+        let Extent { rows, positions } = takes;
         if rows == 0 || positions == 0 {
             return None;
         }
@@ -100,8 +103,8 @@ mod tests {
     use super::*;
     fn layout(second: u8) -> Layout<u8> {
         let mut m = Layout::default();
-        m.append_image(2, 168, 14, Some(1)).unwrap();
-        m.append_image(2, 24, 6, Some(second)).unwrap();
+        m.append_image(2, Extent { rows: 168, positions: 14 }, Some(1)).unwrap();
+        m.append_image(2, Extent { rows: 24, positions: 6 }, Some(second)).unwrap();
         m
     }
     #[test]
@@ -146,8 +149,8 @@ mod tests {
     #[test]
     fn refusal_never_mutates_layout() {
         let mut m = layout(2);
-        assert_eq!(m.append_image(1, 2, 2, Some(3)), None);
-        assert_eq!(m.append_image(3, usize::MAX, 2, Some(3)), None);
+        assert_eq!(m.append_image(1, Extent { rows: 2, positions: 2 }, Some(3)), None);
+        assert_eq!(m.append_image(3, Extent { rows: usize::MAX, positions: 2 }, Some(3)), None);
         assert_eq!(m, layout(2));
     }
 }

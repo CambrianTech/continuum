@@ -129,8 +129,10 @@ pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Resu
 /// conversation for every turn she had written (2026-12-17).
 pub(super) fn visual_request(request: &TextGenerationRequest, thinking: bool, message: usize) -> Result<(Value, Vec<u32>), ChatTurnError> {
     let mut indices = Vec::new();
+    use crate::inference::request_body::{Served, Takes};
     let (mut wire, _) = crate::inference::request_body::wire_with_origins(
-        &request.messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID, None,
+        &request.messages, request.system_prompt.as_deref(),
+        Served { vision: Takes::Told, audio: Takes::Told, provider: LLAMACPP_PROVIDER_ID, mark: None },
         |source, index| if source == message { indices.push(index) },
     );
     // Pixels already belong to FrameInputs. A tool reply leaves the observation

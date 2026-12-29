@@ -14,6 +14,13 @@ pub struct VisualTurn {
     history: VisualCursor,
 }
 
+/// Where a view goes in: its first position, and the rows her stream physically holds before it.
+#[derive(Clone, Copy)]
+pub struct Place {
+    pub start: Pos,
+    pub held_rows: u32,
+}
+
 pub struct Landed<'a> {
     pub rows: std::ops::Range<u32>,
     pub settled: Option<(VisualSpan, &'a [i32])>,
@@ -29,9 +36,9 @@ impl VisualTurn {
         mind: MindId,
         genes: Genes,
         prepared: VisualInput<llama::ProjectedVisual>,
-        start: Pos,
-        held_rows: u32,
+        at: Place,
     ) -> Result<Self, SightError> {
+        let Place { start, held_rows } = at;
         let (input, history) = prepared.bind(start)?;
         Ok(Self {
             mind,

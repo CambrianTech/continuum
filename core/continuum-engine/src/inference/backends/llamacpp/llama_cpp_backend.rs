@@ -64,6 +64,15 @@ impl From<EmbedPlanError> for String {
     fn from(error: EmbedPlanError) -> Self { error.to_string() }
 }
 
+/// A turn as it leaves for the engine, as its record needs it: the stream it continues, the request it is, the
+/// genes it wears, and whose eyes what it lives is for (`None` for a replay arm, which is not a turn she lived).
+struct Leaving<'t> {
+    stream: crate::inference::backends::persona_scheduler::TurnStream,
+    request: crate::ai::RequestId,
+    lived: Option<crate::inference::kept_turns::Privacy>,
+    worn: &'t [crate::inference::backends::persona_scheduler::WornGene],
+}
+
 impl LlamaCppBackend {
     /// Load a GGUF model.
     pub fn load(config: LlamaCppConfig) -> Result<Self, String> {
@@ -482,7 +491,7 @@ impl LlamaCppBackend {
                 .ok_or_else(|| InferenceError::Protocol("no bound projector".into()))
         };
         let visual = |prepared: Result<llama::PreparedVisual, llama::MediaError>, permits| {
-            prepared.and_then(|view| Prompt::visual(view, Default::default(), permits))
+            prepared.and_then(|prepared| Prompt::visual(Selection { prepared, permits }, Default::default()))
                 .map_err(|error| InferenceError::Protocol(error.to_string())) // cold: a refused visual input ends the turn
         };
         // The visual preparer takes ownership of the surfaces. Keep only the journal terms.
@@ -516,7 +525,7 @@ impl LlamaCppBackend {
                 Prompt::Whole { tokens: tokens.into(), seams }
             }
         };
-        let living = self.living(stream, turn.request, lived, &worn, &prompt)?;
+        let living = self.living(Leaving { stream, request: turn.request, lived, worn: &worn }, &prompt)?;
         // her generated span is held once her act is answered, for the turn her view keeps
         let strand = stream.resident().map(|_| Keeping { request: turn.request, blocks: self.turn_blocks() });
         let req = GenerationRequest {
@@ -555,9 +564,10 @@ impl LlamaCppBackend {
 
     /// The tokens of a turn of a stream of hers, as it leaves for the engine, for the capture that watches it and for who
     /// keeps her turns: `None` when neither does, or when no stream of hers is continued (nothing of it is ever learned).
-    fn living(&self, stream: crate::inference::backends::persona_scheduler::TurnStream, request: crate::ai::RequestId, lived: Option<crate::inference::kept_turns::Privacy>, worn: &[crate::inference::backends::persona_scheduler::WornGene], prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
+    fn living(&self, leaving: Leaving<'_>, prompt: &Prompt) -> Result<Option<crate::inference::lived::Living>, InferenceError> {
         use crate::inference::kept_turns::Privacy;
         use crate::inference::lived::{Living, Sent, Served};
+        let Leaving { stream, request, lived, worn } = leaving;
         let Some(stream) = stream.resident() else { return Ok(None) };
         let capture = crate::inference::wire_tap::keeps(request);
         let hers = match (lived, crate::inference::kept_turns::keeper()) {

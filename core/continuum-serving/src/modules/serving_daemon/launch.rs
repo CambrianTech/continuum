@@ -27,6 +27,16 @@ pub(super) struct EnginePool {
     pub(super) fit: host_fit::PoolFit,
 }
 
+/// What a launch asks the one pool to be sized for: the plan's window and lanes, the prompt cache the host keeps
+/// beside it, and where the lane's layers go.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PoolAsk {
+    pub(super) served_ctx: u32,
+    pub(super) lanes: u32,
+    pub(super) host_cache_bytes: u64,
+    pub(super) placement: crate::inference::engine_control::LanePlacement,
+}
+
 impl EnginePool {
     pub(super) fn tokens(self) -> u64 {
         u64::from(self.per_sequence) * u64::from(self.sequences)
@@ -47,7 +57,8 @@ impl ServingDaemonModule {
     /// and never a cold boot's first-tick fallback plan, which planning no longer publishes. That
     /// demand is then fitted to the host's own reading (`host_fit`): the pool is what the host holds
     /// beside `host_cache_bytes` of prompt cache, never more than the demand.
-    pub(super) fn engine_pool(&self, model: &crate::model_registry::types::Model, served_ctx: u32, lanes: u32, host_cache_bytes: u64, placement: crate::inference::engine_control::LanePlacement) -> EnginePool {
+    pub(super) fn engine_pool(&self, model: &crate::model_registry::types::Model, asked: PoolAsk) -> EnginePool {
+        let PoolAsk { served_ctx, lanes, host_cache_bytes, placement } = asked;
         let leased_in = LAST_LEASED_IN_PEAK.load(Ordering::Relaxed);
         let roster = self.seated().saturating_add(1).saturating_add(leased_in).max(lanes).max(1);
         let layout = self.server.stream_layout();
@@ -252,7 +263,7 @@ impl ServingDaemonModule {
         let one_conversation_mib = prompt_cache.one_conversation_mib;
         let host_prompt_cache_mib = prompt_cache.mib;
         let placement = crate::inference::llama_server::main_lane_placement();
-        let engine_pool = self.engine_pool(&model, served_ctx, lanes, u64::from(host_prompt_cache_mib) << 20, placement);
+        let engine_pool = self.engine_pool(&model, PoolAsk { served_ctx, lanes, host_cache_bytes: u64::from(host_prompt_cache_mib) << 20, placement });
         let EnginePool { per_sequence, sequences, fit } = engine_pool;
         if let host_fit::PoolFit::Bounded { by, .. } = fit {
             let (demand, fitted) = fit.demand_and_fit();

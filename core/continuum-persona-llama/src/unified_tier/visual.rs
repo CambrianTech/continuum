@@ -69,9 +69,17 @@ pub enum SightStep {
     },
 }
 
-fn fits(held: u32, rows: u32, capacity: u32) -> bool {
-    held.checked_add(rows)
-        .is_some_and(|total| total <= capacity)
+/// The rows a view needs of a stream: what the stream holds already, and what the view adds.
+#[derive(Clone, Copy)]
+struct Needs {
+    held: u32,
+    adds: u32,
+}
+
+impl Needs {
+    fn fit(self, capacity: u32) -> bool {
+        self.held.checked_add(self.adds).is_some_and(|total| total <= capacity)
+    }
 }
 
 impl UnifiedTier<'_, '_> {
@@ -104,7 +112,7 @@ impl UnifiedTier<'_, '_> {
         self.check_boundary(mind, stream)?;
         let cost = input.cost();
         let past = self.holds(mind)?;
-        if held_rows < past || !fits(held_rows, cost.total_rows.get(), self.ctx.n_ctx_seq()) {
+        if held_rows < past || !(Needs { held: held_rows, adds: cost.total_rows.get() }).fit(self.ctx.n_ctx_seq()) {
             return Err(SightError::Capacity);
         }
         let walk = input.bind(MtmdEvalParams {
@@ -202,9 +210,9 @@ mod tests {
 
     #[test]
     fn physical_rows_not_logical_positions_consume_capacity() {
-        assert!(fits(1, 207, 208));
-        assert!(!fits(2, 207, 208));
-        assert!(!fits(u32::MAX, 1, u32::MAX));
+        assert!(Needs { held: 1, adds: 207 }.fit(208));
+        assert!(!Needs { held: 2, adds: 207 }.fit(208));
+        assert!(!Needs { held: u32::MAX, adds: 1 }.fit(u32::MAX));
     }
 }
 

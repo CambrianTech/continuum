@@ -406,7 +406,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     let projection_worker = if let Some(eye) = projector {
         let _runtime = stages_on.enter();
-        match super::projection::start(eye, &mut ctx, &projection, wake.clone(), incarnation.get()) { // cold: once, when the engine thread starts
+        match super::projection::start(eye, &mut ctx, super::projection::Binding { port: &projection, lane: &wake, epoch: incarnation.get() }) {
             Ok(part) => Some(part),
             Err(why) => {
                 let error = StartError::Projection(why);

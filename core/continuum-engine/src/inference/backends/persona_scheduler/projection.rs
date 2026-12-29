@@ -117,13 +117,16 @@ pub(super) struct Projection {
     lane: WeakUnboundedSender<Submission>,
 }
 
-pub(super) fn start(
-    eye: VisualProjector,
-    ctx: &mut llama::Context<'_>,
-    port: &Port,
-    lane: WeakUnboundedSender<Submission>,
-    epoch: u64,
-) -> Result<Running<Projection>, Unprojected> {
+/// What ties a projector to the one engine incarnation it serves: where its turns are told to it, the lane its
+/// projected turns go to, and that incarnation's epoch.
+pub(super) struct Binding<'e> {
+    pub port: &'e Port,
+    pub lane: &'e WeakUnboundedSender<Submission>,
+    pub epoch: u64,
+}
+
+pub(super) fn start(eye: VisualProjector, ctx: &mut llama::Context<'_>, binding: Binding<'_>) -> Result<Running<Projection>, Unprojected> {
+    let Binding { port, lane, epoch } = binding;
     let layout = eye.row_layout(ctx)?;
     let regions = Topology::node(layout.tier()?).map_err(|unreached| Unprojected::Node(Arc::new(unreached)))?;
     let encoder = Some(Encoder {
@@ -132,7 +135,7 @@ pub(super) fn start(
         regions,
     });
     let part = component::start(
-        Projection { encoder, lane },
+        Projection { encoder, lane: WeakUnboundedSender::clone(lane) },
         component::node(),
         OwnerId(uuid::Uuid::nil()),
         epoch,
