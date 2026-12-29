@@ -101,6 +101,12 @@ pub enum InferenceError {
     /// unconstrained for a parser that expects the shape. PERMANENT for this adapter.
     FormatUnenforceable { model: String },
 
+    /// The request is a role's reading of a mind (`reads`), and the adapter it reached sends requests over a
+    /// wire. `reads` never crosses one, so the request would arrive as the role's with no room and be captured
+    /// there as open. Refused before the request is sent. PERMANENT for this adapter: a reading runs only on the
+    /// engine in this process.
+    ReadingUncarried,
+
     /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
     /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
     /// her whole prompt once.
@@ -160,6 +166,7 @@ impl InferenceError {
             Self::GrantChanged { .. } => "grant_changed",
             Self::ThinkUnenforceable { .. } => "think_unenforceable",
             Self::FormatUnenforceable { .. } => "format_unenforceable",
+            Self::ReadingUncarried => "reading_uncarried",
             Self::ContinuationLost(_) => "continuation_lost",
             Self::Sampler(_) => "sampler",
             Self::NoPlace { .. } => "no_place",
@@ -182,6 +189,7 @@ impl InferenceError {
             Self::GrantChanged { .. } => false,
             Self::ThinkUnenforceable { .. } => false,
             Self::FormatUnenforceable { .. } => false,
+            Self::ReadingUncarried => false,
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
@@ -280,6 +288,9 @@ impl fmt::Display for InferenceError {
                 f,
                 "the adapter serving {model} cannot bound this turn's think: refused rather than sent unbounded"
             ),
+            Self::ReadingUncarried => {
+                f.write_str("this adapter sends requests over a wire, and a role's reading of a mind never leaves this process")
+            }
             Self::FormatUnenforceable { model } => write!(
                 f,
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"
