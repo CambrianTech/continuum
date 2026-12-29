@@ -18,8 +18,6 @@ pub struct GraphGpu {
     pub gap: Duration,
 }
 
-/// One op kind's device time in a profiled graph.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 /// What an attention kernel read (the fork's `ggml_metal_timing_note_read`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Read {
@@ -29,6 +27,8 @@ pub struct Read {
     pub variant: u64,
 }
 
+/// One op kind's device time in a profiled graph.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct OpTime {
     /// ggml's name of the op that leads each kernel.
     pub op: &'static str,
