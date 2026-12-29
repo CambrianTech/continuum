@@ -441,8 +441,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         );
         return Momentum::Rest;
     }
-    let looker = crate::cognition::extensions::Looker { persona: ctx.identity.peer_id.as_uuid(), carries: cycle.carries() };
-    let camera = crate::persona::senses::TurnSight::bind(looker, tick_room, &mut burst, None).await;
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), tick_room, &mut burst, None).await;
     // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
     // hand this turn a token sink so the deliberation faculty forwards each decoded
     // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards

@@ -219,11 +219,16 @@ impl LlmDeliberationFaculty {
         // Resolve a switch ONCE: admission and dispatch must use the same concrete
         // handle even if placement changes while this call waits. A later call that
         // falls home resolves again and acquires the local permits normally.
-        let adapter = binding.lane();
+        let adapter = match binding.adapter.generation_target() {
+            Some(target) => target,
+            None => Arc::clone(&binding.adapter),
+        };
         // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
         // engine in this process since her view was bound refuses the turn here, before a lane is asked for, her
         // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
-        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, crate::cognition::model_binding::door);
+        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, |lane| {
+            crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
+        });
         if ws.attention.requires_priority() {
             // #2561: foreground engagement marks the organism ACTIVE (with linger).
             // Human opportunity remains active without asserting a literal address.

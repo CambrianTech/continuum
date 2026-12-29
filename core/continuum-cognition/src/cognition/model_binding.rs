@@ -5,7 +5,6 @@
 use std::sync::Arc;
 
 use crate::ai::adapter::AIProviderAdapter;
-use continuum_engine::inference::llamacpp_adapter::frames::seeing::SeesFrames;
 
 /// The live model binding for the deliberation faculty: the inference adapter,
 /// the model to request, and the served context window — the three facts that
@@ -32,37 +31,7 @@ pub struct ModelBinding {
     pub context_window: u32,
 }
 
-/// What her lane takes of an open camera now. Asked each time a view would be bound, never remembered: a mind moves
-/// between lanes, and an engine comes back with a projector or without one.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Carries {
-    /// The engine in this process, able to take a view.
-    Views,
-    /// A lane no view can go through: a peer's, a cloud's, or an engine that takes none.
-    WordsOnly,
-}
-
-/// The door camera views go through on `lane`; `None` when it has none.
-pub fn door(lane: &Arc<dyn AIProviderAdapter>) -> Option<Arc<dyn SeesFrames>> {
-    crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
-}
-
 impl ModelBinding {
-    /// The concrete lane a call runs on now: a switch is resolved to the handle it stands at.
-    pub fn lane(&self) -> Arc<dyn AIProviderAdapter> {
-        match self.adapter.generation_target() {
-            Some(target) => target,
-            None => Arc::clone(&self.adapter),
-        }
-    }
-
-    pub fn carries(&self) -> Carries {
-        match door(&self.lane()) {
-            Some(_) => Carries::Views,
-            None => Carries::WordsOnly,
-        }
-    }
-
     /// The model this binding's requests are actually served by: the bound one, or the
     /// adapter's own default when none is bound. This is the one resolution request
     /// construction uses, so measurements keyed by model (the decode rate) read the same

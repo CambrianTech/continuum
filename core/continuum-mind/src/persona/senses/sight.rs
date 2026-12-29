@@ -64,7 +64,6 @@ use std::collections::HashMap;
 pub const CAMERAS: TopicName = TopicName("mind/camera/views");
 const VIEW: TopicName = TopicName("mind/camera/view");
 
-use crate::cognition::{extensions::Looker, model_binding::Carries};
 use continuum_live::media::{NoticedViews, Observation};
 use std::sync::Arc;
 
@@ -79,9 +78,6 @@ pub enum Missed {
     Unplaced,
     /// The walk over it was cut. It calls her once more; cut again, it stays without calling.
     Unfinished,
-    /// The lane she thinks on takes no views now. Nothing was bound and no surface acquired. The offer stays for a
-    /// turn on a lane that takes them, and does not call her again; the next change calls as ever.
-    Uncarried,
 }
 
 /// How a look at one offer ended.
@@ -178,7 +174,7 @@ impl Standing {
     fn after(self, looked: Looked) -> Option<Self> {
         match (looked, self) {
             (Looked::Read | Looked::Missed(Missed::Withdrawn), _) => None,
-            (Looked::Missed(missed @ (Missed::Unplaced | Missed::Uncarried)), _) => Some(Self::Kept(missed)),
+            (Looked::Missed(Missed::Unplaced), _) => Some(Self::Kept(Missed::Unplaced)),
             (Looked::Missed(Missed::Unfinished), Self::Calls) => Some(Self::Retried),
             (Looked::Missed(Missed::Unfinished), Self::Retried | Self::Kept(_)) => Some(Self::Kept(Missed::Unfinished)),
             (Looked::Missed(Missed::Unfinished), Self::Still) => Some(Self::Still),
@@ -260,10 +256,6 @@ impl CameraChanges {
     fn next(&self, room: Uuid) -> Option<Arc<Offer>> {
         Channel::next(self.0.values(), room)
     }
-
-    fn calling(&self, room: Uuid) -> Option<Arc<Offer>> {
-        Channel::calling(self.0.values(), room)
-    }
 }
 
 /// Only a receipt survives rendering. The scheduler owns all surface leases.
@@ -275,10 +267,8 @@ pub(crate) struct TurnSight {
 }
 
 impl TurnSight {
-    /// `None` when no view rides this turn. A lane that takes none is asked first: a view bound for it would have the
-    /// whole turn refused, and whoever spoke would wait on a picture she cannot be shown.
     pub(crate) async fn bind(
-        looker: Looker,
+        persona: Uuid,
         room: Uuid,
         burst: &mut crate::cognition::workspace::Burst,
         speaker: Option<crate::cognition::workspace::TurnSource>,
@@ -286,15 +276,7 @@ impl TurnSight {
         if speaker.is_some_and(|source| source.room != room) {
             return None;
         }
-        let Looker { persona, carries } = looker;
         let mind = super::of(persona)?;
-        if carries == Carries::WordsOnly {
-            let calling = mind.cameras().while_open().and_then(|cameras| cameras.value.calling(room));
-            if let Some(offer) = calling {
-                mind.cannot_look(room, offer.id).await;
-            }
-            return None;
-        }
         let views = mind.glance(room).await?;
         let (id, receipt) = views.consumption();
         let result = match speaker {
@@ -329,12 +311,6 @@ impl super::Handle {
                 None
             }
         }
-    }
-
-    /// Her lane takes no views now: offer `id`, the one that called her, is kept and stops calling. Named by its id, so
-    /// another camera's, or a newer picture that came since, goes on calling.
-    pub(crate) async fn cannot_look(&self, room: Uuid, id: Uuid) {
-        self.looked(room, id, Looked::Missed(Missed::Uncarried), None).await;
     }
 
     /// How her look at offer `id` ended, told to her senses: the one place an offer is settled.
@@ -585,30 +561,6 @@ mod tests {
         let mut gone = Room(vec![Some((Standing::Retried, 10, OLD))]);
         gone.looked(OLD, Looked::Missed(Missed::Withdrawn));
         assert_eq!(gone.next(), None);
-    }
-
-    // what this catches: a lane that takes no views woken by the same picture again and again, or the picture lost to
-    // her when she is back on a lane that does; and a change after it no longer calling.
-    #[test]
-    fn a_look_her_lane_cannot_carry_waits_for_one_that_can() {
-        let mut room = Room(vec![Some((Standing::Calls, 10, OLD))]);
-        assert_eq!(room.looked(OLD, Looked::Missed(Missed::Uncarried)), Some(false));
-        assert_eq!((room.calls(), room.next()), (None, Some((Standing::Kept(Missed::Uncarried), OLD))));
-        room.arrive(0, NEW, Arrival::Change);
-        assert_eq!(room.calls(), Some(NEW));
-    }
-
-    // what this catches (Codex): a picture that came between the wake for an older one and its settling, or another
-    // camera's, silenced in its place.
-    #[test]
-    fn a_wake_her_lane_cannot_carry_settles_only_the_picture_that_woke_her() {
-        let uncarried = Looked::Missed(Missed::Uncarried);
-        let mut replaced = Room(vec![Some((Standing::Calls, 10, OLD))]);
-        let woke = replaced.calls().expect("test: it calls");
-        replaced.arrive(0, NEW, Arrival::Change);
-        assert_eq!((replaced.looked(woke, uncarried), replaced.calls()), (None, Some(NEW)));
-        let mut two = Room(vec![Some((Standing::Calls, 10, OLD)), Some((Standing::Calls, 20, NEW))]);
-        assert_eq!((two.looked(OLD, uncarried), two.calls()), (Some(true), Some(NEW)));
     }
 
     // what this catches: a kept retry of an older camera standing in front of a second camera that still

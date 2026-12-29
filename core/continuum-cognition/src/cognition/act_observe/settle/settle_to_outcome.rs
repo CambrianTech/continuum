@@ -353,8 +353,7 @@ pub(super) async fn settle_to_outcome<'c>(
         let acting_persona = cycle.acting().map(|body| body.persona_id);
         let sight = if let Some(persona) = acting_persona.filter(|_| between_actions && burst.can_refresh_view()) {
             let speaker = burst.fresh_view_source(prior_updates);
-            let looker = crate::cognition::extensions::Looker { persona, carries: cycle.carries() };
-            crate::cognition::extensions::refresh_sight(looker, &mut burst, speaker).await
+            crate::cognition::extensions::refresh_sight(persona, &mut burst, speaker).await
         } else {
             None
         };
