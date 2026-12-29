@@ -839,13 +839,16 @@
             .expect("CONTINUUM_HOME or HOME must be set");
         let mut found: Vec<String> = Vec::new();
 
-        for entry in std::fs::read_dir(&home).expect("home dir is readable") {
+        // No home directory on this machine means no root-level files can stray into it — the scan
+        // domain is empty and the test passes vacuously (a fresh CI runner has no ~/.continuum;
+        // panicking there would red the job for a state that cannot exist).
+        let Ok(entries) = std::fs::read_dir(&home) else { return };
+        for entry in entries {
             let entry = entry.expect("entry readable");
             let name = entry.file_name().to_string_lossy().into_owned();
-            if name.starts_with("config.env.bak-") {
-                found.push(name);
-            }
-            if name.starts_with("last") && name.ends_with(".jsonl") {
+            // One condition, one move: the two patterns are disjoint, so a file matching either
+            // is named once — and `name` is never borrowed after it moves into `found`.
+            if name.starts_with("config.env.bak-") || (name.starts_with("last") && name.ends_with(".jsonl")) {
                 found.push(name);
             }
         }
