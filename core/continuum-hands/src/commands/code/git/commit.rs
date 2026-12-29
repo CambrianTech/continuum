@@ -57,9 +57,7 @@ crate::action_command! {
     output: GitCommitResult,
     run(this, ctx, p) => {
         if p.message.trim().is_empty() {
-            return Err(CommandError::Invalid(
-                "code/git/commit: 'message' is required".into(),
-            ));
+            return Err(CommandError::Invalid("'message' is required and may not be blank".into()));
         }
         // Hers, author and committer: the acting peer, resolved before her workspace is touched.
         let actor = crate::modules::code_commands::engine_err::acting_git_actor(&this.state, ctx)?;
@@ -91,16 +89,46 @@ pub struct SubmoduleWork {
     pub records: Option<String>,
 }
 
+/// Where this branch ends: a commit she will recognize as her own work, or no commits at all yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tip {
+    /// A commit the branch ends at — its full sha and subject from one git call.
+    Commit { sha: String, subject: String },
+    /// An unborn branch: this repository has no commits yet.
+    Unborn,
+}
+
+impl Tip {
+    /// The sha it ends at; None while nothing is born on the branch.
+    fn sha(&self) -> Option<&str> {
+        match self {
+            Self::Commit { sha, .. } => Some(sha),
+            Self::Unborn => None,
+        }
+    }
+}
+
+impl SubmoduleWork {
+    /// How far its checkout stands from this branch's pin when both sides are known; None means
+    /// nothing to name apart — not populated yet, or already at its pin.
+    fn lag(&self) -> Option<(&str, &str)> {
+        self.at.as_deref().zip(self.records.as_deref()).filter(|(at, records)| *at != *records)
+    }
+}
+
+/// A sha for showing: its first seven characters, or the whole thing when shorter — a hex sha never ends mid-character at byte 7.
+fn short(sha: &str) -> &str {
+    sha.get(..7).unwrap_or(sha) // unwrap_or: only non-hex input could split a character here; keeps the whole tip in that case
+}
+
 /// What an empty `git commit` would refuse to make, read machine-format from this branch — every
 /// fact the answer names, none inferred from git's prose.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NothingToCommit {
     /// Her branch.
     pub branch: String,
-    /// The full sha its tip ends at (None on an unborn branch: no commits yet).
-    pub head: Option<String>,
-    /// That commit's subject — what she will recognize as her own fix.
-    pub subject: Option<String>,
+    /// Where the branch ends — her newest commit, or nothing yet on an unborn branch.
+    pub tip: Tip,
     /// Where the tip stands against its upstream, if any.
     pub origin: Origin,
     /// Her tracked files changed here but not staged.
@@ -126,12 +154,12 @@ impl std::fmt::Display for NothingToCommit {
             write!(f, "nothing staged on branch {} — {}", self.branch, parts.join("; "))?;
         }
 
-        match (&self.head, &self.subject) {
-            (Some(head), Some(subject)) => write!(f, " — its tip is {} '{}'", head.get(..7).unwrap_or(head), subject)?,
-            _ => write!(f, " — this repository has no commits yet")?,
+        match &self.tip {
+            Tip::Commit { sha, subject } => write!(f, " — its tip is {} '{}'", short(sha), subject)?,
+            Tip::Unborn => write!(f, " — this repository has no commits yet")?,
         }
 
-        if self.head.is_some() {
+        if self.tip.sha().is_some() {
             let clause = match &self.origin {
                 Origin::HasHead => "; origin already has it",
                 Origin::NotHere => "; this branch does not end at its upstream",
@@ -144,12 +172,10 @@ impl std::fmt::Display for NothingToCommit {
             let named = self
                 .submodules
                 .iter()
-                .map(|sub| match (&sub.at, &sub.records) {
-                    (Some(at), Some(records)) if at != records => {
-                        format!("{} (at {}, records {})", sub.path, at.get(..7).unwrap_or(at), records.get(..7).unwrap_or(records))
-                    }
-                    _ => sub.path.clone(),
-                })
+                .map(|sub| sub.lag().map_or_else(
+                    || sub.path.clone(),
+                    |(at, records)| format!("{} (at {}, records {})", sub.path, short(at), short(records)),
+                ))
                 .collect::<Vec<_>>()
                 .join(", ");
             let noun = if self.submodules.len() == 1 {
@@ -224,19 +250,19 @@ async fn nothing_staged(root: &Path) -> Result<Option<NothingToCommit>, CommandE
 
     let branch = git_bridge::run_git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).await.map_err(CommandError::Internal)?;
     // The tip and its subject in one call: "%H %s" — the sha never holds a space.
-    let (head, subject) = match git_bridge::run_git(root, &["log", "-1", "--format=%H %s"]).await {
+    let tip = match git_bridge::run_git(root, &["log", "-1", "--format=%H %s"]).await {
         Ok(out) => out
             .lines()
             .next()
             .and_then(|line| line.split_once(' '))
-            .map_or((None, None), |(sha, subj)| (Some(sha.to_string()), Some(subj.to_string()))),
-        Err(_) => (None, None), // no commits yet: an unborn branch
+            .map_or(Tip::Unborn, |(sha, subj)| Tip::Commit { sha: sha.to_string(), subject: subj.to_string() }),
+        Err(_) => Tip::Unborn, // no commits yet: an unborn branch
     };
     let upstream = git_bridge::run_git(root, &["rev-parse", "--verify", "-q", "@{u}"])
         .await
         .ok()
         .map(|s| s.trim().to_string());
-    let origin = match (head.as_deref(), upstream.as_deref()) {
+    let origin = match (tip.sha(), upstream.as_deref()) {
         (Some(head), Some(upstream)) if head == upstream => Origin::HasHead,
         (Some(_), Some(_)) => Origin::NotHere,
         _ => Origin::None,
@@ -244,8 +270,7 @@ async fn nothing_staged(root: &Path) -> Result<Option<NothingToCommit>, CommandE
 
     Ok(Some(NothingToCommit {
         branch: branch.trim().to_string(),
-        head,
-        subject,
+        tip,
         origin,
         unstaged,
         untracked,
@@ -284,7 +309,7 @@ mod tests {
     use crate::sdk_codegen::{ActionCommand, Ctx};
 
     async fn git(root: &Path, args: &[&str]) -> String {
-        git_bridge::run_git_as(root, &tester(), args).await.unwrap_or_else(|e| panic!("git {args:?}: {e}"))
+        git_bridge::run_git_as(root, &tester(), args).await.unwrap_or_else(|e| panic!("git {args:?}: {e}")) // unwrap_or_else: a fixture failure is the test's own fault — panic with what git said
     }
 
     fn tester() -> GitActor {
@@ -332,15 +357,12 @@ mod tests {
         assert!(shown.contains("nothing staged on branch main"), "{shown}");
         assert!(shown.contains("f.txt") && shown.contains("notes.md"), "names her files: {shown}");
 
-        // The next move stages exactly her files — nothing else, and the call decodes as offered.
+        // The next move stages exactly her files — nothing else, and it decodes into code/git/add's own params.
         let first = refusal.next().calls().next().expect("a next call");
         assert_eq!(first.verb().canonical(), "code/git/add", "{shown}");
-        let paths = first.args().get("paths").and_then(serde_json::Value::as_array).expect("the next call stages paths");
-        assert_eq!(
-            paths.iter().map(|v| v.as_str()).collect::<Vec<_>>(),
-            vec![Some("f.txt"), Some("notes.md")],
-            "changed first, then new — what the answer named"
-        );
+        let add = serde_json::from_value::<GitAddParams>(serde_json::Value::Object(first.args().clone()))
+            .expect("the offered next call decodes into its own params");
+        assert_eq!(add.paths, vec!["f.txt".to_string(), "notes.md".to_string()], "changed first, then new — what the answer named");
     }
 
     // what this catches: a submodule that only moved apart from its pin is NOT her work on this

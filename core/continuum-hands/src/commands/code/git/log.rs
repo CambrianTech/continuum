@@ -45,7 +45,7 @@ crate::action_command! {
     output: GitLogResult,
     run(this, ctx, p) => {
         let root = workspace_root_for(&this.state, ctx).await?;
-        let count = p.limit.unwrap_or(10);
+        let count = p.limit.unwrap_or(10); // unwrap_or: the parameter's documented default — omitting it means the last ten commits
         let log = git_bridge::git_log(&root, count).await.map_err(CommandError::Internal)?;
         Ok(GitLogResult { log })
     }
