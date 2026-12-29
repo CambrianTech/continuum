@@ -197,8 +197,16 @@ pub(super) enum Stage {
 
 impl Stage {
     pub(super) fn trace(self, persona: Option<Uuid>, room: Uuid, id: Uuid, why: Option<&(dyn std::fmt::Display + Sync)>) {
-        continuum_base::probe!(class = "mind.sight", stage = ?self, persona = persona.map(tracing::field::display), %room, %id,
+        continuum_base::probe!(class = "mind.sight", stage = ?self, looked = self.looked().map(tracing::field::debug), persona = persona.map(tracing::field::display), %room, %id,
             why = why.map(tracing::field::display), "a camera offer moved");
+    }
+
+    /// How her look ended, at the stage that settles it.
+    fn looked(self) -> Option<Looked> {
+        match self {
+            Stage::Settled(looked) => Some(looked),
+            Stage::Received | Stage::Ready | Stage::Joined | Stage::Bound | Stage::Unclaimed => None,
+        }
     }
 }
 

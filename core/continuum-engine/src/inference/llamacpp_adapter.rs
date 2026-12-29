@@ -33,7 +33,6 @@
 //!   non-Mac platforms, or operators who prefer the container path.
 
 use crate::ai::adapter::{AIProviderAdapter, AdapterCapabilities, ApiStyle, InferenceDevice};
-use crate::ai::registry_bridge::models_for_provider_via_registry;
 use continuum_types::ai::types::{
     EmbeddingInput, EmbeddingRequest, EmbeddingResponse, FinishReason, HealthState, HealthStatus,
     MessageContent, ModelInfo, ResponseFormat, TextGenerationRequest, TextGenerationResponse,

@@ -119,6 +119,11 @@ degraded_reason?: string,
  */
 vision_ready: boolean, 
 /**
+ * The local scheduler accepting projected rows. This is never an HTTP address.
+ * Recheck the incarnation at admission. This identifies capability, not a completed perception.
+ */
+native_projection_incarnation?: number, 
+/**
  * The `/v1` base url of the VERIFIED vision endpoint on this node — the
  * address the observation path routes image bytes to. When the MAIN lane's
  * model itself sees, this is `base_url`; when a vision SIDECAR lane serves
