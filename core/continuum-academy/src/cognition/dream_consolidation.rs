@@ -46,6 +46,7 @@ mod distiller;
 mod lesson;
 mod lesson_room;
 mod lifetime;
+mod part;
 mod passes;
 mod region;
 mod review_boundary_ledger;
