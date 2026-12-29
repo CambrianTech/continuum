@@ -190,18 +190,9 @@ jobs:
           rustc --version
           cmake --version
 
-      # The installer's own CUDA module, from install-manifest.toml's pinned NVIDIA redist, so
-      # the published build links the CUDA major a user's install provides at launch.
-      # The toolkit is a pure function of the pinned redist in the manifest projection, so it is
-      # cached on that file: assembling it from NVIDIA's archives took 24 min on the first run.
-      - name: Restore the CUDA toolkit (Windows)
-        id: cuda-cache
-        if: runner.os == 'Windows'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
-
+      # The installer's own CUDA module, from install-manifest.toml's pinned NVIDIA redist, so the published build links
+      # the CUDA major a user's install provides at launch. Never cached: assembling it takes 57 to 77 s, saving it took
+      # 51 to 61, and it held 971 MB of the repository's 10 GB (runs 52436480195 and 52452993802, 2026-12-29).
       - name: Provision the CUDA toolkit (Windows)
         if: runner.os == 'Windows'
         shell: powershell
@@ -212,15 +203,6 @@ jobs:
           . ./tools/scripts/lib/install-common.ps1
           . ./tools/scripts/lib/win-modules.ps1
           Mod-CUDA -BuildHost
-
-      # Saved as soon as it is assembled, not at job end, so a later failing step does not
-      # send the next run back to NVIDIA's archives.
-      - name: Save the CUDA toolkit (Windows)
-        if: runner.os == 'Windows' && steps.cuda-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
 
       - name: Cache cargo state
         uses: Swatinem/rust-cache@v2
@@ -599,14 +581,8 @@ jobs:
           build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
       - name: Install Rust toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup show
-      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS
-      # from it, so the CLI is compiled in the environment it is packaged with. Only the leg
-      # saves this cache.
-      - name: Restore the CUDA toolkit
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
+      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS from it, so the CLI is
+      # compiled in the environment it is packaged with.
       - name: Provision the CUDA toolkit
         shell: powershell
         run: |
