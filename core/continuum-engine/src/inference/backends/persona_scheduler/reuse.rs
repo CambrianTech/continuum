@@ -125,9 +125,9 @@ mod tests {
         let genes = "resident";
         let held = [1, 2, 3, 4, 5, 6];
         let head = 5;
-        let kept = [Kept { end: 1, basis: &genes }, Kept { end: interior_end(head).unwrap(), basis: &genes }];
+        let kept = [Some(1), interior_end(head)].into_iter().flatten().map(|end| Kept { end, basis: &genes });
         let decide = |next: &[i32], basis| choose_with_boundary(
-            Some(head), true, h(&held, &genes), kept, h(next, basis),
+            h(&held, &genes), kept.clone(), h(next, basis), Pictures { first_held: Some(head), next_brings: true },
         ).action;
         assert_eq!(decide(&[1, 2, 3, 4, 7], &genes), Reuse::Rewind { from: 4 });
         assert_eq!(decide(&[1, 2, 9, 4, 7], &genes), Reuse::Rewind { from: 1 });
