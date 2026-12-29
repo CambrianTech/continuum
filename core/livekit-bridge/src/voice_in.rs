@@ -175,15 +175,15 @@ impl Voice {
         Ok(())
     }
 
-    /// The core's answer. `Break` when this voice is not one to forward: the node speaks it itself, or hears another
-    /// under its name.
+    /// The core's answer. `Break` when this voice is not one to forward: the node speaks it itself. A name another
+    /// voice has is asked for again: a mind who republishes her track is refused by her own old ring until it closes.
     fn answered(&mut self, answer: VoiceAnswer) -> ControlFlow<()> {
         // the core may refuse a ring it granted: a mind there opened her own voice under this one's name
         if let (VoiceAnswer::Refused { want, why }, State::Filling { want: filling, .. }) = (&answer, &self.state) {
             if want == filling {
                 warn!(channel = self.channel, want, ?why, "voice ring taken back");
                 self.state = State::Unasked { heard: 0 };
-                return ControlFlow::Break(());
+                return ControlFlow::Continue(());
             }
         }
         let State::Asked { want: asked, geometry: (rate, span), said_at } = self.state else { return ControlFlow::Continue(()) };
@@ -209,7 +209,7 @@ impl Voice {
             }
             VoiceAnswer::Refused { want, why } if want == asked => {
                 self.state = State::Unasked { heard: 0 };
-                if matches!(why, VoiceRefused::Local | VoiceRefused::Taken) {
+                if why == VoiceRefused::Local {
                     return ControlFlow::Break(());
                 }
                 warn!(channel = self.channel, want, ?why, "voice ring refused");
@@ -309,6 +309,28 @@ pub(crate) async fn forward(routes: Voices, tx: crate::publication::Channel, aud
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a voice refused because another has her name ended for good (Cormac on #6710): a mind who
+    // republishes her track is refused by her own old ring, and stayed silent here until she published again.
+    #[test]
+    fn a_voice_refused_for_her_name_asks_again_and_one_this_node_speaks_ends() -> io::Result<()> {
+        let (tx, mut sent) = mpsc::unbounded_channel();
+        let track = Track { call_id: "call".into(), speaker_id: "her".into(), speaker_name: "Asha".into(), track_sid: "TR".into(), offered: (0, 0) };
+        let mut voice = Voice { channel: 8, track, tx: crate::publication::Channel::new(8, tx), routes: Voices::default(), state: State::Unasked { heard: 0 }, wants: 0, spread: Spread::default() };
+        let (frame, now) = ([0i16; 160], Instant::now());
+        let mut asked = |voice: &mut Voice, frames: usize| -> io::Result<usize> {
+            for _ in 0..frames {
+                voice.heard(&frame, now)?;
+            }
+            Ok(std::iter::from_fn(|| sent.try_recv().ok()).count())
+        };
+        assert_eq!(asked(&mut voice, 1)?, 1, "her first frame asks");
+        assert!(voice.answered(VoiceAnswer::Refused { want: 1, why: VoiceRefused::Taken }).is_continue());
+        assert_eq!(asked(&mut voice, 99)?, 0, "not before a second of her sound");
+        assert_eq!((asked(&mut voice, 1)?, voice.wants), (1, 2), "then she asks again");
+        assert!(voice.answered(VoiceAnswer::Refused { want: 2, why: VoiceRefused::Local }).is_break());
+        Ok(())
+    }
 
     // what this catches: a place by count kept for ever, so that drift, a dropped frame or a pause leaves every later span
     // stamped in the past and the mixer gives the voice to nobody (Cormac on #6710); and one moved by a single late frame.
