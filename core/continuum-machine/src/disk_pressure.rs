@@ -56,7 +56,7 @@ impl DiskPressureLevel {
     pub const HIGH_AT: f64 = 0.90;
     pub const CRITICAL_AT: f64 = 0.95;
 
-    fn to_u8(self) -> u8 {
+    pub fn to_u8(self) -> u8 {
         match self {
             Self::Normal => 0,
             Self::Warning => 1,
