@@ -21,7 +21,8 @@ fn asha_who_may_look(adapter: HeuristicInferenceAdapter) -> (LlmDeliberationFacu
 /// Whether a view's request can call the look, and whether its text says so.
 fn offered(faculty: &LlmDeliberationFaculty, view: &DeliberationPromptView) -> (bool, bool) {
     let surface = faculty.tool_surface();
-    let spec = &surface.retained(&[LOOK.to_string()], view.tools.reason, None).specs.expect("test: the look has a schema")[0];
+    let look = surface.names().iter().find(|name| *name == LOOK).expect("test: her registry holds the look");
+    let spec = &surface.retained(std::slice::from_ref(look), view.tools.reason, None).specs.expect("test: the look has a schema")[0];
     let said = view.messages.iter().any(|message| message.content_text().contains(&format!("\"name\":\"{}\"", spec.name)));
     (view.tools.tail.iter().any(|tail| tail.name == spec.name), said)
 }
