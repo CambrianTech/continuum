@@ -29,6 +29,9 @@ pub struct OpTime {
     /// one shape that differ in time and not in work differ in what they read.
     pub groups: u64,
     pub threads: u64,
+    /// The same kernels run once more straight after, for an op that reads what it does not write (an attention);
+    /// zero otherwise. A second run much shorter than `gpu` means the first paid to reach the memory it reads.
+    pub again: std::time::Duration,
 }
 
 impl Context<'_> {
@@ -43,7 +46,7 @@ impl Context<'_> {
     /// The last profiled graph's device time by op, read after it landed; empty where no backend profiles.
     pub fn last_graph_ops(&self) -> Vec<OpTime> {
         const OPS: usize = 128; // more than ggml's op kinds: every kind that ran fits
-        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0, groups: 0, threads: 0 }; OPS];
+        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0, groups: 0, threads: 0, again_us: 0 }; OPS];
         // SAFETY: `self` is a live context; the call writes at most `OPS` entries into `got`.
         let n = unsafe { sys::llama_last_graph_ops(self.ptr.as_ptr(), got.as_mut_ptr(), OPS as i32) };
         got.iter()
@@ -57,6 +60,7 @@ impl Context<'_> {
                     kernels: u32::try_from(t.kernels).ok()?,
                     groups: u64::try_from(t.groups).ok()?,
                     threads: u64::try_from(t.threads).ok()?,
+                    again: std::time::Duration::from_micros(u64::try_from(t.again_us).ok()?),
                 })
             })
             .collect()
