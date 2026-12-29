@@ -21,12 +21,12 @@ unsafe impl Sync for RowLayout {}
 
 impl VisualProjector {
     /// Called on the lane once, before handing the projector to its worker.
-    pub fn row_layout(&self, ctx: &mut Context<'_>) -> Result<RowLayout, MediaError> {
+    pub fn row_layout(&self, ctx: &Context<'_>) -> Result<RowLayout, MediaError> {
         let eye = &self.0.ctx;
-        if unsafe { sys::llama_get_model(ctx.as_ptr()) } != eye.model.as_ptr().cast_const() {
+        if unsafe { sys::llama_get_model(ctx.as_const_ptr()) } != eye.model.as_ptr().cast_const() {
             return Err(MediaError::BindingChanged);
         }
-        let shape = unsafe { sys::llama_device_rows_shape_for(ctx.as_ptr(), 1) };
+        let shape = unsafe { sys::llama_device_rows_shape_for(ctx.as_const_ptr(), 1) };
         if shape.dev.is_null() || shape.n_embd <= 0 {
             return Err(MediaError::InvalidRows);
         }

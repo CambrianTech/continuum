@@ -186,6 +186,11 @@ impl<'m> Context<'m> {
         self.ptr.as_ptr()
     }
 
+    /// The same context for a question that changes nothing in it.
+    pub(crate) fn as_const_ptr(&self) -> *const sys::llama_context {
+        self.ptr.as_ptr().cast_const()
+    }
+
     /// Wait until every computation submitted to this context has finished on the device.
     /// `llama_decode` may return while the device still runs the graph; libllama synchronizes on
     /// result retrieval, and this is the explicit form.

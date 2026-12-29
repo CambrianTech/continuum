@@ -2,6 +2,7 @@
 import type { Arch } from "./Arch";
 import type { Availability } from "./Availability";
 import type { Capability } from "./Capability";
+import type { ProjectorOwed } from "./ProjectorOwed";
 import type { VerifyReport } from "./VerifyReport";
 
 /**
@@ -15,6 +16,10 @@ export type ModelSummary = { id: string, name?: string, provider: string, arch: 
  * Usable right now, or awaiting a `models/pull`.
  */
 availability: Availability, 
+/**
+ * What this node still owes of its projector: `fetching`, or `unpublished`. Absent when nothing is.
+ */
+projector?: ProjectorOwed, 
 /**
  * What `models/try` last learned by actually running the model. `None` until
  * it has been verified on this host.

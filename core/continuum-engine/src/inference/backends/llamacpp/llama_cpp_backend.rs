@@ -416,6 +416,24 @@ impl LlamaCppBackend {
         self.genes.lock().wear(&self.model, gene)
     }
 
+    fn projector(&self, path: &std::path::Path) -> Result<llama::VisualProjector, super::super::persona_scheduler::SchedulerError> {
+        use super::super::persona_scheduler::{SchedulerError, Unprojected};
+        let start = Instant::now();
+        let loaded = llama::VisualProjector::load(path, Arc::clone(&self.model));
+        continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
+        loaded.map_err(|why| SchedulerError::Projector(Unprojected::Load(why)))
+    }
+
+    /// Open the projector at `path` on the engine this backend serves, for the model it holds: a projector of another
+    /// width is refused by the loader. An engine that already sees, or has not started (its start reads the disk), is
+    /// left as it is.
+    pub(crate) fn see(&self, path: &std::path::Path) -> Result<(), super::super::persona_scheduler::SchedulerError> {
+        match self.scheduler.get() {
+            Some((_, Ok(serving))) if serving.preparer().is_none() => serving.see(self.projector(path)?),
+            _ => Ok(()),
+        }
+    }
+
     /// Lazily spawn (or get) the persona scheduler. Single instance per backend: it owns the context
     /// and the driver thread. The allocation is the Core's whole context, and the mind swapped in has
     /// all of it: one mind decodes at a time, so nothing divides it among minds.
@@ -424,12 +442,7 @@ impl LlamaCppBackend {
         let (bound, scheduler) = self.scheduler.get_or_init(|| {
             (
                 allocation,
-                self.config.mmproj_path.as_ref().map(|path| {
-                    let start = Instant::now();
-                    let loaded = llama::VisualProjector::load(path, Arc::clone(&self.model));
-                    continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
-                    loaded
-                }).transpose().map_err(|why| super::super::persona_scheduler::SchedulerError::Projector(super::super::persona_scheduler::Unprojected::Load(why))).and_then(|projector|Scheduler::spawn(
+                self.config.mmproj_path.as_deref().map(|path| self.projector(path)).transpose().and_then(|projector|Scheduler::spawn(
                     self.model.clone(),
                     SchedulerConfig {
                         model: self.config.model_path.display().to_string(),
@@ -486,7 +499,7 @@ impl LlamaCppBackend {
 
         // Tokenized here, on this act's own thread, so the engine thread never tokenizes.
         let preparer = || -> Result<&llama::VisualPreparer, InferenceError> {
-            self.scheduler(allocation)?.preparer.as_ref()
+            self.scheduler(allocation)?.preparer()
                 .ok_or_else(|| InferenceError::Protocol("no bound projector".into()))
         };
         let visual = |prepared: Result<llama::PreparedVisual, llama::MediaError>, permits| {
