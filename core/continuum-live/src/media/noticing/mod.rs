@@ -8,6 +8,8 @@
 //! It is something a mind may attend to and never an act of hers: who hears it is decided when it is told, by who is in
 //! the call then ([`Noticed::is_for`]), and she looks, or does not, by the capture it names.
 
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fixture; // a real camera in a call, for tests that need a CameraSignal
 mod scene;
 mod signal;
 pub use signal::CameraSignal;

@@ -105,7 +105,7 @@ directml = ["ort/directml"] # any DirectX 12 GPU on Windows, ONNX Runtime only
 openvino = ["ort/openvino"] # Intel CPU, GPU and NPU, ONNX Runtime only
 accelerate = ["candle-core/accelerate", "candle-nn/accelerate", "candle-transformers/accelerate"] # Apple's BLAS for candle on the CPU
 pocket-tts = ["dep:pocket-tts"]
-test-fixtures = ["continuum-kernel/test-fixtures", "continuum-frame-block/test-fixtures"]
+test-fixtures = ["continuum-kernel/test-fixtures", "continuum-frame-block/test-fixtures", "continuum-blocks/test-fixtures"] # the last: Pages, for the camera fixture's luminance ring
 
 [lints.rust]
 # objc 0.2's msg_send! macro (metal_gpu_convert) uses the deprecated cargo-clippy

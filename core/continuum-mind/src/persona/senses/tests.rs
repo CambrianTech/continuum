@@ -308,3 +308,144 @@ async fn a_reader_taken_after_her_own_time_was_published_still_sees_it() {
     let wake = snapshot.value.wake.clone();
     assert_eq!(wake, Some(Wake::Own), "a reader taken late sees her own time standing");
 }
+
+mod sight {
+    use super::*;
+    use crate::persona::senses::{Looked, Missed, CAMERA_CHANGED};
+    use continuum_live::media::noticing::{fixture::CameraCall, Change, Extent, Noticed};
+
+    /// A publication of `camera` as her sight hands it to her senses.
+    fn seen(camera: &CameraCall, notice: Arc<Noticed>, through: u64) -> Sensed {
+        let signal = camera.signal(notice).expect("her attendance grants the camera"); // JUSTIFIED: the fixture opened it to her
+        Sensed::Camera(Event { value: Arc::new(signal), revision: InputRevision { topic: CAMERA_CHANGED, through } })
+    }
+
+    /// The same frame, told as a change that began: the detector's verdict is not what these tests are about.
+    fn began(notice: &Noticed) -> Arc<Noticed> {
+        Arc::new(Noticed { id: Uuid::new_v4(), change: Change::Began(Extent::Shared), ..notice.clone() })
+    }
+
+    impl Kimi {
+        /// The room a camera calls her to, when one does.
+        fn camera_calls(&self) -> Option<Uuid> {
+            match self.calling_now() {
+                Some(Wake::Perceive { activity, salience }) if salience.reasons.iter().any(|reason| matches!(reason, SalienceReason::CameraChanged)) => Some(activity),
+                _ => None,
+            }
+        }
+
+        /// Everything told so far has been handled and the surfaces shown so far have reached her senses.
+        async fn landed(&self) {
+            for _ in 0..8 {
+                self.settled().await;
+                tokio::task::yield_now().await;
+            }
+        }
+
+        /// A frame of an unchanged scene: noticed, then shown.
+        async fn frame(&self, camera: &mut CameraCall, through: u64) -> Uuid {
+            let shot = camera.shoot(20);
+            let id = shot.notice.id;
+            self.tell(seen(camera, shot.notice, through)).await;
+            camera.show(shot.lease);
+            self.landed().await;
+            id
+        }
+
+        /// Something began on `camera`: noticed, then shown.
+        async fn change(&self, camera: &mut CameraCall, through: u64) -> Uuid {
+            let shot = camera.shoot(200);
+            let notice = began(&shot.notice);
+            let id = notice.id;
+            self.tell(seen(camera, notice, through)).await;
+            camera.show(shot.lease);
+            self.landed().await;
+            id
+        }
+
+        async fn look(&self, room: Uuid) -> Option<Uuid> {
+            Some(self.resident.handle().glance(room).await?.consumption().0)
+        }
+
+        async fn looked(&self, room: Uuid, id: Uuid, looked: Looked) {
+            self.tell(Sensed::Looked { room, id, looked }).await;
+            self.landed().await;
+        }
+    }
+
+    // what this catches: the rule run on the worker with a real CameraSignal, not on a model. A camera's first
+    // view calls once; a still scene then never calls, however many frames come, and a turn that comes for
+    // another cause is still offered the picture; an unplaced look stays kept across frames; a change calls; a
+    // change whose surface a later frame overtook still calls (5090, 2026-12-29: 1,558 of 1,558 notices were
+    // frames of still scenes, each a new id).
+    #[tokio::test]
+    async fn a_still_camera_calls_for_its_first_view_and_for_changes_only() {
+        let me = Uuid::new_v4();
+        let kimi = Kimi::start(me);
+        let mut camera = CameraCall::open(me, ROOM_A, 41, "door");
+
+        let first = camera.shoot(16);
+        let first_id = first.notice.id;
+        kimi.tell(seen(&camera, first.notice, 1)).await;
+        kimi.landed().await;
+        assert_eq!(kimi.camera_calls(), None, "a notice whose surface is not with her does not call");
+        camera.show(first.lease);
+        kimi.landed().await;
+        assert_eq!(kimi.camera_calls(), Some(ROOM_A), "the first view of an opening is new to her");
+        assert_eq!(kimi.look(ROOM_A).await, Some(first_id));
+        kimi.looked(ROOM_A, first_id, Looked::Read).await;
+        assert_eq!(kimi.camera_calls(), None, "read: it stops calling");
+
+        let mut woken = 0;
+        let mut still = None;
+        for n in 0..100 {
+            let id = kimi.frame(&mut camera, 2 + n).await;
+            still.get_or_insert(id);
+            woken += usize::from(kimi.camera_calls().is_some());
+        }
+        assert_eq!(woken, 0, "a still scene never calls");
+        assert_eq!(kimi.look(ROOM_A).await, still, "the picture stands for a turn that comes for another cause");
+
+        let changed = kimi.change(&mut camera, 200).await;
+        assert_eq!(kimi.camera_calls(), Some(ROOM_A), "a change calls");
+        assert_eq!(kimi.look(ROOM_A).await, Some(changed));
+        kimi.looked(ROOM_A, changed, Looked::Missed(Missed::Unplaced)).await;
+        assert_eq!(kimi.camera_calls(), None, "unplaced: kept, never a wake of its own");
+        for n in 0..3 {
+            kimi.frame(&mut camera, 201 + n).await;
+        }
+        assert_eq!((kimi.camera_calls(), kimi.look(ROOM_A).await), (None, Some(changed)), "frames leave a kept offer as it stood");
+        kimi.looked(ROOM_A, changed, Looked::Read).await;
+
+        // A change is noticed; the next frame's notice replaces it before any surface is shown.
+        let unshown = camera.shoot(90);
+        kimi.tell(seen(&camera, began(&unshown.notice), 300)).await;
+        let overtook = kimi.frame(&mut camera, 301).await;
+        assert_eq!(kimi.camera_calls(), Some(ROOM_A), "the frame that overtook a change carries it");
+        assert_eq!(kimi.look(ROOM_A).await, Some(overtook));
+        drop(unshown);
+    }
+
+    // what this catches: a new track opening treated as more frames of a scene she has seen, and a late word
+    // about a superseded look rotating a newer camera behind another room (Codex's review of dd470936e4: settle
+    // answered "still calls" for an id no offer stood for, and her region counted it as a look served).
+    #[tokio::test]
+    async fn a_new_opening_calls_and_a_late_word_about_an_old_look_moves_nothing() {
+        let me = Uuid::new_v4();
+        let kimi = Kimi::start(me);
+        kimi.tell(Sensed::Joined(vec![(ROOM_B, "side-room".into())])).await;
+        let mut door = CameraCall::open(me, ROOM_A, 42, "door");
+        let mut window = CameraCall::open(me, ROOM_B, 43, "window");
+
+        let seen_first = kimi.frame(&mut door, 1).await;
+        assert_eq!(kimi.camera_calls(), Some(ROOM_A));
+        kimi.frame(&mut window, 2).await;
+        let calling = kimi.camera_calls();
+        let room = calling.expect("two openings, each new to her, and one of them calls first"); // JUSTIFIED: both were shown above
+        // Served, the room that calls would go behind the other one: only a look at a standing offer serves it.
+        kimi.looked(room, Uuid::new_v4(), Looked::Missed(Missed::Unfinished)).await;
+        kimi.looked(room, Uuid::new_v4(), Looked::Read).await;
+        assert_eq!(kimi.camera_calls(), calling, "a word about no standing offer is not a look served");
+        assert_eq!(kimi.look(ROOM_A).await, Some(seen_first), "and the offer it did not name stands");
+    }
+}
