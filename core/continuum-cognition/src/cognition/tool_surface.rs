@@ -745,6 +745,24 @@ mod tests {
         assert_eq!(learned.tokens, tool_surface_tokens_of(&[spec("code/read"), spec("mail/send"), spec("code/rare")]));
     }
 
+    // what this catches: a face on a call named beside a look she does not hold (Sahar on the 5090, 2026-12-29: asked
+    // four times what the camera showed, no verb to look with), or a look that takes any other verb out of her hands.
+    #[test]
+    fn a_camera_before_her_adds_the_look_and_takes_nothing() {
+        use crate::cognition::workspace::{Burst, InView, Workspace};
+        let look = ("perception/look", Disclosure::OnDemand);
+        let surface = built(REGISTRY.iter().chain([&look]));
+        let workspace = |in_view| Workspace::new(Burst::from_turns(crate::identity::ActivityRoom::mint(), Vec::new())).in_view(in_view);
+        for declared in [Vec::new(), vec!["code/**".to_string()]] {
+            let names = |in_view| surface.names_of(&surface.select(&declared, &workspace(in_view).moves()));
+            let (without, mut with) = (names(InView::Nothing), names(InView::Camera));
+            assert!(!without.is_empty() && !without.iter().any(|name| name == look.0));
+            assert_eq!(with.len(), without.len() + 1);
+            with.retain(|name| name != look.0);
+            assert_eq!(with, without, "every verb she held, in the same order");
+        }
+    }
+
     fn wire(selected: &SelectedSurface) -> String {
         serde_json::to_string(&selected.specs).expect("specs serialize")
     }

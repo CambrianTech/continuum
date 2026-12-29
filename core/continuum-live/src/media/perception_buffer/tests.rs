@@ -436,6 +436,28 @@
         assert_eq!(buffer.current_percepts(other.room, &compute)[0].source, other);
     }
 
+    // what this catches: a mind handed the look with nothing to look at: no camera, one in another room, or one whose
+    // call she has left; or kept from it while a camera of her room is before her.
+    #[test]
+    fn something_is_before_her_only_while_the_look_would_show_it() {
+        use crate::media::perception_registry::audience;
+        let (buffer, her) = (PerceptionBuffer::new(AMBIENT), uuid::Uuid::new_v4());
+        let room = source("alice").room;
+        assert!(!buffer.shows(her, room), "no camera yet");
+        buffer.seed_frame_for_test(source("alice"), MediaFrame::from_bytes(png(10, 10)));
+        assert!(buffer.shows(her, room) && !buffer.shows(her, uuid::Uuid::from_u128(13)), "of this room and no other");
+        buffer.remove(&source("alice"));
+        assert!(!buffer.shows(her, room));
+        let call = uuid::Uuid::new_v4();
+        let frame = MediaFrame::from_planes(camera(2).shoot(1, 128).unwrap(), call, "camera");
+        buffer.seed_frame_for_test(VideoSource { call, ..source("alice") }, frame);
+        assert!(!buffer.shows(her, room), "she is not in that call");
+        audience::enters(call, her);
+        assert!(buffer.shows(her, room));
+        audience::leaves(call, her);
+        assert!(!buffer.shows(her, room), "she left it, the frame still there");
+    }
+
     // what this catches: remove drops a participant who left the call.
     #[tokio::test]
     async fn remove_drops_a_participant() {

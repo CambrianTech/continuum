@@ -617,7 +617,7 @@ async fn a_refused_tail_rebuilds_her_request_without_it_once() {
         let rebuilt = &seen[1];
         assert!(rebuilt.tail_tools.is_none(), "the rebuilt request carries no tail");
         let offered: Vec<&str> = rebuilt.tools.as_deref().into_iter().flatten().map(|tool| tool.name.as_str()).collect();
-        let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.held.move_commands());
+        let activity = faculty.tool_surface().select(&ws.room_affordances, &ws.moves());
         let expected: Vec<&str> = activity.specs.iter().flat_map(|specs| specs.iter()).map(|tool| tool.name.as_str()).collect();
         assert!(!offered.is_empty() && offered == expected, "she is offered exactly her activity's surface: {offered:?}");
         if refusals == 1 {
