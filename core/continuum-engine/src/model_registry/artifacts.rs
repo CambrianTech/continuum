@@ -159,8 +159,17 @@ pub fn resolve_mmproj_for_model(model: &Model) -> Option<PathBuf> {
     }
     // Tier 2: the projector sibling in the GGUF's resolved snapshot dir.
     let gguf = resolve_gguf_for_model(model)?;
-    find_mmproj_beside(gguf.parent()?)
+    let own = projector_of(&gguf)?;
+    own.exists().then_some(own).or_else(|| find_mmproj_beside(gguf.parent()?))
 }
+
+/// Where the projector fetched for one model lies: beside its weights, under their name. Named for its model because a
+/// directory can hold several models' weights, and a projector of another width refuses to load.
+pub fn projector_of(gguf: &Path) -> Option<PathBuf> {
+    Some(gguf.with_file_name(format!("{}{OWN_PROJECTOR}", gguf.file_stem()?.to_str()?)))
+}
+
+const OWN_PROJECTOR: &str = ".mmproj.gguf";
 
 /// Find a multimodal projector GGUF sitting in `dir` — a `*mmproj*.gguf` sibling of
 /// the model's GGUF (the layout every `*-GGUF` vision repo snapshot uses). First match
@@ -169,7 +178,8 @@ fn find_mmproj_beside(dir: &Path) -> Option<PathBuf> {
     fs::read_dir(dir).ok()?.flatten().find_map(|entry| {
         let path = entry.path();
         let name = path.file_name()?.to_str()?.to_ascii_lowercase();
-        (name.contains("mmproj") && name.ends_with(".gguf")).then_some(path)
+        // one named for its model is that model's alone ([`projector_of`])
+        (name.contains("mmproj") && name.ends_with(".gguf") && !name.ends_with(OWN_PROJECTOR)).then_some(path)
     })
 }
 

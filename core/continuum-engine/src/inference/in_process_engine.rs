@@ -196,6 +196,20 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
     NODE_ENGINE.get().cloned()
 }
 
+/// `projector` is on this node for `model`: hand it to the engine serving that model now, blocking while it loads. Any
+/// other engine reads the disk as it starts.
+pub fn projector_came(model: &str, projector: &std::path::Path) -> Result<(), String> {
+    let Some(engine) = node_engine() else { return Ok(()) };
+    // the adapter first: an engine that replaces it after this has read the disk, and this one's queue is then closed
+    let serving = engine.published.read().clone().filter(|_| engine.serves(model)).and_then(|adapter| adapter.loaded_backend());
+    serving.map_or(Ok(()), |backend| backend.see(projector).map_err(|why| why.to_string()))
+}
+
+/// Whether the engine serving `model` here has opened no projector.
+pub fn without_sight(model: &str) -> bool {
+    node_engine().is_some_and(|engine| engine.serves(model) && engine.native_projection().is_none())
+}
+
 impl InProcessEngine {
     /// What the engine serving now measured a read and a write to cost, asked by the catalog id it serves: `None`
     /// when none serves, none was measured, or it serves another model.

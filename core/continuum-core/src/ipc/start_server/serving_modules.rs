@@ -98,6 +98,7 @@ pub(super) fn register_serving_daemon(
         crate::modules::floor_fetch::FloorFetchModule::new(
             serving_daemon.subscribe_serving(),
             system_monitor.clone(),
+            Arc::clone(model_catalog),
         ),
     ));
 

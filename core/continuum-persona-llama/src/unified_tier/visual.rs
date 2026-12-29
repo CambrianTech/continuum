@@ -7,6 +7,13 @@ use llama::{
     VisualWalk,
 };
 
+impl UnifiedTier<'_, '_> {
+    /// Where `eye`'s rows go in this tier's context: asked while minds are bound, changing nothing of theirs.
+    pub fn row_layout(&self, eye: &llama::VisualProjector) -> Result<llama::RowLayout, MediaError> {
+        eye.row_layout(self.ctx)
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Boundary(Option<Rc<()>>);
 

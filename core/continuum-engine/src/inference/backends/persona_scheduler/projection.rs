@@ -12,7 +12,13 @@ use llama::{ProjectedVisual, RowLayout, VisualProjector};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
-pub(super) type Port = Arc<OnceLock<Teller<Projection>>>;
+/// An engine's projector as its callers reach it: published whole, once, when the engine has opened it.
+pub(super) struct Opened {
+    pub(super) preparer: llama::VisualPreparer,
+    worker: Teller<Projection>,
+}
+
+pub(super) type Port = Arc<OnceLock<Opened>>;
 
 /// Why an engine has no projector, or a turn with images was not projected.
 #[derive(Debug, Clone, thiserror::Error)]
@@ -63,6 +69,7 @@ pub(super) fn submit(
                 .get()
                 .ok_or(SchedulerError::Projector(Unprojected::Unavailable))?;
             return owner
+                .worker
                 .try_tell(Job {
                     head,
                     seams,
@@ -125,9 +132,9 @@ pub(super) struct Binding<'e> {
     pub epoch: u64,
 }
 
-pub(super) fn start(eye: VisualProjector, ctx: &mut llama::Context<'_>, binding: Binding<'_>) -> Result<Running<Projection>, Unprojected> {
+pub(super) fn start(eye: VisualProjector, layout: RowLayout, binding: Binding<'_>) -> Result<Running<Projection>, Unprojected> {
     let Binding { port, lane, epoch } = binding;
-    let layout = eye.row_layout(ctx)?;
+    let preparer = eye.preparer();
     let regions = Topology::node(layout.tier()?).map_err(|unreached| Unprojected::Node(Arc::new(unreached)))?;
     let encoder = Some(Encoder {
         eye,
@@ -140,7 +147,7 @@ pub(super) fn start(eye: VisualProjector, ctx: &mut llama::Context<'_>, binding:
         OwnerId(uuid::Uuid::nil()),
         epoch,
     );
-    port.set(part.teller()).map_err(|_| Unprojected::Duplicate)?;
+    port.set(Opened { preparer, worker: part.teller() }).map_err(|_| Unprojected::Duplicate)?;
     Ok(part)
 }
 

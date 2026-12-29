@@ -46,6 +46,12 @@ impl Driver<'_, '_> {
                 None
             }
             Submission::RoomChanged => None, // the next pick reads the room
+            Submission::Eye(_) if self.stopping => None, // the next start reads its projector from the disk
+            Submission::Eye(eye) => {
+                let layout = self.engine.tier().row_layout(&eye);
+                self.sight.seat(*eye, layout);
+                None
+            }
             Submission::NeedsChanged => {
                 for (answer, need) in self.hosted.fold(Instant::now(), &self.lane) {
                     if let Some(turn) = turns.iter_mut().find(|turn| turn.answer == answer) {
