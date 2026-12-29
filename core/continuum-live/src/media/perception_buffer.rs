@@ -549,6 +549,16 @@ impl PerceptionBuffer {
         out
     }
 
+    /// Whether `viewer` has anything to look at in `room` now: a camera whose current frame [`Self::look`] would show
+    /// them, by the same membership check. No image is made, and membership is asked outside the ring lock.
+    pub fn shows(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> bool {
+        let heads: Vec<Option<Observation>> = self.rings.lock().iter()
+            .filter(|(source, _)| source.room == room)
+            .filter_map(|(source, ring)| ring.head().map(|frame| Observation::at(source, frame)))
+            .collect();
+        heads.iter().any(|view| view.as_ref().is_none_or(|view| view.visible_to(viewer)))
+    }
+
     /// Take a coherent snapshot of the camera heads for this room. No image
     /// conversion, description or device work runs under the ring lock.
     pub fn observations(&self, room: uuid::Uuid, scope: &LookScope) -> Vec<Observation> {

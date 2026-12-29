@@ -34,9 +34,6 @@ pub(super) struct Repeats {
     run: Box<[u32]>,
     /// The answer's longest repeat of at least two copies, at its smallest period.
     longest: Option<Cycle>,
-    /// The period whose text was last shown: a period's first report shows its cycle, later ones
-    /// only its numbers.
-    shown: Option<u32>,
     /// The longest repeat still running at the latest token, at its smallest period.
     live: Option<Cycle>,
 }
@@ -45,7 +42,7 @@ impl Repeats {
     /// Watching periods up to `span` tokens (at least one).
     pub(super) fn new(span: usize) -> Self {
         let span = span.max(1);
-        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None, shown: None, live: None }
+        Self { ring: vec![0; span].into_boxed_slice(), seen: 0, run: vec![0; span].into_boxed_slice(), longest: None, live: None }
     }
 
     /// Take the next token; a repeat that just doubled, if one did.
@@ -90,23 +87,9 @@ impl Repeats {
         (1..period).any(|shorter| period % shorter == 0 && self.run[shorter - 1] >= cycle.run)
     }
 
-    /// The latest `period` tokens, oldest first: one copy of a cycle of that period.
-    pub(super) fn last(&self, period: u32) -> Vec<i32> {
-        let span = self.ring.len();
-        let period = (period as usize).min(span).min(self.seen);
-        (self.seen - period..self.seen).map(|at| self.ring[at % span]).collect() // cold: only a repeat's first report, to read the loop
-    }
-
     /// Tokens taken so far.
     pub(super) fn seen(&self) -> usize {
         self.seen
-    }
-
-    /// Whether `cycle` is its period's first report: its text is shown then, once.
-    pub(super) fn first_shown(&mut self, cycle: Cycle) -> bool {
-        let first = self.shown != Some(cycle.period);
-        self.shown = Some(cycle.period);
-        first
     }
 
     pub(super) fn longest(&self) -> Option<Cycle> {

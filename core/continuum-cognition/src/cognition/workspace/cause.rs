@@ -318,6 +318,15 @@ impl TurnFraming {
     }
 }
 
+/// What is before her eyes in the room of a turn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InView {
+    #[default]
+    Nothing,
+    /// A live camera the look would show her now ([`crate::media::PerceptionBuffer::shows`]).
+    Camera,
+}
+
 /// The bounded global workspace: the consolidated world-state being reasoned
 /// over (channel/recipe-shaped — a text thread, a game space + player
 /// positions, an AR scene, a code diff) plus what won attention and is
@@ -408,6 +417,9 @@ pub struct Workspace {
     /// what she can do follows her card's state (STATE-DRIVEN-SURFACE.md). Empty for a turn
     /// with no body and for a read that failed.
     pub held: Arc<super::HeldWork>,
+    /// What is before her eyes in this turn's room, read once by the cycle: a camera puts the look in her hands
+    /// ([`Self::moves`]).
+    pub in_view: InView,
     /// The persona's NOW at burst assembly (see [`Burst::now_ms`]) — rendered as a
     /// [now …] line in the system prompt so time is a fact she can perceive (#125).
     pub now_ms: Option<u64>,
@@ -466,6 +478,7 @@ impl Workspace {
             workspace_deliverable: false,
             room_affordances: Vec::new(),
             held: Arc::default(),
+            in_view: InView::Nothing,
             now_ms: burst_now,
             token_sink: None,
         }
@@ -514,6 +527,30 @@ impl Workspace {
     pub fn room_affordances(mut self, commands: Vec<String>) -> Self {
         self.room_affordances = commands;
         self
+    }
+
+    /// Say what is before her eyes in this turn's room (builder form; see [`in_view`](Self::in_view)).
+    pub fn in_view(mut self, in_view: InView) -> Self {
+        self.in_view = in_view;
+        self
+    }
+
+    /// The command names her state puts in her hands beside the room's declared set and her core hands: the moves of
+    /// the cards she holds, and the look while a camera is before her. They only add. Each once, in canonical order.
+    /// Her view names the look beside every face on a call, and she did not hold it (Sahar on the 5090, 2026-12-29:
+    /// asked four times what the camera showed, four tries, no verb to look with).
+    pub fn moves(&self) -> Vec<String> {
+        let mut moves = self.held.move_commands();
+        match self.in_view {
+            InView::Nothing => {}
+            InView::Camera => {
+                let look = <crate::perception::look::LookCommand as crate::sdk_codegen::ActionCommand>::NAME;
+                if let Err(at) = moves.binary_search_by(|held| held.as_str().cmp(look)) {
+                    moves.insert(at, look.to_owned());
+                }
+            }
+        }
+        moves
     }
 
     /// Stamp her held work for this tick (builder form; see [`held`](Self::held)). The cycle

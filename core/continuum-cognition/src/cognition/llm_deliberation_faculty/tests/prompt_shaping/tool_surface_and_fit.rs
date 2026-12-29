@@ -804,6 +804,8 @@ fn a_held_verb_made_uncallable_turns_her_head_when_her_call_meets_it() {
     assert_eq!(served_tools_view(&after, &ws, 200_000).tools.specs, next.tools.specs, "told again, it turns nothing");
 }
 
+/// A camera before her asks for the look within an epoch of her head, and stops asking (card 8575088b).
+mod a_camera;
 /// A head an act sends is hers from then (card 257bec05).
 mod head_sent;
 

@@ -236,7 +236,7 @@ impl LlmDeliberationFaculty {
     /// never depends on a grant.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
         let KeptHead { tools: held, sent: sent_head } = self.held_head(crate::cognition::context_streams::activity::of_step(ws));
-        let moves = ws.held.move_commands();
+        let moves = ws.moves();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
         let binding = self.binding.load();
