@@ -334,16 +334,6 @@ impl LlamaServerControl for InProcessEngine {
         self.serving.read().as_ref()?.0.state.now().native_projection()
     }
 
-    /// What the serving engine takes, from its own state: pictures when it holds its projector. This is the fact
-    /// serving's vision readiness reads for a lane it has no process handle for. Left at the trait's "the engine
-    /// does not say", readiness published a blind node beside a loaded projector (the M5, 2026-12-29:
-    /// `engine.projector.done` ok and `serving.vision.not_ready` in one boot), so the image bridge refused and
-    /// nothing was charged for sight. `None` only while no engine serves. It has no hearing yet.
-    async fn multimodal_support(&self) -> Result<Option<crate::inference::llama_server::MultimodalSupport>, LlamaServerError> {
-        let vision = self.serving.read().as_ref().map(|serving| serving.0.state.now().native_projection().is_some());
-        Ok(vision.map(|vision| crate::inference::llama_server::MultimodalSupport { vision, audio: false }))
-    }
-
     fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat {
         use crate::inference::engine_control::Heartbeat;
         let serving = self.serving.read();
