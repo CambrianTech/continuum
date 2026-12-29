@@ -213,7 +213,10 @@ mod tests {
             tools: None,
         };
         let rendered = render(&lesson, template, chars).expect("test: renders");
-        assert!(std::sync::Arc::ptr_eq(&rendered.tokens, &rendered.clone().tokens), "a resumed render shares its token allocation");
+        assert!(
+            std::sync::Arc::ptr_eq(&rendered.tokens, &rendered.clone().tokens), // cold: the test is that a copy shares them
+            "a resumed render shares its token allocation"
+        );
         let reply = text(&rendered.tokens[rendered.reply_from..]);
         assert_eq!(reply, "Topeka</assistant>", "the reply and its end, never her context or the generation prompt");
     }

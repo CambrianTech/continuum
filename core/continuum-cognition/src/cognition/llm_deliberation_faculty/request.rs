@@ -561,8 +561,8 @@ mod tests {
     fn seeing_turn() -> (TextGenerationRequest, FrameInputs, Arc<dyn crate::ai::adapter::AIProviderAdapter>, Recorded) {
         let (viewer, room) = (Uuid::from_u128(5), Uuid::from_u128(9));
         let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "what moved?")]);
-        request.persona_id = Some(viewer.to_string());
-        request.room_id = Some(room.to_string());
+        request.persona_id = Some(viewer.to_string()); // cold: a test builds its own request
+        request.room_id = Some(room.to_string()); // cold: a test builds its own request
         let camera = CameraViews::new(viewer, room, vec![Box::new(Unleased) as Box<dyn FrameSource>].into());
         let frames = FrameInputs::attach_camera(&mut request, &camera, 0).expect("her own room's view binds"); // a failed setup fails the test
         let sent: Recorded = Arc::default();
@@ -576,7 +576,7 @@ mod tests {
     async fn views_go_through_the_door_once_with_the_request_they_were_bound_to() {
         let (request, frames, wire, sent) = seeing_turn();
         let door = Arc::new(Door { seen: Mutex::default(), answers: HeuristicInferenceAdapter::new() });
-        let through: Arc<dyn SeesFrames> = door.clone();
+        let through: Arc<dyn SeesFrames> = Arc::<Door>::clone(&door);
         let lane = Lane::resolved(wire, Some(frames), |_| Some(through)).expect("a lane with a door carries her views"); // a failed setup fails the test
         let id = request.request_id;
         let (sink, _chunks) = tokio::sync::mpsc::unbounded_channel();

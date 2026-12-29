@@ -57,8 +57,8 @@ impl<K> Drop for Binding<K> {
 }
 
 impl Delivery {
-    pub fn tracked(mut self, observed: Consumption) -> Self {
-        self.2 = Some(observed);
+    pub fn tracked(mut self, observed: &Consumption) -> Self {
+        self.2 = Some(Consumption(Arc::clone(&observed.0)));
         self
     }
 
@@ -92,9 +92,9 @@ mod tests {
         let seen = Consumption::default();
         let later = Consumption::default();
         let other = Consumption::default();
-        let first = permit.clone().tracked(seen.clone());
-        let _newer = permit.clone().tracked(later.clone());
-        let _peer = permit.tracked(other.clone());
+        let first = permit.clone().tracked(&seen);
+        let _newer = permit.clone().tracked(&later);
+        let _peer = permit.tracked(&other);
         drop(first.clone());
         assert!(!seen.observed());
         first.clone().consumed();

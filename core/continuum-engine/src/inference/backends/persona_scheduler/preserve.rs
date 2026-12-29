@@ -469,12 +469,13 @@ mod tests {
         let older = vec![deep, mind(2, "other-old.cpb")];
         let written = [recent, mind(2, "other-refused.cpb")];
         let manifest = next_manifest(&older, &older, &written);
+        const NAMES: [&str; 3] = ["compact.cpb", "other-refused.cpb", "other-old.cpb"];
         let mut tried = Vec::new();
         let parked = resume_published(manifest, |_, entry| {
-            tried.push(entry.record.clone());
+            tried.push(NAMES.iter().position(|name| *name == entry.record));
             (entry.record != "other-refused.cpb").then_some(entry.record)
         });
-        assert_eq!(tried, ["compact.cpb", "other-refused.cpb", "other-old.cpb"]);
+        assert_eq!(tried, [Some(0), Some(1), Some(2)], "tried in the order of {NAMES:?}");
         assert_eq!(parked.len(), 2);
     }
 
