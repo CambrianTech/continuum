@@ -23,6 +23,8 @@ expert-pager-policy = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+continuum-frame = { workspace = true } # FrameView: which part of a surface a turn is shown
+continuum-frame-block = { workspace = true } # FrameSource, Acquired, delivery: what a camera's producer hands the projector
 continuum-base = { workspace = true }
 continuum-service = { workspace = true }  # the resident alarm a node beacons (card 1c157668)
 continuum-host = { workspace = true }
@@ -90,7 +92,7 @@ futures = { workspace = true }
 default = []
 # Device backends (root Cargo.toml, "Features"): what this node's hardware runs. The engine owns them for llama
 # and for reading model files; ONNX Runtime and the voices' are continuum-live's; from any crate, `--features continuum-engine/<backend>` selects one.
-metal = ["candle-core/metal", "llama/metal"] # Apple GPU
+metal = ["candle-core/metal", "llama/metal", "continuum-frame-block/metal"] # Apple GPU
 cuda = ["candle-core/cuda", "llama/cuda", "continuum-kernel/cuda"] # NVIDIA
 vulkan = ["llama/vulkan", "continuum-kernel/vulkan"] # llama only: candle has no Vulkan backend
 accelerate = ["candle-core/accelerate"] # Apple's BLAS for candle on the CPU

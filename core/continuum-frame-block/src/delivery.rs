@@ -62,7 +62,8 @@ impl Delivery {
         self
     }
 
-    pub(crate) fn consumed(&self) {
+    /// Said by the consumer when its work on the frame has landed: the notice this permit was tracked under is seen.
+    pub fn consumed(&self) {
         if let Some(receipt) = &self.2 {
             receipt.0.store(true, Ordering::Release);
         }

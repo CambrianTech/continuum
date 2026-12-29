@@ -2,7 +2,8 @@
 //! provides a shared fit plan and a unique charged workspace. The encoder
 //! callback only validates the target and enqueues the prepared kernels.
 mod memory;
-use crate::{sys, FrameDevice, FramePermit, FrameView, FrameWriter, Lent, Prepare};
+use crate::{sys, FrameDevice, FramePermit, FrameWriter, Lent, Prepare};
+use continuum_frame::FrameView;
 use continuum_blocks::HeldForm;
 use continuum_pass::{
     fit::{native::Passes, Plan, Target},

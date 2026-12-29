@@ -3,7 +3,8 @@
 //! pass crate's Metal adapter views each where it lies, and the fit is one command buffer on the engine's own
 //! queue, which the engine orders its graph behind (`ggml_backend_metal_write_frame`). The CUDA twin is
 //! `cuda_frame`; what differs between them is only this file.
-use crate::{sys, FrameDevice, FramePermit, FrameView, FrameWriter, Lent, Prepare};
+use crate::{sys, FrameDevice, FramePermit, FrameWriter, Lent, Prepare};
+use continuum_frame::FrameView;
 use continuum_blocks::{Region, Regions};
 use continuum_pass::{
     fit::{Fit, FitRefused, Fits, Plan, Rows, Target},

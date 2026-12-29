@@ -224,14 +224,19 @@ impl LlmDeliberationFaculty {
             None => Arc::clone(&binding.adapter),
         };
         // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
-        // engine in this process since her view was bound refuses the turn before a frame is acquired.
-        let lane = Lane::resolved(adapter.clone(), planned.frames);
+        // engine in this process since her view was bound refuses the turn here, before a lane is asked for, her
+        // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
+        let lane = Lane::resolved(adapter.clone(), planned.frames, |lane| {
+            crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
+        });
         if ws.attention.requires_priority() {
             // #2561: foreground engagement marks the organism ACTIVE (with linger).
             // Human opportunity remains active without asserting a literal address.
             crate::cognition::activity_gate::note_directed();
         }
-        let gen_result = {
+        let gen_result = match lane {
+            Err(refused) => Err(refused),
+            Ok(lane) => {
             let _admission = self
                 .admit_generation(super::admission::Asked { ws, request: &request, expected: planned.expected }, adapter.generation_admission(), &mut capture)
                 .await?;
@@ -288,6 +293,7 @@ impl LlmDeliberationFaculty {
                     .await;
                 witness.disarm();
                 result
+            }
             }
         };
         // The actual submitted identity survives a provider-owned response ID.
@@ -470,16 +476,20 @@ enum Lane {
     Text(Arc<dyn crate::ai::adapter::AIProviderAdapter>),
     /// Her views and the door of the in-process engine they go through.
     Seeing(Arc<dyn SeesFrames>, FrameInputs),
-    /// Her turn carries views and its lane has no door: refused, with no frame acquired and nothing sent without them.
-    Blind,
 }
 
 impl Lane {
-    fn resolved(adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>, frames: Option<FrameInputs>) -> Self {
-        let Some(frames) = frames else { return Self::Text(adapter) };
-        match crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(&adapter)) {
-            Some(door) => Self::Seeing(door, frames),
-            None => Self::Blind,
+    /// `door` answers for the engine in this process (`InProcessEngine::seeing`). A turn that carries views on a
+    /// lane with no door is `SightUncarried`: nothing is sent without what she was to see, and no frame is acquired.
+    fn resolved(
+        adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,
+        frames: Option<FrameInputs>,
+        door: impl FnOnce(&Arc<dyn crate::ai::adapter::AIProviderAdapter>) -> Option<Arc<dyn SeesFrames>>,
+    ) -> Result<Self, crate::ai::inference_error::InferenceError> {
+        let Some(frames) = frames else { return Ok(Self::Text(adapter)) };
+        match door(&adapter) {
+            Some(door) => Ok(Self::Seeing(door, frames)),
+            None => Err(crate::ai::inference_error::InferenceError::SightUncarried),
         }
     }
 
@@ -492,7 +502,6 @@ impl Lane {
         match self {
             Self::Text(adapter) => adapter.generate_admitted(request, terms, sink).await,
             Self::Seeing(door, frames) => door.generate_admitted_seeing(request, frames, terms, sink).await,
-            Self::Blind => Err(crate::ai::inference_error::InferenceError::SightUncarried),
         }
     }
 }

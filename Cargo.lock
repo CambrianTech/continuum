@@ -3196,6 +3196,8 @@ dependencies = [
  "continuum-context",
  "continuum-embedding",
  "continuum-flow",
+ "continuum-frame",
+ "continuum-frame-block",
  "continuum-host",
  "continuum-kernel",
  "continuum-persona-engine",
@@ -3321,6 +3323,7 @@ dependencies = [
  "continuum-pass",
  "tempfile",
  "thiserror 2.0.18",
+ "uuid",
 ]
 
 [[package]]
@@ -3564,7 +3567,6 @@ dependencies = [
  "continuum-base",
  "continuum-blocks",
  "continuum-bridge-protocol",
- "continuum-engine",
  "continuum-flow",
  "continuum-frame",
  "continuum-frame-block",
@@ -3676,6 +3678,7 @@ dependencies = [
  "continuum-experience",
  "continuum-flow",
  "continuum-frame",
+ "continuum-frame-block",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",

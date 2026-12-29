@@ -2,7 +2,7 @@
 //! camera open under the same membership when it takes the notice.
 use super::Noticed;
 use crate::media::openings::{ChannelGrant, Openings};
-use continuum_engine::inference::llamacpp_adapter::frames::delivery::Delivery;
+use continuum_frame_block::delivery::Delivery;
 use continuum_flow::dataflow::Reader;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -106,7 +106,6 @@ mod tests {
     #[tokio::test]
     async fn two_native_notices_reach_the_same_resident_stream_without_changing_text() {
         use crate::media::{perception_registry, CameraMoment, ChosenView, VideoSource};
-        use continuum_engine::ai::{ChatMessage, TextGenerationRequest};
         let viewer = Uuid::new_v4();
         let call = Uuid::new_v4();
         let room = Uuid::new_v4();
@@ -228,15 +227,10 @@ mod tests {
                 .unwrap()
                 .into_parts();
             assert_eq!(cause, event.id);
-            let mut request =
-                TextGenerationRequest::mint(vec![ChatMessage::text("user", "What changed?")]);
-            request.persona_id = Some(viewer.to_string());
-            request.room_id = Some(room.to_string());
-            selection.pending().expect("unseen view").attach(&mut request, 0).unwrap();
-            assert!(selection.clone().pending().is_some(), "attachment alone cannot retire a view");
-            assert!(
-                matches!(&request.messages[0].content, continuum_engine::ai::MessageContent::Text(text) if text == "What changed?")
-            );
+            // Placing the views in a request is the engine's (`FrameInputs::attach_camera`); here the selection
+            // is hers for this room and stays unseen until a lane consumes it.
+            assert!(selection.pending().expect("unseen view").belongs_to(viewer, room));
+            assert!(selection.clone().pending().is_some(), "selecting alone cannot retire a view");
             previous = Some(signal.clone());
         }
         audience::enters_call(call, viewer, Uuid::new_v4());
@@ -332,7 +326,7 @@ mod tests {
         let view = both.camera_at(&other.of, opening, CaptureTime(2)).unwrap();
         publish(&mut owner, both, 2);
         let queued = receive().unwrap();
-        let publication = continuum_engine::inference::llamacpp_adapter::frames::delivery::Binding::new(1);
+        let publication = continuum_frame_block::delivery::Binding::new(1);
         let other_reader = publication.permit(&1).unwrap();
         let projected = queued.restrict_view(view, other_reader.clone());
         assert!(projected.current());

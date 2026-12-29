@@ -15,7 +15,7 @@ pub(super) struct Revision(pub(super) u64);
 /// runs through it.
 #[derive(Default)]
 pub(super) struct History {
-    images: super::super::visual_input::layout::Layout<llama::FrameView>,
+    images: super::super::visual_input::layout::Layout<continuum_frame::FrameView>,
     /// The tokens her blocks hold: written only through `append`, `push` and `cut`, so `revision` sees every change.
     held: Vec<i32>,
     revision: Revision,

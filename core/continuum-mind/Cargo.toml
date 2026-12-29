@@ -19,6 +19,7 @@ continuum-engine = { workspace = true }
 continuum-hands = { workspace = true }
 continuum-embedding = { workspace = true }  # work/similar and work/duplicates rank card text with its vector math
 continuum-live = { workspace = true }
+continuum-frame-block = { workspace = true } # delivery::Consumption: whether her look at a camera was read
 continuum-memory = { workspace = true }
 continuum-perception = { workspace = true }
 continuum-genome = { workspace = true }

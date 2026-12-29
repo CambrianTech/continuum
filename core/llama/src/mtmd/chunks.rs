@@ -1,4 +1,5 @@
 //! A single preparation path for both real media and dimension-only quotes.
+use continuum_frame::FrameView;
 use super::{sys, MtmdContext};
 use std::{ffi::CString, num::NonZeroU32, ptr::NonNull};
 
@@ -299,15 +300,6 @@ impl MtmdContext {
 pub enum VisualPart<'a, T> {
     Text { text: &'a str, parse_special: bool },
     Frame(T),
-}
-
-/// Metadata that can outlive a consumed lease. Size is the requested input
-/// before the projector applies its model-specific fit.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FrameView {
-    pub surface: continuum_frame::SurfaceDesc,
-    pub region: continuum_frame::Region,
-    pub size: (NonZeroU32, NonZeroU32),
 }
 
 /// A held observation. Only the projector knows the final patch-aligned

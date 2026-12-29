@@ -1,6 +1,7 @@
 //! The projector owns reusable preparation, never a camera lease. Layout
 //! changes replace the warm plan without revoking any in-flight submission.
-use crate::{FrameView, FrameWriter, MediaError};
+use crate::{FrameWriter, MediaError};
+use continuum_frame::FrameView;
 use continuum_blocks::Regions;
 use continuum_pass::{
     fit::{Framed, Plan, Target},

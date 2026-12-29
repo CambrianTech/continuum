@@ -86,6 +86,13 @@ unsafe impl<K: Send + 'static> Hold for Kept<K> {
     }
 }
 
+// SAFETY: the box is the same hold, moved once: its view names the bytes the boxed hold names, kept as it keeps them.
+unsafe impl Hold for Box<dyn Hold> {
+    fn view(&self) -> View<'_> {
+        (**self).view()
+    }
+}
+
 /// What a committed submission is told when the device reports its work's final status.
 pub trait Lands: Send + 'static {
     fn land(self, ran: Result<Ran, Refused>);

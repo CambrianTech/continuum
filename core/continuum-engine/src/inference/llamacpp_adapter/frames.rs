@@ -27,11 +27,14 @@ enum Inputs {
     },
 }
 
-pub mod delivery;
 pub mod seeing;
-pub use llama::{FrameInput, FramePermit, FrameView, FrameWriter, MediaError};
-/// The resident supplies a held range. Only the projector that consumes it
-/// knows its fitted dimensions, device and memory tiers.
+pub use llama::{FrameInput, FramePermit, FrameWriter, MediaError};
+use continuum_frame::FrameView;
+use continuum_frame_block::{Acquired, CameraViews, FrameSource};
+use std::sync::Arc;
+
+/// The engine's half of an acquisition. The producer handed over a held range (`continuum_frame_block::Acquired`);
+/// only the projector that consumes it knows its fitted dimensions, device and memory tiers.
 pub fn native_input(view: FrameView, frame: llama::Framed, source: impl llama::FrameHold) -> FrameInput {
     FrameInput::new(view, move |owner, target| {
         use continuum_kernel::resources::topology::Topology;
@@ -42,24 +45,6 @@ pub fn native_input(view: FrameView, frame: llama::Framed, source: impl llama::F
         };
         owner.frame_writer(tiers, llama::HeldFrame { view, frame, source, target })
     })
-}
-
-pub struct Acquired {
-    pub view: FrameView,
-    pub input: FrameInput,
-    pub permit: delivery::Delivery,
-}
-use std::sync::Arc;
-
-pub trait FrameSource: Send + Sync {
-    /// Resolve the descriptor and lease together so a live track cannot advance between them.
-    /// Recheck the capture audience and current access on acquisition.
-    /// A retired generation or recycled slot must refuse acquisition.
-    fn acquire(
-        &self,
-        viewer: uuid::Uuid,
-        room: uuid::Uuid,
-    ) -> Result<Acquired, InferenceError>;
 }
 
 #[derive(Clone)]
@@ -85,24 +70,6 @@ impl std::fmt::Debug for FrameInputs {
     }
 }
 
-/// Reusable, authorized camera descriptors. The message index and request id
-/// are properties of a single fitted turn and never travel with this selection.
-#[derive(Clone)]
-pub struct CameraViews {
-    scope: CameraScope,
-    views: Arc<[Box<dyn FrameSource>]>,
-}
-
-impl CameraViews {
-    pub fn belongs_to(&self, viewer: uuid::Uuid, room: uuid::Uuid) -> bool {
-        self.scope.viewer == viewer && self.scope.room == room
-    }
-
-    pub fn new(viewer: uuid::Uuid, room: uuid::Uuid, views: Arc<[Box<dyn FrameSource>]>) -> Self {
-        Self { scope: CameraScope { viewer, room }, views }
-    }
-}
-
 impl FrameInputs {
     const ANCHOR: &'static str = ".";
     /// A live observation can follow native tool results in the same user
@@ -117,7 +84,8 @@ impl FrameInputs {
         let scope = super::turn_stream::turn_stream(
             request.persona_id.as_deref(), request.room_id.as_deref(), request.reads, request.external,
         ).map_err(|e| InferenceError::Protocol(e.to_string()))?;
-        if scope != camera.scope.stream() {
+        let granted = CameraScope { viewer: camera.viewer(), room: camera.room() };
+        if scope != granted.stream() {
             return Err(InferenceError::Protocol(
                 "camera choice belongs to a different activity room or viewer".into(),
             ));
@@ -158,7 +126,7 @@ impl FrameInputs {
         camera: &CameraViews,
         message: usize,
     ) -> Result<Self, InferenceError> {
-        if camera.views.is_empty() {
+        if camera.views().is_empty() {
             return Err(InferenceError::Protocol("empty visual observation".into()));
         }
         Ok(Self {
@@ -166,8 +134,8 @@ impl FrameInputs {
             message,
             blank: false,
             inputs: Inputs::Camera {
-                scope: camera.scope,
-                views: camera.views.clone(),
+                scope: CameraScope { viewer: camera.viewer(), room: camera.room() },
+                views: camera.views().clone(),
             },
         })
     }
@@ -298,7 +266,10 @@ impl FrameInputs {
                 });
                 let mut permits = Vec::with_capacity(views.len());
                 for source in views.iter() {
-                    let Acquired { view, input, permit } = source.acquire(scope.viewer, scope.room)?;
+                    let Acquired { view, framed, hold, permit } = source
+                        .acquire(scope.viewer, scope.room)
+                        .map_err(|refused| InferenceError::Protocol(refused.to_string()))?; // cold: a view refused at acquisition
+                    let input = native_input(view, framed, hold);
                     permits.push(permit);
                     if input.descriptor() != view {
                         return Err(InferenceError::Protocol(
@@ -372,7 +343,7 @@ mod wire_tests {
     fn camera_after_tool_replies_is_scoped_and_requires_an_unambiguous_observation() {
         struct Pending;
         impl FrameSource for Pending {
-            fn acquire(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<Acquired, InferenceError> {
+            fn acquire(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<Acquired, continuum_frame_block::Unacquired> {
                 panic!("early acquisition")
             }
         }
@@ -407,6 +378,58 @@ mod wire_tests {
         assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(other, room, views.clone()), 0).is_err());
         let placed = FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, room, views), 0).unwrap();
         assert_eq!(placed.request, request.request_id);
+    }
+
+    // what this catches: a refit that leases a frame early, or an attach that disturbs her tools or genes. The views
+    // are bound again at each fit's own placement, and nothing is acquired until a lane reads them.
+    #[test]
+    fn refits_keep_tools_and_genes_without_leasing_frames() {
+        use crate::ai::types::{ActiveAdapterRequest, ToolInputSchema};
+        use crate::ai::NativeToolSpec;
+        struct Cold;
+        impl FrameSource for Cold {
+            fn acquire(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<Acquired, continuum_frame_block::Unacquired> {
+                panic!("leased in queue")
+            }
+        }
+        let (viewer, room) = (uuid::Uuid::from_u128(5), uuid::Uuid::from_u128(9));
+        let camera = CameraViews::new(viewer, room, vec![Box::new(Cold) as Box<dyn FrameSource>].into());
+        let mut request = TextGenerationRequest::mint(vec![
+            ChatMessage::text("user", "same"),
+            ChatMessage::text("assistant", "same"),
+            ChatMessage::text("user", "same"),
+        ]);
+        let tool = NativeToolSpec {
+            name: "inspect_view".into(),
+            description: "inspect a frame".into(),
+            input_schema: ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
+        };
+        let head: Arc<[NativeToolSpec]> = vec![tool.clone()].into();
+        request.tools = Some(head.clone());
+        request.tail_tools = Some(vec![tool]);
+        request.active_adapters = Some(vec![ActiveAdapterRequest { name: "kept".into(), path: "local".into(), domain: "vision".into(), scale: 0.375 }]);
+        assert!(FrameInputs::attach_camera(&mut request, &camera, 2).is_err(), "no viewer named");
+        request.persona_id = Some(viewer.to_string());
+        request.room_id = Some(uuid::Uuid::from_u128(10).to_string());
+        assert!(FrameInputs::attach_camera(&mut request, &camera, 2).is_err(), "another room");
+        request.room_id = Some(room.to_string());
+        for invalid in [1, 3] {
+            assert!(FrameInputs::attach_camera(&mut request, &camera, invalid).is_err());
+        }
+        let mut retry = request.clone();
+        retry.request_id = RequestId::mint();
+        retry.messages.drain(0..2);
+        let first = FrameInputs::attach_camera(&mut request, &camera, 2).unwrap();
+        let again = FrameInputs::attach_camera(&mut retry, &camera, 0).unwrap();
+        assert_eq!(first.request, request.request_id);
+        assert_eq!(again.request, retry.request_id);
+        assert_ne!(first.request, again.request);
+        for r in [&request, &retry] {
+            assert!(Arc::ptr_eq(&head, r.tools.as_ref().unwrap()));
+            assert_eq!(r.tail_tools.as_ref().unwrap()[0].name, "inspect_view");
+            let gene = &r.active_adapters.as_ref().unwrap()[0];
+            assert_eq!((gene.name.as_str(), gene.scale), ("kept", 0.375));
+        }
     }
 
     #[test]

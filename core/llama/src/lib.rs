@@ -73,7 +73,7 @@ mod mtmd;
 mod safe;
 mod decode_boundary;
 pub mod projector;
-pub use mtmd::{FrameInput, FramePermit, HeldFrame, voice_name, AudioRows, AudioStream, Heard, HearingRefused, Hears, Pause, Reading, Saying, Sound, Speaker, Speaking, Spoken, SpeechFormat, SpeechFrame, SpeechRead, SpeechRefused, Voice, FrameCost, FrameView, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
+pub use mtmd::{FrameInput, FramePermit, HeldFrame, voice_name, AudioRows, AudioStream, Heard, HearingRefused, Hears, Pause, Reading, Saying, Sound, Speaker, Speaking, Spoken, SpeechFormat, SpeechFrame, SpeechRead, SpeechRefused, Voice, FrameCost, FrameWriter, MediaError, MediaKind, MtmdContext, MtmdEvalParams, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualPreparer, VisualProjector, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
 pub use safe::*;
 mod frame_fits;
 pub use frame_fits::{FrameDevice, FrameFits, Lent, Prepare};

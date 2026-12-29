@@ -30,14 +30,18 @@
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
+pub mod delivery;
 pub mod header;
 mod hold;
 pub mod luma;
 mod opening;
 mod reader;
 mod slots;
+mod source;
 pub mod voice;
 mod writer;
+
+pub use source::{Acquired, CameraViews, FrameSource, Unacquired};
 
 pub use header::{BlockError, BlockFrame, Release, Slot};
 pub use hold::Unheld;

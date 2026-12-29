@@ -260,7 +260,7 @@ mod visual_input;
 mod visual_turn;
 
 impl Prompt {
-    pub fn visual(prepared: llama::PreparedVisual, seams: Seams, permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>) -> Result<Self, llama::MediaError> {
+    pub fn visual(prepared: llama::PreparedVisual, seams: Seams, permits: Vec<continuum_frame_block::delivery::Delivery>) -> Result<Self, llama::MediaError> {
         let (head, rest) = prepared.split_text_prefix()?;
         Ok(Self::Visual { head: head.into(), seams, input: Box::new(visual_input::VisualInput::new(rest, permits)?) })
     }

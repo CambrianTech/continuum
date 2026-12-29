@@ -321,7 +321,7 @@ impl LlmDeliberationFaculty {
                 let Some(at) = view.refit.stimulus_index(&request.messages) else {
                     return Some(Contribution::deliberation_fault("camera stimulus absent from fitted request"));
                 };
-                match choice.attach(&mut request, at) {
+                match continuum_engine::inference::llamacpp_adapter::frames::FrameInputs::attach_camera(&mut request, choice.camera(), at) {
                     Ok(bound) => frames = Some(bound),
                     Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
                 }

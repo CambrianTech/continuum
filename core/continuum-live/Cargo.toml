@@ -10,7 +10,6 @@ continuum-kernel = { workspace = true }
 tempfile = { workspace = true } # the names of a camera's files (media/camera_files.rs)
 continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
 continuum-types = { workspace = true }
-continuum-engine = { workspace = true } # TEMPORARY (sight landing): frames::{FrameSource, delivery}; the contract moves below both before this slice is reviewed
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true

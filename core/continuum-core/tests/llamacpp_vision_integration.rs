@@ -183,6 +183,7 @@ async fn qwen2_vl_describes_image_via_rust_pipeline() {
         llama::VisualPart::Text { text: after, parse_special: true },
     ];
     let turn = TurnPrompt {
+        privacy: continuum_engine::inference::kept_turns::Privacy::Private,
         text: PromptText::Images { parts, add_special: true },
         urgency: continuum_sage::component::Urgency::Want,
         request: continuum_engine::ai::RequestId::mint(),

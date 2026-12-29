@@ -1,6 +1,7 @@
 //! A resident submission owns its prepared native input until the lane binds
 //! it. Only text and frame descriptors can survive the projection fence.
-use llama::{FrameView, MediaError, Pos, PreparedVisual, VisualSpan};
+use continuum_frame::FrameView;
+use llama::{MediaError, Pos, PreparedVisual, VisualSpan};
 #[path = "layout.rs"]
 pub(super) mod layout;
 use layout::Layout;
@@ -23,7 +24,7 @@ pub struct VisualInput<T = PreparedVisual> {
 }
 
 pub struct VisualPlan {
-    permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>,
+    permits: Vec<continuum_frame_block::delivery::Delivery>,
     segments: Vec<Segment>,
     text: Vec<i32>,
 }
@@ -84,7 +85,7 @@ impl VisualPlan {
 }
 impl VisualInput {
     /// Run on the submission worker, before admission or any KV mutation.
-    pub fn new(prepared: PreparedVisual, permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>) -> Result<Self, MediaError> {
+    pub fn new(prepared: PreparedVisual, permits: Vec<continuum_frame_block::delivery::Delivery>) -> Result<Self, MediaError> {
         let cost = prepared.cost();
         let mut plan = VisualPlan {
             permits,
@@ -238,7 +239,7 @@ mod tests {
     }
     #[test]
     fn a_retired_camera_cannot_complete_or_claim_the_model_changed() {
-        use crate::inference::llamacpp_adapter::frames::delivery::{Binding, Consumption};
+        use continuum_frame_block::delivery::{Binding, Consumption};
         let mut binding = Binding::new(1);
         let receipt = Consumption::default();
         let plan = VisualPlan {
@@ -277,7 +278,7 @@ mod tests {
             start: Pos::at(40),
             next: 0,
         };
-        use crate::inference::llamacpp_adapter::frames::delivery::{Binding, Consumption};
+        use continuum_frame_block::delivery::{Binding, Consumption};
         let binding = Binding::new(1);
         let receipt = Consumption::default();
         cursor.plan.permits.push(binding.permit(&1).unwrap().tracked(receipt.clone()));

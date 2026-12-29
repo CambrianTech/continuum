@@ -15,7 +15,7 @@ pub struct TurnPrompt<'a> {
 /// What an act sends the engine as her prompt.
 pub enum PromptText<'a> {
     Images { parts: Vec<llama::VisualPart<'a, &'a [u8]>>, add_special: bool },
-    Visual { permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>, parts: Vec<llama::VisualPart<'a, llama::FrameInput>>, add_special: bool },
+    Visual { permits: Vec<continuum_frame_block::delivery::Delivery>, parts: Vec<llama::VisualPart<'a, llama::FrameInput>>, add_special: bool },
     /// Her whole prompt, rendered, and the head of it her next act will hold unchanged (her view, without the
     /// generation prompt), which the engine checkpoints her at; `None` for a turn with no view. `settled_prefix` is her
     /// settled front's text, what a collapse keeps (`Seams::settled`).

@@ -95,7 +95,7 @@ impl PerceptionRegistry {
         self.acquire_at(viewer, room, view, super::CameraMoment::Exact).map(|(lease, _)| lease)
     }
 
-    pub(super) fn acquire_at(&self, viewer: Uuid, room: Uuid, view: &super::Observation, moment: super::CameraMoment) -> Result<(super::frame_block::Lease, continuum_engine::inference::llamacpp_adapter::frames::delivery::Delivery), Refused> {
+    pub(super) fn acquire_at(&self, viewer: Uuid, room: Uuid, view: &super::Observation, moment: super::CameraMoment) -> Result<(super::frame_block::Lease, continuum_frame_block::delivery::Delivery), Refused> {
         let buffer = self.get(&viewer).ok_or(Refused::NoSuchViewer)?;
         if view.source().room != room {
             return Err(Refused::WrongRoom);

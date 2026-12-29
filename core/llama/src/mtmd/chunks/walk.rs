@@ -19,7 +19,7 @@ pub struct VisualSpan {
     pub chunk: usize,
     /// Identifies the source without extending texture residency. Text
     /// and image files without a native surface carry no capture identity.
-    pub frame: Option<super::FrameView>,
+    pub frame: Option<continuum_frame::FrameView>,
     pub rows: std::ops::Range<u32>,
     pub image_rows: Option<std::ops::Range<u32>>,
     pub positions: std::ops::Range<Pos>,

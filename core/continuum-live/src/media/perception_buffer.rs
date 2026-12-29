@@ -143,7 +143,7 @@ fn ambient_history() -> usize {
 /// a derivative across viewers. The window is what change-detection (compare consecutive
 /// heads) and "what did I miss" read; the head is the room-as-now view.
 struct FrameRing {
-    binding: continuum_engine::inference::llamacpp_adapter::frames::delivery::Binding<Option<Opening>>,
+    binding: continuum_frame_block::delivery::Binding<Option<Opening>>,
     gate: WarmGate,
     /// front = newest, back = oldest.
     frames: VecDeque<MediaFrame>,
@@ -154,7 +154,7 @@ impl FrameRing {
     fn with_capacity(capacity: usize) -> Self {
         let capacity = capacity.max(1);
         Self {
-            binding: continuum_engine::inference::llamacpp_adapter::frames::delivery::Binding::new(None),
+            binding: continuum_frame_block::delivery::Binding::new(None),
             gate: WarmGate::default(),
             frames: VecDeque::with_capacity(capacity),
             capacity,
@@ -681,7 +681,7 @@ impl PerceptionBuffer {
         self.rings.lock().clear();
     }
 
-    pub(super) fn head_planes(&self, view: &Observation, moment: super::CameraMoment) -> Option<(super::frame_block::Lease, continuum_engine::inference::llamacpp_adapter::frames::delivery::Delivery)> {
+    pub(super) fn head_planes(&self, view: &Observation, moment: super::CameraMoment) -> Option<(super::frame_block::Lease, continuum_frame_block::delivery::Delivery)> {
         let rings = self.rings.lock();
         let ring = rings.get(view.source())?;
         let lease = ring.head()?.planes()?;

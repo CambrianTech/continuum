@@ -1,10 +1,8 @@
 //! A choice of cameras for one activity. The fitted message index and request
 //! identity belong to each attempt. Clones borrow the same immutable selection.
 use super::Observation;
-use continuum_engine::ai::{inference_error::InferenceError, TextGenerationRequest};
-use continuum_engine::inference::llamacpp_adapter::frames::{
-    CameraViews, FrameInputs,
-};
+use continuum_frame_block::CameraViews;
+use continuum_types::ai::inference_error::InferenceError;
 use continuum_frame::Region;
 use std::num::NonZeroU32;
 use uuid::Uuid;
@@ -49,7 +47,7 @@ pub struct CameraSelection {
     receipt: Consumption,
 }
 
-use continuum_engine::inference::llamacpp_adapter::frames::delivery::Consumption;
+use continuum_frame_block::delivery::Consumption;
 
 /// The trigger and the resulting look travel together. Other authorized
 /// viewpoints may supply context but cannot stand in for the named camera.
@@ -148,91 +146,14 @@ impl CameraSelection {
         (!self.receipt.observed()).then_some(self)
     }
 
-    /// The fit supplies the exact message, never a text search. A re-fit
-    /// must call this with the new request and its own placement.
-    /// What it returns travels beside the request to the in-process engine's door; the request itself holds no view.
-    pub fn attach(
-        &self,
-        request: &mut TextGenerationRequest,
-        at: usize,
-    ) -> Result<FrameInputs, InferenceError> {
-        FrameInputs::attach_camera(request, &self.camera, at)
+    /// Her views, for the fit that places them: the engine binds them to one message of one request
+    /// (`FrameInputs::attach_camera`), and a re-fit binds them again at its own placement.
+    pub fn camera(&self) -> &CameraViews {
+        &self.camera
     }
 }
 
 #[cfg(test)]
-#[test]
-fn refits_keep_tools_and_genes_without_leasing_or_serializing_frames() {
-    use continuum_engine::ai::{
-        types::{ActiveAdapterRequest, ToolInputSchema},
-        ChatMessage, NativeToolSpec,
-    };
-    use std::sync::Arc;
-    use continuum_engine::inference::llamacpp_adapter::frames::FrameSource;
-    struct Cold;
-    impl FrameSource for Cold {
-        fn acquire(&self, _: Uuid, _: Uuid) -> Result<continuum_engine::inference::llamacpp_adapter::frames::Acquired, InferenceError> {
-            panic!("leased in queue")
-        }
-    }
-    let (viewer, room) = (Uuid::from_u128(5), Uuid::from_u128(9));
-    let choice = CameraSelection {
-        receipt: Consumption::default(),
-        camera: CameraViews::new(viewer, room, vec![Box::new(Cold) as Box<dyn FrameSource>].into()),
-    };
-    assert!(choice.belongs_to(viewer, room));
-    assert!(!choice.belongs_to(room, room));
-    assert!(!choice.belongs_to(viewer, viewer));
-    let mut request = TextGenerationRequest::mint(vec![
-        ChatMessage::text("user", "same"),
-        ChatMessage::text("assistant", "same"),
-        ChatMessage::text("user", "same"),
-    ]);
-    let tool = NativeToolSpec {
-        name: "inspect_view".into(),
-        description: "inspect a frame".into(),
-        input_schema: ToolInputSchema {
-            schema_type: "object".into(),
-            properties: serde_json::json!({}),
-            required: None,
-            definitions: None,
-        },
-    };
-    let head: Arc<[NativeToolSpec]> = vec![tool.clone()].into();
-    request.tools = Some(head.clone());
-    request.tail_tools = Some(vec![tool]);
-    request.active_adapters = Some(vec![ActiveAdapterRequest {
-        name: "kept".into(),
-        path: "local".into(),
-        domain: "vision".into(),
-        scale: 0.375,
-    }]);
-    assert!(choice.attach(&mut request, 2).is_err());
-    request.persona_id = Some(viewer.to_string());
-    request.room_id = Some(Uuid::from_u128(10).to_string());
-    assert!(choice.attach(&mut request, 2).is_err());
-    request.room_id = Some(room.to_string());
-    for invalid in [1, 3] {
-        assert!(choice.attach(&mut request, invalid).is_err());
-    }
-    let mut retry = request.clone();
-    retry.request_id = continuum_engine::ai::RequestId::mint();
-    retry.messages.drain(0..2);
-    let id = request.request_id;
-    choice.attach(&mut request, 2).unwrap();
-    assert!(choice.attach(&mut request, 1).is_err());
-    choice.attach(&mut retry, 0).unwrap();
-    assert_eq!(id, request.request_id);
-    assert_ne!(retry.request_id, id);
-    for r in [&request, &retry] {
-        assert!(Arc::ptr_eq(&head, r.tools.as_ref().unwrap()));
-        assert_eq!(r.tail_tools.as_ref().unwrap()[0].name, "inspect_view");
-        let gene = &r.active_adapters.as_ref().unwrap()[0];
-        assert_eq!(gene.name, "kept");
-        assert_eq!(gene.scale, 0.375);
-    }
-}
-
 #[test]
 fn a_native_glance_follows_the_acquired_layout_while_a_requested_size_stays_fixed() {
     use std::num::NonZeroU32;

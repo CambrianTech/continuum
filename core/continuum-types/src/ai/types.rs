@@ -12,7 +12,7 @@ use ts_rs::TS;
 pub use super::think::{DispatchTerms, Think, ThinkBudget};
 
 mod image_data;
-pub use image_data::ImageData;
+pub use image_data::{ImageData, ImageInput};
 mod provider;
 pub use provider::{CostPer1kTokens, EmbeddingInput, EmbeddingRequest, EmbeddingResponse, HealthState, HealthStatus, ModelInfo};
 
@@ -77,22 +77,6 @@ pub enum ContentPart {
         #[ts(optional)]
         is_error: Option<bool>,
     },
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]
-#[ts(export, export_to = "../../../protocol/typescript/ai/ImageInput.ts")]
-#[serde(rename_all = "camelCase")]
-pub struct ImageInput {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub url: Option<String>,
-    #[serde(rename = "base64", skip_serializing_if = "Option::is_none")]
-    #[ts(optional, as = "Option<String>", rename = "base64")]
-    #[schemars(with = "Option<String>")]
-    pub data: Option<ImageData>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    #[ts(optional)]
-    pub mime_type: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS, schemars::JsonSchema)]

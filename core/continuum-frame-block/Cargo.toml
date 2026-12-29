@@ -9,6 +9,7 @@ continuum-frame = { workspace = true }
 continuum-host = { workspace = true }
 continuum-pass = { workspace = true } # the hold a queued pass keeps a frame by
 thiserror = { workspace = true }
+uuid = { workspace = true } # who a camera view was granted to, and in which room
 tempfile = { workspace = true, optional = true } # fixture: the block's temporary directory
 
 [dev-dependencies]

@@ -123,7 +123,7 @@ pub(crate) struct TurnSight {
     mind: super::Handle,
     room: Uuid,
     id: Uuid,
-    receipt: continuum_engine::inference::llamacpp_adapter::frames::delivery::Consumption,
+    receipt: continuum_frame_block::delivery::Consumption,
 }
 
 impl TurnSight {
