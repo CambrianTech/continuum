@@ -133,7 +133,7 @@ impl Listen {
                 Follows::Behind => continue,
             };
             self.lost.extend(unheard);
-            let during = self.words.lock().iter().find(|sentence| (sentence.from..sentence.to).contains(&note.span.first)).cloned();
+            let during = self.words.lock().iter().find(|sentence| sentence.holds(note.span.first)).cloned();
             return Ok(Some(Listened { unheard, span, words: self.words_through(note.span.end()), during }));
         }
     }
@@ -141,12 +141,12 @@ impl Listen {
     /// The sentences that ended at or before sample frame `end` and after the last one given, with what of each was not
     /// heard. One of which nothing was heard is not given: what was lost says so.
     fn words_through(&mut self, end: u64) -> Vec<Worded> {
-        let over: Vec<Sentence> = self.words.lock().iter().filter(|sentence| sentence.to <= end && sentence.to > self.worded).cloned().collect();
+        let over: Vec<Sentence> = self.words.lock().iter().filter(|sentence| sentence.is_over_by(end) && !sentence.is_over_by(self.worded)).cloned().collect();
         self.worded = end;
         let lost = &self.lost;
         let missed = |sentence: &Sentence| lost.iter().map(|lost| lost.within(sentence)).sum::<u64>();
-        let words = over.into_iter().map(|sentence| Worded { missed: missed(&sentence), sentence }).filter(|said| said.missed < said.sentence.to - said.sentence.from).collect();
-        let open = self.words.lock().iter().find(|sentence| sentence.to > end).map_or(end, |sentence| sentence.from); // map_or: none has begun, so no loss up to here is of one to come
+        let words = over.into_iter().map(|sentence| Worded { missed: missed(&sentence), sentence }).filter(|said| said.sentence.frames().is_some_and(|frames| said.missed < frames)).collect();
+        let open = self.words.lock().iter().find(|sentence| !sentence.is_over_by(end)).map_or(end, |sentence| sentence.from); // map_or: none has begun, so no loss up to here is of one to come
         self.lost.retain(|lost| lost.next > open);
         words
     }
@@ -228,10 +228,20 @@ impl Rings<Voice> {
         let oldest = recent.notes.lock().front().map(|note| note.span.first);
         let mut words = recent.beside.lock();
         if let Some(oldest) = oldest {
-            words.retain(|said| said.to > oldest); // no span of it is left for a listener behind
+            words.retain(|said| !said.is_over_by(oldest)); // no span of it is left for a listener behind
         }
         words.push_back(sentence);
         true
+    }
+
+    /// The sentence that began at `from`, still being made then, ends at `to`: told before its last span, so it is known
+    /// to be over when that is heard. False when that opening is saying no such sentence.
+    pub fn ends(&self, of: &Publication, opening: Opening, from: u64, to: u64) -> bool {
+        let rings = self.rings.lock();
+        let Some(recent) = rings.get(of).filter(|recent| recent.ring.opened_by == opening) else { return false };
+        let mut words = recent.beside.lock();
+        let making = words.iter_mut().find(|said| said.from == from && said.to.is_none());
+        making.map(|sentence| sentence.to = Some(to)).is_some()
     }
 }
 
@@ -328,7 +338,7 @@ mod tests {
         let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 2);
         let listen = |speaker: &Speaker, reader| rings.listen(Ask { reader, of: speaker.of() }, CaptureTime(0)).unwrap();
         let (mut quick, mut slow) = (listen(&asha, quick), listen(&asha, slow));
-        let sentence = |text: &str, from, to| Sentence { text: text.into(), line: None, from, to };
+        let sentence = |text: &str, from, to| Sentence { text: text.into(), line: None, from, to: Some(to) };
         let words = |heard: Result<Option<Listened>, RingRefused>| heard.unwrap().unwrap().words.into_iter().map(|said| (said.sentence.text.to_string(), said.missed)).collect::<Vec<_>>();
         let (first, second) = (sentence("It is up.", 0, 30), sentence("Shall I merge?", 30, 50));
         assert!(rings.begins(&asha.of(), asha.opening, first));
@@ -347,6 +357,30 @@ mod tests {
         let of = asha.of();
         assert!(rings.begins(&of, asha.opening, sentence("Then I will.", 50, 60)));
         assert_eq!(rings.rings.lock().get(&of).unwrap().beside.lock().len(), 2, "the first can be heard by nobody now");
+    }
+
+    // what this catches: a sentence heard while it is being made given as over before it is, so she is answered in the
+    // middle of it; its words never given once its end is known; and an end that finds another sentence.
+    #[test]
+    fn a_sentence_still_being_made_is_over_only_once_its_end_is_told() {
+        let (dir, rings) = (tempfile::tempdir().unwrap(), VoiceRings::default());
+        let (activity, benchy) = (Uuid::new_v4(), Uuid::new_v4());
+        audience::enters(activity, benchy);
+        let mut asha = Speaker::new(dir.path(), &rings, Publication { activity, channel: "asha".into() }, 4);
+        let of = asha.of();
+        let mut hears = rings.listen(Ask { reader: benchy, of: asha.of() }, CaptureTime(0)).unwrap();
+        assert!(rings.begins(&of, asha.opening, Sentence { text: "It is up.".into(), line: None, from: 0, to: None }));
+        for ms in [0, 10] {
+            asha.say(&rings, 1, ms);
+            let one = hears.next().unwrap().unwrap();
+            assert!(one.words.is_empty() && one.during.is_some_and(|sentence| sentence.frames().is_none()), "it goes on, and nobody knows how long");
+        }
+        assert!(!rings.ends(&of, asha.opening, 5, 30), "none began there");
+        assert!(rings.ends(&of, asha.opening, 0, 30));
+        assert!(!rings.ends(&of, asha.opening, 0, 40), "it ended once");
+        asha.say(&rings, 1, 20);
+        let last = hears.next().unwrap().unwrap();
+        assert_eq!(last.words.iter().map(|said| (&*said.sentence.text, said.missed)).collect::<Vec<_>>(), [("It is up.", 0)]);
     }
 
     // what this catches: a listener that must be asked, that is not told when a voice closes, or that is given anything said

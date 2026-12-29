@@ -5,6 +5,9 @@
 //! sample is due, on a schedule counted from the utterance's beginning, never from the last wake. A wake that comes late writes all that is
 //! due and the voice does not drift. An utterance waiting when another ends begins at that very sample.
 //!
+//! A line may be given while it is still being made ([`Piece`]): she says what there is of it, waits when there is no more
+//! yet, and goes on from the moment the next of it comes. What was late moves the rest of the line, and is never skipped.
+//!
 //! [`Mouth`] is the arithmetic, told the time; [`Speaking`] is the component that wakes it.
 
 use std::collections::VecDeque;
@@ -14,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use continuum_bridge_protocol::{Playout, Utterance};
 use continuum_flow::Qos;
-use continuum_frame::{CaptureTime, Sentence};
+use continuum_frame::{CaptureTime, Sentence, VoiceGeometry};
 use continuum_frame_block::voice::{Unsaid, VoiceNote, VoiceWriter};
 use continuum_sage::component::{Component, Ctx, Key, Wiring};
 
@@ -23,12 +26,23 @@ use continuum_sage::component::{Component, Ctx, Key, Wiring};
 pub enum Said {
     /// A sentence begins: its words, and which samples it will be. Before the first of them.
     Begins(Sentence),
+    /// The sentence that began at `from` before all of it was made ends at `to`. Before its last span.
+    Ends { from: u64, to: u64 },
     /// These samples are in the ring.
     Span(VoiceNote),
     /// These are not.
     Lost(Unsaid),
     /// Where she is in what she says: what a call is told of a voice, whoever plays it.
     Playout(Playout),
+}
+
+/// What is still to be made of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rest {
+    /// It comes, as [`Piece`]s.
+    Comes,
+    /// Nothing: its end is known.
+    Nothing,
 }
 
 /// Something to say, at the ring's rate and channels.
@@ -39,16 +53,49 @@ pub struct Line {
     /// The room line they are of ([`Sentence::line`]).
     pub line: Option<u128>,
     pub samples: Vec<i16>,
+    pub rest: Rest,
     /// Whether when it is heard is told from here. Not when a call plays the same words and tells it.
     pub tells: bool,
 }
 
+/// More of a line she was given before all of it was made.
+pub struct Piece {
+    pub utterance: Utterance,
+    pub samples: Vec<i16>,
+    /// What is to come after it. The last may hold no samples.
+    pub rest: Rest,
+}
+
 struct Saying {
     line: Line,
+    /// Its first sample frame in her voice.
+    from: u64,
     /// When its first sample was due.
     began: Instant,
     /// Sample frames of it already due.
     frames: usize,
+}
+
+impl Saying {
+    /// When the next of it is due.
+    fn due(&self, shape: VoiceGeometry) -> Instant {
+        self.began + Duration::from_secs_f64(self.frames as f64 / f64::from(shape.rate.get()))
+    }
+
+    /// Where it ends in her voice, once all of it is made.
+    fn ends(&self, shape: VoiceGeometry) -> Option<u64> {
+        (self.line.rest == Rest::Nothing).then(|| self.from + (self.line.samples.len() / usize::from(shape.channels.get())) as u64)
+    }
+
+    /// The sample frames of its next span. `None` when it is over, or when the next is not made yet: with more to come,
+    /// the last span there is waits until something follows it, so its end is always told before its last span is heard.
+    fn next(&self, shape: VoiceGeometry) -> Option<NonZeroU16> {
+        let left = (self.line.samples.len() / usize::from(shape.channels.get())).saturating_sub(self.frames);
+        match u16::try_from(left) {
+            Ok(short) if short <= shape.span.get() => NonZeroU16::new(short).filter(|_| self.line.rest == Rest::Nothing),
+            Ok(_) | Err(_) => Some(shape.span), // Err: more than a span can hold
+        }
+    }
 }
 
 /// The moment `at` is `captured` on the clock her spans are stamped with.
@@ -82,15 +129,38 @@ impl Mouth {
         self.waiting.push_back(line);
     }
 
+    /// More of a line of hers, come at `now`. False when she is not saying it, nor about to.
+    pub fn more(&mut self, piece: Piece, now: Instant, said: &mut impl FnMut(Said)) -> bool {
+        let Piece { utterance, mut samples, rest } = piece;
+        let shape = self.voice.ring().geometry;
+        if let Some(saying) = self.saying.as_mut().filter(|saying| saying.line.utterance == utterance && saying.line.rest == Rest::Comes) {
+            let due = saying.due(shape);
+            if saying.next(shape).is_none() && due < now {
+                saying.began += now - due; // she had nothing to say since: the rest is said from now
+            }
+            saying.line.samples.append(&mut samples);
+            saying.line.rest = rest;
+            if let Some(to) = saying.ends(shape) {
+                said(Said::Ends { from: saying.from, to });
+            }
+            return true;
+        }
+        let Some(line) = self.waiting.iter_mut().find(|line| line.utterance == utterance && line.rest == Rest::Comes) else { return false };
+        line.samples.append(&mut samples);
+        line.rest = rest;
+        true
+    }
+
     /// Begin the next line at `at`; `None` when none waits.
     fn begin(&mut self, at: Instant, said: &mut impl FnMut(Said)) -> Option<()> {
         let line = self.waiting.pop_front()?;
-        let (from, channels) = (self.voice.next(), usize::from(self.voice.ring().geometry.channels.get()));
-        said(Said::Begins(Sentence { text: Arc::clone(&line.text), line: line.line, from, to: from + (line.samples.len() / channels) as u64 }));
-        if line.tells {
-            said(Said::Playout(Playout::Began { utterance: line.utterance }));
+        let saying = Saying { line, from: self.voice.next(), began: at, frames: 0 };
+        let to = saying.ends(self.voice.ring().geometry);
+        said(Said::Begins(Sentence { text: Arc::clone(&saying.line.text), line: saying.line.line, from: saying.from, to }));
+        if saying.line.tells {
+            said(Said::Playout(Playout::Began { utterance: saying.line.utterance }));
         }
-        self.saying = Some(Saying { line, began: at, frames: 0 });
+        self.saying = Some(saying);
         Some(())
     }
 
@@ -102,11 +172,11 @@ impl Mouth {
                 continue;
             };
             let shape = self.voice.ring().geometry;
-            let due = saying.began + Duration::from_secs_f64(saying.frames as f64 / f64::from(shape.rate.get()));
-            let channels = usize::from(shape.channels.get());
-            let left = &saying.line.samples[saying.line.samples.len().min(saying.frames * channels)..];
-            let next = left.len().min(usize::from(shape.span.get()) * channels) / channels;
-            let Some(frames) = u16::try_from(next).ok().and_then(NonZeroU16::new) else {
+            let due = saying.due(shape);
+            let Some(frames) = saying.next(shape) else {
+                if saying.line.rest == Rest::Comes {
+                    return None; // the next of it wakes her
+                }
                 // its last sample is over at `due`: what waits begins there, or she is quiet from there
                 if due > now {
                     return Some(due);
@@ -124,10 +194,12 @@ impl Mouth {
             if due > now {
                 return Some(due);
             }
-            saying.frames += next;
+            let (channels, at) = (usize::from(shape.channels.get()), saying.frames);
+            saying.frames += usize::from(frames.get());
+            let span = &saying.line.samples[at * channels..saying.frames * channels];
             match self.voice.open(frames, self.clock.stamp(due)) {
                 Ok(mut open) => {
-                    open.samples().copy_from_slice(&left[..next * channels]);
+                    open.samples().copy_from_slice(span);
                     said(Said::Span(open.commit()));
                 }
                 Err(why) => said(Said::Lost(why)), // every listener is told by the ring's own numbers too
@@ -138,6 +210,8 @@ impl Mouth {
 
 pub enum Input {
     Say(Line),
+    /// More of a line given before all of it was made.
+    More(Piece),
     /// More of what she says is due.
     Due,
 }
@@ -156,10 +230,15 @@ impl Component for Speaking {
     fn wire(&self, _: &mut Wiring<'_, Self>) {}
 
     async fn handle(&mut self, input: Input, ctx: &mut Ctx<Self>) {
-        if let Input::Say(line) = input {
-            self.mouth.say(line);
-        }
         let now = tokio::time::Instant::now().into_std();
+        match input {
+            Input::Say(line) => self.mouth.say(line),
+            Input::More(piece) => {
+                let taken = self.mouth.more(piece, now, &mut self.said);
+                debug_assert!(taken, "its speaker sends more only of a line it has not ended");
+            }
+            Input::Due => {}
+        }
         if let Some(due) = self.mouth.speak(now, &mut self.said) {
             ctx.after(Key::ONE, due.saturating_duration_since(now), Input::Due);
         }
@@ -169,7 +248,7 @@ impl Component for Speaking {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_frame::{Follows, Generation, Heard, SourceId, VoiceGeometry};
+    use continuum_frame::{Follows, Generation, Heard, SourceId};
     use continuum_frame_block::voice::{VoiceReader, VoiceRing};
     use std::num::NonZeroU32;
 
@@ -187,7 +266,7 @@ mod tests {
     }
 
     fn line(utterance: u64, frames: i16) -> Line {
-        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), line: None, samples: (0..frames).collect(), tells: true }
+        Line { utterance: Utterance(utterance), text: format!("line {utterance}").into(), line: None, samples: (0..frames).collect(), rest: Rest::Nothing, tells: true }
     }
 
     // what this catches: a voice that drifts because each wake sets the next, one that comes out all at once because it was
@@ -229,10 +308,47 @@ mod tests {
         assert_eq!(when, [0, 10, 20, 25, 100]);
         assert_eq!(samples, (0..25).chain(0..10).chain(0..10).collect::<Vec<i16>>());
         let words: Vec<_> = all.iter().filter_map(|one| if let Said::Begins(sentence) = one { Some((&*sentence.text, sentence.from, sentence.to)) } else { None }).collect();
-        assert_eq!(words, [("line 1", 0, 25), ("line 2", 25, 35), ("line 3", 35, 45)], "each knows its own samples before the first is said");
+        assert_eq!(words, [("line 1", 0, Some(25)), ("line 2", 25, Some(35)), ("line 3", 35, Some(45))], "each knows its own samples before the first is said");
         let playout: Vec<_> = all.into_iter().filter_map(|one| if let Said::Playout(playout) = one { Some(playout) } else { None }).collect();
         let [one, two, three] = [1, 2, 3].map(Utterance);
         assert_eq!(playout, [Playout::Began { utterance: one }, Playout::Began { utterance: two }, Playout::Quiet { after: two }, Playout::Began { utterance: three }]);
+    }
+
+    // what this catches: a line heard only once all of it is made; its samples skipped, repeated or put on top of each other
+    // because the next of them came late; a pause where the next came in time; and its end told after its last sample.
+    #[test]
+    fn a_line_is_said_as_it_is_made_and_waits_for_what_is_late() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut mouth, reader) = mouth(dir.path(), start);
+        let mut all = Vec::new();
+        let piece = |samples: std::ops::Range<i16>, rest| Piece { utterance: Utterance(1), samples: samples.collect(), rest };
+        mouth.say(Line { samples: (0..15).collect(), rest: Rest::Comes, ..line(1, 0) });
+        assert_eq!(mouth.speak(at(0), &mut |one| all.push(one)), None, "its first ten are heard at once; five are left, and nobody knows if they are its last");
+        assert_eq!(all.iter().filter(|one| matches!(one, Said::Span(_))).count(), 1);
+        assert!(mouth.more(piece(15..32, Rest::Comes), at(18), &mut |one| all.push(one)), "eight late");
+        assert_eq!(mouth.speak(at(18), &mut |one| all.push(one)), Some(at(28)));
+        assert_eq!(mouth.speak(at(28), &mut |one| all.push(one)), None, "two are left, and more is to come");
+        assert!(mouth.more(piece(32..35, Rest::Nothing), at(30), &mut |one| all.push(one)), "in time: nothing waits for it");
+        assert_eq!(mouth.speak(at(30), &mut |one| all.push(one)), Some(at(38)), "and it is said no sooner than it is due");
+        assert_eq!(mouth.speak(at(38), &mut |one| all.push(one)), Some(at(43)));
+        assert_eq!(mouth.speak(at(43), &mut |one| all.push(one)), None);
+        assert!(!mouth.more(piece(0..5, Rest::Nothing), at(50), &mut |one| all.push(one)), "it is over");
+
+        let (mut heard, mut when, mut samples) = (Heard::from(0), Vec::new(), Vec::new());
+        for one in &all {
+            let Said::Span(note) = one else { continue };
+            let held = reader.hold(*note).unwrap();
+            assert_eq!(heard.follow(held.span()), Follows::On);
+            when.push((held.span().captured_at.0 - 5_000_000) / 1000);
+            samples.extend_from_slice(held.samples());
+        }
+        assert_eq!((when, samples), (vec![0, 18, 28, 38], (0..35).collect::<Vec<i16>>()));
+        let place = |wanted: fn(&Said) -> bool| all.iter().rposition(wanted);
+        assert!(matches!(&all[0], Said::Begins(sentence) if sentence.to.is_none()));
+        assert!(all.contains(&Said::Ends { from: 0, to: 35 }));
+        assert!(place(|one| matches!(one, Said::Ends { .. })) < place(|one| matches!(one, Said::Span(_))), "over is known when its last is heard");
     }
 
     // what this catches: a mouth that is never woken for the rest of a sentence, or that goes on waking when she is quiet.

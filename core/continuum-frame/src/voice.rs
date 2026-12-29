@@ -52,7 +52,25 @@ pub struct Sentence {
     /// said. None for speech nobody posted.
     pub line: Option<u128>,
     pub from: u64,
-    pub to: u64,
+    /// Where it ends. `None` while it is still being made: nobody knows its length yet, and nobody is told a guess of it.
+    pub to: Option<u64>,
+}
+
+impl Sentence {
+    /// Whether sample frame `at` is of it.
+    pub fn holds(&self, at: u64) -> bool {
+        at >= self.from && self.to.is_none_or(|to| at < to)
+    }
+
+    /// Whether all of it is before sample frame `end`.
+    pub fn is_over_by(&self, end: u64) -> bool {
+        self.to.is_some_and(|to| to <= end)
+    }
+
+    /// How long it is, once it is known.
+    pub fn frames(&self) -> Option<u64> {
+        self.to.map(|to| to - self.from)
+    }
 }
 
 /// Where everything in a voice ring's block is.
@@ -89,7 +107,8 @@ pub struct Unheard {
 impl Unheard {
     /// How many sample frames of `sentence` are in it.
     pub fn within(&self, sentence: &Sentence) -> u64 {
-        self.next.min(sentence.to).saturating_sub(self.expected.max(sentence.from))
+        let next = sentence.to.map_or(self.next, |to| self.next.min(to)); // map_or: one still being made goes on past here
+        next.saturating_sub(self.expected.max(sentence.from))
     }
 }
 

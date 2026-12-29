@@ -65,7 +65,7 @@ impl OwnVoices {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::live::audio::mouth::Line;
+    use crate::live::audio::mouth::{Line, Rest};
     use crate::media::channels::Asked;
     use crate::media::luma_ring::LumaRings;
     use crate::media::openings::{Wanted, Wants};
@@ -93,7 +93,7 @@ mod tests {
 
         hers.open(room, Wanted::Every(ChannelKind::Voice)).unwrap();
         channels.asked.says(benchy, &hers);
-        let line = || Line { utterance: Utterance(1), text: "It is up.".into(), line: None, samples: vec![7; 160], tells: true };
+        let line = || Line { utterance: Utterance(1), text: "It is up.".into(), line: None, samples: vec![7; 160], rest: Rest::Nothing, tells: true };
         assert!(voices.at(speaks(), 16_000).unwrap().say(line()).await);
         let first = opening().expect("test: her voice is open");
         voices.keep_wanted();

@@ -14,7 +14,7 @@ use continuum_frame_block::RingError;
 use continuum_sage::component::{node, start, Running};
 use uuid::Uuid;
 
-use super::mouth::{Anchor, Input, Line, Mouth, Said, Speaking as Mouthing};
+use super::mouth::{Anchor, Input, Line, Mouth, Piece, Said, Speaking as Mouthing};
 use crate::live::transport::bridge_client::{heard, Speaking, VoiceHeard};
 use crate::media::clock::own_clock;
 use crate::media::camera_files::Unmade;
@@ -86,6 +86,7 @@ impl OwnVoice {
             let of = of.clone();
             Box::new(move |said: Said| match said {
                 Said::Begins(sentence) => drop(rings.begins(&of, opening, sentence)), // false once she closed: nobody is left to tell
+                Said::Ends { from, to } => drop(rings.ends(&of, opening, from, to)),
                 Said::Span(note) => drop(rings.note(&of, opening, note)),
                 Said::Lost(_) => {} // the next span's own count tells every listener what it missed
                 Said::Playout(playout) => heard(VoiceHeard::Played { by: by.clone(), playout }),
@@ -106,6 +107,12 @@ impl OwnVoice {
         let mouth = self.mouth.teller();
         async move { mouth.tell(Input::Say(line)).await }
     }
+
+    /// Say `piece` after what she has of its line. Taken in as [`Self::say`] is.
+    pub fn more(&self, piece: Piece) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let mouth = self.mouth.teller();
+        async move { mouth.tell(Input::More(piece)).await }
+    }
 }
 
 impl Drop for OwnVoice {
@@ -118,6 +125,7 @@ impl Drop for OwnVoice {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::live::audio::mouth::Rest;
     use crate::media::hearing::{HeardVoice, Said};
     use crate::media::openings::ChannelGrant;
     use crate::media::perception_registry::audience;
@@ -130,7 +138,7 @@ mod tests {
 
     /// `ms` of `value` at 16 kHz.
     fn line(id: u64, text: &str, value: i16, ms: usize) -> Line {
-        Line { utterance: Utterance(id), text: text.into(), line: None, samples: vec![value; 16 * ms], tells: true }
+        Line { utterance: Utterance(id), text: text.into(), line: None, samples: vec![value; 16 * ms], rest: Rest::Nothing, tells: true }
     }
 
     /// `mind`'s voice in `room`, and what it is published as.
@@ -200,7 +208,7 @@ mod tests {
         let voice = after.wait_for(|voice| voice.line.as_ref().is_some_and(|line| line.said == Said::Whole)).await.expect("test: to its end").clone();
         let heard = voice.line.as_ref().expect("test: a line");
         assert!(heard.heard > 0 && heard.missed > 0, "{heard:?}");
-        assert_eq!((heard.heard + heard.missed, heard.line, voice.told()), (heard.frames, Some(5), None), "{heard:?}");
+        assert_eq!((Some(heard.heard + heard.missed), heard.line, voice.told()), (heard.frames, Some(5), None), "{heard:?}");
     }
 
     // what this catches (Codex on #6627): her last line left waiting until she speaks again when her mouth has no room for it,

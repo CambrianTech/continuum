@@ -60,7 +60,8 @@ pub struct HeardLine {
     pub text: Arc<str>,
     /// The room line it is of; `None` when nobody posted it, and then its words are hers from here.
     pub line: Option<u128>,
-    pub frames: u64,
+    /// `None` while the line is still being made: how long it will be is not known.
+    pub frames: Option<u64>,
     pub heard: u64,
     pub missed: u64,
     pub said: Said,
@@ -97,15 +98,18 @@ impl HeardVoice {
                         self.break_off();
                         self.from = sentence.from;
                         let missed = span.span().first - sentence.from; // `during` holds the span's first: said before she had any of it
-                        self.line = Some(HeardLine { text: Arc::clone(&sentence.text), line: sentence.line, frames: sentence.to - sentence.from, heard: 0, missed, said: Said::Now });
+                        self.line = Some(HeardLine { text: Arc::clone(&sentence.text), line: sentence.line, frames: sentence.frames(), heard: 0, missed, said: Said::Now });
                     } else if let (Some(line), Some(unheard)) = (&mut self.line, unheard) {
                         line.missed += unheard.within(sentence);
                     }
                     if let Some(line) = &mut self.line {
-                        line.heard += u64::from(span.span().frames.get()).min(sentence.to - span.span().first);
+                        line.frames = sentence.frames(); // known once her end is told
+                        let hers = u64::from(span.span().frames.get());
+                        line.heard += sentence.to.map_or(hers, |to| hers.min(to - span.span().first)); // map_or: still being made, all of the span is of it
                     }
                 }
                 if let (Some(line), Some(whole)) = (&mut self.line, words.iter().find(|said| said.sentence.from == self.from)) {
+                    line.frames = whole.sentence.frames();
                     line.missed = line.missed.max(whole.missed); // its end may be what went by, told only here
                     line.said = Said::Whole;
                 }
@@ -123,12 +127,22 @@ impl HeardVoice {
     pub fn told(&self) -> Option<String> {
         let line = self.line.as_ref()?;
         let who = &self.of.channel;
-        let missed = if line.missed == 0 { String::new() } else { format!(", and you missed {} of it", tenths(line.missed, line.frames)) };
+        let missed = match (line.missed, line.frames) {
+            (0, _) => String::new(),
+            (missed, Some(frames)) => format!(", and you missed {} of it", tenths(missed, frames)),
+            (_, None) => ", and you missed some of it".to_owned(),
+        };
         match (line.said, line.line) {
-            (Said::Now, _) if self.open => Some(format!("{who} is speaking aloud now: {} of this line is said{missed}", tenths(line.heard + line.missed, line.frames))),
-            (Said::Whole, None) if line.missed == 0 && line.heard == line.frames => Some(format!("{who} said aloud: {:?}", line.text)), // {:?}: one line, its quotes and breaks escaped
+            (Said::Now, _) if self.open => Some(match line.frames {
+                Some(frames) => format!("{who} is speaking aloud now: {} of this line is said{missed}", tenths(line.heard + line.missed, frames)),
+                None => format!("{who} is speaking aloud now{missed}"),
+            }),
+            (Said::Whole, None) if line.missed == 0 && Some(line.heard) == line.frames => Some(format!("{who} said aloud: {:?}", line.text)), // {:?}: one line, its quotes and breaks escaped
             (Said::Whole, None) => Some(format!("{who} said something aloud{missed}")),
-            (Said::BrokenOff, _) => Some(format!("{who} broke off after {} of a line{missed}", tenths(line.heard + line.missed, line.frames))),
+            (Said::BrokenOff, _) => Some(match line.frames {
+                Some(frames) => format!("{who} broke off after {} of a line{missed}", tenths(line.heard + line.missed, frames)),
+                None => format!("{who} broke off in the middle of a line{missed}"),
+            }),
             _ => None,
         }
     }
@@ -174,7 +188,7 @@ mod tests {
             let note = self.0.open(NonZeroU16::new(10).unwrap(), CaptureTime(0)).unwrap().commit();
             if hers {
                 let span = self.1.hold(note).unwrap();
-                let words = if note.span.end() == during.to { vec![Worded { sentence: during.clone(), missed: 0 }] } else { Vec::new() };
+                let words = if Some(note.span.end()) == during.to { vec![Worded { sentence: during.clone(), missed: 0 }] } else { Vec::new() };
                 self.2.heeds(&Heeded::Span(Listened { unheard, span, words, during: Some(during.clone()) }));
             }
         }
@@ -186,7 +200,7 @@ mod tests {
     }
 
     fn sentence(text: &str, line: Option<u128>, from: u64, to: u64) -> Sentence {
-        Sentence { text: text.into(), line, from, to }
+        Sentence { text: text.into(), line, from, to: Some(to) }
     }
 
     // what this catches: what she missed counted as heard, so she answers words she never had; a line that ended read as
@@ -224,6 +238,30 @@ mod tests {
         asha.2.heeds(&Heeded::Closed);
         assert_eq!((asha.line(), asha.2.is_speaking()), ((10, 0, Said::BrokenOff), false));
         assert_eq!(asha.2.told().as_deref(), Some("asha broke off after 20% of a line"));
+    }
+
+    // what this catches: how far a line is told her as a guess while nobody knows how long it will be, or its length never
+    // taken up once it is known.
+    #[test]
+    fn a_line_still_being_made_is_told_without_how_far_it_is() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut asha = Said10::new(dir.path());
+        let making = Sentence { to: None, ..sentence("It is up, all of it.", Some(1), 0, 0) };
+        asha.span(&making, true, None);
+        assert_eq!(asha.2.told().as_deref(), Some("asha is speaking aloud now"));
+        asha.span(&making, false, None);
+        asha.span(&making, true, Some(Unheard { expected: 10, next: 20 }));
+        assert_eq!(asha.2.told().as_deref(), Some("asha is speaking aloud now, and you missed some of it"));
+        let made = Sentence { to: Some(50), ..making };
+        asha.span(&made, true, None);
+        assert_eq!((asha.line(), asha.2.told().as_deref()), ((30, 10, Said::Now), Some("asha is speaking aloud now: 80% of this line is said, and you missed 20% of it")));
+        asha.span(&made, true, None);
+        assert_eq!(asha.line(), (40, 10, Said::Whole));
+        let next = Sentence { to: None, ..sentence("And", Some(2), 50, 0) };
+        asha.span(&next, false, None);
+        asha.span(&next, true, None);
+        asha.2.heeds(&Heeded::Closed);
+        assert_eq!(asha.2.told().as_deref(), Some("asha broke off in the middle of a line, and you missed some of it"));
     }
 
     // what this catches: two voices at once heard as one, a voice let go still heard, and a voice of another activity counted.

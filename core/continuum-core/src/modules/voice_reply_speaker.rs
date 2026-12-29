@@ -24,7 +24,7 @@ use crate::ipc::positron_source::parse_chat_posted;
 use crate::modules::live::VoiceState;
 use crate::live::audio::utterances::{sentences, Moment, Utterances};
 use crate::live::audio::her_voice::{synthesize, Words};
-use crate::live::audio::mouth::Line;
+use crate::live::audio::mouth::{Line, Rest};
 use crate::live::audio::own_voices::{OwnVoices, Speaks};
 use crate::live::transport::bridge_client::{mint, Playout, Speaking, Utterance, VoiceHeard, PLAYOUT};
 use crate::media::channels::{node as channels, Channels, Moved};
@@ -280,7 +280,7 @@ impl ReplySpeaker {
             return self.taken(by, if called { Ok(sent) } else { Err(Unsaid::Untaken) }, ctx);
         }
         let (turn, speaks) = (Turn { by: by.clone(), reply: reply.id }, Speaks { by: by.clone(), speaker: reply.persona, of: reply.of.clone() });
-        let line = Line { utterance: sent.utterance, text: words.into(), line, samples, tells: !called };
+        let line = Line { utterance: sent.utterance, text: words.into(), line, samples, rest: Rest::Nothing, tells: !called };
         let taking = match self.voices.at(speaks, rate) {
             Ok(voice) => voice.say(line),
             Err(why) => {
