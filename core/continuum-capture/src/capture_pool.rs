@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use continuum_kernel::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 
 use continuum_base::time::EpochMs;

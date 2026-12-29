@@ -21,9 +21,9 @@ use continuum_sage::component::{Component, Ctx, Key, Urgency, Wiring};
 use continuum_flow::dataflow::{Event, Snapshot, TopicName};
 use continuum_flow::Qos;
 
-use continuum_kernel::system_resources::disk_pressure::DiskPressureLevel;
-use continuum_kernel::system_resources::disk_relief::{Volumes, DISK};
-use continuum_kernel::system_resources::drives::drive_holding;
+use continuum_machine::disk_pressure::DiskPressureLevel;
+use continuum_machine::disk_relief::{Volumes, DISK};
+use continuum_machine::drives::drive_holding;
 
 /// One page-out, said by the trainer: the seat's shadow and what came of it.
 pub const SETTLED: TopicName = TopicName("trainer/settled");
@@ -406,7 +406,7 @@ mod tests {
         // shadow's name (a removal no platform or privilege completes); once a regular file stands
         // there, the next sweep under pressure takes it.
         {
-            use continuum_kernel::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+            use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole};
             let third = train.join(shadow_file(3));
             std::fs::create_dir(&third).expect("test: a directory at the shadow's name");
             settled.emit(Settled { shadow: third.clone(), learned: 0, published: false });

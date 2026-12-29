@@ -16,7 +16,7 @@
 //! manually.
 
 use super::brain_region::RegionId;
-use crate::governor::types::PressureSignal;
+use continuum_machine::governor::types::PressureSignal;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime};
 use ts_rs::TS;

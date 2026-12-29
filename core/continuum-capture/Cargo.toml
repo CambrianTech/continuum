@@ -12,6 +12,7 @@ name = "shared_prefix"
 required-features = ["test-fixtures"]
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }

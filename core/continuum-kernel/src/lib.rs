@@ -13,12 +13,10 @@ pub mod docker_tier;
 pub mod docker_tier_pool;
 pub mod entity_schemas;
 pub mod file_changes;
-pub mod governor;
 pub mod gpu;
 pub mod identity;
 pub mod logging;
 pub mod orm;
-pub mod paging;
 // `paths::continuum_root` expects the continuum home until card 51ef6b00 (resolve the home once at
 // boot and pass it to its 30 callers in 9 crates) lands; then delete this allow. expect_used only:
 // unwrap and panic stay denied inside paths/.

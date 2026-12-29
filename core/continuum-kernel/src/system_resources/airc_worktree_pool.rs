@@ -20,7 +20,7 @@ use std::time::Duration;
 use super::bounded_command::{capture, Captured};
 use super::checkouts::{checkouts, git};
 use super::disk_reporters::TrackedDir;
-use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 
 // event-exempt: airc's drain reads each card's PR from GitHub, which may never answer; the drain's
 // exit is the event waited on, and an elapsed drain is reported as timed_out and frees nothing.
@@ -95,8 +95,8 @@ impl ResourcePool for AircWorktreePool {
     }
 
     /// airc's drain reads each card's pull request from GitHub: minutes, and not this pool's own.
-    fn frees_by(&self) -> crate::paging::pool::FreesBy {
-        crate::paging::pool::FreesBy::Drain
+    fn frees_by(&self) -> continuum_machine::paging::pool::FreesBy {
+        continuum_machine::paging::pool::FreesBy::Drain
     }
 
     fn usage_bytes(&self) -> u64 {

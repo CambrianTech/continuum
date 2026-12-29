@@ -35,7 +35,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 
-use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 
 use super::citizen_workspace_pool::{is_cargo_target, is_cargo_target_under};
 use super::disk_reporters::{dir_size_bytes, TrackedDir};

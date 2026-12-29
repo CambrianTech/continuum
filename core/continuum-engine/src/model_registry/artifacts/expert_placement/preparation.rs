@@ -192,8 +192,8 @@ fn prepare_configured<'a>(
             if crate::paths::cargo::volume_id(&cold)? != cold_volume {
                 return Err("cold volume changed".into());
             }
-            let drives = crate::system_resources::drives::detect_drives();
-            let drive = crate::system_resources::drives::drive_holding(&drives, &cold)
+            let drives = continuum_machine::drives::detect_drives();
+            let drive = continuum_machine::drives::drive_holding(&drives, &cold)
                 .ok_or("cold volume unavailable")?;
             crate::paging::pool::ensure_projected_disk_capacity(
                 "expert-containers",

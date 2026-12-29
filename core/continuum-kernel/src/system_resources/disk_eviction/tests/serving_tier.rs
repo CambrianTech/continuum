@@ -275,7 +275,7 @@
         // assertion has to survive that call — a future change that makes the
         // names equal again would pass the getter check above and still lose a
         // cache here.
-        let broker = crate::paging::broker::PressureBroker::new(Default::default());
+        let broker = continuum_machine::paging::broker::PressureBroker::new(Default::default());
         broker.register(Arc::new(a) as Arc<dyn ResourcePool>);
         broker.register(Arc::new(b) as Arc<dyn ResourcePool>);
         let names: Vec<String> = broker

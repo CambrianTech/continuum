@@ -494,7 +494,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // The node's parts: started here at boot, held for the core's life, stopped when it exits
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
-    continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    continuum_machine::disk_relief::start_on(&mut node_parts);
     continuum_core::modules::live::perception::start_on(&mut node_parts);
     continuum_core::modules::live::rooms::start_on(&mut node_parts);
     continuum_core::modules::live::noticing::start_on(&mut node_parts);

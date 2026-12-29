@@ -628,7 +628,7 @@ impl Daemon for MemoryPressureMonitor {
 /// both monitors appear on the broker's surface as `"sys-memory"` and
 /// `"disk-root"` tiers. The zero-byte alert is the desired signal:
 /// "memory hot AND nobody owns the eviction on this tier."
-impl crate::paging::pool::ResourcePool for MemoryPressureMonitor {
+impl continuum_machine::paging::pool::ResourcePool for MemoryPressureMonitor {
     fn tier_name(&self) -> &str {
         "sys-memory"
     }
@@ -653,7 +653,7 @@ impl crate::paging::pool::ResourcePool for MemoryPressureMonitor {
         0
     }
 
-    fn snapshot(&self) -> Vec<crate::paging::pool::ResourcePoolEntry> {
+    fn snapshot(&self) -> Vec<continuum_machine::paging::pool::ResourcePoolEntry> {
         // Per-consumer detail lives on `PressureSnapshot.modules`
         // (populated by registered `MemoryReporter`s); the broker
         // surface stays a tier-level summary.

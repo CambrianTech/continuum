@@ -19,7 +19,7 @@
 //!
 //! Lane sits at the intersection of pre-shipped primitives:
 //!
-//! - [`crate::resources::throughput_lease::ThroughputLease`] — the
+//! - [`continuum_machine::throughput_lease::ThroughputLease`] — the
 //!   slot primitive, including the revocation policy (Pinned /
 //!   Graceful / Hard) that the pressure broker honors.
 //! - [`crate::inference::recipe_budget::TaskKind`] — the canonical
@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::resources::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
+use continuum_machine::throughput_lease::{ThroughputLease, ThroughputLeaseRevocationPolicy};
 use crate::identity::PeerId;
 use crate::inference::recipe_budget::TaskKind;
 
@@ -220,7 +220,7 @@ impl Lane {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
+    use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
 
     fn persona() -> PeerId {
         PeerId::from_uuid(Uuid::from_u128(0xAAAA))

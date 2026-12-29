@@ -97,7 +97,7 @@ fn hot_root() -> Option<PathBuf> {
 
 /// The room on the home's drive for `need` bytes, read from the drives the OS reports now.
 fn room_on_home(stored: &Path, root: &Path, need: u64) -> Room {
-    use crate::system_resources::drives::{detect_drives, drive_holding};
+    use continuum_machine::drives::{detect_drives, drive_holding};
     let drives = detect_drives();
     let home = root.ancestors().find(|dir| dir.exists()).unwrap_or(root); // unwrap_or: the root itself names the drive when nothing exists yet
     match (drive_holding(&drives, home), drive_holding(&drives, stored)) {
@@ -110,8 +110,8 @@ fn room_on_home(stored: &Path, root: &Path, need: u64) -> Room {
 /// Whether to copy `need` bytes from `stored`'s drive up to `home`'s: only when the home's drive is
 /// faster by what the OS reports (flash over spinning; an unreported kind never wins), and only while
 /// the copy leaves it out of disk pressure (the monitor's own thresholds).
-fn room(home: &crate::system_resources::drives::DriveInfo, stored: &crate::system_resources::drives::DriveInfo, need: u64) -> Room {
-    use crate::system_resources::disk_pressure::DiskPressureLevel;
+fn room(home: &continuum_machine::drives::DriveInfo, stored: &continuum_machine::drives::DriveInfo, need: u64) -> Room {
+    use continuum_machine::disk_pressure::DiskPressureLevel;
     if home.mount == stored.mount || home.kind <= stored.kind {
         return Room::NotFaster;
     }
@@ -238,7 +238,7 @@ mod tests {
     // an unreported kind never wins; a copy that would push the flash drive into pressure is refused.
     #[test]
     fn a_model_moves_up_only_onto_a_faster_drive_with_room() {
-        use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+        use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole};
         let drive = |mount: &str, kind, total: u64, available: u64| DriveInfo { mount: mount.into(), total_bytes: total, available_bytes: available, role: DriveRole::System, kind };
         let c = drive("C:\\", DriveKind::Flash, 1_000, 900);
         let d = drive("D:\\", DriveKind::Spinning, 16_000, 8_000);

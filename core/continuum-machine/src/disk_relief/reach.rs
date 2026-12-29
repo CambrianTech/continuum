@@ -94,7 +94,7 @@ pub struct Ask {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_resources::drives::{DriveKind, DriveRole};
+    use crate::drives::{DriveKind, DriveRole};
 
     // what this catches (Codex on #6529 80a1b87e): amounts computed down to `total * ratio`, where the level still
     // holds because levels start AT their ratio. 960 of 1000 freed 60 and was still High; a volume exactly at High
