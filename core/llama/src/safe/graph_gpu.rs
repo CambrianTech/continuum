@@ -25,6 +25,10 @@ pub struct OpTime {
     pub op: &'static str,
     pub gpu: Duration,
     pub kernels: u32,
+    /// The work those kernels handed the device: their threadgroups, and the threads over all of them. Two graphs of
+    /// one shape that differ in time and not in work differ in what they read.
+    pub groups: u64,
+    pub threads: u64,
 }
 
 impl Context<'_> {
@@ -39,7 +43,7 @@ impl Context<'_> {
     /// The last profiled graph's device time by op, read after it landed; empty where no backend profiles.
     pub fn last_graph_ops(&self) -> Vec<OpTime> {
         const OPS: usize = 128; // more than ggml's op kinds: every kind that ran fits
-        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0 }; OPS];
+        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0, groups: 0, threads: 0 }; OPS];
         // SAFETY: `self` is a live context; the call writes at most `OPS` entries into `got`.
         let n = unsafe { sys::llama_last_graph_ops(self.ptr.as_ptr(), got.as_mut_ptr(), OPS as i32) };
         got.iter()
@@ -47,7 +51,13 @@ impl Context<'_> {
             .filter_map(|t| {
                 // SAFETY: a written entry's `op` is ggml's static op name, a NUL-terminated string for the process.
                 let op = (!t.op.is_null()).then(|| unsafe { std::ffi::CStr::from_ptr(t.op) })?.to_str().ok()?;
-                Some(OpTime { op, gpu: Duration::from_micros(u64::try_from(t.gpu_us).ok()?), kernels: u32::try_from(t.kernels).ok()? })
+                Some(OpTime {
+                    op,
+                    gpu: Duration::from_micros(u64::try_from(t.gpu_us).ok()?),
+                    kernels: u32::try_from(t.kernels).ok()?,
+                    groups: u64::try_from(t.groups).ok()?,
+                    threads: u64::try_from(t.threads).ok()?,
+                })
             })
             .collect()
     }

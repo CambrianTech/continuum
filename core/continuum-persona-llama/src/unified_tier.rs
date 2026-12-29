@@ -293,7 +293,7 @@ impl Profiled {
     pub(super) fn say(&self, synced: &Context<'_>) {
         for op in synced.last_graph_ops() {
             continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, work = self.work, nth_after_bind = ?self.nth_after_bind, minds = self.minds,
-                tokens = self.tokens, from = self.from, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = u64::from(op.kernels),
+                tokens = self.tokens, from = self.from, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = u64::from(op.kernels), groups = op.groups, threads = op.threads,
                 "a profiled graph's device time for one kind of op");
         }
     }
