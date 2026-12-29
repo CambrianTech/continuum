@@ -79,11 +79,6 @@ use tokio::sync::watch;
 
 use crate::clog_warn;
 
-/// Consecutive failures before a fanned-out callee (reporter/consumer) is
-/// quarantined. Mirrors the threshold both canonical daemons hand-rolled. Code,
-/// not env.
-pub const DEFAULT_QUARANTINE_LIMIT: u32 = 3;
-
 /// A long-lived monitor concern. The implementor owns its own state (behind
 /// interior mutability) and a [`DaemonChannel`], and declares: how often to tick,
 /// which channel it publishes on, and how to produce the next snapshot. The
@@ -297,16 +292,25 @@ pub async fn guarded<T>(budget: Duration, fut: impl Future<Output = T>) -> Guard
 /// Timeouts are deliberately NOT failures here — they are patient backpressure;
 /// the caller records them as neither success nor failure (leaves the streak
 /// untouched), matching the canonical daemons' "re-ask, don't quarantine".
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct QuarantineLedger {
     limit: u32,
     streak: HashMap<String, u32>,
     quarantined: HashSet<String>,
 }
 
+impl Default for QuarantineLedger {
+    /// The standing quarantine threshold: consecutive failures before a
+    /// fanned-out callee (reporter/consumer) is quarantined. Mirrors the
+    /// threshold both canonical daemons hand-rolled. Code, not env.
+    fn default() -> Self {
+        QuarantineLedger::new(3)
+    }
+}
+
 impl QuarantineLedger {
-    /// New ledger with the given consecutive-failure limit (use
-    /// [`DEFAULT_QUARANTINE_LIMIT`] unless a concern needs otherwise).
+    /// New ledger with the given consecutive-failure limit (use [`Default`]
+    /// unless a concern needs otherwise).
     pub fn new(limit: u32) -> Self {
         Self {
             limit,

@@ -56,7 +56,7 @@ use tokio::sync::{mpsc, watch};
 
 use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 use continuum_machine::paging::PressureBroker;
-use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger, DEFAULT_QUARANTINE_LIMIT};
+use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger};
 use crate::clog_warn;
 
 use super::capacity::CapacitySource;
@@ -236,7 +236,7 @@ impl ResourceDaemon {
             governor: Mutex::new(governor),
             sources,
             consumers: RwLock::new(consumers),
-            quarantine: Mutex::new(QuarantineLedger::new(DEFAULT_QUARANTINE_LIMIT)),
+            quarantine: Mutex::new(QuarantineLedger::default()),
             channel,
             evict_tx,
             evict_rx: Mutex::new(evict_rx),
