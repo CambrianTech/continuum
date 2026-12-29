@@ -6,8 +6,10 @@
 //! ([`DepthCost`]) says where. Every part is a fact kept before the next is read.
 //!
 //! No part waits for a measurement: on a quiet node nothing else reads, so nothing would ever be measured. The first
-//! part is the smallest worth reading, and it measures; while the cheapest size is the deepest one measured, the next
-//! part is twice it. Which of these sized a part is said with it ([`By`]).
+//! part is the smallest worth reading, and each is twice the last while none can be priced: the lane keeps no step that
+//! follows a switch, and a dream's first always does, so a read of one step measures nothing (Fable on #6739). While the
+//! cheapest size is the deepest one measured, the next part is twice it. The cost is asked for at every part, so a part
+//! is sized by what the one before it measured. Which of these sized a part is said with it ([`By`]).
 
 use std::num::NonZeroU64;
 use std::sync::Arc;
@@ -15,25 +17,40 @@ use std::time::Duration;
 
 use continuum_base::token_estimate::estimate_prompt_tokens;
 use continuum_sage::decide::DepthCost;
+use parking_lot::Mutex;
 
 use crate::inference::read_cost::ReadCost;
 
 /// How much of a cluster one generation reads.
-#[derive(Debug, Clone)]
 pub(super) enum Parts {
     /// As much as its window holds: an adapter whose reads this node does not run and cannot measure.
     Window,
-    /// The cheapest part by the served engine's own measurement; `None` until it has read something.
-    Measured(Option<Arc<ReadCost>>),
+    /// The cheapest part by the served engine's own measurement.
+    Measured(Reads),
+}
+
+/// What a pass sizes its parts by.
+pub(super) struct Reads {
+    /// The served engine's latest measurement, `None` until it has read something.
+    cost: Box<dyn Fn() -> Option<Arc<ReadCost>> + Send + Sync>,
+    /// The last part of this pass that nothing measured could price.
+    unpriced: Mutex<Option<NonZeroU64>>,
+}
+
+impl Reads {
+    pub(super) fn by(cost: impl Fn() -> Option<Arc<ReadCost>> + Send + Sync + 'static) -> Self {
+        Self { cost: Box::new(cost), unpriced: Mutex::new(None) }
+    }
 }
 
 impl Parts {
     /// For `model` as this node serves it: measured where its own engine runs the reads.
     pub(super) fn served(model: &str) -> Self {
-        match crate::inference::in_process_engine::node_engine() {
-            Some(_) => Self::Measured(crate::inference::read_cost::measured(model)),
-            None => Self::Window,
+        if crate::inference::in_process_engine::node_engine().is_none() {
+            return Self::Window;
         }
+        let model = model.to_owned(); // cold: once a pass
+        Self::Measured(Reads::by(move || crate::inference::read_cost::measured(&model)))
     }
 }
 
@@ -69,8 +86,8 @@ impl Unread {
 pub(super) enum By {
     /// All its window holds.
     Window,
-    /// Nothing measured prices it yet: as many observations as its own head, the smallest worth the head.
-    Smallest,
+    /// Nothing measured prices it yet: as many observations as its own head, then twice the last.
+    Unpriced,
     /// The cheapest is the deepest measured, and deeper may be cheaper still: twice it, which measures it.
     Deeper,
     /// The cheapest of the sizes measured, with a larger one measured and dearer, or the whole cluster.
@@ -88,13 +105,18 @@ pub(super) struct Part {
 /// beliefs) has its window.
 pub(super) fn next_part(parts: &Parts, overhead: PartOverhead, unread: Unread, window: usize) -> Part {
     let whole = Part { bytes: window, by: By::Window };
-    let Parts::Measured(cost) = parts else { return whole };
+    let Parts::Measured(reads) = parts else { return whole };
     let Some(total) = NonZeroU64::new(unread.tokens) else { return whole };
-    let priced = cost.as_ref().and_then(|cost| cheapest(&cost.read, cost.write?, overhead, total));
+    let priced = (reads.cost)().and_then(|cost| cheapest(&cost.read, cost.write?, overhead, total));
     let (tokens, by) = match priced {
         Some(Cheapest { size, deepest: false }) => (size, By::Cheapest),
         Some(Cheapest { size, deepest: true }) => (size.saturating_mul(2), By::Deeper),
-        None => (overhead.head_tokens.get(), By::Smallest),
+        None => {
+            let mut last = reads.unpriced.lock();
+            let size = last.map_or(overhead.head_tokens, |last| last.saturating_add(last.get())); // map_or: the pass's first part
+            *last = Some(size);
+            (size.get(), By::Unpriced)
+        }
     };
     Part { bytes: unread.bytes_of(tokens).map_or(window, |bytes| bytes.min(window)), by } // map_or: all that is left has the whole window
 }
@@ -116,7 +138,7 @@ fn cheapest(cost: &DepthCost, write: Duration, overhead: PartOverhead, total: No
     // A part smaller than its own head spends most of its read on the head: never the cheapest, so the search ends there.
     for parts in 1..=total.div_ceil(head) {
         let size = total.div_ceil(parts);
-        let Some(read) = head.checked_add(size).and_then(|depth| cost.read(0, depth)) else { continue };
+        let Some(read) = head.checked_add(size).and_then(|depth| cost.read_to(depth)) else { continue };
         let Some(whole) = u32::try_from(parts).ok().and_then(|parts| (read + answer).checked_mul(parts)) else { continue };
         fewest.get_or_insert(parts);
         if best.is_none_or(|(least, ..)| whole <= least) {
@@ -134,20 +156,26 @@ pub(super) mod tests {
     const HEAD: PartOverhead = PartOverhead { head_tokens: match NonZeroU64::new(600) { Some(head) => head, None => NonZeroU64::MIN }, answer_tokens: 174 };
     /// A window larger than any cluster here.
     const WINDOW: usize = 1_600_000;
+    /// Where the shallowest step a node keeps begins: the one at depth 0 follows a switch and is not kept (the M5,
+    /// 2026-12-29: shallowest 140).
+    const SHALLOWEST: u64 = 140;
 
-    /// A node that read (`size`, how many) chunks from the start, each token costing `us(depth)`, and writes one in `write_ms`.
-    fn node((size, chunks): (u64, u64), write_ms: u64, us: impl Fn(u64) -> f64) -> Parts {
+    /// What a node measured that kept (`size`, how many) steps, each token costing `us(depth)`, and writes one in `write_ms`.
+    fn measured((size, chunks): (u64, u64), write_ms: u64, us: impl Fn(u64) -> f64) -> Option<Arc<ReadCost>> {
         let mut bands = DepthBands::default();
-        for at in (0..chunks).map(|i| i * size) {
+        for at in (0..chunks).map(|i| SHALLOWEST + i * size) {
             bands.observe(Chunk { tokens: size, at, took: Duration::from_micros((size as f64 * us(at + size / 2)) as u64) });
         }
-        let Some(read) = bands.measured() else { panic!("chunks were kept") };
-        Parts::Measured(Some(Arc::new(ReadCost { read, write: Some(Duration::from_millis(write_ms)) })))
+        Some(Arc::new(ReadCost { read: bands.measured()?, write: Some(Duration::from_millis(write_ms)) }))
+    }
+
+    fn node(cost: Option<Arc<ReadCost>>) -> Parts {
+        Parts::Measured(Reads::by(move || cost.as_ref().map(Arc::clone)))
     }
 
     /// The Intel Mac as measured on 2026-12-29: 25.2 ms a token and 9.0e-4 ms more per token of depth, read to 61k.
     pub(in super::super) fn intel_mac() -> Parts {
-        node((2_048, 30), 200, |depth| 25_200.0 + 0.9 * depth as f64)
+        node(measured((2_048, 30), 200, |depth| 25_200.0 + 0.9 * depth as f64))
     }
 
     /// The next part of `total` tokens, in tokens.
@@ -158,8 +186,8 @@ pub(super) mod tests {
 
     #[test]
     fn where_depth_costs_a_cluster_is_read_in_parts() {
-        // what this catches: the whole cluster in one read on a node where a deep token costs twice a shallow one
-        // (its least is at 8k to 16k)
+        // what this catches: the whole cluster in one read on a node where a deep token costs twice a shallow one (its
+        // least is at 8k to 16k), or no price at all because no step at depth 0 is ever kept (Fable on #6739)
         let (size, by) = part(&intel_mac(), 50_000);
         assert!((7_000..=17_000).contains(&size) && by == By::Cheapest, "{size} {by:?}");
         assert_eq!(part(&intel_mac(), 3_000), (3_000, By::Cheapest), "a small cluster is one part");
@@ -168,17 +196,24 @@ pub(super) mod tests {
     #[test]
     fn where_depth_costs_nothing_a_cluster_is_one_part() {
         // what this catches: a part size carried from one node to another instead of measured on each
-        assert_eq!(part(&node((512, 700), 15, |_| 2_500.0), 278_000), (278_000, By::Cheapest));
+        assert_eq!(part(&node(measured((512, 700), 15, |_| 2_500.0)), 278_000), (278_000, By::Cheapest));
     }
 
     #[test]
     fn a_quiet_node_measures_by_dreaming() {
-        // what this catches: a dream waiting for a measurement only its own reading would make, or a size stuck at the
-        // first depth measured
-        assert_eq!(part(&Parts::Measured(None), 278_000), (600, By::Smallest));
-        let (first, by) = part(&node((400, 3), 15, |_| 2_500.0), 278_000); // that part and its head, read
-        assert!(by == By::Deeper && first > 1_100, "{first} {by:?}");
-        let (next, by) = part(&node((400, 6), 15, |_| 2_500.0), 278_000);
+        // what this catches: a dream waiting for a measurement only its own reading would make; a pass whose every part
+        // is the smallest, since a read of one step is never kept; and a pass sized to its end by what its first part saw
+        let read = Arc::new(Mutex::new(None));
+        let latest = Arc::clone(&read);
+        let parts = Parts::Measured(Reads::by(move || latest.lock().as_ref().map(Arc::clone)));
+        assert_eq!(part(&parts, 278_000), (600, By::Unpriced));
+        assert_eq!(part(&parts, 277_400), (1_200, By::Unpriced));
+        assert_eq!(part(&parts, 276_200), (2_400, By::Unpriced));
+        *read.lock() = measured((512, 5), 15, |_| 2_500.0); // what that part read past its first step
+        let (first, by) = part(&parts, 273_800);
+        assert!(by == By::Deeper && first > 2_400, "{first} {by:?}");
+        *read.lock() = measured((512, 10), 15, |_| 2_500.0);
+        let (next, by) = part(&parts, 270_000);
         assert!(by == By::Deeper && next > first, "{next} after {first}, {by:?}");
     }
 
@@ -186,9 +221,8 @@ pub(super) mod tests {
     fn an_unmeasured_answer_prices_nothing_and_a_review_has_its_window() {
         // what this catches: an answer taken as free, which makes many tiny parts look cheapest, or a review of her
         // beliefs cut to a part of observations it does not have
-        let Parts::Measured(Some(cost)) = intel_mac() else { panic!("measured") };
-        let silent = Parts::Measured(Some(Arc::new(ReadCost { write: None, read: cost.read.clone() })));
-        assert_eq!(part(&silent, 50_000).1, By::Smallest);
+        let silent = measured((2_048, 30), 200, |_| 25_200.0).map(|cost| Arc::new(ReadCost { write: None, read: cost.read.clone() }));
+        assert_eq!(part(&node(silent), 50_000).1, By::Unpriced);
         assert_eq!(next_part(&intel_mac(), HEAD, Unread::default(), 9_000), Part { bytes: 9_000, by: By::Window });
         assert_eq!(next_part(&Parts::Window, HEAD, Unread { bytes: 50_000, tokens: 12_500 }, 9_000), Part { bytes: 9_000, by: By::Window });
     }
