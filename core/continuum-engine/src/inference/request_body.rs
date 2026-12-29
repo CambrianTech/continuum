@@ -83,7 +83,7 @@ pub(crate) fn finish_body(
     body: &mut Value,
 ) -> Result<(), crate::ai::inference_error::InferenceError> {
     if request.reads.is_some() {
-        return Err(crate::ai::inference_error::InferenceError::ReadingUncarried { model: model.to_owned() });
+        return Err(crate::ai::inference_error::InferenceError::ReadingUncarried);
     }
     // Her thinking is her think term's alone (`apply_think`): bounded at what her caller sized from
     // her measured need, so the answer keeps its measured room.
@@ -772,9 +772,9 @@ mod tests {
         let mut body = json!({ "model": "m" });
         assert_eq!(
             finish_body(&gateway(true), &reading, "m", true, crate::ai::types::Think::ModelDefault, &mut body),
-            Err(crate::ai::inference_error::InferenceError::ReadingUncarried { model: "m".into() })
+            Err(crate::ai::inference_error::InferenceError::ReadingUncarried)
         );
         assert_eq!(body, json!({ "model": "m" }), "nothing of it was built");
-        assert!(!crate::ai::inference_error::InferenceError::ReadingUncarried { model: "m".into() }.is_retryable_unchanged());
+        assert!(!crate::ai::inference_error::InferenceError::ReadingUncarried.is_retryable_unchanged());
     }
 }

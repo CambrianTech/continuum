@@ -143,7 +143,7 @@ impl Until {
             | InferenceError::GrantChanged { .. }
             | InferenceError::ThinkUnenforceable { .. }
             | InferenceError::FormatUnenforceable { .. }
-            | InferenceError::ReadingUncarried { .. }
+            | InferenceError::ReadingUncarried
             | InferenceError::ContinuationLost(_)
             | InferenceError::Sampler(_)
             | InferenceError::GeneUnloadable(_)
