@@ -295,8 +295,8 @@ fn only_an_empty_that_stopped_is_the_lanes_failure() {
 // what this catches (ENGINE cut step 2, card 0f711b91; Codex's mixed-source case): the in-process engine no longer stamps
 // serving's liveness, so a caller that drives a mind reads the age of real work from ONE source, chosen by which engine
 // serves. A ready in-process engine answers from its own published step, and a fresh process-lane stamp must not stand
-// in for it (nor its step for a stalled lane); an engine that is not ready, or a node served by a process, answers from
-// the lane's stamps alone.
+// in for it (nor its step for a stalled lane); an installed engine that is starting or restarting is no evidence at all,
+// however fresh the lane's stamp; only a node with no in-process engine answers from the lane's stamps.
 #[test]
 fn served_work_age_has_one_source_chosen_by_the_engine_that_serves() {
     use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Progress, Work};
@@ -312,7 +312,7 @@ fn served_work_age_has_one_source_chosen_by_the_engine_that_serves() {
     let lane_fresh = || Some(5);
     assert_eq!(served_work_age_ms(published(Some(step)), now, lane_stalled), Some(250), "local progresses while the lane fails");
     assert_eq!(served_work_age_ms(published(None), now, lane_fresh), None, "ready, not yet stepped: the lane's stamp is not hers");
-    assert_eq!(served_work_age_ms(Heartbeat::Unpublished, now, lane_stalled), Some(900_000), "no ready engine: the lane, as stale as it is");
+    assert_eq!(served_work_age_ms(Heartbeat::Unpublished, now, lane_fresh), None, "starting or restarting: a fresh lane stamp is not hers");
     assert_eq!(served_work_age_ms(Heartbeat::External, now, lane_fresh), Some(5), "a process serves: its adapter's stamps");
     assert_eq!(served_work_age_ms(Heartbeat::External, now, || None), None);
 }

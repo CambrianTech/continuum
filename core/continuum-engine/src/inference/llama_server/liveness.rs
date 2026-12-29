@@ -350,8 +350,9 @@ pub fn ms_since_real_work() -> Option<u64> {
 
 /// Milliseconds since the engine that serves this node last did real work, for a caller that drives a mind and does not
 /// know which implementation serves her. One source, chosen by which engine is serving, never the fresher of two: the
-/// in-process engine's own published step when it is ready, the process lane's stamps otherwise. So a stalled lane is
-/// not read as busy because the other engine moved.
+/// in-process engine's own published step when this node has one, the process lane's stamps only when it has none. An
+/// installed engine that is starting or restarting has published nothing and reads as no evidence: a fresh stamp from
+/// an unrelated lane is not hers (Codex on #6731). So neither engine is read as busy because the other moved.
 pub fn ms_since_served_work() -> Option<u64> {
     use crate::inference::engine_control::{Heartbeat, LlamaServerControl};
     let heartbeat = match crate::inference::in_process_engine::node_engine() {
@@ -371,7 +372,8 @@ pub(super) fn served_work_age_ms(
     use crate::inference::engine_control::Heartbeat;
     match heartbeat {
         Heartbeat::Published { progress, .. } => u64::try_from(progress?.age(now).as_millis()).ok(), // .ok(): past u64 ms is no usable age
-        Heartbeat::External | Heartbeat::Unpublished => process_lane(),
+        Heartbeat::Unpublished => None,
+        Heartbeat::External => process_lane(),
     }
 }
 
