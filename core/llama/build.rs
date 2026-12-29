@@ -180,7 +180,11 @@ fn main() {
         };
         // CMP0091 NEW so CMAKE_MSVC_RUNTIME_LIBRARY is honored (not the legacy
         // /MD-baked-into-flags path).
-        cfg.define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
+        // cmake-rs supplies CMAKE_CXX_FLAGS, replacing the MSVC default. The native
+        // library throws on refused LoRA admission. Its own C++ frames need
+        // destructor unwinding even when the Rust-facing wrappers enable it.
+        cfg.cxxflag("/EHsc")
+            .define("CMAKE_POLICY_DEFAULT_CMP0091", "NEW")
             .define("CMAKE_MSVC_RUNTIME_LIBRARY", runtime);
     }
 
@@ -232,6 +236,13 @@ fn main() {
         cfg.define("GGML_CPU_ARM_ARCH", "armv8.2-a+dotprod+fp16");
     }
 
+    // The engine's Metal backend is built and linked: what `metal_frame` (a camera frame fitted into the projector
+    // input) is compiled for. One fact, said once here, as `llama_cuda` is below.
+    let metal = cfg!(feature = "metal") && target_os == "macos";
+    println!("cargo:rustc-check-cfg=cfg(llama_metal)");
+    if metal {
+        println!("cargo:rustc-cfg=llama_metal");
+    }
     let cuda = cfg!(feature = "cuda") && (target_os == "linux" || target_env == "msvc");
     println!("cargo:rustc-check-cfg=cfg(llama_cuda)");
     if cuda {
@@ -499,6 +510,8 @@ fn main() {
     if cfg!(feature = "metal") && target_os == "macos" {
         let metal_header = submodule.join("ggml").join("include").join("ggml-metal.h");
         builder = builder.header(metal_header.to_str().unwrap());
+        let frame_header = submodule.join("ggml").join("include").join("ggml-metal-frame.h");
+        builder = builder.header(frame_header.to_str().unwrap());
     }
     if cuda {
         let cuda_header = submodule.join("ggml").join("include").join("ggml-cuda.h");

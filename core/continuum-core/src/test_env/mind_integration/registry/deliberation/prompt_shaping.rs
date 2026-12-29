@@ -13,6 +13,7 @@ use super::*;
 // the evictable path. regression for #392 / run-18057-f1
 #[tokio::test]
 async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
+    use base64::Engine as _;
     use crate::ai::types::MessageContent;
     use crate::ai::types::{ContentPart, ToolCall, ToolResult};
     use crate::cognition::act_observe::{ActStatus, Observation, ToolOutput, ToolVerb};
@@ -133,13 +134,12 @@ async fn pinned_act_result_reaches_the_prompt_even_with_an_empty_broadcast() {
     let ContentPart::Image { image: pixels } = &visual.parts[0].1 else {
         panic!("native model must get pixels")
     };
-    use base64::Engine;
-    assert_eq!(
-        base64::engine::general_purpose::STANDARD
-            .decode(pixels.base64.as_ref().unwrap())
-            .unwrap(),
-        png.into_inner()
-    );
+    let Some(crate::ai::types::ImageData::Bytes(bytes)) = &pixels.data else {
+        panic!("a local attachment must keep the original allocation")
+    };
+    assert_eq!(bytes.as_slice(), png.into_inner().as_slice());
+    let cloned = pixels.clone();
+    assert!(matches!(cloned.data, Some(crate::ai::types::ImageData::Bytes(copy)) if std::sync::Arc::ptr_eq(bytes, &copy)));
     let seen = faculty.prompt_view_with_visual_feedback(
         &ws,
         8192,

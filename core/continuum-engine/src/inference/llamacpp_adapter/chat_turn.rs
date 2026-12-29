@@ -95,8 +95,12 @@ fn prefix_text(
 /// it into the turn's grammar (wrapped so it constrains her answer, never her thinking), exactly as
 /// llama-server did.
 pub(super) fn chat_request(request: &TextGenerationRequest, messages: &[ChatMessage]) -> Result<Value, ChatTurnError> {
+    request_with_wire(request, wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID))
+}
+
+fn request_with_wire(request: &TextGenerationRequest, wire: Vec<Value>) -> Result<Value, ChatTurnError> {
     let mut body = json!({
-        "messages": wire_messages(messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID),
+        "messages": wire,
         "add_generation_prompt": true,
     });
     if let Some(tools) = request.tools.as_deref().filter(|tools| !request.tools_disabled() && !tools.is_empty()) {
@@ -123,6 +127,39 @@ pub fn thinking_request(request: &TextGenerationRequest, thinking: bool) -> Resu
 
 /// [`thinking_request`] for `messages`, a part of hers read in place: a prompt rendered in pieces copied her whole
 /// conversation for every turn she had written (2026-12-17).
+pub(super) fn visual_request(request: &TextGenerationRequest, thinking: bool, message: usize) -> Result<(Value, Vec<u32>), ChatTurnError> {
+    let mut indices = Vec::new();
+    let (mut wire, _) = crate::inference::request_body::wire_with_origins(
+        &request.messages, request.system_prompt.as_deref(), false, false, LLAMACPP_PROVIDER_ID, None,
+        |source, index| if source == message { indices.push(index) },
+    );
+    // Pixels already belong to FrameInputs. A tool reply leaves the observation
+    // in a one-part array, but native chat tracks occurrences only on strings.
+    // Move just that text into the selected user slot. The renderer still has
+    // to prove the exact occurrence and bytes before we use any image offsets.
+    let mut selected = Vec::new();
+    for index in indices {
+        let row = &mut wire[index];
+        if row["role"] != "user" {
+            continue;
+        }
+        let content = &mut row["content"];
+        if let Value::Array(parts) = content {
+            if let [part] = parts.as_mut_slice() {
+                if part["type"] == "text" && part["text"].is_string() {
+                    *content = part["text"].take();
+                }
+            }
+        }
+        if let Ok(id) = u32::try_from(index) {
+            selected.push(id);
+        }
+    }
+    let mut body = request_with_wire(request, wire)?;
+    body["enable_thinking"] = json!(thinking);
+    Ok((body, selected))
+}
+
 pub(super) fn thinking_request_of(request: &TextGenerationRequest, messages: &[ChatMessage], thinking: bool) -> Result<Value, ChatTurnError> {
     let mut body = chat_request(request, messages)?;
     body["enable_thinking"] = json!(thinking);

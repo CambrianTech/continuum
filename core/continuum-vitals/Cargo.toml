@@ -9,6 +9,7 @@ description = "A mind's vitals: the health and turn ledgers, turn ingress, grid 
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
 continuum-engine = { workspace = true }
+continuum-types = { workspace = true } # Miss, the cause of a restart, is named where refusals live
 continuum-experience = { workspace = true }
 continuum-flow = { workspace = true }  # the account hears typed engine topics
 continuum-sage = { workspace = true }  # the account is a SAGE component on the node

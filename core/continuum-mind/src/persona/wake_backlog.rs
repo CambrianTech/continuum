@@ -86,6 +86,13 @@ impl PendingInput {
     pub(crate) fn permits_self_tick(&self) -> bool {
         self.inputs.is_empty() && self.self_refusals.is_empty()
     }
+    /// An outstanding directed input still has priority. A capacity hold belongs
+    /// to its own activity and only its owner can release it.
+    pub(crate) fn permits_perception(&self, room: Uuid) -> bool {
+        !self.self_refusals.contains_key(&room)
+            && self.inputs.iter().all(|input| input.capacity.is_some() && input.message.room_id != room)
+    }
+
     pub(crate) fn wake_engram_for(&self, message: &IncomingMessage) -> Option<Uuid> {
         self.inputs
             .iter()
@@ -386,6 +393,8 @@ mod tests {
         assert!(!pending.permits_self_tick());
         let mut elsewhere = newer.clone();
         elsewhere.room_id = Uuid::new_v4();
+        assert!(pending.permits_perception(elsewhere.room_id));
+        assert!(!pending.permits_perception(original.room_id));
         pending.payload_changed(&elsewhere);
         pending.settle_self(elsewhere.room_id, &SettleStep::Passed { reason: None, by: crate::cognition::workspace::PassBy::Her });
         assert!(

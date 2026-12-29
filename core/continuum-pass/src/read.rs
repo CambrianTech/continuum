@@ -52,8 +52,10 @@ impl<'a> View<'a> {
         self.len == 0
     }
 
-    /// The mapping a device wraps once, and where in it this view starts: what a registration is keyed by on every
-    /// build, and what Metal wraps.
+    /// Byte offset into the registered opening. The readable extent is len().
+    pub fn offset(&self) -> usize { self.start }
+
+    /// The mapping a device wraps once, and where in it this view starts.
     pub(crate) fn mapping(&self) -> (NonNull<u8>, usize, usize) {
         (self.base, self.mapped_len, self.start)
     }
@@ -132,8 +134,3 @@ impl View<'_> {
         self.devices.map(|bindings| bindings.get(device, || unsafe { device.register(base, bytes) })).transpose()
     }
 }
-
-
-
-
-

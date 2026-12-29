@@ -13,7 +13,7 @@ impl LlamaCppBackend {
     fn rendered_prompt(&self, request: &serde_json::Value) -> Result<String, LessonRefusal> {
         // The templates load once, at her first turn; a node that learns before it served uses the
         // model's own template, never a guessed one.
-        let render = self.render_chat_turn(&request.to_string(), || None, llama::ReasoningFormat::Auto).map_err(LessonRefusal::Chat)?;
+        let render = self.render_chat_turn(&request.to_string(), || None, llama::ReasoningFormat::Auto, &[]).map_err(LessonRefusal::Chat)?;
         Ok(render.prompt().to_owned())
     }
 

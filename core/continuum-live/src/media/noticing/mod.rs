@@ -9,6 +9,13 @@
 //! the call then ([`Noticed::is_for`]), and she looks, or does not, by the capture it names.
 
 mod scene;
+mod signal;
+pub use signal::CameraSignal;
+use continuum_flow::dataflow::TopicName;
+
+/// What changed in front of a camera, in order, each once ([`Noticed`]). A subscriber tells it to a mind only when
+/// [`Noticed::is_for`] says she is in its call.
+pub const NOTICED: TopicName = TopicName("live/camera/noticed");
 
 use std::collections::HashMap;
 use std::num::NonZeroU8;
@@ -38,7 +45,7 @@ pub struct SampleRef {
     pub full_frame: bool,
 }
 
-/// Something changed in front of a camera, or the picture came to rest again.
+/// A full view, the start of a change, or its settling.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Noticed {
     pub id: Uuid,
@@ -90,21 +97,35 @@ impl Watch {
                 }
             };
             let (of, opening) = (camera.of.clone(), camera.cursor.opening);
+            // Offer the freshest full view even during calibration or a completely
+            // still scene. Never enqueue stale images when multiple arrivals coalesce.
+            // Change events keep their own history and can also prompt a live glance.
+            let mut latest = None;
             camera.each(|held, missed| {
+                let entry = held.entry();
+                let sample = || SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at, full_frame: entry.full_frame };
                 let size = held.geometry();
                 if !watched.scene.takes(size.width.get(), size.height.get()) {
                     // another shape is another picture, and what was happening in the last one ended with it
                     (watched.scene, watched.happening) = (scene_of(size, watched.scene.per_second()), None);
                 }
-                let Some(change) = watched.scene.see(held.luma()) else { return };
-                let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4); // unwrap_or_else: what begins is a new happening
+                let Some(change) = watched.scene.see(held.luma()) else {
+                    if entry.full_frame {
+                        latest = Some((sample(), missed));
+                    }
+                    return;
+                };
+                latest = None;
+                let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4);
                 if matches!(change, Change::Began(_)) {
                     watched.happening = Some(happening);
                 }
-                let entry = held.entry();
-                let sample = SampleRef { of: of.clone(), opening, source, generation, seq: entry.seq, captured_at: entry.captured_at, full_frame: entry.full_frame };
-                noticed.push(Noticed { id: Uuid::new_v4(), happening, sample, change, missed });
+                noticed.push(Noticed { id: Uuid::new_v4(), happening, sample: sample(), change, missed });
             });
+            if let Some((sample, missed)) = latest {
+                let id = Uuid::new_v4();
+                noticed.push(Noticed { id, happening: id, sample, change: Change::Frame, missed });
+            }
             self.cameras.insert(of, watched);
         }
         noticed

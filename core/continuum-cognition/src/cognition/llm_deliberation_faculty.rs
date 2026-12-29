@@ -532,7 +532,6 @@ impl LlmDeliberationFaculty {
         store_path: std::path::PathBuf,
     ) -> Result<Option<ActiveVisualFeedback>, String> {
         use crate::ai::types::{ContentPart, ImageInput};
-        use base64::Engine;
 
         let Some(wm) = &self.working_memory else {
             return Ok(None);
@@ -564,7 +563,7 @@ impl LlmDeliberationFaculty {
             }).collect();
             return Ok(Some(ActiveVisualFeedback { seq, parts }));
         }
-        // Verified CAS reads and encoding are blocking work; never perform them
+        // Verified CAS reads are blocking work; never perform them
         // on the runtime executor or while holding working-memory locks.
         let parts = tokio::task::spawn_blocking(move || {
             let store = airc_blobs::FsStore::new(store_path).map_err(|error| error.to_string());
@@ -576,9 +575,7 @@ impl LlmDeliberationFaculty {
                         Ok(bytes) => ContentPart::Image {
                             image: ImageInput {
                                 url: None,
-                                base64: Some(
-                                    base64::engine::general_purpose::STANDARD.encode(bytes), // boundary: the image crosses to the model's wire as base64
-                                ),
+                                data: Some(bytes.into()),
                                 mime_type: Some(image.mime),
                             },
                         },

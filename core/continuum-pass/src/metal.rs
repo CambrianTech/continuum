@@ -110,6 +110,9 @@ pub struct Lent<'a> {
     buffer: &'a metal::BufferRef,
     offset: u64,
     len: usize,
+    /// The queue its owner reads the range on, when the owner says: the submission is encoded there, so the
+    /// device runs it ahead of whatever the owner commits next. Without one the submission is on this adapter's own.
+    ordered_on: Option<&'a metal::CommandQueueRef>,
 }
 
 impl<'a> Lent<'a> {
@@ -125,11 +128,57 @@ impl<'a> Lent<'a> {
         let end = u64::try_from(len).ok().and_then(|len| offset.checked_add(len));
         match end {
             Some(end) if end <= buffer.length() => match offset.is_multiple_of(word as u64) && len.is_multiple_of(word) {
-                true => Ok(Self { buffer, offset, len }),
+                true => Ok(Self { buffer, offset, len, ordered_on: None }),
                 false => Err(Refused::NotAddressable(NotAddressable::SplitsAWord)),
             },
             _ => Err(Refused::NotAddressable(NotAddressable::PastItsBuffer)),
         }
+    }
+
+    /// As [`Lent::new`], for a range whose owner will read it on `queue` (an engine's graph input, read by the
+    /// graph it commits next): the submission is encoded on that queue, borrowed for the call and never kept.
+    ///
+    /// # Safety
+    /// As [`Lent::new`], and `queue` is a queue of this adapter's device.
+    pub unsafe fn ordered(buffer: &'a metal::BufferRef, offset: u64, len: usize, queue: &'a metal::CommandQueueRef) -> Result<Self, Refused> {
+        // SAFETY: the caller's promise is this function's
+        Ok(Self { ordered_on: Some(queue), ..unsafe { Self::new(buffer, offset, len) }? })
+    }
+}
+
+/// An engine's graph input as the engine lends it across its C boundary: its `MTLBuffer`, where the input begins in
+/// it, and the `MTLCommandQueue` the engine reads it on. Borrowed for the engine's call and never retained.
+pub struct EngineInput<'a> {
+    buffer: &'a metal::BufferRef,
+    offset: u64,
+    queue: &'a metal::CommandQueueRef,
+}
+
+impl EngineInput<'_> {
+    /// # Safety
+    /// For the life of what this returns, `buffer` is a live `id<MTLBuffer>` and `queue` a live `id<MTLCommandQueue>`.
+    pub unsafe fn borrowed(buffer: NonNull<std::ffi::c_void>, offset: u64, queue: NonNull<std::ffi::c_void>) -> Self {
+        use metal::foreign_types::ForeignTypeRef;
+        // SAFETY: the caller's promise is this function's
+        unsafe { Self { buffer: metal::BufferRef::from_ptr(buffer.as_ptr().cast()), offset, queue: metal::CommandQueueRef::from_ptr(queue.as_ptr().cast()) } }
+    }
+}
+
+impl Metal {
+    /// The first `len` bytes of an engine's input, lent to one submission the engine's next work is ordered behind
+    /// ([`Lent::ordered`]). Refused when the buffer or the queue is another device's: this adapter's kernels are
+    /// compiled for its own.
+    ///
+    /// # Safety
+    /// As [`Lent::new`].
+    pub unsafe fn lends<'a>(&self, input: &EngineInput<'a>, len: usize) -> Result<Lent<'a>, Refused> {
+        use metal::foreign_types::{ForeignType, ForeignTypeRef};
+        let ours = self.device.as_ptr();
+        if input.buffer.device().as_ptr() != ours || input.queue.device().as_ptr() != ours {
+            return Err(Refused::NotAddressable(NotAddressable::AnothersDevice));
+        }
+        // SAFETY: the caller's promise is this function's, and both objects were just seen to be this device's
+        unsafe { Lent::ordered(input.buffer, input.offset, len, input.queue) }
     }
 }
 
@@ -165,7 +214,7 @@ impl Device for Metal {
             let commands = self.encode(scope, steps)?;
             commands.commit();
             commands.wait_until_completed();
-            ran(commands, began)
+            ran(&commands, began)
         })
     }
 }
@@ -181,7 +230,7 @@ fn ran(commands: &CommandBufferRef, began: Instant) -> Result<Ran, Refused> {
 impl Metal {
     /// `steps` over `scope` encoded into one command buffer, not yet committed. Every bind is found before the
     /// encoder exists, so a refusal leaves nothing half encoded. The buffer keeps what it binds until its work ends.
-    fn encode(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<&CommandBufferRef, Refused> {
+    fn encode(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<metal::CommandBuffer, Refused> {
         // What an opening or a plan keeps is bound where it is kept (`metal/registered.rs`): a held view at its offset in
         // its mapping's buffer, a plan's tables, a fitting's scratch. Only what belongs to this run alone is wrapped here:
         // a bare region, a view with no opening, the caller's output.
@@ -218,7 +267,9 @@ impl Metal {
             found.ok_or(Refused::NoSuchSlot { slot: *slot })
         };
         let bound = steps.iter().map(|step| step.slots.iter().map(buffer).collect::<Result<Vec<_>, _>>()).collect::<Result<Vec<_>, _>>()?;
-        let commands = self.queue.new_command_buffer();
+        // one submission has one order: where a lent range's owner reads it, or this adapter's own queue
+        let queue = scope.lent.iter().find_map(|lent| lent.ordered_on).unwrap_or(&self.queue); // not a fallback: a range lent with no order of its owner's is ordered by nobody else
+        let commands = queue.new_command_buffer();
         let encoder = commands.new_compute_command_encoder();
         for (step, binds) in steps.iter().zip(&bound) {
             encoder.set_compute_pipeline_state(step.compiled);
@@ -232,7 +283,8 @@ impl Metal {
             encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
         }
         encoder.end_encoding();
-        Ok(commands)
+        // kept by its own handle: the queue it came from is its lender's for this call only
+        Ok(commands.to_owned())
     }
 }
 
@@ -272,19 +324,44 @@ pub struct Encoded {
     began: Instant,
 }
 
+impl Encoded {
+    /// Commit the submission and give its command buffer to the owner whose queue it was encoded on
+    /// ([`Lent::ordered`]): that owner's own fence waits it, so nothing here is told when it lands.
+    pub fn commit(self) -> Committed {
+        self.commands.commit();
+        Committed(self.commands)
+    }
+}
+
+/// A committed submission. Its owner keeps this until the engine has taken its own reference, and may keep it
+/// until the work has landed; dropped, the device still ends the work it holds.
+pub struct Committed(metal::CommandBuffer);
+
+impl Committed {
+    /// The `id<MTLCommandBuffer>`, to hand back across the engine's C boundary. Valid while this is kept.
+    pub fn handle(&self) -> *mut std::ffi::c_void {
+        use metal::foreign_types::ForeignType;
+        self.0.as_ptr().cast()
+    }
+
+    /// Where the device is with it.
+    pub fn status(&self) -> MTLCommandBufferStatus {
+        self.0.status()
+    }
+}
 impl Queues for Metal {
     type Permit = Permit;
     type Begun = Encoded;
 
     fn lend(permit: &mut Permit) -> Lent<'_> {
-        Lent { buffer: &permit.buffer, offset: permit.offset, len: permit.len }
+        Lent { buffer: &permit.buffer, offset: permit.offset, len: permit.len, ordered_on: None }
     }
 
     unsafe fn begin(&self, scope: &mut Scope<'_, '_, Self>, steps: &[Step<'_, Self>]) -> Result<Encoded, Refused> {
         // the encoder is autoreleased; the command buffer is kept past the pool by its own handle
         objc::rc::autoreleasepool(|| {
             let began = Instant::now();
-            Ok(Encoded { commands: self.encode(scope, steps)?.to_owned(), began })
+            Ok(Encoded { commands: self.encode(scope, steps)?, began })
         })
     }
 
@@ -411,6 +488,69 @@ mod tests {
         assert_eq!(lent(u64::MAX - 3, 8), refused(NotAddressable::PastItsBuffer), "an end past what an offset can say");
     }
 
+    // what this catches: a fit into an engine's graph input committed on this adapter's own queue, where nothing
+    // orders it ahead of the graph that reads the input. Encoded on the owner's queue, waiting only the owner's
+    // NEXT command buffer is enough for the fitted frame to be whole: the same floats a waited run leaves.
+    #[test]
+    fn a_fit_into_a_range_its_owner_orders_has_landed_when_the_owners_next_work_has() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::fit::{proof, proof::CASES, Fits, Fitting, Rows};
+        use continuum_blocks::{fixtures::Pages, Regions, TierKind};
+        use continuum_host::mapped_region::Mapping;
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let pages = Pages(TierKind::Unified);
+        let case = &CASES[5];
+        let (framed, target) = case.layout()?;
+        let frame = case.frame(&pages)?;
+        let fit = metal.fit()?;
+        let mut waited = Fitting::new(&pages, framed, target)?;
+        let (at, len) = (proof::lent_at(&waited), waited.fitted_bytes());
+        let floats = |owner: &Buffer| {
+            // SAFETY: a shared-storage buffer's contents are `length` bytes of host memory, read after its work ended
+            proof::bits(unsafe { std::slice::from_raw_parts(owner.contents().cast::<u8>().add(at), len) })
+        };
+        let reference = metal.owned(at + len);
+        // SAFETY: the buffer is this test's alone and is read only after the run returned
+        fit.run_into(&metal, &frame, &mut waited, unsafe { Lent::new(&reference, at as u64, len) }?)?; // usize to u64: lossless on every target Metal runs on
+
+        // the engine's side: a queue of its own on the same device, and the buffer its graph will read
+        let (engine, input) = (metal.device.new_command_queue(), metal.owned(at + len));
+        let source = proof::ringed(&pages, &frame, 4160)?;
+        // as the engine's writer holds them: one plan for the layout, the rows lent to this frame alone
+        let plan = crate::fit::Plan::new(&pages, framed, target)?;
+        let mut short = crate::Addressed::new(pages.region(1)?);
+        assert!(short.mapped_len() < plan.working_bytes(), "test: the case's rows outgrow one page");
+        assert!(matches!(Rows::new(&plan, &mut short), Err(crate::fit::FitRefused::WorkingShort { .. })), "rows too short for the plan are refused before any device work");
+        let mut working = crate::Addressed::new(pages.region(plan.working_bytes())?);
+        // SAFETY: source, plan, rows and input live to the end of this test, past the wait below, and nothing else writes them
+        // the engine's two handles as its C boundary lends them; another device's are refused by name
+        use metal::foreign_types::ForeignType;
+        let handle = |object: *mut std::ffi::c_void| NonNull::new(object).ok_or("test: a null Metal object");
+        // SAFETY: both objects are this test's and outlive the borrow
+        let lent = unsafe { EngineInput::borrowed(handle(input.as_ptr().cast())?, at as u64, handle(engine.as_ptr().cast())?) }; // usize to u64: lossless on every target Metal runs on
+        // SAFETY: as above, and the range is read only after the wait below
+        let begun = unsafe { fit.begin_into(&metal, &source, Rows::new(&plan, &mut working)?, metal.lends(&lent, len)?) }?;
+        let ours = begun.commit();
+        let next = engine.new_command_buffer();
+        next.commit();
+        next.wait_until_completed();
+        assert_eq!(ours.status(), MTLCommandBufferStatus::Completed, "the owner's next work ended, so the fit before it on that queue has");
+        assert_eq!(floats(&input), floats(&reference), "the same floats as a run that was waited");
+        Ok(())
+    }
+    // what this catches: a field that binds the device or its compiled fit to one thread. An engine's frame adapter
+    // holds both for every preparation worker, and a writer carries its committed buffer to the engine's thread.
+    #[test]
+    fn the_device_its_fit_and_a_committed_submission_cross_threads() {
+        fn shared<T: Send + Sync>() {}
+        fn sent<T: Send>() {}
+        shared::<Metal>();
+        shared::<crate::fit::Fit<Metal>>();
+        sent::<Committed>();
+        sent::<crate::Addressed<continuum_blocks::Region>>();
+    }
     // what this catches: reflection read without asking what each argument is. A texture's index 0 belongs to the
     // texture table, so it was taken for buffer 0 and the real buffer 0 never checked (card 987f9854); nothing is
     // ever bound there, so such a source is refused by the argument's name. Thread-group memory is bound by nobody

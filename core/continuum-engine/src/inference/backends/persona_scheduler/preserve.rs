@@ -267,6 +267,28 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
     written.iter().cloned().chain(kept).collect()
 }
 
+/// The publisher puts this stop's handovers before the older entries held in
+/// custody. A shorter view after compaction still supersedes the older one.
+/// Only a verified restore closes the stream to further attempts.
+pub(super) fn resume_published<T>(
+    minds: Vec<PreservedMind>,
+    mut restore: impl FnMut(continuum_persona_engine::persona::PersonaId, PreservedMind) -> Option<T>,
+) -> std::collections::HashMap<continuum_persona_engine::persona::PersonaId, T> {
+    use continuum_persona_engine::persona::PersonaId;
+    use std::collections::hash_map::Entry;
+
+    let mut parked = std::collections::HashMap::new();
+    for mind in minds {
+        let id = PersonaId(mind.persona);
+        if let Entry::Vacant(slot) = parked.entry(id) {
+            if let Some(value) = restore(id, mind) {
+                slot.insert(value);
+            }
+        }
+    }
+    parked
+}
+
 /// The files in `dir` that `manifest` does not name: removable once it is published. Records, KV files
 /// and token histories (and a record's own staging), never a custody lock or the live directory.
 ///
@@ -436,6 +458,24 @@ mod tests {
 
     fn mind(n: u128, blocks: &str) -> PreservedMind {
         PreservedMind { persona: uuid::Uuid::from_u128(n), epoch: 1, basis: String::new(), genes: Vec::new(), generation: 1, record: blocks.to_owned(), kv: None, tokens: Tokens { name: format!("{n}.tok"), count: 1 }, checkpoints: Vec::new(), answered: None }
+    }
+
+    #[test]
+    fn resume_tries_the_published_stream_before_deeper_history_and_only_retries_refusals() {
+        let mut deep = mind(1, "old.cpb");
+        deep.tokens.count = 138_705;
+        let mut recent = mind(1, "compact.cpb");
+        recent.tokens.count = 29_658;
+        let older = vec![deep, mind(2, "other-old.cpb")];
+        let written = [recent, mind(2, "other-refused.cpb")];
+        let manifest = next_manifest(&older, &older, &written);
+        let mut tried = Vec::new();
+        let parked = resume_published(manifest, |_, entry| {
+            tried.push(entry.record.clone());
+            (entry.record != "other-refused.cpb").then_some(entry.record)
+        });
+        assert_eq!(tried, ["compact.cpb", "other-refused.cpb", "other-old.cpb"]);
+        assert_eq!(parked.len(), 2);
     }
 
     // what this catches (the M5, 2026-12-23, card 92c7327e): sealed slabs of stops no manifest names staying on flash

@@ -225,7 +225,13 @@ impl TrainingTriggerState {
         if self.stopping.load(Ordering::Acquire) {
             return Err("training-trigger is shutting down".into());
         }
+        // Either the trainer or its journal can arrive first. The second
+        // publishes the recovered sequence under the same lock as install_out.
+        let mut out = self.out.lock();
         self.ready.store(true, Ordering::Release);
+        if let Some(out) = out.as_mut() {
+            out.arrived(self.next_sequence.load(Ordering::Relaxed));
+        }
         Ok(())
     }
 
@@ -336,11 +342,13 @@ impl TrainingTriggerState {
         })
     }
 
-    /// Take the trainer's arrivals output and say the current sequence at once: the trainer's first
-    /// wake recovers whatever was already waiting.
+    /// Publish only a recovered sequence. A trainer installed first is woken by journal recovery.
     pub(crate) fn install_out(&self, mut out: super::super::trainer::TrainerOut) {
-        out.arrived(self.next_sequence.load(Ordering::Relaxed));
-        *self.out.lock() = Some(out);
+        let mut slot = self.out.lock();
+        if self.ready.load(Ordering::Acquire) {
+            out.arrived(self.next_sequence.load(Ordering::Relaxed));
+        }
+        *slot = Some(out);
     }
 
     /// Say something on the trainer's bus; nothing is said before a trainer is installed.

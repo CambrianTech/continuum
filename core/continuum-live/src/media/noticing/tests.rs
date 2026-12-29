@@ -60,6 +60,7 @@ fn two_cameras_are_watched_apart_and_each_event_names_its_capture() {
         }
     }
     said.extend(watch.look(&rings));
+    said.retain(|event| event.change != Change::Frame);
     let first = |track: &str| said.iter().find(|noticed| &*noticed.sample.of.channel == track).expect("test: noticed");
     assert_eq!((first("hall").sample.seq, first("hall").sample.source), (CaptureSeq(21), SourceId(1)));
     assert!(first("hall").sample.full_frame);
@@ -76,9 +77,9 @@ fn two_cameras_are_watched_apart_and_each_event_names_its_capture() {
 fn a_happening_settles_under_one_name_misses_are_counted_and_a_reopened_camera_is_learned_afresh() {
     let (rings, mut watch) = (LumaRings::default(), Watch::default());
     let mut camera = Camera::open(&rings, "hall", 1);
-    let mut step = |camera: &mut Camera, watch: &mut Watch, corner: u8| {
+    let step = |camera: &mut Camera, watch: &mut Watch, corner: u8| {
         camera.write(&rings, 50, corner);
-        watch.look(&rings)
+        watch.look(&rings).into_iter().filter(|e| e.change != Change::Frame).collect::<Vec<_>>()
     };
     for _ in 0..20 {
         assert_eq!(step(&mut camera, &mut watch, 50), []);
@@ -98,7 +99,7 @@ fn a_happening_settles_under_one_name_misses_are_counted_and_a_reopened_camera_i
     let mut again = Camera::open(&rings, "hall", 1);
     for _ in 0..6 {
         again.write(&rings, 220, 220);
-        assert_eq!(watch.look(&rings), [], "another opening is another picture");
+        assert!(watch.look(&rings).iter().all(|e| e.change == Change::Frame), "another opening is another picture");
     }
 }
 
@@ -123,4 +124,23 @@ fn reading_one_cameras_backlog_never_stops_another_from_writing() {
         });
     }
     assert_eq!(read, 8, "the first was read whole, and what the second wrote over is not read as what it was");
+}
+
+#[test]
+fn still_video_delivers_the_latest_full_frame_per_channel_without_waiting_for_a_change() {
+    let (rings, mut watch) = (LumaRings::default(), Watch::default());
+    let (mut hall, mut desk) = (Camera::open(&rings, "hall", 1), Camera::open(&rings, "desk", 2));
+    for tick in 1..=8 {
+        for _ in 0..6 { hall.write(&rings, 88, 88); }
+        for _ in 0..3 { desk.write(&rings, 88, 88); }
+        let events = watch.look(&rings);
+        assert_eq!(events.len(), 2);
+        for (name, seq) in [("hall", tick * 6), ("desk", tick * 3)] {
+            let event = events.iter().find(|e| &*e.sample.of.channel == name).unwrap();
+            assert_eq!(event.change, Change::Frame);
+            assert!(event.sample.full_frame);
+            assert_eq!(event.sample.seq, CaptureSeq(seq));
+        }
+        assert!(watch.look(&rings).is_empty());
+    }
 }

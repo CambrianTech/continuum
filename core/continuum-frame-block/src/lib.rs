@@ -131,8 +131,8 @@ mod tests {
         [lease.plane(0), lease.plane(1), lease.plane(2)] == [Some(&wrote[0][..30]), Some(&wrote[1][..7]), Some(&wrote[2][..7])]
     }
 
-    // what this catches (Codex): using mapping-relative plane offsets in a kernel that sees just one lease works for
-    // the first slot and walks past every other slot.
+    // what this catches: using mapping-relative plane offsets in a kernel that sees
+    // just one lease works for the first slot and walks past every other slot.
     #[test]
     fn successive_camera_slots_have_the_same_fit_and_distinct_lifetimes() {
         let dir = tempfile::tempdir().unwrap();

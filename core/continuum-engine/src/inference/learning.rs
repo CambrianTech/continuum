@@ -31,11 +31,11 @@ use std::sync::Arc;
 use super::lived::Served;
 
 pub use continuum_persona_engine::persona::PersonaId;
-pub use continuum_persona_engine::residency::Price;
+pub use continuum_persona_engine::residency::{LessonRows, Price};
 use continuum_flow::dataflow::TopicName;
 use crate::resources::ResourceKind;
 // The seam's own vocabulary: a caller names the guards and the optimizer through it, never through llama.
-pub use llama::{BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
+pub use llama::{lineage_of_file, BlocksUnknown, BufferType, MemoryRole, MemoryRow, Optimizer, OptimizerLease, ReplyAdmission, Slot};
 
 /// The engine's one learning stream: every [`Said`], from its one producer (Cormac on #6254).
 pub const LEARNING_SAID: TopicName = TopicName("learning/said");
@@ -307,8 +307,8 @@ pub enum StepOutcome {
     Unchanged,
     /// Native code marks the shadow's effects uncertain: it must not be kept or published.
     Uncertain { steps: u64 },
-    /// Longer than the seat was measured for: release it and measure again for `need` tokens.
-    TooLong { need: std::num::NonZeroU32 },
+    /// The reply or total exceeds the measured geometry. Reprice the still-pending lesson.
+    TooLong { need: LessonRows },
     /// Not learned; the shadow is as it was.
     Refused { why: Arc<str> },
 }

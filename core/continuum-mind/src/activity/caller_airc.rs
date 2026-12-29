@@ -259,8 +259,9 @@ impl ActionCommand for ActivityInvite {
         let mut failed = Vec::new();
         for name in &p.members {
             match self.registry.get_by_agent_name(name) {
-                Some(rt) => match rt.join_room(&p.room).await {
-                    Ok(()) => joined.push(name.clone()),
+                // Membership refreshes her feed. Her current focus stays hers.
+                Some(rt) => match rt.subscribe_room(&p.room).await {
+                    Ok(_) => joined.push(name.clone()),
                     Err(e) => failed.push(format!("{name}: join failed — {e}")),
                 },
                 None => failed.push(format!(

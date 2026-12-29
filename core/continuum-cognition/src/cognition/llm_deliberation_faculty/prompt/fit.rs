@@ -222,7 +222,8 @@ impl LlmDeliberationFaculty {
         // Move the surviving messages; fitting never clones the entire prompt.
         prompt.history.drain(..start);
         let grounding_at = prompt.grounding_at.saturating_sub(start);
-        let refit = PromptRefit {
+        let mut refit = PromptRefit {
+            stimulus_from_end: None,
             view_len: 0,
             hers: Default::default(), // no view is in what this fits: the caller that held her view out says what in it is hers
             settled_len: 0,
@@ -236,13 +237,18 @@ impl LlmDeliberationFaculty {
         // The pinned result stays last. With none, the ask follows her own statement:
         // bracketed meta after the ask gets answered and parroted in its place (the
         // 2026-07-20 humaneval fix); her notices ride her view, ahead of all of this.
-        if !prompt.latest_result.is_empty() {
-            prompt.history.extend(prompt.stimulus);
-            prompt.history.extend(prompt.action_statement);
-            prompt.history.extend(prompt.latest_result);
-        } else {
-            prompt.history.extend(prompt.action_statement);
-            prompt.history.extend(prompt.stimulus);
+        let pinned = !prompt.latest_result.is_empty();
+        let mut statement = prompt.action_statement;
+        if !pinned {
+            prompt.history.extend(statement.take());
+        }
+        let at = prompt.history.len();
+        let has_stimulus = prompt.stimulus.is_some();
+        prompt.history.extend(prompt.stimulus);
+        prompt.history.extend(statement);
+        prompt.history.extend(prompt.latest_result);
+        if has_stimulus {
+            refit.stimulus_from_end = std::num::NonZeroUsize::new(prompt.history.len() - at);
         }
         Ok(FittedMessages {
             messages: prompt.history,
@@ -316,6 +322,8 @@ impl LlmDeliberationFaculty {
         if tail_reductions == 0 || fitted.refit.remaining_reductions() >= tail_reductions {
             return Err(refusal());
         }
+        // The refit received the entire required tail as one pinned result.
+        fitted.refit.stimulus_from_end = view.refit.stimulus_from_end;
         fitted.refit.grounding_len = grounding.len();
         fitted.messages.splice(fitted.grounding_at..fitted.grounding_at, grounding);
         fitted.messages.splice(0..0, held);

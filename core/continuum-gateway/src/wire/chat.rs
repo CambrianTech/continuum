@@ -214,8 +214,8 @@ fn user_content(content: &Value) -> MessageContent {
 /// An image URL, or a `data:` URL carrying its bytes.
 pub(super) fn image(url: &str) -> ImageInput {
     match url.strip_prefix("data:").and_then(|rest| rest.split_once(";base64,")) {
-        Some((mime, data)) => ImageInput { url: None, base64: Some(data.to_owned()), mime_type: Some(mime.to_owned()) },
-        None => ImageInput { url: Some(url.to_owned()), base64: None, mime_type: None },
+        Some((mime, data)) => ImageInput { url: None, data: Some(data.into()), mime_type: Some(mime.to_owned()) },
+        None => ImageInput { url: Some(url.to_owned()), data: None, mime_type: None },
     }
 }
 

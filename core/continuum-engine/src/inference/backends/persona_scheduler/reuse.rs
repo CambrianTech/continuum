@@ -19,20 +19,21 @@ pub(super) enum Reuse {
     Restart(Miss),
 }
 
-impl Reuse {
-    /// Whether her prefill starts at or past `seam`, so everything she wrote through it is kept: an append after it, or
-    /// a rewind to her checkpoint at or past it (the turn that followed it before her and went unanswered left its tail
-    /// past the seam). A restart, or a rewind below the seam, prefills what she wrote again.
-    pub(super) fn keeps(self, seam: usize) -> bool {
-        match self {
-            Self::Append { from } | Self::Rewind { from } => from >= seam,
-            Self::Restart(_) => false,
+impl Decision {
+    /// A textual match is not a reusable checkpoint. Only the selected action
+    /// knows how many tokens survive. Report its cause before requesting a new render.
+    pub(super) fn require_seam(&self, seam: usize) -> Result<(), super::ContinuationLost> {
+        use super::ContinuationLost;
+        match self.action {
+            Reuse::Restart(cause) => Err(ContinuationLost::RestartRequired { shared: self.shared, seam, cause }),
+            Reuse::Append { from } | Reuse::Rewind { from } if from < seam => Err(ContinuationLost::StreamMoved { shared: from, seam }),
+            Reuse::Append { .. } | Reuse::Rewind { .. } => Ok(()),
         }
     }
 }
 
 /// Why nothing she holds could be reused: the engine's public cause, said on `engine/turn`.
-pub(super) use crate::inference::engine_turn::Miss;
+pub(super) use continuum_types::ai::refusals::Miss;
 
 /// The tokens two sequences share from their start.
 pub(super) use continuum_persona_engine::turn::common_prefix;
@@ -53,13 +54,17 @@ pub(super) struct Decision {
     pub action: Reuse,
 }
 
+#[cfg(test)]
 pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl IntoIterator<Item = Kept<'a, B>>, next: History<'_, B>) -> Decision {
+    choose_with_boundary(None,false,held,kept,next)
+}
+pub(super) fn choose_with_boundary<'a,B:PartialEq+'a>(first_frame:Option<usize>, visual:bool,held:History<'_,B>,kept:impl IntoIterator<Item=Kept<'a,B>>,next:History<'_,B>)->Decision{
     let comparison = held.compare(&next);
-    let shared = comparison.shared;
+    let shared = first_frame.map_or(comparison.shared,|at|at.min(comparison.shared));
     let decide = |action| Decision { shared, action };
     let (held, prompt, basis) = (held.tokens, next.tokens, next.basis);
     if let continuum_persona_engine::turn::Prefill::Append { from } = comparison.prefill {
-        return decide(Reuse::Append { from });
+        if first_frame.is_none(){return decide(Reuse::Append { from });}
     }
     let mut kept = kept.into_iter().peekable();
     if kept.peek().is_none() {
@@ -70,7 +75,7 @@ pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl Int
         return decide(Reuse::Restart(Miss::Basis));
     }
     // A checkpoint's end must be held unchanged by both, and leave a token to sample from.
-    let rewind = same_genes.map(|kept| kept.end).filter(|end| *end > 0 && *end < prompt.len() && *end <= shared).max();
+    let rewind = same_genes.map(|kept| kept.end).filter(|end| *end > 0 && (*end < prompt.len() || (visual && *end==prompt.len())) && *end <= shared).max();
     decide(match rewind {
         Some(from) => Reuse::Rewind { from },
         None => Reuse::Restart(Miss::Diverged),
@@ -149,11 +154,16 @@ mod tests {
         let mut next: Vec<i32> = (0..100).collect();
         next.extend([900, 901]); // her next act follows the same generation with its own tail
         let at_seam = [Kept { end: 100, basis: &genes }];
-        let decided = choose(h(&held, &genes), at_seam, h(&next, &genes)).action;
-        assert_eq!(decided, Reuse::Rewind { from: 100 });
-        assert!(decided.keeps(100), "a rewind to the checkpoint at her seam keeps what she wrote");
-        assert!(Reuse::Append { from: 103 }.keeps(100));
-        assert!(!Reuse::Rewind { from: 80 }.keeps(100), "below the seam she would prefill what she wrote");
-        assert!(!Reuse::Restart(Miss::Diverged).keeps(100));
+        use super::super::ContinuationLost;
+        let decided = choose(h(&held, &genes), at_seam, h(&next, &genes));
+        assert_eq!(decided.action, Reuse::Rewind { from: 100 });
+        assert_eq!(decided.require_seam(100), Ok(()));
+        assert_eq!(choose(h(&held[..100], &genes), [], h(&next, &genes)).require_seam(100), Ok(()));
+        let earlier = [Kept { end: 80, basis: &genes }];
+        assert_eq!(choose(h(&held, &genes), earlier, h(&next, &genes)).require_seam(100),
+            Err(ContinuationLost::StreamMoved { shared: 80, seam: 100 }));
+        // The 5090 restored all 102325 matching tokens but could not reuse them under the requested genes.
+        let changed = choose(h(&held[..100], &genes), at_seam, h(&next, &"different"));
+        assert_eq!(changed.require_seam(100), Err(ContinuationLost::RestartRequired { shared: 100, seam: 100, cause: Miss::Basis }));
     }
 }

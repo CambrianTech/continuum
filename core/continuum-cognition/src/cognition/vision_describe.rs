@@ -401,7 +401,7 @@ fn build_generate_params(
     use crate::ai::types::{ChatMessage, ContentPart, ImageInput, MessageContent, TextGenerationRequest};
     let content = MessageContent::Parts(vec![
         ContentPart::Text { text: prompt },
-        ContentPart::Image { image: ImageInput { url: None, base64: Some(req.base64_data.clone()), mime_type: Some(req.mime_type.clone()) } },
+        ContentPart::Image { image: ImageInput { url: None, data: Some(req.base64_data.as_str().into()), mime_type: Some(req.mime_type.clone()) } },
     ]);
     let request = TextGenerationRequest {
         model: Some(model_id.to_string()),

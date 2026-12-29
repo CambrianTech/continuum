@@ -82,6 +82,7 @@ mod chat_turn;
 mod spliced;
 mod tail_calls;
 mod turn_stream;
+pub mod frames;
 // The body her turn renders from, for a tool that renders a captured call as serving did (the S5 replay).
 pub use chat_turn::{thinking_request, ChatTurnError};
 mod construction;

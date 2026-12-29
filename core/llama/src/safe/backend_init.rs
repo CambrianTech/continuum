@@ -350,7 +350,7 @@ impl PooledContextPlanner {
     }
 
     pub fn quote(&self, params: ContextParams) -> Result<ContextBufferBytes, ContextQuoteError> {
-        Self::bytes_of(&self.0.new_pooled_context(params)?)
+        Self::bytes_of(&self.0.new_embedding_window(params)?)
     }
 
     /// What a generation context with `params` would allocate (KV, compute, outputs), read without allocating it: the
@@ -497,8 +497,8 @@ impl Model {
         Ok(self.build_context(params, false)?)
     }
 
-    /// Create a context that produces pooled embeddings without allocating logits.
-    pub fn new_pooled_context(&self, mut params: ContextParams) -> Result<Context<'_>, ContextCreationRefused> {
+    /// Each batch is an independent window. The native planner can omit persistent KV and logits.
+    pub fn new_embedding_window(&self, mut params: ContextParams) -> Result<Context<'_>, ContextCreationRefused> {
         params.embeddings = true;
         self.build_context(params, true)
     }
@@ -522,6 +522,7 @@ impl Model {
         ffi.type_v = params.type_v.ggml_type();
         ffi.embeddings = params.embeddings;
         ffi.embeddings_only = pooled_only;
+        ffi.independent_embeddings = pooled_only;
         ffi.pooling_type = match params.pooling_type {
             PoolingType::None => sys::llama_pooling_type_LLAMA_POOLING_TYPE_NONE,
             PoolingType::Mean => sys::llama_pooling_type_LLAMA_POOLING_TYPE_MEAN,
@@ -833,7 +834,7 @@ fn read_lineage(ptr: NonNull<sys::llama_adapter_lora>) -> Option<uuid::Uuid> {
     parse_lineage(value.get(..usize::try_from(len).ok()?)?)
 }
 
-fn parse_lineage(value: &[u8]) -> Option<uuid::Uuid> {
+pub(super) fn parse_lineage(value: &[u8]) -> Option<uuid::Uuid> {
     if value.len() != 32 {
         return None;
     }

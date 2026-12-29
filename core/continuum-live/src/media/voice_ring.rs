@@ -394,7 +394,7 @@ mod tests {
             let mut wants = Wants::of_mind("me".into());
             wants.members(&[activity]);
             wants.open(activity, Wanted::Every(ChannelKind::Voice)).unwrap();
-            wants.of(&rings.channels())
+            wants.of(crate::media::openings::Attendance::room_only, &rings.channels())
         };
         let before = opens();
         asha.say(&rings, 1, 0);

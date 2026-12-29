@@ -28,7 +28,7 @@ use super::optimizer_slots::{OptimizerLease, Role, Slot, Slots};
 mod memory;
 pub use memory::{MemoryRole, MemoryRow};
 mod adapted;
-pub use adapted::{adapted_blocks, BlocksUnknown};
+pub use adapted::{adapted_blocks, lineage_of_file, BlocksUnknown};
 mod shadow;
 pub use shadow::{FreshGeometry, WalkGeometry, ShadowMeasure};
 mod lesson;

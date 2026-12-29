@@ -34,7 +34,7 @@ pub mod vector;
 
 #[cfg(test)]
 mod derive_test;
-pub(crate) mod gated_adapter; // test-only: the file is `#![cfg(test)]`
+pub mod gated_adapter; // test-only: the file is for tests, ours and other crates'
 
 pub use adapter::StorageAdapter;
 pub use connection_manager::{ConnectionManager, ConnectionManagerConfig};

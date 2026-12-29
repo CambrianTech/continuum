@@ -489,6 +489,17 @@ impl PersonaBlocks {
         file_status(unsafe { sys::llama_persona_write_file(self.ptr.as_ptr(), path.as_ptr(), generation) }, self.ptr)
     }
 
+    /// Check the record against fresh blocks and this context before opening the KV mapping.
+    /// The native storage owner retains its physical plane spacing for the following attach.
+    pub fn file_storage(&mut self, ctx: &mut Context<'_>, path: &std::path::Path, generation: u64) -> Result<usize, PersonaRefusal> {
+        let path = path_c(path)?;
+        let mut bytes = 0;
+        // SAFETY: both handles live for this call. The output is written synchronously.
+        let rc = unsafe { sys::llama_persona_file_storage(ctx.as_ptr(), self.ptr.as_ptr(), path.as_ptr(), generation, &mut bytes) };
+        file_status(rc, self.ptr).map_err(|refusal| PersonaRefusal { record: record_refusal(self.ptr), ..refusal })?;
+        Ok(bytes)
+    }
+
     /// Fill these blocks (made by [`Self::new`] for the same owner on a context of the same layout)
     /// from her record of `generation`; bind her afterwards as after a save. A record whose rows are in
     /// storage takes only storage attached at exactly its bytes, so attach her file first. A record of

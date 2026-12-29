@@ -7,9 +7,12 @@ use std::ptr::NonNull;
 use metal::Buffer;
 
 use super::Metal;
-use crate::{Coefficients, Refused, Registers};
+use crate::Coefficients;
+use crate::{Refused, Registers};
 
-impl Registers for Metal {
+// SAFETY: the Metal device owns a single address space across its queues.
+// The retained buffers keep that device live for the binding's lifetime.
+unsafe impl Registers for Metal {
     type Registered = Buffer;
     type Tables = Buffer;
 

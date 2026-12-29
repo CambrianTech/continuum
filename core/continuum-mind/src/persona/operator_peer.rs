@@ -362,6 +362,22 @@ pub fn acting_peer_id(ctx: &crate::sdk_codegen::Ctx) -> Option<uuid::Uuid> {
     Some(rt.airc().peer_id().as_uuid())
 }
 
+/// The runtime that can publish a chat row here under its own wire identity.
+/// Sending and importing must agree on this set or the echo gets a second row.
+pub fn chat_publisher(peer: uuid::Uuid) -> Option<Arc<PersonaAircRuntime>> {
+    publisher_in(crate::persona::PersonaAircRuntimeRegistry::try_global().as_ref(), peer)
+}
+
+fn publisher_in(
+    registry: Option<&crate::persona::PersonaAircRuntimeRegistry>,
+    peer: uuid::Uuid,
+) -> Option<Arc<PersonaAircRuntime>> {
+    registry
+        .and_then(|r| r.get(peer))
+        .filter(|rt| rt.airc().peer_id().as_uuid() == peer)
+        .or_else(|| local_runtime_of(peer))
+}
+
 /// The self-peer runtime (agent or operator) whose peer is `peer`, when online.
 pub fn local_runtime_of(peer: uuid::Uuid) -> Option<Arc<PersonaAircRuntime>> {
     [agent_runtime(), operator_runtime()]
@@ -374,10 +390,7 @@ pub fn local_runtime_of(peer: uuid::Uuid) -> Option<Arc<PersonaAircRuntime>> {
 /// self-peer)? Their hands live in the core's own checkout — a held card roots them
 /// at its staged checkout — while every other peer works in her citizen layer.
 pub fn is_local_identity(peer: uuid::Uuid) -> bool {
-    [agent_runtime(), operator_runtime()]
-        .into_iter()
-        .flatten()
-        .any(|rt| rt.airc().peer_id().as_uuid() == peer)
+    local_runtime_of(peer).is_some()
 }
 
 /// What kind of actor a session resolved to — the word `identity/whoami` prints.
@@ -456,6 +469,31 @@ pub fn persona_airc(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A resident's camera reply was persisted once by chat/send and again under
+    // its wire event id because the inbound path recognized only self-peers.
+    #[tokio::test]
+    async fn a_resident_publishes_her_own_chat_without_becoming_a_self_peer() {
+        let home = tempfile::tempdir().expect("test: resident home");
+        let airc = airc_lib::Airc::open_with_wire_root_for_test(home.path(), home.path())
+            .await
+            .expect("test: resident wire");
+        let peer = airc.peer_id().as_uuid();
+        let registry = crate::persona::PersonaAircRuntimeRegistry::new();
+        assert!(publisher_in(Some(&registry), peer).is_none());
+        let resident = registry.register(PersonaAircRuntime::from_attached(
+            peer,
+            "resident",
+            home.path().to_path_buf(),
+            Arc::new(airc),
+            airc_core::RoomId::from_u128(9),
+            crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
+        ));
+        let publisher = publisher_in(Some(&registry), peer).expect("test: resident publisher");
+        assert!(Arc::ptr_eq(&resident, &publisher));
+        assert!(!is_local_identity(peer));
+        assert!(publisher_in(Some(&registry), uuid::Uuid::new_v4()).is_none());
+    }
 
     // what this catches (2026-09-13): a birth's pipeline steps acting as a DIFFERENT
     // identity than the spawner — the spawner joins the room, the steps post as

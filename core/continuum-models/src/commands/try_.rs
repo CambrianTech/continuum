@@ -196,7 +196,7 @@ async fn run_vision_probe(registry: &AdapterRegistry, model_id: &str) -> (bool, 
                 ContentPart::Image {
                     image: ImageInput {
                         url: None,
-                        base64: Some(PROBE_IMAGE_PNG_BASE64.to_string()),
+                        data: Some(PROBE_IMAGE_PNG_BASE64.into()),
                         mime_type: Some("image/png".to_string()),
                     },
                 },

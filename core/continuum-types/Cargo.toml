@@ -15,6 +15,7 @@ async-trait = { workspace = true }
 dashmap = { workspace = true } # each open generation's sink
 schemars = { workspace = true }
 serde = { workspace = true }
+base64 = { workspace = true } # ImageInput's wire field is `base64: string`; its serde impl is that wire edge
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }

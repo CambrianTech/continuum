@@ -183,3 +183,19 @@ mod stress {
         });
     }
 }
+
+#[test]
+fn a_resumed_base_only_stream_takes_its_first_genes_before_dispatch() {
+    let slot = GenomeSlot::default();
+    let first = [gene("vision", 0.75), gene("owner", 0.25)];
+    assert_eq!(slot.propose(composed(&[], Some(&[]))), Proposed::Applied);
+    assert!(slot.applied().is_empty());
+    assert_eq!(slot.propose(composed(&first, Some(&[]))), Proposed::Applied);
+    assert_eq!(*slot.applied(), first);
+    assert_eq!(slot.adopt_at_start(), None);
+    // Once her stream has a basis, a routing adjustment still waits for a fresh view.
+    let next = [gene("vision", 0.5), gene("owner", 0.5)];
+    assert_eq!(slot.propose(composed(&next, Some(&first))), Proposed::Deferred);
+    assert_eq!(*slot.applied(), first);
+    assert_eq!(*slot.adopt_at_start().unwrap(), next);
+}

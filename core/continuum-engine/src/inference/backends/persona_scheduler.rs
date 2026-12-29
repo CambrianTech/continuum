@@ -68,7 +68,7 @@ pub enum TokenEvent {
     /// prefilled; her caller sends her whole prompt once.
     ContinuationLost(ContinuationLost),
     /// Generation failed: a refused move, a decode error.
-    Error(String),
+    Error(crate::ai::inference_error::InferenceError),
 }
 
 /// A turn too large for one stream, as its caller refits: her prompt's exact count and what one
@@ -237,14 +237,15 @@ impl Seams {
 }
 
 /// What a caller submits to the scheduler: her prompt, and the turn it starts.
-pub struct GenerationRequest {
-    pub prompt: Prompt,
+pub struct GenerationRequest<T = llama::PreparedVisual> {
+    pub prompt: Prompt<T>,
     pub turn: TurnRequest,
 }
 
 /// Her prompt as token ids, tokenized by the submitter on its own thread ([`prepare`]): the engine thread never
 /// tokenizes.
-pub enum Prompt {
+pub enum Prompt<T = llama::PreparedVisual> {
+    Visual { head: Arc<[i32]>, seams: Seams, input: Box<visual_input::VisualInput<T>> },
     /// Her whole prompt, and its seams: where her prompt is expected to stay unchanged. The engine checkpoints her at
     /// each, so a next act that keeps a seam prefills only what follows it. One array from here on: her turn, and a
     /// capture that watches it, hold this one.
@@ -254,11 +255,20 @@ pub enum Prompt {
     After { generation: continuum_types::ai::types::RequestId, tail: Vec<i32> },
 }
 
+mod projection;
+mod visual_input;
+mod visual_turn;
+
 impl Prompt {
+    pub fn visual(prepared: llama::PreparedVisual, seams: Seams, permits: Vec<crate::inference::llamacpp_adapter::frames::delivery::Delivery>) -> Result<Self, llama::MediaError> {
+        let (head, rest) = prepared.split_text_prefix()?;
+        Ok(Self::Visual { head: head.into(), seams, input: Box::new(visual_input::VisualInput::new(rest, permits)?) })
+    }
     /// The tokens this submission carries: her whole prompt, or only the tail.
     #[must_use]
     pub fn sent(&self) -> usize {
         match self {
+            Self::Visual { head, input, .. } => head.len() + input.rows(),
             Self::Whole { tokens, .. } => tokens.len(),
             Self::After { tail, .. } => tail.len(),
         }
@@ -318,7 +328,7 @@ pub struct SchedulerConfig {
 
 /// What reaches the driver thread, in order: a turn, the stop's suspend, learning, or that residents' needs changed.
 pub(super) enum Submission {
-    Turn(GenerationRequest),
+    Turn(GenerationRequest<llama::ProjectedVisual>),
     /// One coalesced wake from the node's resident-need registry: the intake drains what changed
     /// (`inference::resident_need`; driver/residents.rs).
     NeedsChanged,
@@ -377,6 +387,8 @@ pub struct Started {
 /// Public handle. Cloneable; clones share the one driver thread and context.
 #[derive(Clone)]
 pub struct Scheduler {
+    projection: projection::Port,
+    pub(crate) preparer: Option<llama::VisualPreparer>,
     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
     state: continuum_sage::component::StateReader<EngineState>,
     work: continuum_sage::component::StateReader<Work>,
@@ -462,7 +474,10 @@ impl crate::runtime::extensions::SettleBeforeStop for EngineSettle {
 impl Scheduler {
     /// Spawn the driver thread and its stages. It runs until the last handle is dropped and its
     /// last turn ended.
-    pub fn spawn(model: Arc<Model>, config: SchedulerConfig) -> Result<Self, SchedulerError> {
+    pub fn spawn(model: Arc<Model>, config: SchedulerConfig, projector: Option<llama::VisualProjector>) -> Result<Self, SchedulerError> {
+        let projection = projection::Port::default();
+        let publish = projection.clone();
+        let preparer = projector.as_ref().map(llama::VisualProjector::preparer);
         // Emit and Record run on the runtime's workers beside the driver thread: the driver hands
         // them what it decoded and what it did, and never waits on text, callers or measurement.
         if tokio::runtime::Handle::try_current().is_err() {
@@ -505,7 +520,7 @@ impl Scheduler {
                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
                 }
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, stop_target, emit, record, read_cost: read_cost_tx, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
+                driver::run(&model, &config, driver::Start { projection: publish, projector, incarnation, state: state_tx, busy, requests: request_rx, wake, stop_target, emit, record, read_cost: read_cost_tx, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
                 drop(overrun);
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
@@ -517,7 +532,7 @@ impl Scheduler {
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
         starting.spawned(alive, thread);
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, state, work, snapshot, progress, read_cost: Arc::new(read_cost) })
+        Ok(Self { request_tx, projection, preparer, state, work, snapshot, progress, read_cost: Arc::new(read_cost) })
     }
 
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
@@ -548,13 +563,15 @@ impl Scheduler {
 
     /// Enqueue a turn. Refused once the driver thread has exited.
     pub fn enqueue(&self, req: GenerationRequest) -> Result<(), SchedulerError> {
-        self.request_tx.send(Submission::Turn(req)).map_err(|_| SchedulerError::Closed)
+        projection::submit(&self.projection, &self.request_tx, req)
     }
 }
 
 /// Why the scheduler could not take a turn.
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SchedulerError {
+    #[error("projector: {0}")]
+    Projector(String),
     #[error("the persona scheduler thread could not be spawned: {0}")]
     Spawn(Arc<std::io::Error>),
     #[error("the persona scheduler has stopped")]

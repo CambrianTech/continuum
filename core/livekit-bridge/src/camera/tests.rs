@@ -283,7 +283,7 @@ fn a_failed_reduction_never_publishes_an_entry() -> Checked {
     let held = call.core.luma(note)?;
     assert_eq!(held.entry(), entry);
     drop(call.camera);
-    assert_eq!(held.luma(), &[192; 180 * 320], "what is held outlives its camera");
+    assert_eq!(held.luma(), &[192; 144 * 256], "what is held outlives its camera");
     Ok(())
 }
 
@@ -305,7 +305,7 @@ fn full_slots_held_do_not_stop_luma_or_mark_an_unsent_frame_sent() -> Checked {
         let sent = full && n < 5;
         assert_eq!((heard.len(), note.entry.seq, note.entry.full_frame), (usize::from(sent), CaptureSeq(n), sent));
         held.append(&mut heard);
-        assert_eq!(call.core.luma(note)?.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 320 * 180]);
+        assert_eq!(call.core.luma(note)?.luma(), &[if n % 2 == 0 { 255 } else { 0 }; 256 * 144]);
     }
     Ok(())
 }
@@ -351,8 +351,8 @@ fn a_camera_whose_sender_changes_resolution_keeps_its_block_and_its_ring() -> Ch
         let sent = sends(full, &sizes)?;
         assert!(matches!(sent.blocks[..], [(BlockCause::First, _)]), "{sizes:?}: {sent:?}");
         assert_eq!(&sent.frames[..], &sizes[..], "each frame says its own size");
-        let native = sizes.map(|(w, h)| (w as u16, h as u16));
-        assert_eq!(sent.entries, native, "and each entry, never upscaled");
+        let previews = sizes.map(|size| if size == lower { (256, 203) } else { (256, 204) });
+        assert_eq!(sent.entries, previews, "each preview follows its own aspect ratio");
     }
     Ok(())
 }

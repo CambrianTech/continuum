@@ -223,6 +223,9 @@ impl LlmDeliberationFaculty {
             Some(target) => target,
             None => Arc::clone(&binding.adapter),
         };
+        // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
+        // engine in this process since her view was bound refuses the turn before a frame is acquired.
+        let lane = Lane::resolved(adapter.clone(), planned.frames);
         if ws.attention.requires_priority() {
             // #2561: foreground engagement marks the organism ACTIVE (with linger).
             // Human opportunity remains active without asserting a literal address.
@@ -265,7 +268,7 @@ impl LlmDeliberationFaculty {
                     None,
                 );
                 let result = _admission
-                    .run(self.urgency_of(ws), adapter.generate_admitted(request, terms, sink.clone()))
+                    .run(self.urgency_of(ws), lane.generate(request, terms, sink.clone()))
                     .await;
                 witness.disarm();
                 result
@@ -281,7 +284,7 @@ impl LlmDeliberationFaculty {
                     Some(receiver),
                 );
                 let result = _admission
-                    .run(self.urgency_of(ws), adapter.generate_admitted(request, terms, sink))
+                    .run(self.urgency_of(ws), lane.generate(request, terms, sink))
                     .await;
                 witness.disarm();
                 result
@@ -455,6 +458,43 @@ pub(super) struct Planned<'p> {
     pub(super) allocation: Option<crate::ai::provenance::AllocationReceipt>,
     /// What this prompt is expected to take (`expected_occupancy`).
     pub(super) expected: Option<std::time::Duration>,
+    /// The camera views bound to this fit, when her stimulus is a camera: they travel beside the request.
+    pub(super) frames: Option<FrameInputs>,
+}
+
+use continuum_engine::inference::llamacpp_adapter::frames::{seeing::SeesFrames, FrameInputs};
+
+/// The lane one generation runs on, resolved once: the same handle admits it and dispatches it.
+enum Lane {
+    /// No camera view rides this turn: the adapter's own admitted verb.
+    Text(Arc<dyn crate::ai::adapter::AIProviderAdapter>),
+    /// Her views and the door of the in-process engine they go through.
+    Seeing(Arc<dyn SeesFrames>, FrameInputs),
+    /// Her turn carries views and its lane has no door: refused, with no frame acquired and nothing sent without them.
+    Blind,
+}
+
+impl Lane {
+    fn resolved(adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>, frames: Option<FrameInputs>) -> Self {
+        let Some(frames) = frames else { return Self::Text(adapter) };
+        match crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(&adapter)) {
+            Some(door) => Self::Seeing(door, frames),
+            None => Self::Blind,
+        }
+    }
+
+    async fn generate(
+        self,
+        request: TextGenerationRequest,
+        terms: crate::ai::types::DispatchTerms,
+        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
+    ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        match self {
+            Self::Text(adapter) => adapter.generate_admitted(request, terms, sink).await,
+            Self::Seeing(door, frames) => door.generate_admitted_seeing(request, frames, terms, sink).await,
+            Self::Blind => Err(crate::ai::inference_error::InferenceError::SightUncarried),
+        }
+    }
 }
 
 /// Lift the speed/latency cost of one generation off the adapter response — the

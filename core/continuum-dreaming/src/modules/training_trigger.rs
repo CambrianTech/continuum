@@ -63,6 +63,11 @@ mod durable;
 /// The disk class the engine writes generations into and the trainer writes their manifests into (kept: her learned
 /// state, `disk_reporters::standard`).
 pub(crate) const ENGINE_TRAIN: &str = "engine-train";
+
+/// The trainer's file work, on a thread that may block: never on a component's own worker.
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, tokio::task::JoinError> {
+    tokio::task::spawn_blocking(work).await
+}
 pub mod trainer;
 /// The engine-train cleaner: a component that releases shadows nothing holds, on its own worker.
 pub mod cleaner;

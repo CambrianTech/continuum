@@ -572,6 +572,9 @@ impl RequiredParts {
 /// stays frozen at its original position; required messages remain one intact tail.
 #[derive(Debug, Clone, Default)]
 pub struct PromptRefit {
+    /// One-based from the end of the immutable required tail. Prefix inserts
+    /// and history drops cannot move it onto another user message.
+    pub(in super::super) stimulus_from_end: Option<std::num::NonZeroUsize>,
     /// How many leading messages are her view: a refit never drops them (it shrinks only her
     /// fresh tail); her view shrinks only by its own allocation, at a re-render.
     pub(in super::super) view_len: usize,
@@ -587,6 +590,10 @@ pub struct PromptRefit {
 }
 
 impl PromptRefit {
+    pub fn stimulus_index(&self, messages: &[ChatMessage]) -> Option<usize> {
+        messages.len().checked_sub(self.stimulus_from_end?.get())
+    }
+
     pub(in super::super) fn remaining_reductions(&self) -> usize {
         self.history_len.saturating_add(self.result_pointers.len())
     }

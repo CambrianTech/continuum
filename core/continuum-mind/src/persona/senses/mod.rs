@@ -14,8 +14,14 @@
 //! [`PerceptionRegion`]: super::perception_region::PerceptionRegion
 
 mod chooser;
+/// A camera change that reached this mind through an opening she chose.
+pub const CAMERA_CHANGED: continuum_flow::dataflow::TopicName = continuum_flow::dataflow::TopicName("mind/camera/changed");
+
 mod digest;
 mod ears;
+mod sight;
+pub(crate) use sight::TurnSight;
+pub use sight::{CameraChanges, CAMERAS};
 mod worker;
 
 pub use chooser::{Act, Choice};
@@ -45,6 +51,9 @@ use worker::Senses;
 /// and her deliberation reads it when it is free.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Calling {
+    /// Identity of the ready view in the activity chosen by her attention dial.
+    /// A replacement must wake a reader even when room and salience are unchanged.
+    pub(crate) camera: Option<Uuid>,
     pub wake: Option<crate::cognition::conversation::Wake>,
     pub pending: std::collections::BTreeSet<Uuid>,
 }
@@ -95,6 +104,11 @@ impl Handle {
         self.awareness.latest().is_some_and(|strip| strip.value.lines.iter().any(|line| line.activity == activity))
     }
 
+    /// A reader can follow her open cameras without polling or holding a frame.
+    pub fn cameras(&self) -> Reader<CameraChanges> {
+        self.bus.reader(CAMERAS, Key::ONE)
+    }
+
     /// What she hears of the voices she has open.
     pub fn hearing(&self) -> Arc<Hearing> {
         self.hearing.now()
@@ -111,12 +125,21 @@ impl Handle {
         reader.latest().map(|snapshot| snapshot.value)
     }
 
+    /// Start from the priming snapshot. Later inbox refreshes cannot overwrite a newer channel set.
+    pub(crate) async fn follow_channels(
+        &self, citizen: &Arc<dyn crate::persona::airc_citizen::AircCitizen>,
+        epoch: tokio::sync::watch::Receiver<u64>, rooms: &[Uuid],
+    ) -> bool {
+        let watch = chooser::Membership { citizen: Arc::downgrade(citizen), epoch };
+        self.chooser.tell(chooser::Choosing::Joined(watch, rooms.to_vec())).await
+    }
+
     /// Hand her senses one of her acts; false when they have stopped. Her memberships reach her
     /// thread first, so a room she joins is threaded before her senses hear it.
     pub async fn tell(&self, act: Sensed) -> bool {
         if let Sensed::Joined(rooms) = &act {
             let rooms: Vec<Uuid> = rooms.iter().map(|(room, _)| *room).collect();
-            if !self.chooser.tell(chooser::Choosing::Joined(rooms.clone())).await || !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
+            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
                 return false;
             }
         }
@@ -250,11 +273,13 @@ pub fn start(
     let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
     let chooser = chooser::Chooser::new((persona, agent_name), &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
+
         persona,
         peer: airc_core::PeerId::from_uuid(persona),
         identity: PersonaIdentity::new(persona, agent_name.to_string()),
         region,
         admission: None,
+        cameras: sight::Watching::new(&bus)?,
         calling: bus.publisher::<Calling>(CALLING, Key::ONE)?,
         published: Calling::default(),
         strip: bus.publisher::<AwarenessSnapshot>(AWARENESS, Key::ONE)?,
@@ -272,6 +297,7 @@ pub fn start(
     let ears = ears::Ears::new(persona, &bus, continuum_live::media::channels::node().voices)?;
     let hearing = ears.hearing();
     parts.start(ears)?;
+    parts.start(sight::Sight::new(persona, &bus)?)?;
     let chooser = parts.start(chooser)?;
     // her Detectors: they hear her acts on mind/acted and say her runs of empty acts and of one repeated act
     parts.start(crate::cognition::mind_parts::EmptyAct::new(&bus)?)?;

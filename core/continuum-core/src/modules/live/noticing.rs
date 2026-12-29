@@ -3,14 +3,10 @@
 
 use crate::media::luma_ring::rings;
 use crate::media::rings::Mark;
-use crate::media::noticing::{Noticed, Watch};
-use continuum_flow::dataflow::{Emitter, Snapshot, TopicName};
+use crate::media::noticing::{Noticed, Watch, NOTICED};
+use continuum_flow::dataflow::{Emitter, Snapshot};
 use continuum_flow::Qos;
 use continuum_sage::component::{Component, Ctx, Owner, Wiring};
-
-/// What changed in front of a camera, in order, each once ([`Noticed`]). A subscriber tells it to a mind only when
-/// [`Noticed::is_for`] says she is in its call.
-pub const NOTICED: TopicName = TopicName("live/camera/noticed");
 
 pub fn start_on(owner: &mut Owner) {
     match owner.bus().emitter(NOTICED) {
@@ -47,7 +43,7 @@ impl Component for Noticing {
     async fn handle(&mut self, Input: Input, ctx: &mut Ctx<Self>) {
         for noticed in self.watch.look(rings()) {
             continuum_base::probe!(class = "live.camera.noticed", call = %noticed.sample.of.activity, track = %noticed.sample.of.channel, seq = noticed.sample.seq.0,
-                happening = %noticed.happening, change = ?noticed.change, missed = noticed.missed, "a camera's picture changed from its usual, or came to rest");
+                happening = %noticed.happening, change = ?noticed.change, missed = noticed.missed, "a camera offered a frame or scene change");
             ctx.emit(&mut self.noticed, noticed);
         }
     }

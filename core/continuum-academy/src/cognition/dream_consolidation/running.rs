@@ -144,6 +144,7 @@ impl Until {
             | InferenceError::ThinkUnenforceable { .. }
             | InferenceError::FormatUnenforceable { .. }
             | InferenceError::ReadingUncarried
+            | InferenceError::SightUncarried
             | InferenceError::ContinuationLost(_)
             | InferenceError::Sampler(_)
             | InferenceError::GeneUnloadable(_)

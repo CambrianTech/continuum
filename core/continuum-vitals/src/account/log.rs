@@ -7,7 +7,8 @@
 use continuum_capture::capture_log::{self, CaptureRecord};
 use continuum_capture::capture_writer::Delivery;
 use continuum_capture::frame::FrameKind;
-use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, Miss, Served, Start};
+use continuum_engine::inference::engine_turn::{EncodeCounts, EngineDiverged, Served, Start};
+use continuum_types::ai::refusals::Miss;
 use continuum_kernel::system_resources::disk_reporters::ClassWriter;
 use uuid::Uuid;
 

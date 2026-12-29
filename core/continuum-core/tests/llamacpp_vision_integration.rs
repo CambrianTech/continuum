@@ -16,8 +16,8 @@
 //!      correct image descriptions on M5 Metal in ~1s.
 //!   2. We added libmtmd build flags + bindgen + safe `MtmdContext`
 //!      wrapper to the llama crate (commit d32b8840a).
-//!   3. `LlamaCppBackend::generate_with_image` orchestrates load +
-//!      eval_image + sampler loop, bypassing the scheduler for now.
+//!   3. `LlamaCppBackend::submit_for_persona` orchestrates load +
+//!      visual projection and generation through the scheduler.
 //!   4. THIS test proves the full Rust path produces the same correct
 //!      output the brew binary did. If THIS passes, the Rust pipeline
 //!      is restored to behavioral parity for the single-shot multimodal
@@ -76,7 +76,7 @@ fn load_test_image() -> Option<Vec<u8>> {
 }
 
 /// What this catches: native vision through the LlamaCppBackend's
-/// `generate_with_image` failing to produce a coherent description of
+/// `scheduled vision` failing to produce a coherent description of
 /// the input image. If this passes, the chain (mmproj load → bitmap
 /// init → tokenize+image-splice → mtmd_helper_eval_chunks → sampler
 /// loop) works end-to-end against a real model. If it fails, the
@@ -90,9 +90,9 @@ fn load_test_image() -> Option<Vec<u8>> {
 /// SAME mtmd C API + SAME model files, so the assertion threshold is
 /// "Rust produces equivalently-shaped output." A failure here means
 /// the Rust wrapper diverged from the C reference path.
-#[test]
+#[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires real Qwen2-VL-7B GGUF + mmproj + 5-10s; run manually with --ignored --nocapture"]
-fn qwen2_vl_describes_image_via_rust_pipeline() {
+async fn qwen2_vl_describes_image_via_rust_pipeline() {
     let (model_path, mmproj_path) = qwen2_vl_paths();
     if !model_path.exists() {
         eprintln!(
@@ -175,15 +175,24 @@ fn qwen2_vl_describes_image_via_rust_pipeline() {
     sampling.top_k = 0;
     sampling.top_p = 1.0;
     sampling.repeat_penalty = 1.0;
-    let continuum_core::inference::backends::llamacpp::Answer { text, facts, .. } = backend
-        .generate_with_image(GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
-            &prompt,
-            &image,
-            120, // max_tokens — keep test cheap
-            backend.turn_sampler(None, &sampling, None).expect("plain sampler"),
-            &["<|im_end|>", "<|endoftext|>"],
-        )
-        .expect("generate_with_image should produce a description");
+    use continuum_engine::inference::backends::llamacpp::{Answer, PromptText, TurnPrompt};
+    let (before, after) = prompt.split_once(llama::MtmdContext::default_marker()).expect("test: marker");
+    let parts = vec![
+        llama::VisualPart::Text { text: before, parse_special: true },
+        llama::VisualPart::Frame(image.as_slice()),
+        llama::VisualPart::Text { text: after, parse_special: true },
+    ];
+    let turn = TurnPrompt {
+        text: PromptText::Images { parts, add_special: true },
+        urgency: continuum_sage::component::Urgency::Want,
+        request: continuum_engine::ai::RequestId::mint(),
+    };
+    let pending = tokio::task::block_in_place(|| backend.submit_for_persona(
+        GenerationAllocation::new(std::num::NonZeroU32::new(32768).expect("explicit test allocation"), std::num::NonZeroU32::MIN),
+        continuum_engine::inference::backends::persona_scheduler::TurnStream::OneOff, turn, 120, backend.turn_sampler(None, &sampling, None).expect("plain sampler"),
+        &["<|im_end|>", "<|endoftext|>"], Vec::new(),
+    )).expect("scheduler accepts an image turn");
+    let Answer { text, facts, .. } = pending.collect().await.expect("scheduled image description");
     let tokens = facts.generated;
     eprintln!(
         "[vision-int] generated {} tokens in {}ms ({:.1} tok/s)",

@@ -29,6 +29,8 @@ use crate::runtime;
 /// Why a turn did not complete. The mind stays in the engine's custody either way.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum TurnError {
+    #[error(transparent)]
+    Sight(#[from] continuum_persona_llama::SightError),
     /// Her sampler refused a step (a token its grammar could not accept, named by llama.cpp).
     #[error("her sampler was refused: {0}")]
     Sampler(#[from] llama::ChatRefusal),
@@ -87,6 +89,8 @@ enum PreserveError {
 /// The context could not be made, so no turn can run.
 #[derive(Debug, thiserror::Error)]
 enum StartError {
+    #[error("visual projection: {0}")]
+    Projection(String),
     #[error("the persona scheduler's context was refused: {0}")]
     Context(String),
     #[error("the persona scheduler's batch size is zero")]
@@ -165,6 +169,7 @@ mod batch_step;
 mod facts;
 mod switch;
 mod turn;
+mod vision;
 mod residents;
 mod residency;
 #[cfg(test)]
@@ -193,8 +198,8 @@ impl Footprint for Bound<'_, '_, '_> {
 }
 
 /// Where `prompt` under `basis` would start for `her`.
-fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis) -> reuse::Decision {
-    her.parts().tokens.reuse(&her.parts().genome, prompt, basis)
+fn reuse_for(her: &Mind, prompt: &[i32], basis: &Basis, visual: bool) -> reuse::Decision {
+    her.parts().tokens.reuse(&her.parts().genome, prompt, basis, visual)
 }
 
 fn resident(her: &Mind) -> bool {
@@ -277,7 +282,7 @@ struct Driver<'c, 'm> {
 /// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
 /// each verified first (her model through the manifest, her token history's length and checksum
 /// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
-/// earlier core held): the deepest is tried first, and the first that verifies is hers. An entry that
+/// earlier core held): the latest publication is tried first, and the first that verifies is hers. An entry that
 /// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
 /// with none verified she starts cold.
 fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
@@ -295,15 +300,8 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
-    let mut minds = minds;
-    minds.sort_by(|a, b| b.tokens.count.cmp(&a.tokens.count)); // her deepest entry first (stable among equals)
-    let mut parked = HashMap::new();
-    for mind in minds {
-        let id = PersonaId(mind.persona);
+    preserve::resume_published(minds, |id, mind| {
         let epoch = Epoch(mind.epoch);
-        if parked.contains_key(&id) {
-            continue; // a deeper entry of hers resumed: this one is superseded, replaced at her next write
-        }
         match preserved.restore(tier, &mind) {
             Ok(preserve::Restored { blocks, held, checkpoints }) => {
                 continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
@@ -314,7 +312,7 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                     continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
                 }
                 let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
-                parked.insert(id, Mind::new(id, epoch, parts));
+                Some(Mind::new(id, epoch, parts))
             }
             // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
             // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
@@ -323,20 +321,23 @@ fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, m
                 continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
                     "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
                 preserved.retire(&mind);
+                None
             }
             Err(refused) => {
                 log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
                 continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
                 preserved.hold(mind);
+                None
             }
         }
-    }
-    parked
+    })
 }
 
 /// What the driver thread starts with: the incarnation it serves as, where it publishes what the engine
 /// is, and its one queue.
 pub(super) struct Start {
+    pub(super) projection: super::projection::Port,
+    pub(super) projector: Option<llama::VisualProjector>,
     pub(super) incarnation: Incarnation,
     pub(super) state: continuum_sage::component::State<EngineState>,
     /// What this thread is doing, said at every change (busy.rs).
@@ -357,7 +358,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, read_cost, stages_on } = start;
+    let Start { projection, projector, incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, read_cost, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -370,7 +371,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         while let Some(submission) = requests.blocking_recv() {
             match submission {
                 Submission::Turn(req) => {
-                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone())); // cold: a refused engine start answers each queued turn with why
+                    tell(&req.turn.response_tx, TokenEvent::Error(why.clone().into())); // cold: a refused engine start answers each queued turn with why
                 }
                 Submission::Learning(job) => job.refuse(&why),
                 Submission::RoomChanged => {} // no engine reads the room
@@ -403,7 +404,19 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
-    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config);
+    let projection_worker = if let Some(eye) = projector {
+        let _runtime = stages_on.enter();
+        match super::projection::start(eye, &mut ctx, &projection, wake.clone(), incarnation.get()) {
+            Ok(part) => Some(part),
+            Err(why) => {
+                let error = StartError::Projection(why);
+                refuse(&error);
+                refuse_all(error.to_string());
+                return;
+            }
+        }
+    } else { None };
+    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, projection_worker.is_some());
     let capacity = admission::Capacity::new(geometry.n_ctx_seq as usize);
     // The root resume (CONTINUUM-ENGINE 4.16): the minds the last stop preserved come back Warm, in
     // RAM, and bind when they are next scheduled. A mind that does not verify stays on disk, named.
@@ -596,7 +609,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(members) if members.len() > 1 => Some(driver.decode_batch(&mut turns, &members)),
                     Some(_) | None => None,
                 },
-                Phase::Prefilling { pos } if driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).any(|at| at != index) => {
+                Phase::Prefilling { pos } if pos < turns[index].prompt.len() && driver.engine.active() == Some(turns[index].id) && driver.bound_decoding(&turns).any(|at| at != index) => {
                     Some(driver.prefill_beside(&mut turns, index, pos))
                 }
                 Phase::Prefilling { .. } | Phase::Waiting => None,

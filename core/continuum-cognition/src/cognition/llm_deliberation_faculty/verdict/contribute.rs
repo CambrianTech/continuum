@@ -163,6 +163,10 @@ impl LlmDeliberationFaculty {
         let capacity_readiness = Arc::new(
             capacity_readiness.as_ref().clone().with_fit_window(fit_window),
         );
+        let camera = match ws.stimulus_camera() {
+            Ok(choice) => choice,
+            Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
+        };
         let visual = match self.active_visual_feedback(&binding).await {
             Ok(visual) => visual,
             Err(error) => return Some(Contribution::deliberation_fault(error)),
@@ -311,6 +315,24 @@ impl LlmDeliberationFaculty {
             // receipt are its own.
             request.request_id = crate::ai::RequestId::mint();
             request.messages = view.messages.clone();
+            // Her camera views for this fit: bound beside the request, never inside it.
+            let mut frames = None;
+            if let Some(choice) = camera {
+                let Some(at) = view.refit.stimulus_index(&request.messages) else {
+                    return Some(Contribution::deliberation_fault("camera stimulus absent from fitted request"));
+                };
+                match choice.attach(&mut request, at) {
+                    Ok(bound) => frames = Some(bound),
+                    Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
+                }
+                // Join each fitted attempt to its actual root, independently of the
+                // frame generation selected at acquisition. No prompt text is logged.
+                if let Some(root) = ws.stimulus_index().and_then(|index| ws.turns.get(index)) {
+                    continuum_base::probe!(class="mind.sight.fitted", request=%request.request_id,
+                        room=%ws.activity_room_id, event=?root.source.map(|s| s.event), notice=?root.notice,
+                        slot=at as u64, "a camera selection survived this fit");
+                }
+            }
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
             request.view_messages = view.resumes_at();
@@ -342,7 +364,7 @@ impl LlmDeliberationFaculty {
             request.max_tokens = Some(allowance);
             let (terms, output_room) = self.dispatch_terms(kind, &view, calibration, (fit_window, rendered_lease), &request);
             let written_under = super::super::generated_turn::surface(&request);
-            let terms = if following { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), binding.adapter.capabilities().follows_generation(), &mut request, terms) } else { terms };
+            let terms = if following && frames.is_none() { self.follow_generated(crate::cognition::context_streams::activity::of_step(ws), binding.adapter.capabilities().follows_generation(), &mut request, terms) } else { terms };
             sent_reasoning_budget = terms.think.budget().map(|think| think.0);
             let allocation = view.allocation.clone().map(|allocation| crate::ai::provenance::AllocationReceipt { output_room, ..allocation });
             let estimated_prompt_tokens = view.estimated_prompt_tokens;
@@ -364,7 +386,7 @@ impl LlmDeliberationFaculty {
             let activity = crate::cognition::context_streams::activity::of_step(ws);
             self.view_offered(activity, &mut view);
             let result = self
-                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected, hers: &view.refit.hers, fitted: view.messages.len() }, receipts)
+                .generate_for_workspace(ws, &binding, fit_window, request, terms, super::super::request::Planned { allocation, expected, hers: &view.refit.hers, fitted: view.messages.len(), frames }, receipts)
                 .await?;
             gen_await_ms = gen_await_ms.saturating_add(started.elapsed().as_millis() as u64);
             // refused before the engine held any of it: her next render judges her tail afresh. Any other failure
@@ -503,7 +525,7 @@ impl LlmDeliberationFaculty {
                     return Some(self.grant_moved_refused(rendered, current, capacity_readiness.as_ref().clone().with_fit_window(fit_window))) // cold: a capacity refusal ends the act unsent
                 }
                 Err(crate::ai::inference_error::InferenceError::NoPlace { bytes, tier, consumer }) => {
-                    continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier,
+                    continuum_base::probe!(class = "delib.act.no_place", persona = %self.persona_name, bytes = bytes, tier = ?tier, consumer = %consumer, room = %ws.room_id,
                         "the board had no room for her prompt's forms: parked until it has, never resent into the refusal");
                     let readiness = capacity_readiness.as_ref().clone().with_fit_window(fit_window).with_room(crate::cognition::workspace::Room { bytes: bytes as u64, tier, consumer }); // cold: the board had no room, the act parks unsent
                     return Some(Contribution::no_place_refused(bytes as u64).with_capacity_readiness(Arc::new(readiness)));

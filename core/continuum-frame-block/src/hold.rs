@@ -22,8 +22,8 @@ pub enum Unheld {
 }
 
 impl<M: Mapping + 'static> Lease<M> {
-    /// This frame held for a fit (Codex): the fit indexes the leased range, not the base of the mapping, so a camera
-    /// moving between slots keeps the very same fitting geometry. The planes are rebased once, here, for every device.
+    /// The fit indexes the leased range, not the base of the mapping. A
+    /// camera moving between slots keeps the very same fitting geometry.
     pub fn for_fit(self, part: continuum_frame::Region) -> Result<(Kept<Self>, Framed), Unheld> {
         self.keep_with(|lease, start| {
             let frame = lease.frame();

@@ -48,7 +48,7 @@ async fn choose(registry: &PersonaAircRuntimeRegistry, ctx: &Ctx, p: ActivityCha
         NotTaken::NotAMember(_) => CommandError::Invalid("your senses have not taken in that you are in that activity; ask again".into()),
         NotTaken::OwnVoice => CommandError::Invalid(why.to_string()),
     })?;
-    let open = open.0.iter().filter(|open| open.of.activity == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
+    let open = open.0.iter().filter(|open| open.grant.room() == activity).map(|open| OpenChannel { kind: open.kind, channel: open.of.channel.to_string() }).collect();
     Ok(ActivityChannelsResult { open })
 }
 
@@ -86,7 +86,7 @@ impl ActionCommand for ActivityClose {
     const NATIVE: bool = true;
     const DISCLOSURE: continuum_base::tool_disclosure::Disclosure = continuum_base::tool_disclosure::Disclosure::OnDemand;
     const ACCESS: AccessLevel = AccessLevel::AiSafe;
-    const DESCRIPTION: &'static str = "Stop hearing the voices or seeing the cameras of an activity. You stay in it.";
+    const DESCRIPTION: &'static str = "Stop hearing or seeing them. You stay in the activity.";
     type Params = ActivityChannelParams;
     type Output = ActivityChannelsResult;
 

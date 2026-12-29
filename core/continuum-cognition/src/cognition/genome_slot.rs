@@ -130,7 +130,9 @@ impl GenomeSlot {
         guard.turn = Some(blocks);
         guard.unread = None;
         match held {
-            Some(held) if !same_basis(&held.genes, &proposed.genes) => {
+            // A cached base-only stream must not postpone its first runnable genes.
+            // The engine reconciles the changed basis before it reuses any rows.
+            Some(held) if !held.genes.is_empty() && !same_basis(&held.genes, &proposed.genes) => {
                 guard.sets.insert(blocks, proposed.genes);
                 self.publish(guard, Arc::new(held.genes));
                 Proposed::Deferred

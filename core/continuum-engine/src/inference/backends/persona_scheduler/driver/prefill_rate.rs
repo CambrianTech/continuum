@@ -14,7 +14,7 @@ pub(super) fn observe(turn: &super::Turn, from: Option<usize>) {
     // fresh counts from where she resumed (`spent.reused`), never from what her prompt shares with what she held: a mind
     // with no checkpoint to rewind to restarts at 0 however much she shares (the M5 19:41Z: eccc72f2 shared 174,864 of
     // 175,141, restarted at 0, and every progress row read 0 fresh while she prefilled at ~360 tok/s)
-    let (mind, phase, prompt, reused, spent) = (turn.id, &turn.phase, turn.prompt.len(), turn.spent.reused, turn.spent.prefill);
+    let (mind, phase, prompt, reused, spent) = (turn.id, &turn.phase, turn.rows, turn.spent.reused, turn.spent.prefill);
     let Some(from) = from else { return };
     let ms = spent.as_millis() as u64;
     match phase {

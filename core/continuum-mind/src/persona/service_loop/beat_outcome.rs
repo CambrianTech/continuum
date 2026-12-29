@@ -40,13 +40,80 @@ pub(super) const PERCEIVE_SETTLE: std::time::Duration = std::time::Duration::fro
 /// start (or after they stop).
 pub(super) async fn next_calling(
     calling: &mut Option<continuum_flow::dataflow::Reader<crate::persona::senses::Calling>>,
-) -> Option<crate::cognition::conversation::Wake> {
-    match calling {
-        Some(reader) => match reader.changed().await {
-            Ok(snapshot) => snapshot.value.wake.clone(),
-            Err(_) => std::future::pending().await,
-        },
-        None => std::future::pending().await,
+    pending: &crate::persona::wake_backlog::PendingInput,
+) -> Option<(crate::cognition::conversation::Wake, Option<uuid::Uuid>)> {
+    use crate::cognition::conversation::Wake;
+    let Some(reader) = calling else { return std::future::pending().await };
+    // A capacity edge can cancel this wait. Advance the durable reader only
+    // when the chosen call is eligible, preserving a blocked revision on cancel.
+    let mut cursor = reader.clone();
+    while let Ok(snapshot) = cursor.changed().await {
+        let allowed = match snapshot.value.wake.as_ref() {
+            Some(Wake::Perceive { activity, .. }) => pending.permits_perception(*activity),
+            _ => pending.permits_self_tick(),
+        };
+        if allowed {
+            *reader = cursor;
+            return snapshot.value.wake.clone().map(|wake| (wake, snapshot.value.camera));
+        }
+    }
+    std::future::pending().await
+}
+#[cfg(test)]
+#[tokio::test]
+async fn a_new_notice_in_the_same_room_is_a_new_call_without_a_chat_change() {
+    use crate::cognition::conversation::{salience::{Salience, SalienceLevel}, Wake as Call};
+    use crate::persona::senses::Calling;
+    use continuum_flow::dataflow::{state, OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
+    use uuid::Uuid;
+    let room = Uuid::from_u128(1);
+    let (mut owner, reader) = state(TopicName("test/camera/calling"));
+    let mut reading = Some(reader);
+    let mut published = Calling::default();
+    let mut salience = Salience::QUIET;
+    salience.level = SalienceLevel::Addressed;
+    let cause = Call::Perceive { activity: room, salience };
+    for seq in 1..=2 {
+        let notice = Uuid::from_u128(seq as u128);
+        let next = Calling {
+            wake: Some(cause.clone()),
+            pending: [room].into(),
+            camera: Some(notice),
+        };
+        assert_ne!(published, next);
+        published = next.clone();
+        owner.publish(next, Provenance {
+            by: RunId {
+                incarnation: StageIncarnation {
+                    stage: StageId::named("senses"),
+                    owner: OwnerId(room),
+                    epoch: 1,
+                },
+                seq,
+            },
+            from: Vec::new(),
+        });
+        use crate::cognition::{act_observe::SettleStep, workspace::PromptCapacityError};
+        use crate::persona::wake_backlog::PendingInput;
+        use futures_util::FutureExt;
+        let mut pending = PendingInput::default();
+        let refusal = SettleStep::CapacityRefused {
+            error: PromptCapacityError { required_tokens: 8192, budget_tokens: 4096 }.into(),
+            replay_input: false,
+        };
+        // Losing the select while blocked must leave this revision unread.
+        pending.settle_self(room, &refusal);
+        assert!(next_calling(&mut reading, &pending).now_or_never().is_none());
+        pending.settle_self(room, &SettleStep::Passed {
+            reason: None, by: crate::cognition::workspace::PassBy::Her,
+        });
+        pending.settle_self(Uuid::from_u128(99), &refusal);
+        assert_eq!(
+            next_calling(&mut reading, &pending).now_or_never(),
+            Some(Some((cause.clone(), Some(notice))))
+        );
+        assert!(!pending.permits_self_tick());
+        assert!(next_calling(&mut reading, &pending).now_or_never().is_none());
     }
 }
 

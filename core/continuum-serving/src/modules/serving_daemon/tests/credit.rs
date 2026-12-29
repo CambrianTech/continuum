@@ -38,7 +38,7 @@ fn a_core_restart_over_an_engine_larger_than_free_memory_plans_that_engine_not_t
     let demand = ServingDemand::new(4, Some(requirement));
     let plan_at = |mode: PowerMode| {
         let budget = HostBudget { usable_bytes: plan_fill(credited, mode.serving_fraction()), perf_cores: 10 };
-        plan_by_credit(credit, &budget, std::slice::from_ref(&engine), Some(&engine.model_id), &demand)
+        plan_by_credit(super::own_credit::PlanCredit::resolve(credit, Some(&engine.model_id), None), &budget, std::slice::from_ref(&engine), Some(&engine.model_id), &demand)
             .map(|t| t.plan)
     };
 
@@ -89,7 +89,7 @@ fn owned_bytes_are_never_credited_twice() {
     assert_eq!(included, OwnCredit::Included { own_bytes: m.weights_bytes });
     assert_eq!(OwnCredit::of_own_bytes(0), OwnCredit::ToApply, "nothing reported is nothing credited");
 
-    let once = plan_by_credit(included, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
+    let once = plan_by_credit(super::own_credit::PlanCredit::resolve(included, Some(&m.model_id), Some(&m.model_id)), &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
         .expect("an at-rest plan") // expect: the assertion under test
         .plan;
     assert_eq!(
@@ -97,7 +97,7 @@ fn owned_bytes_are_never_credited_twice() {
         m.window_within(at_rest.usable_bytes, once.lanes),
         "a budget that holds the credit plans its own fit"
     );
-    let applied = plan_by_credit(OwnCredit::ToApply, &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
+    let applied = plan_by_credit(super::own_credit::PlanCredit::resolve(OwnCredit::ToApply, Some(&m.model_id), Some(&m.model_id)), &at_rest, std::slice::from_ref(&m), Some(&m.model_id), &demand)
         .expect("a stable plan") // expect: the assertion under test
         .plan;
     assert!(
@@ -223,7 +223,7 @@ async fn the_credit_lands_once_through_the_budget_owner_and_the_uncredited_histo
     // never the budget plus the weights again.
     let m = m5_engine_footprint();
     let plan = plan_by_credit(
-        after.credit,
+        super::own_credit::PlanCredit::resolve(after.credit, None, None),
         &after.host,
         std::slice::from_ref(&m),
         Some(&m.model_id),
@@ -281,9 +281,33 @@ async fn a_fully_leased_pool_budgets_nothing_and_the_credit_resurrects_nothing()
     );
     let m = m5_engine_footprint();
     assert!(
-        !plan_by_credit(budget.credit, &budget.host, std::slice::from_ref(&m), Some(&m.model_id), &ServingDemand::new(4, Some(16_521)))
+        !plan_by_credit(super::own_credit::PlanCredit::resolve(budget.credit, None, None), &budget.host, std::slice::from_ref(&m), Some(&m.model_id), &ServingDemand::new(4, Some(16_521)))
             .is_some_and(|t| t.plan.fits_on_gpu),
         "no plan is built on bytes a lease holds"
     );
     drop(training);
+}
+
+#[test]
+fn a_published_plan_alone_never_refunds_unloaded_weights() {
+    use super::own_credit::{plan_by_credit, PlanCredit};
+    let model = ModelFootprint {
+        model_id: "qwen3.8-27b".into(),
+        weights_bytes: 18_962_882_560,
+        kv_per_token: 65_536,
+        context_window: 262_144,
+        capability_rank: 9,
+        fixed_per_lane_bytes: 0,
+    };
+    let budget = HostBudget { usable_bytes: 26_319_257_600, perf_cores: 24 };
+    let id = Some(model.model_id.as_str());
+    let source = |live| PlanCredit::resolve(OwnCredit::ToApply, id, live);
+    assert_eq!(source(None), PlanCredit::Cold);
+    assert_eq!(source(Some("other")), PlanCredit::Cold);
+    assert_eq!(source(id), PlanCredit::Inherited);
+    let demand = ServingDemand::new(1, Some(100_000));
+    let width = |credit| plan_by_credit(credit, &budget, std::slice::from_ref(&model), id, &demand)
+        .expect("one lane fits").plan.served_context_window;
+    assert_eq!(width(source(None)), width(PlanCredit::Included));
+    assert!(width(source(None)) < width(source(id)));
 }

@@ -126,6 +126,3 @@ pub trait Queues: Device + 'static {
     /// Commit `begun` if it waits, and tell `landed` once, when the device reports the work's final status.
     fn finish<L: Lands>(&self, begun: Self::Begun, landed: L);
 }
-
-
-

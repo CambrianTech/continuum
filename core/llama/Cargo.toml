@@ -13,6 +13,7 @@ path = "src/bin/bench.rs"
 [dependencies]
 continuum-blocks = { workspace = true }
 continuum-frame = { workspace = true }
+continuum-pass = { workspace = true }
 thiserror.workspace = true
 uuid.workspace = true
 parking_lot.workspace = true # a mind's residency handle, shared with the pager's worker (UNIFIED-PAGING.md, "The pager")
@@ -32,7 +33,7 @@ tracing-subscriber.workspace = true # shadow.rs tests read the throw's log line 
 [features]
 embedding-model-tests = []
 default = []
-metal = []
+metal = ["continuum-pass/metal"] # the fit that writes a camera frame into the projector input runs on the same GPU
 cuda = []
 vulkan = []
 # Intentional CPU-only on macOS. Suppresses the lib.rs compile_error

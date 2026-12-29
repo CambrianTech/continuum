@@ -103,10 +103,7 @@ impl LlmDeliberationFaculty {
         // same-role coalescing can bury it inside room history (f09424d4).
         // Source-item/ambient causal provenance remains card 27fdf307; do not
         // infer an instruction or a work assignment from these bytes.
-        let stimulus_index = ws
-            .turns
-            .iter()
-            .rposition(|turn| !turn.is_self && turn.voice == TurnVoice::Speech);
+        let stimulus_index = ws.stimulus_index();
         let mut stimulus = None;
         // Every display name in the window (peers + self) — the participant set
         // vocative geometry matches against so a message that names its addressee
@@ -139,10 +136,11 @@ impl LlmDeliberationFaculty {
             let line = turn_message_line_addressed(turn, &participants, &self.persona_name);
             // A room turn is its event (unique, and what her read receipt names); a turn without
             // one keys by time and author, an opaque stimulus by its position.
-            let key = match (turn.source, turn.occurred_at_ms) {
-                (Some(source), _) => source.event.to_string(),
-                (None, Some(ms)) => format!("{ms}/{}", turn.author),
-                (None, None) => format!("#{index}"),
+            let key = match (turn.source, turn.notice, turn.occurred_at_ms) {
+                (None, Some(id), _) => format!("notice/{id}"),
+                (Some(source), _, _) => source.event.to_string(),
+                (None, None, Some(ms)) => format!("{ms}/{}", turn.author),
+                (None, None, None) => format!("#{index}"),
             };
             if turn.voice == TurnVoice::Perception && Some(index) != stimulus_index {
                 // A fact, like every other fact: not part of the request's input identity, so
@@ -153,6 +151,10 @@ impl LlmDeliberationFaculty {
             if Some(index) == stimulus_index {
                 // The event time and addressed author are required provenance too. Her act's tail
                 // carries it, under its turn's element, held out of her conversation while it is the ask.
+                if let Some(id) = turn.notice {
+                    field(&mut input, b"camera-notice");
+                    field(&mut input, id.as_bytes());
+                }
                 field(&mut input, line.as_bytes());
                 stimulus = Some(crate::cognition::context_streams::tail::Ask { key, role, line });
                 continue;
@@ -166,7 +168,7 @@ impl LlmDeliberationFaculty {
         let mut arrived = None;
         for update in ws.room_updates.iter() {
             let key = update.event_id.to_string();
-            if turns.iter().any(|turn| turn.key == key) {
+            if stimulus.as_ref().is_some_and(|ask| ask.key == key) || turns.iter().any(|turn| turn.key == key) {
                 continue;
             }
             let line = update.render_room_update();

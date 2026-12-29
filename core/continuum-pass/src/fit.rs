@@ -37,7 +37,7 @@ mod queued; // the fit as an owned submission that nobody waits on
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Landed, Submission, Unqueued};
+pub use queued::{Landed, Rows, Submission, Unqueued};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
@@ -46,6 +46,20 @@ use planes::{DownPlanes, PlaneParams};
 pub struct Norm {
     pub mean: [f32; 3],
     pub std: [f32; 3],
+}
+
+impl Norm {
+    /// Both the projector descriptor and the plan use this test before
+    /// comparing a cache key or constructing a normalization table.
+    pub fn validate(self) -> Result<(), FitRefused> {
+        if self.mean.iter().all(|v| v.is_finite())
+            && self.std.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            Ok(())
+        } else {
+            Err(FitRefused::Normalization)
+        }
+    }
 }
 
 /// How a fitted frame's three colours lie.
@@ -162,6 +176,8 @@ impl Kernel for Down {
 /// Why a frame was not fitted.
 #[derive(Debug, thiserror::Error)]
 pub enum FitRefused {
+    #[error("frame normalization requires finite means and positive finite deviations")]
+    Normalization,
     #[error("no region for the fitting: {0}")]
     Region(#[from] RegionRefusal),
     #[error(transparent)]
@@ -245,6 +261,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
+        target.norm.validate()?;
         let (part, turn) = (framed.covered(), framed.rotation);
         let (wide, tall) = (target.width.get(), target.height.get());
         let fitted = target.channels.lies(wide, tall)?;
@@ -927,7 +944,3 @@ mod tests {
         assert!(matches!(made(start..end), Err(Refused::NotAddressable(crate::NotAddressable::PastItsMapping))), "a range that ends before it starts");
     }
 }
-
-
-
-
