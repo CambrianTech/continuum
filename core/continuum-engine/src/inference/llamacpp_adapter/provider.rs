@@ -440,9 +440,11 @@ impl LlamaCppAdapter {
             }
         }
         let mut frame_anchor = None;
-        let render_body = |body: &serde_json::Value| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
-            Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto, &[])?)
+        // The one render: `origins` names the messages whose place in the rendered prompt comes back with it.
+        let render_shown = |body: &serde_json::Value, origins: &[u32]| -> Result<llama::ChatRender, super::chat_turn::ChatTurnError> {
+            Ok(backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto, origins)?)
         };
+        let render_body = |body: &serde_json::Value| render_shown(body, &[]);
         // A whole send that holds turns she wrote on this engine sends them as her ids (`spliced`); a splice the
         // template refuses is said, and her turn renders whole from text.
         let spliced = match frames.is_none() && dispatched.terms().after.is_none() && !super::chat_turn::carries_media(&request) {
@@ -463,33 +465,35 @@ impl LlamaCppAdapter {
         };
         let (prompt, collected_media, chat_render) = if let Some(render) = spliced_render {
             (String::new(), Vec::new(), Some(render))
-        } else if let Some(frames) = &frames {
-            let (body, wires) = super::chat_turn::visual_request(&request, thinking, frames.message)
-                .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused visual request ends the turn
-            let [wire] = wires.as_slice() else {
-                return Err(InferenceError::Protocol("no unique visual message".into()));
-            };
-            let render = backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto, &wires)
-                .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused render ends the turn
-            let mut positions = render.shown().filter_map(|(id, range)| (id == *wire && !range.is_empty()).then_some(range));
-            frame_anchor = positions.next().filter(|range| {
-                positions.next().is_none() && render.prompt().get(range.start..range.end).is_some_and(|text|
-                    frames.matches_render(&request.messages[frames.message].content, text))
-            }).map(|range| range.start);
-            drop(positions);
-            if frame_anchor.is_none() {
-                return Err(InferenceError::Protocol("template changed or omitted the visual message".into()));
-            }
-            (render.prompt().to_owned(), Vec::new(), Some(render))
-        } else if !super::chat_turn::carries_media(&request) {
-            let rendered = continuum_base::time_sync!("inference.render_chat", {
-                match dispatched.terms().after {
-                    Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
-                    None => super::chat_turn::thinking_request(&request, thinking),
+        } else if frames.is_some() || !super::chat_turn::carries_media(&request) {
+            let render = if let Some(frames) = &frames {
+                let (body, wires) = super::chat_turn::visual_request(&request, thinking, frames.message)
+                    .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused visual request ends the turn
+                let [wire] = wires.as_slice() else {
+                    return Err(InferenceError::Protocol("no unique visual message".into()));
+                };
+                let render = render_shown(&body, &wires)
+                    .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused render ends the turn
+                let mut positions = render.shown().filter_map(|(id, range)| (id == *wire && !range.is_empty()).then_some(range));
+                frame_anchor = positions.next().filter(|range| {
+                    positions.next().is_none() && render.prompt().get(range.start..range.end).is_some_and(|text|
+                        frames.matches_render(&request.messages[frames.message].content, text))
+                }).map(|range| range.start);
+                drop(positions);
+                if frame_anchor.is_none() {
+                    return Err(InferenceError::Protocol("template changed or omitted the visual message".into()));
                 }
-                .and_then(|body| render_body(&body))
-            });
-            let render = rendered.map_err(|refused| refused.to_string())?; // cold: a render refusal is Transient, as it was
+                render
+            } else {
+                let rendered = continuum_base::time_sync!("inference.render_chat", {
+                    match dispatched.terms().after {
+                        Some(_) => super::chat_turn::continuation_request(&request, &request.messages, thinking),
+                        None => super::chat_turn::thinking_request(&request, thinking),
+                    }
+                    .and_then(|body| render_body(&body))
+                });
+                rendered.map_err(|refused| refused.to_string())? // cold: a render refusal is Transient, as it was
+            };
             (render.prompt().to_owned(), Vec::new(), Some(render))
         } else {
             let mut collected_media: Vec<Vec<u8>> = Vec::new();

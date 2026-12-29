@@ -303,6 +303,24 @@ pub struct HeldFrame<H> {
 }
 
 impl VisualPreparer {
+    /// Build this projector's device frame adapter now, so an engine knows as it starts whether camera frames
+    /// can be fitted here (a discrete Metal GPU and a build with no device adapter cannot) instead of at a
+    /// resident's first look. Built once: `frame_writer` uses the same one.
+    pub fn fits_frames(
+        &self,
+        regions: impl Fn(continuum_blocks::TierKind) -> Result<std::sync::Arc<dyn continuum_blocks::Regions>, MediaError>,
+    ) -> Result<(), MediaError> {
+        #[cfg(llama_cuda)]
+        return self.cuda_fits(regions).map(|_| ());
+        #[cfg(llama_metal)]
+        return self.metal_fits(regions).map(|_| ());
+        #[cfg(not(any(llama_cuda, llama_metal)))]
+        {
+            let _ = regions;
+            Err(MediaError::UnsupportedFrame)
+        }
+    }
+
     /// The writer that fits `held` into this projector's input, on the device this build runs the projector on.
     /// The one place that names the adapter: a caller brings the node's tiers and never asks which backend it has.
     /// `UnsupportedFrame` where the build has no device adapter.

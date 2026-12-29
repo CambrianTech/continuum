@@ -188,23 +188,7 @@ static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
 /// Publish the node's engine once, at boot, from serving. A second install is refused: one node,
 /// one engine.
 pub fn install(engine: Arc<InProcessEngine>) -> Result<(), Arc<InProcessEngine>> {
-    llama::set_native_log_sink(native_probe);
     NODE_ENGINE.set(engine)
-}
-
-/// The engine's own warnings and errors, as probes: what a consumer reads is a probe, never a log
-/// line (SAGE.md, "Rules every part keeps"). Debug and info never leave the native callback. An
-/// error also reaches stderr, so a crash's last words survive with the process.
-fn native_probe(level: llama::NativeLog, text: &str) {
-    match level {
-        llama::NativeLog::Warn => {
-            continuum_base::probe!(class = "engine.native.warn", text = %text, "the native engine warned");
-        }
-        llama::NativeLog::Error => {
-            continuum_base::probe!(class = "engine.native.error", text = %text, "the native engine reported an error");
-            eprintln!("{text}");
-        }
-    }
 }
 
 /// The node's engine, if serving installed one.
@@ -245,10 +229,13 @@ impl InProcessEngine {
 
     /// The door camera views go through, when `lane` is this engine's own adapter: the very allocation residents
     /// share, compared by address. A lane that is anything else (a peer's, a cloud's, an engine since replaced) has
-    /// no door, and its caller acquires no frame.
+    /// no door, and its caller acquires no frame. Nor has this engine one while it is not serving, or when its
+    /// projector cannot fit a camera frame on this device (it said so as it started): a caller asks here before it
+    /// binds a view, so a lane that cannot show her a picture never ends her turn over one.
     pub fn seeing(&self, lane: &Arc<dyn AIProviderAdapter>) -> Option<Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>> {
         let own = self.published.read().clone()?;
-        std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)).then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
+        let takes = std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)) && self.serving.read().as_ref()?.0.state.now().takes_frames();
+        takes.then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
     }
 
     /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.

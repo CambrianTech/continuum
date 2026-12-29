@@ -404,6 +404,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
+    // Asked once, as the engine starts: a projector whose device cannot fit a camera frame still reads images.
+    let sees = match &projector {
+        None => super::geometry::Eye::Absent,
+        Some(eye) => match eye.preparer().fits_frames(crate::inference::llamacpp_adapter::frames::tiers) {
+            Ok(()) => super::geometry::Eye::Frames,
+            Err(unfit) => {
+                continuum_base::probe!(class = "persona.engine.frames_unfit", reason = %unfit, "this engine's projector cannot fit camera frames: its lane carries no camera view");
+                super::geometry::Eye::Images
+            }
+        },
+    };
     let projection_worker = if let Some(eye) = projector {
         let _runtime = stages_on.enter();
         match super::projection::start(eye, &mut ctx, super::projection::Binding { port: &projection, lane: &wake, epoch: incarnation.get() }) {
@@ -416,10 +427,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             }
         }
     } else { None };
-    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, match &projection_worker {
-        Some(_) => super::geometry::Eye::Installed,
-        None => super::geometry::Eye::Absent,
-    });
+    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, sees);
     let capacity = admission::Capacity::new(geometry.n_ctx_seq as usize);
     // The root resume (CONTINUUM-ENGINE 4.16): the minds the last stop preserved come back Warm, in
     // RAM, and bind when they are next scheduled. A mind that does not verify stays on disk, named.
