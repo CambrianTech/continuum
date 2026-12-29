@@ -77,7 +77,7 @@ pub(in crate::inference::backends::persona_scheduler) struct Leaving<'a> {
     /// Every checkpoint she keeps under the genes her blocks were computed under.
     pub checkpoints: Vec<LeavingCheckpoint>,
     /// The generation her blocks end with, while they do (`History::ends_with`).
-    pub answered: Option<(crate::ai::RequestId, usize)>,
+    pub answered: Option<(continuum_types::ai::types::RequestId, usize)>,
 }
 
 /// Her checkpoint as a stop hands it over: its body — a warm handle with rows of its own, or her header plus the

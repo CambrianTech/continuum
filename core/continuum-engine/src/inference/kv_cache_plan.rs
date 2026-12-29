@@ -419,7 +419,7 @@ pub fn record_host_backend(platform: &str) {
 /// runs on the CPU there, so the KV decision must be the CPU one.
 fn host_backend(placement_cfg: Option<&str>) -> ServingBackend {
     if crate::inference::llama_server::placement_from_config(placement_cfg)
-        == crate::inference::llama_server::LanePlacement::Cpu
+        == crate::inference::engine_control::LanePlacement::Cpu
     {
         return ServingBackend::Cpu;
     }

@@ -31,12 +31,12 @@ use super::*;
 /// Pure (placement + both capacities + fraction are INPUTS) so the arithmetic is
 /// assertable with no GPU, no daemon and no host, exactly as `host_budget_from` is.
 pub fn physical_usable_bytes(
-    placement: crate::inference::llama_server::LanePlacement,
+    placement: crate::inference::engine_control::LanePlacement,
     total_vram_bytes: u64,
     total_ram_bytes: u64,
     fraction: f64,
 ) -> u64 {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     // TOTAL, not available, on both arms — this is the "may never sink below" floor,
     // and the live figure is exactly the teardown transient the wedge-heal law exists
     // to see through (see `physical_budget`'s caller).
@@ -392,7 +392,7 @@ impl ServingDaemonModule {
         let serving_tx = self.serving_tx.clone();
         let model_resolver = self.model_resolver.clone();
         Arc::new(
-            move |target: &crate::inference::llama_server::ServingTarget,
+            move |target: &crate::inference::engine_control::ServingTarget,
                   resident: &[crate::inference::lane_registry::LaneRecord]| {
                 use crate::inference::llama_server::LaneAdmission;
                 let budget = live_host_budget(&system, &resource_daemon).usable_bytes;

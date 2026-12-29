@@ -70,7 +70,7 @@ pub(super) struct PreservedMind {
 /// The generation her blocks hold through `end` (its request id), as her stop handed it over.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct PreservedAnswer {
-    pub request: crate::ai::RequestId,
+    pub request: continuum_types::ai::types::RequestId,
     pub end: u64,
 }
 

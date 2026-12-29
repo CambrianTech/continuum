@@ -26,9 +26,8 @@
 use std::num::NonZeroU32;
 use std::path::PathBuf;
 
-use crate::inference::llama_server::{
-    vision_lane_ready, EphemeralServingLane, LanePlacement, ServingTarget,
-};
+use crate::inference::engine_control::{LanePlacement, ServingTarget};
+use crate::inference::llama_server::{vision_lane_ready, EphemeralServingLane};
 use crate::model_registry::types::Model;
 use crate::model_registry::Capability;
 

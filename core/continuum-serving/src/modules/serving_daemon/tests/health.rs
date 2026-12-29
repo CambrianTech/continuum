@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn published_idle_and_busy_work_never_displace_a_resident_to_prove_health() {
     use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Work};
-    use crate::inference::llama_server::Heartbeat;
+    use crate::inference::engine_control::Heartbeat;
     use crate::inference::engine_time::Work as Step;
     use crate::inference::backends::persona_scheduler::Progress;
     for (doing, last) in [
@@ -47,7 +47,7 @@ async fn published_idle_and_busy_work_never_displace_a_resident_to_prove_health(
 #[tokio::test]
 async fn recent_learning_progress_cannot_exonerate_a_lane_rejecting_real_turns() {
     use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Progress, Work};
-    use crate::inference::llama_server::Heartbeat;
+    use crate::inference::engine_control::Heartbeat;
     let now = std::time::Instant::now();
     let mut d = daemon_with(Arc::new(FakeServer {
         heartbeat: Heartbeat::Published {

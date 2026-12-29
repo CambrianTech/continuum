@@ -160,7 +160,7 @@ impl Driver<'_, '_> {
     /// Her prompt for an act following `generation`, and the seam between them: her blocks' tokens through that
     /// generation, then `tail`. Refused when her blocks no longer end with it, or when the seam would hold her turn's end
     /// twice or never (the tail opens with it; her decoded generation never holds it).
-    fn strand(&self, id: PersonaId, generation: crate::ai::RequestId, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
+    fn strand(&self, id: PersonaId, generation: continuum_types::ai::types::RequestId, tail: Vec<i32>) -> Result<(Vec<i32>, usize), super::super::ContinuationLost> {
         let history = self.engine.units().chain(self.parked.values()).find(|her| her.id() == id).map(|her| &her.parts().tokens);
         let history = history.ok_or(super::super::ContinuationLost::NotResident)?;
         let seam = history.follows(generation)?;
@@ -263,7 +263,6 @@ impl Driver<'_, '_> {
             one_off,
             at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
-        crate::inference::llama_server::engine_begin(req.request);
         turns.push(Turn { req, id, prompt, seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
     }

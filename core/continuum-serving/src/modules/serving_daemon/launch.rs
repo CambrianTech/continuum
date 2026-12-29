@@ -3,7 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
-use crate::inference::llama_server::StreamLayout;
+use crate::inference::engine_control::StreamLayout;
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.
@@ -310,6 +310,7 @@ impl ServingDaemonModule {
         // lane forever, #175). Read+clear here so exactly one reconcile acts on it.
         let force_relaunch = self.force_relaunch.clone();
         let server = self.server.clone();
+        let process = self.process.clone();
         let served_pool = Arc::clone(&self.served_pool);
         let served_per_mind = Arc::clone(&self.served_per_mind);
         let served_sequence = Arc::clone(&self.served_sequence);
@@ -383,7 +384,7 @@ impl ServingDaemonModule {
             };
             operation.step(ReconcileStep::Ensure);
             let outcome = ensure_model_serving_if_current(
-                server.as_ref(),
+                crate::inference::llama_server::Serving { control: server.as_ref(), process: process.as_deref() },
                 &target,
                 force_probe.pending,
                 crate::inference::llama_server::Reconciling { current: &admit, operation: &operation },
@@ -480,7 +481,7 @@ impl ServingDaemonModule {
                         u64::from(pool),
                         crate::inference::proven_pool::PoolContract::running(),
                     );
-                    match server.pool_launch().map(|launch| launch.kv_shared()) {
+                    match process.as_ref().and_then(|process| process.pool_launch()).map(|launch| launch.kv_shared()) {
                         Some(true) => sequence_share(pool, served_lanes, target.model.context_window),
                         _ => (served_window, served_lanes),
                     }
@@ -502,8 +503,9 @@ impl ServingDaemonModule {
             // a lane this core did not spawn (ADOPTED; every deploy leaves the lane up for
             // the next core, so this is the common case, not the rare one) — read off the
             // engine's own argv. 0 only when neither can say (the measurement then withholds).
-            let launched_cache_mib = server
-                .launched_prompt_cache_mib()
+            let launched_cache_mib = process
+                .as_ref()
+                .and_then(|process| process.launched_prompt_cache_mib())
                 .or_else(adopted_prompt_cache_mib)
                 .unwrap_or(0); // unwrap_or: neither the launch nor the adopted argv names it; the measurement withholds
             // THE GRANT THE ENGINE HOLDS vs THE ONE TODAY'S DECISION WANTS (2026-09-21).
@@ -640,7 +642,7 @@ impl ServingDaemonModule {
                     // its projector: /props said vision=true, readiness said no). The
                     // grow-check in `ensure` already trusts /props for an adopted lane;
                     // readiness now reads the same truth.
-                    let main_lane_wears = server.mmproj_on_lane().unwrap_or_else(|| { // unwrap_or_else: unknown reads the readiness truth below
+                    let main_lane_wears = process.as_ref().and_then(|process| process.mmproj_on_lane()).unwrap_or_else(|| { // unwrap_or_else: unknown reads the readiness truth below
                         props.as_ref().is_some_and(|m| m.vision) // an adopted lane's fact is what it reports
                     });
                     let main_sees = match crate::inference::llama_server::vision_lane_ready(
@@ -809,7 +811,7 @@ impl ServingDaemonModule {
                 }
             }
             let capture = if current() {
-                verified_capture(server.as_ref(), &snapshot, revision)
+                verified_capture(server.as_ref(), process.as_deref(), &snapshot, revision)
             } else {
                 None
             };

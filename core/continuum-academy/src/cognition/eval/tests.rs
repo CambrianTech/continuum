@@ -16,7 +16,7 @@
     }
 
     use super::*;
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
 
     // what this catches: defect 2's sibling (2026-08-23, MirrorCode maiden round):
     // run_dod spawned bash in the PROCESS CWD, so setup_shell staged fixtures into

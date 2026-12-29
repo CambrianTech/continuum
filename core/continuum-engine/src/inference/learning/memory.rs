@@ -4,7 +4,7 @@ use std::cell::Cell;
 
 use llama::{BufferType, MemoryRole, MemoryRow, OptimizerLease, ReplyAdmission, Role, Slot};
 
-use crate::inference::llama_server::LeaseKind;
+use crate::inference::engine_control::LeaseKind;
 use crate::resources::{LeaseGuard, ResourceKind};
 
 /// Built from the same measured rows and guarded leases used to admit the command.

@@ -63,7 +63,7 @@ pub(super) fn register_serving_daemon(
         gpu_manager.clone(),
         system_monitor.clone(),
         resource_daemon.clone(),
-        engine,
+        crate::inference::llama_server::Served::in_process(engine),
         model_catalog.clone(),
         pin_store,
         serving,

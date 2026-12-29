@@ -18,7 +18,7 @@
 
 use crate::inference::engine_residency::EngineIncarnation;
 use crate::inference::lane_registry::LaneRecord;
-use crate::inference::llama_server::LanePlacement;
+use crate::inference::engine_control::LanePlacement;
 
 /// Why a kept lane's placement was not recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

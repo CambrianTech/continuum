@@ -139,7 +139,7 @@ impl ServingDaemonModule {
         {
             return None;
         }
-        let server = self.server.clone();
+        let process = self.process.clone();
         let reading = self.prefill_knee_reading.clone();
         // the model the rates are measured FOR; with the engine's pid (read on the task), two
         // reads pair only on the same engine process
@@ -156,7 +156,7 @@ impl ServingDaemonModule {
             let engine = model
                 .zip(crate::inference::lane_pidfile::read())
                 .map(|(model, pid)| crate::inference::prefill_knee::EngineRead { model, pid });
-            if let Some(slots) = server.slots_body().await {
+            if let Some(slots) = slots_body(process.as_deref()).await {
                 crate::inference::prefill_knee::observe_slots(
                     &slots,
                     EpochMs::now().millis(),
@@ -217,7 +217,7 @@ impl ServingDaemonModule {
         }
         // The driver publishes each step and the work it is currently doing. Overrun owns
         // long steps, wedge_flag owns device faults. Observing neither submits nor seats a turn.
-        use crate::inference::llama_server::Heartbeat;
+        use crate::inference::engine_control::Heartbeat;
         match self.server.heartbeat() {
             Heartbeat::External => {}
             Heartbeat::Unpublished => return None,
@@ -294,7 +294,7 @@ impl ServingDaemonModule {
                         if self.health_probing.swap(true, Ordering::AcqRel) {
                             return None;
                         }
-                        let server = self.server.clone();
+                        let process = self.process.clone();
                         let serving_tx = self.serving_tx.clone();
                         let force_relaunch = self.force_relaunch.clone();
                         let lifecycle = self.lifecycle.clone();
@@ -303,7 +303,7 @@ impl ServingDaemonModule {
                         let decode_age = self.decode_age.clone();
                         let bus = self.bus.get().cloned();
                         return Some(tokio::spawn(async move {
-                            let slots = server.slots_body().await;
+                            let slots = slots_body(process.as_deref()).await;
                             let current = {
                                 let state = serving_tx.borrow();
                                 state.ready
@@ -374,6 +374,7 @@ impl ServingDaemonModule {
             return None;
         }
         let server = self.server.clone();
+        let process = self.process.clone();
         let serving_tx = self.serving_tx.clone();
         let health_fails = self.health_fails.clone();
         let health_probing = self.health_probing.clone();
@@ -438,7 +439,10 @@ impl ServingDaemonModule {
             // changed fingerprint = queue contention (probe couldn't get a slot
             // because real work held them); frozen = wedge evidence, same threshold
             // and latency as before.
-            let cur_fp = server.slots_activity_fingerprint().await;
+            let cur_fp = match process.as_deref() {
+                Some(process) => process.slots_activity_fingerprint().await,
+                None => None, // no process, no `/slots`: cannot say, never exoneration
+            };
             let prev_fp = {
                 let mut guard = last_miss_fp.lock();
                 std::mem::replace(&mut *guard, cur_fp)
@@ -467,7 +471,10 @@ impl ServingDaemonModule {
             // into a kill loop. Large in-flight investment (≥ quarter-window,
             // relative — never an absolute constant) doubles the miss
             // threshold; a quiet lane keeps base patience and still dies fast.
-            let inflight = server.slots_max_inflight_prompt_tokens().await;
+            let inflight = match process.as_deref() {
+                Some(process) => process.slots_max_inflight_prompt_tokens().await,
+                None => None, // no process: base patience
+            };
             let window = serving_tx.borrow().served_context_window;
             let threshold = crate::inference::llama_server::wedge_miss_threshold(
                 HEALTH_FAILS_TO_RELAUNCH,
@@ -564,5 +571,13 @@ impl ServingDaemonModule {
             self.bus.get(),
             "the live engine reported it cannot serve (a slot's impossible progress, or its device failed)",
         );
+    }
+}
+
+/// The `/slots` body of the process serving the engine; `None` where no process serves it.
+async fn slots_body(process: Option<&dyn crate::inference::llama_server::ProcessOwner>) -> Option<serde_json::Value> {
+    match process {
+        Some(process) => process.slots_body().await,
+        None => None,
     }
 }

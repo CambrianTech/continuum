@@ -85,13 +85,6 @@ pub struct CoveringLease {
     pub bytes: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LeaseKind {
-    Vram,
-    Ram,
-}
-
 /// A residency to register: the measured rows and the core leases that cover them.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResidencyTerms {

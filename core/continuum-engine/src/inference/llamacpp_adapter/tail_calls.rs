@@ -7,7 +7,7 @@
 //! bc18374591: Benchy held `work/review` in her tail, was told of it in her view, and reported six attempts that
 //! never became native calls; her mind-room turns are not captured, so nothing could say which it was.
 
-use crate::ai::types::{NativeToolSpec, TextGenerationRequest, ToolCall};
+use continuum_types::ai::types::{NativeToolSpec, TextGenerationRequest, ToolCall};
 
 /// Calls at one stage: all of them, and those naming a verb the tail carries.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -135,7 +135,7 @@ mod tests {
         let spec = |name: &'static str| NativeToolSpec {
             name: name.into(),
             description: String::new(),
-            input_schema: crate::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
+            input_schema: continuum_types::ai::types::ToolInputSchema { schema_type: "object".into(), properties: serde_json::json!({}), required: None, definitions: None },
         };
         let mut request = TextGenerationRequest::mint(Vec::new());
         request.tools = Some(vec![spec("code_shell")].into());
