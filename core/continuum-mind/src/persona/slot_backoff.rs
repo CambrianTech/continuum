@@ -1,8 +1,8 @@
 //! A failed seat's backoff (card 55b808b7), split out of [`super::host`] by owner: how long a
 //! refused start waits ([`backoff_delay`]), which plans are still inside their wait
 //! ([`filter_by_backoff_with`]), when the earliest future deadline wakes the hosting reconciler
-//! ([`backoff_wake_after_with`]), and whose names re-enter the provider's draw order once past it
-//! ([`due_return_names_with`]). Pure halves — every clock read happens at the caller.
+//! ([`backoff_wake_after_with`]), and whose identities re-enter the provider's draw order once past it
+//! ([`due_return_identities_with`]). Pure halves — every clock read happens at the caller.
 
 use uuid::Uuid;
 
@@ -45,7 +45,7 @@ pub(crate) fn filter_by_backoff_with(
 }
 
 /// Pure half of the wake computation (card 55b808b7): ms until the earliest FUTURE deadline,
-/// `None` when no seat is waiting on a clock. Past deadlines are DUE — [`due_return_names_with`]'s
+/// `None` when no seat is waiting on a clock. Past deadlines are DUE — [`due_return_identities_with`]'s
 /// business — and must never read as "wake now", or one lapsed entry spins the reconciler at
 /// full rate for the life of the process.
 pub(crate) fn backoff_wake_after_with(
@@ -59,18 +59,22 @@ pub(crate) fn backoff_wake_after_with(
         .map(|until| until - now_ms)
 }
 
-/// Pure half of the due-names computation (card 55b808b7): names PAST their deadline — what
-/// the reconciler hands to the provider's returning queue so the draw yields her again. An
-/// entry with no name (a failure whose registry lookup came up empty) is never due-by-name:
-/// there is nothing to hand the provider.
-pub(crate) fn due_return_names_with(
+/// Pure half of the due-identities computation (card 55b808b7): entries PAST their deadline — what
+/// the reconciler hands to the provider's returning queue so the draw yields her again. IDENTITY,
+/// not just a name (review e3307845): a mind born after boot was never in the scan that filled the
+/// provider's `resumed`, and a name alone would make the provider drop her as "not hers to draw".
+/// An entry with no name (a failure whose registry lookup came up empty) is never due: there is
+/// nothing to hand the provider.
+pub(crate) fn due_return_identities_with(
     now_ms: u64,
     map: &std::collections::HashMap<Uuid, SlotBackoff>,
-) -> Vec<String> {
-    map.values()
-        .filter(|b| b.until_ms <= now_ms && !b.agent_name.is_empty())
-        .map(|b| &b.agent_name) // borrow what the callee only reads; `cloned` owns the names this Vec returns
-        .cloned()
+) -> Vec<(Uuid, String)> {
+    map.iter()
+        .filter(|(_, b)| b.until_ms <= now_ms && !b.agent_name.is_empty())
+        .map(|(pid, b)| {
+            let name = b.agent_name.clone(); // the Vec this fn returns owns those names: bound, not cloned into a call argument
+            (*pid, name)
+        })
         .collect()
 }
 

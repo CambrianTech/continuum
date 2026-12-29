@@ -290,10 +290,10 @@
     }
 
     // what this catches (card 55b808b7): the IntelMac shape — Delia's prime died on 'daemon RPC
-    // timed out' two minutes after the restart and NOTHING tried again for ten. Prime now fails
-    // that attempt at once (the wait is the seat's backoff, an edge of the reconciler loop, not a
-    // clock inside this call); this plays both halves: the first prime surfaces the typed timeout
-    // loud, and the NEXT draw — what the wake performs — primes clean against the started daemon.
+    // timed out' two minutes after the restart and NOTHING tried again for ten. Prime fails that
+    // attempt at once (the wait is the seat's backoff, an edge of the reconciler loop, not a clock
+    // inside this call); this plays both halves: the first prime surfaces the daemon's refusal loud,
+    // and the NEXT draw — what the wake performs — primes clean against the started daemon.
     #[tokio::test]
     pub(super) async fn a_starting_daemon_fails_prime_once_and_the_next_draw_hosts() {
         use crate::persona::airc_citizen::StubAircCitizen;
@@ -308,28 +308,10 @@
         );
         let mut conversation = AircPersonaConversation::new(runtime);
         let err = conversation.prime().await.expect_err("a daemon that is starting fails THIS prime at once");
-        assert!(err.contains("conversation.prime() failed"), "got: {err}");
+        assert!(err.contains("subscription set read failed"), "got: {err}");
         // The seat's backoff wake re-draws her; the daemon now answers.
         conversation.prime().await.expect("the next draw hosts against a started daemon");
         assert!(conversation.initial_water_mark().await.is_ok(), "the cutoff resolved on the retry");
-    }
-
-    // what this catches (card 55b808b7): the patience window must be for the DAEMON's reach,
-    // not a blanket retry — an error about the request itself fails prime at once, loud.
-    #[tokio::test(start_paused = true)]
-    pub(super) async fn prime_fails_loud_on_an_error_that_is_not_the_daemon() {
-        use crate::persona::airc_citizen::StubAircCitizen;
-        let own = Uuid::new_v4();
-        let runtime = Arc::new(
-            StubAircCitizen::new(own)
-                .with_subscribed_rooms_errors(vec![airc_lib::AircError::NoCurrentRoom]),
-        );
-        let mut conversation = AircPersonaConversation::new(runtime);
-        let err = conversation
-            .prime()
-            .await
-            .expect_err("a request-level error is not waited on");
-        assert!(err.contains("conversation.prime() failed"), "got: {err}");
     }
 
     // what this catches: c5910be2 — ready intake must use the real decoder, keep

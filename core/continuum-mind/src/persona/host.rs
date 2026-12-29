@@ -41,7 +41,7 @@ use crate::experience::role::RoleId;
 use crate::cognition::conversation::PersonaConversation;
 use crate::persona::service_loop::{serve_persona_loop, ServeOptions, ServeOutcome};
 use crate::persona::spawner_module::{bootstrap_planned, PersonaSpawnerModule};
-use crate::persona::slot_backoff::{backoff_delay, backoff_wake_after_with, due_return_names_with, filter_by_backoff_with, SlotBackoff};
+use crate::persona::slot_backoff::{backoff_delay, backoff_wake_after_with, due_return_identities_with, filter_by_backoff_with, SlotBackoff};
 use crate::persona::supervisor::{materialize_adapters, HostedPersona, PersonaAdapterFactory, PersonaContext, SupervisorError};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -456,29 +456,32 @@ impl PersonaSpawnSupervisor {
         backoff_wake_after_with(now, &map).map(std::time::Duration::from_millis)
     }
 
-    /// Names whose backoff has EXPIRED — what the reconciler hands to the provider's
-    /// returning queue (`admit_returning`) so the draw yields her again: the cursor already
+    /// Identities whose backoff has EXPIRED — what the reconciler hands to the provider's
+    /// returning queue (`admit_backed_off`) so the draw yields her again: the cursor already
     /// walked past a failed start when she was first drawn. A seat that succeeds clears its
-    /// entry ([`Self::clear_slot_failure`]); one that fails again renews it, doubled.
-    pub fn backoff_due_names(&self) -> Vec<String> {
+    /// entry ([`Self::clear_slot_failure`]); one that fails again renews it, doubled. IDENTITY,
+    /// not just a name (review e3307845): a mind born after boot was never in the scan that
+    /// filled the provider's `resumed`, and a name alone would make the provider drop her as
+    /// "not hers to draw" — her id is the map's key itself, and her home is on disk.
+    pub fn backoff_due_identities(&self) -> Vec<(Uuid, String)> {
         let now = EpochMs::now().millis();
         let mut map = self.slot_backoff.lock().unwrap_or_else(|e| e.into_inner()); // Preserve the recorded retry deadlines after lock poisoning.
         // Announced ONCE per deadline (Cormac on #6690): an entry leaves this map only when its
         // start succeeds, so without the mark a mind who failed and then rested, was held out, or
         // found no seat free would be re-admitted AND re-rescanned every pass for good. A new
         // failure moves until_ms — a different value announces again. The expired+named rule itself
-        // stays in due_return_names_with (one definition of "due"); this is its announcing half.
-        let all_due = due_return_names_with(now, &map);
+        // stays in due_return_identities_with (one definition of "due"); this is its announcing half.
+        let all_due = due_return_identities_with(now, &map);
         let mut fresh = Vec::new();
-        for entry in map.values_mut() {
+        for (pid, entry) in map.iter_mut() {
             if !entry.agent_name.is_empty()
                 && entry.until_ms <= now
                 && entry.announced_until_ms != entry.until_ms
-                && all_due.contains(&entry.agent_name)
+                && all_due.iter().any(|(due_id, _)| due_id == pid)
             {
                 entry.announced_until_ms = entry.until_ms;
-                let announced = entry.agent_name.clone(); // the Vec this method returns owns its names: bound, not cloned into a call
-                fresh.push(announced);
+                let name = entry.agent_name.clone(); // the Vec this method returns owns its names: bound, not cloned into a call argument
+                fresh.push((*pid, name));
             }
         }
         fresh
@@ -741,7 +744,7 @@ impl PersonaSpawnSupervisor {
                         // the backoff expires.
                         let name = match self.registry.get(pid) {
                             Some(rt) => rt.agent_name().to_string(),
-                            None => String::new(), // An unlisted failure carries no name; empty names are never due-by-name nor skip-listed (due_return_names_with and backed_off_seats both filter empties).
+                            None => String::new(), // An unlisted failure carries no name; empty names are never due nor skip-listed (due_return_identities_with and backed_off_seats both filter empties).
                         };
                         self.note_slot_failure(pid, &name, &format!("{err}"));
                         match self.registry.shutdown_slot(pid).await {

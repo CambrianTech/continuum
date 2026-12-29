@@ -174,7 +174,7 @@ pub(super) async fn run_persona_host(
                     );
             last_pass_row = Some((plan_ready, external_lane, booted, snapshot_live, pass));
         }
-        // A failed start's backoff is an edge of THIS loop (card 55b808b7): names whose
+        // A failed start's backoff is an edge of THIS loop (card 55b808b7): identities whose
         // deadline has passed re-enter the provider's draw order, so the next hosting pass
         // seats them again. This sits OUTSIDE the serving-ready gate on purpose: the wake-timer
         // arm guarantees a pass at the deadline even when no serving edge ever comes — the
@@ -184,11 +184,11 @@ pub(super) async fn run_persona_host(
         // skip it and then park (a past-deadline entry is not a FUTURE wake), stranding her until
         // some unrelated edge — exactly the silence this card ends. Admission is harmless when
         // serving is not ready: she simply waits in the draw order for the pass that can host.
-        let due = supervisor.backoff_due_names();
+        let due = supervisor.backoff_due_identities();
         if !due.is_empty() {
             // No probe of its own (log_statements): the seat's slot_backoff probe already named this
             // failure when it was recorded, and her re-host publishes a boot summary like any other.
-            provider.admit_returning(due);
+            provider.admit_backed_off(due);
         }
         if plan_ready || external_lane || snapshot_live {
             // `fits_on_gpu` is a RESOURCE decision (the model fits VRAM) — it does

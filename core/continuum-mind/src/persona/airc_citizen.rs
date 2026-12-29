@@ -328,8 +328,8 @@ pub struct StubAircCitizen {
     board_snapshots: Vec<crate::persona::held_work::ScopedBoard>,
     /// `subscribed_rooms` failures to inject before succeeding (card 55b808b7 tests): each
     /// call pops the next error; empty = no injection. A daemon that is STARTING answers with
-    /// `AircError::DaemonClient(ClientError::Timeout)` — prime waits those out — while any
-    /// other variant fails immediately, loud.
+    /// `AircError::DaemonClient(ClientError::Timeout)` — prime fails THAT attempt at once, and
+    /// the seat's named backoff re-draws her when its deadline lands.
     subscribed_rooms_errors: std::sync::Mutex<Vec<AircError>>,
 }
 
@@ -375,9 +375,11 @@ impl StubAircCitizen {
 
     /// Fail the first `errors` `subscribed_rooms` calls with these errors, in order — then
     /// answer normally (card 55b808b7): a daemon that is starting times out RPCs before it
-    /// answers them. Tests inject `DaemonClient(ClientError::Timeout)` for the wait path. The
-    /// argument iterates rather than arriving as an owned Vec: this knob exists solely for tests,
-    /// and no census of production or test shapes should carry a builder that demands one buffer.
+    /// answers them. Prime fails such an attempt at once; the retry is the supervisor's seat
+    /// backoff, not a clock inside this stub. Tests inject `DaemonClient(ClientError::Timeout)`
+    /// for the starting-daemon shape. The argument iterates rather than arriving as an owned Vec:
+    /// this knob exists solely for tests, and no census of production or test shapes should
+    /// carry a builder that demands one buffer.
     #[cfg(test)] // a test-only fixture knob — nothing in a production build ever calls it
     pub fn with_subscribed_rooms_errors(mut self, errors: impl IntoIterator<Item = AircError>) -> Self {
         self.subscribed_rooms_errors = std::sync::Mutex::new(errors.into_iter().collect());
