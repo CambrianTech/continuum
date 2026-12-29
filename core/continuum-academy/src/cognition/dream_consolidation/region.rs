@@ -1,5 +1,7 @@
 //! The dream region: reflection source, region state, boundaries and its public entry points.
 
+use continuum_hands::code::ports::NodeIdentity;
+
 use super::*;
 
 /// The seam through which the dream reaches each live persona's hippocampus.
@@ -145,6 +147,8 @@ pub struct DreamConsolidationRegion {
     pub(super) source: Arc<dyn PersonaReflectionSource>,
     /// Who is hosted here: a pass lasts no longer than her stay.
     pub(super) hosts: Arc<dyn HostedStays>,
+    /// Which node this is: whose historian reads.
+    pub(super) node: NodeIdentity,
     /// The episodes already folded into a fact, so no dream reads them twice. Shared with the spawned pass.
     pub(super) digested: Arc<Digested>,
     /// The passes running now, one per persona at most: the governor's re-tick while a dream
@@ -222,10 +226,11 @@ pub fn install_consolidate_executor(executor: Arc<crate::runtime::CommandExecuto
 
 impl DreamConsolidationRegion {
     /// `engine` says when a later engine became ready, so what an engine failed is asked again.
-    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady) -> Self {
+    pub fn new(source: Arc<dyn PersonaReflectionSource>, hosts: Arc<dyn HostedStays>, engine: EngineReady, node: NodeIdentity) -> Self {
         Self {
             source,
             hosts,
+            node,
             digested: Arc::default(),
             passes: Passes::new(engine),
             review_boundaries: Arc::new(Mutex::new(HashMap::new())),

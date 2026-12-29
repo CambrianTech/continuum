@@ -1,7 +1,9 @@
 //! The dream, review and supersession passes (free functions over a reflector).
 
 use super::part::Parts;
+use super::reader::Reader;
 use super::*;
+use crate::identity::PeerId;
 
 /// A lens reports the same typed reason the pass owner uses for retry.
 /// Raw inference errors can contain the resident's private text.
@@ -51,6 +53,8 @@ pub(super) struct Dream {
     pub(super) reflector: PersonaReflector,
     pub(super) distiller: SemanticDistiller,
     pub(super) persona_id: Uuid,
+    /// The node it runs on.
+    pub(super) node: PeerId,
     pub(super) digested: Arc<Digested>,
     pub(super) reviewed: Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 }
@@ -61,7 +65,8 @@ pub(super) struct Dream {
 /// The existing historian and belief-review tails are optional follow-on work;
 /// their failures do not undo admitted cluster facts or claim a training result.
 pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlement: Option<ReviewSettlement<'_>>) -> PassEnd {
-    let Dream { reflector, distiller, persona_id, digested, reviewed } = dream;
+    let Dream { reflector, distiller, persona_id, node, digested, reviewed } = dream;
+    let _working = distiller.hold();
     if let Some(captured) = &settlement {
         for id in captured.ids {
             continuum_base::probe!(class = "dream.review_selected", persona = %persona_id,
@@ -233,7 +238,7 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
     // Optional follow-on work: its failure is named here and never undoes the facts above.
     let backlog_review = match backlog.is_empty() {
         true => "none",
-        false => match review_pass(&reflector, persona_id, backlog, &reviewed).await {
+        false => match review_pass(&reflector, (persona_id, node), backlog, &reviewed).await {
             Ok(()) => "finished",
             Err(why) => why.name(),
         },
@@ -256,13 +261,14 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
 }
 
 /// Use this mind's granted budget. Only a shared lane can override its binding with a genome alias.
-pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
-    distiller_by(reflector, Parts::served)
+pub(super) fn distiller_for(reflector: &PersonaReflector, node: PeerId) -> Option<SemanticDistiller> {
+    distiller_by(reflector, |model| (Parts::served(model), Reader::served(model, node)))
 }
 
-/// [`distiller_for`], its parts chosen by `served` for the model the pass resolved, however it was resolved: the
-/// node's own engine is reached in process, never as a shared pool (`serves_on_shared_pool`).
-pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&str) -> Parts) -> Option<SemanticDistiller> {
+/// [`distiller_for`], its parts and its reader chosen by `served` for the model the pass resolved, however it was resolved: the
+/// node's own engine is reached in process, never as a shared pool (`serves_on_shared_pool`). Only for a lane of this
+/// node: a mind placed on a peer that serves the same model is read there, at that node's cost and on no stream of ours.
+pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&str) -> (Parts, Reader)) -> Option<SemanticDistiller> {
     let model = if reflector.adapter.serves_on_shared_pool() {
         let live = crate::inference::llama_server::current_serving();
         if !live.ready { return None; }
@@ -270,8 +276,9 @@ pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&st
     } else {
         reflector.model.clone() // cold: once a pass
     };
-    let parts = model.as_deref().map_or(Parts::Window, served); // map_or: an adapter with one implicit model names none to measure
-    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model).in_parts(parts))
+    let here = reflector.adapter.capabilities().is_local;
+    let (parts, reader) = model.as_deref().filter(|_| here).map_or((Parts::Window, Reader::OneOff), served); // map_or: an adapter with one implicit model names none to measure or keep, a peer's lane is not ours to
+    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model).in_parts(parts).read_by(reader))
 }
 
 /// Apply the model's supersession verdict: demote each replaced belief to the
@@ -312,11 +319,12 @@ fn apply_supersessions(reflector: &PersonaReflector, persona_id: Uuid, supersede
 /// evening and the review-only branch never once fired).
 pub(super) async fn review_pass(
     reflector: &PersonaReflector,
-    persona_id: Uuid,
+    (persona_id, node): (Uuid, PeerId),
     beliefs: Vec<Engram>,
     reviewed: &Arc<Mutex<HashMap<Uuid, HashSet<Uuid>>>>,
 ) -> Result<(), Unfinished> {
-    let distiller = distiller_for(reflector).ok_or(Unfinished::NoWindow)?;
+    let distiller = distiller_for(reflector, node).ok_or(Unfinished::NoWindow)?;
+    let _working = distiller.hold();
     // A failed generation leaves the batch unreviewed for a later attempt.
     let fact = distiller.review(LENS_REVIEWER, Some(persona_id), &beliefs).await
         .map_err(|err| undistilled(persona_id, LENS_REVIEWER, err))?;
