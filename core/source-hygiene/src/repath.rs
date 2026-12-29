@@ -5,6 +5,8 @@
 //! (#6747: 80 callers, eight ratchets refusing a pure move). So a file whose old and new text are the same once every
 //! path is reduced to its last segment, and whose imports bring in the same names, is re-pathed and not touched. The
 //! totals hold whatever this answers, so the worst a wrong answer leaves is an old site in a moved caller.
+//! One thing the reduction cannot see: two paths that end alike read the same, so `Mode::On` rewritten to
+//! `State::On` is a re-path here. That is inside the same worst case.
 
 use std::collections::BTreeSet;
 
@@ -103,7 +105,11 @@ fn last_segments(code: &str) -> String {
         let named = out.len() > segment;
         if c == ':' && named && chars.peek() == Some(&':') {
             chars.next();
-            out.truncate(segment);
+            // `parse::<u8>` keeps its name: only a segment that leads to another one is dropped
+            match chars.peek().is_some_and(|next| next.is_alphanumeric() || *next == '_') {
+                true => out.truncate(segment),
+                false => out.push_str("::"),
+            }
             continue;
         }
         out.push(c);
@@ -136,6 +142,7 @@ mod tests {
         assert!(!only_repathed(old, "use c::Thing;\nuse c::Other;\nmod kept;\nfn f() { c::go(1, \"x\") }\n"), "a new name");
         assert!(!only_repathed(old, "use c::Thing as Other;\nmod kept;\nfn f() { c::go(1, \"x\") }\n"), "a rename");
         assert!(!only_repathed(old, "use c::Thing;\nfn f() { c::go(1, \"x\") }\n"), "a module no longer declared");
+        assert!(!only_repathed("fn f() { s.parse::<u8>() }\n", "fn f() { s.try_into::<u8>() }\n"), "the name before a turbofish");
         assert!(only_repathed(old, "use c::{d::Thing};\nmod kept;\nfn f() { c::go(1, \"x\") }\n"));
     }
 
