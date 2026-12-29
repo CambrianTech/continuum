@@ -24,14 +24,16 @@ use crate::sdk_codegen::{Category, CommandError, NextCall, NextMoves, Refusal, R
 const GIT_ADD: VerbRef<CodeGitAdd> = VerbRef::in_hands();
 const GIT_LOG: VerbRef<CodeGitLog> = VerbRef::in_hands();
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, TS, JsonSchema)]
 #[ts(
     export,
     export_to = "../../../protocol/typescript/code/GitCommitParams.ts"
 )]
 pub struct GitCommitParams {
     /// The commit message.
-    pub message: String,
+    #[schemars(with = "String")]
+    #[ts(type = "string")]
+    pub message: continuum_base::non_empty_text::NonEmptyText,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -56,9 +58,6 @@ crate::action_command! {
     params: GitCommitParams,
     output: GitCommitResult,
     run(this, ctx, p) => {
-        if p.message.trim().is_empty() {
-            return Err(CommandError::Invalid("'message' is required and may not be blank".into()));
-        }
         // Hers, author and committer: the acting peer, resolved before her workspace is touched.
         let actor = crate::modules::code_commands::engine_err::acting_git_actor(&this.state, ctx)?;
         let root = workspace_root_for(&this.state, ctx).await?;
@@ -172,10 +171,10 @@ impl std::fmt::Display for NothingToCommit {
             let named = self
                 .submodules
                 .iter()
-                .map(|sub| sub.lag().map_or_else(
-                    || sub.path.clone(),
-                    |(at, records)| format!("{} (at {}, records {})", sub.path, short(at), short(records)),
-                ))
+                .map(|sub| match sub.lag() {
+                    Some((at, records)) => format!("{} (at {}, records {})", sub.path, short(at), short(records)),
+                    None => sub.path.clone(),
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             let noun = if self.submodules.len() == 1 {
@@ -306,7 +305,6 @@ fn refused(facts: NothingToCommit) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sdk_codegen::{ActionCommand, Ctx};
 
     async fn git(root: &Path, args: &[&str]) -> String {
         git_bridge::run_git_as(root, &tester(), args).await.unwrap_or_else(|e| panic!("git {args:?}: {e}")) // unwrap_or_else: a fixture failure is the test's own fault — panic with what git said
@@ -414,30 +412,11 @@ mod tests {
         assert_eq!(git(root, &["rev-parse", "HEAD"]).await.trim(), hash);
     }
 
-    // what this catches: a blank/whitespace commit message is REJECTED with a typed
-    // Invalid error BEFORE any git call — never shell out `git commit -m ""`, never
-    // silently default the message. Fail-loud, the commands-don't-swallow-errors
-    // contract for a persona's git hands.
-    #[tokio::test]
-    async fn blank_commit_message_is_rejected() {
-        // The guard rejects before any engine/workspace resolution, so empty
-        // engine maps are enough — we never touch them.
-        let state = Arc::new(CodeState::new(
-            Arc::new(dashmap::DashMap::new()),
-            Arc::new(dashmap::DashMap::new()),
-            tokio::runtime::Handle::current(),
-            Arc::new(crate::test_acting::TestActing),
-        ));
-        let cmd = CodeGitCommit { state };
-        let err = cmd
-            .run(
-                &Ctx::default(),
-                GitCommitParams {
-                    message: "  ".into(),
-                },
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, CommandError::Invalid(_)));
+    // what this catches: a blank/whitespace commit message is refused where it parses — the one
+    // refusal; no handler complains about a required input, no git call runs, nothing defaults.
+    #[test]
+    fn a_blank_commit_message_cannot_decode() {
+        let decoded = serde_json::from_value::<GitCommitParams>(serde_json::json!({ "message": "   \n" }));
+        assert!(decoded.is_err(), "a blank message cannot decode into the params at all: {decoded:?}");
     }
 }
