@@ -8,13 +8,16 @@ description = "What this machine has and who holds it: the governor's pressure p
 continuum-base = { workspace = true } # probes on the moves below
 continuum-blocks = { workspace = true } # relief ranks and drains what blocks hold
 continuum-flow = { workspace = true }
+continuum-host = { workspace = true } # the drives a machine has; Space is the host layer's
 continuum-sage = { workspace = true }
 notify = { workspace = true } # the governor's policy watcher: file changes, not polls
 parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+sysinfo = { workspace = true } # detect_drives reads the disk list
 thiserror = { workspace = true }
 tokio = { workspace = true }
+ts-rs.workspace = true # DiskPressureLevel exports its binding from here now
 tracing = { workspace = true } # the pressure broker's alert line rides the clog target
 uuid = { workspace = true }
 

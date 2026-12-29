@@ -32,12 +32,16 @@
 //! See: docs/architecture/RESOURCE-ARCHITECTURE.md (Phase 7)
 
 use crate::paging::pool::{PoolStats, ResourcePool};
-use crate::runtime;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use ts_rs::TS;
+
+/// The clog's target. Kernel's logging/clog_layer.rs owns the name and machine cannot
+/// name kernel, so the string is mirrored here: if that one changes, this line must
+/// change with it, or the alert leaves the channel operators watch.
+const CLOG_TARGET: &str = "continuum::clog";
 
 /// Target pressure the broker aims to drop to after an eviction pass.
 /// Below the Warning threshold (0.60) so post-eviction the pool sits in
@@ -237,7 +241,7 @@ pub struct PressureBroker {
     evictions_fired: parking_lot::Mutex<u64>,
     bytes_freed: parking_lot::Mutex<u64>,
     /// Sinks for typed `PressureAlert`s. Default empty — alerts go only
-    /// to the WARN log via `runtime::logger("pressure-broker")`. Add
+    /// to the WARN log on the clog target (see [`CLOG_TARGET`]). Add
     /// sinks at startup via `add_alert_sink()` to forward into IPC,
     /// chat substrate, monitoring widgets, etc. parking_lot::RwLock
     /// because tick paths read; sink registration is rare (one-shot at
@@ -269,11 +273,13 @@ impl PressureBroker {
     /// eviction was possible" and "eviction freed N bytes" — operators
     /// see both signals on the same surface.
     fn emit_alert(&self, alert: PressureAlert) {
-        let log = runtime::logger("pressure-broker");
-        log.warn_fmt(format_args!(
+        tracing::warn!(
+            target: CLOG_TARGET,
+            category = "modules/pressure-broker",
+            component = "pressure-broker",
             "PressureAlert tier={} pool={} pressure={:.2} bytes_freed={} action_taken={}",
             alert.tier, alert.tier_name, alert.pressure, alert.bytes_freed, alert.action_taken
-        ));
+        );
         let sinks = self.alert_sinks.read();
         for sink in sinks.iter() {
             sink(alert.clone());

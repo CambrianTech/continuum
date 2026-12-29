@@ -66,7 +66,8 @@
 //! - Sweep policy under pressure (Critical → delete oldest cargo
 //!   incremental, oldest probe JSONL files, etc.).
 
-\1use continuum_machine::disk_pressure::DiskPressureLevel;
+use async_trait::async_trait;
+use continuum_machine::disk_pressure::DiskPressureLevel;
 use serde::Serialize;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;

@@ -80,6 +80,7 @@ name = "persona_command_inbound_pump"
 required-features = ["test-fixtures"]
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-process = { workspace = true }
 continuum-git = { workspace = true } # the deploy tree's stale index.lock and its submodules (bin/continuum deploy_ledger, deploy_consume; deploy_tracker)
 tool-working-set = { workspace = true }  # one relevance seam: commands/help ranks a query the way the learned tool head reads relevance

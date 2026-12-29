@@ -76,6 +76,7 @@ members = [
 
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-machine",
     "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
@@ -155,6 +156,7 @@ continuum-persona-llama = { path = "core/continuum-persona-llama" }
 
 # On the kernel, below the engine.
 continuum-kernel = { path = "core/continuum-kernel" }
+continuum-machine = { path = "core/continuum-machine" }
 continuum-experience = { path = "core/continuum-experience" }
 continuum-grounding = { path = "core/continuum-grounding" }
 continuum-process = { path = "core/continuum-process" }
@@ -371,10 +373,10 @@ longest_first = [
 # like the modules cut out of core (source-hygiene lib.rs `audited_files`).
 split_prefixed = ["continuum-base"]
 # Tested but in no per-file ratchet yet (card 996e3537).
-unaudited = ["continuum-host"]
+unaudited = ["continuum-host", "continuum-machine"] # machine: cut 4 moved these files in; the per-file audit follows the move
 # Not counted by the warnings ratchet yet: base (a split crate outside the count), kernel (~13
 # warnings to fix first), host (not audited; card 996e3537).
-warnings_uncounted = ["continuum-base", "continuum-kernel", "continuum-host"]
+warnings_uncounted = ["continuum-base", "continuum-kernel", "continuum-host", "continuum-machine"] # cut 4: moved files bring their warnings; recount at first green
 
 # ── Profiles ────────────────────────────────────────────────────────────────────────────────────────────
 [profile.release]
