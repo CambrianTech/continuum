@@ -72,11 +72,9 @@ impl DreamConsolidationRegion {
             // No live reflective surface for this persona this tick — sleep.
             return rest();
         };
-        // The historian is this node's: before the node knows itself there is nobody to read as.
-        let Some(node) = (self.node)() else {
-            continuum_base::probe!(class = "dream.node_unnamed", persona = %persona_id, "this node's identity is not attached yet: the dream waits for a later tick");
-            return rest();
-        };
+        // The historian is this node's: before the node's identity is attached (boot, and no mind is hosted yet) there
+        // is nobody to read as, and a later tick asks again.
+        let Some(node) = (self.node)() else { return rest() };
 
         // DRAIN — the other half of the source/drain pair
         // ([[source-drain-is-the-universal-pattern]]). Admission is the source (runs every turn);
