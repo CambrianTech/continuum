@@ -2,6 +2,9 @@
 //! Candidate acquisition is separate from ranking: replay never consults a live
 //! catalog, embedder, clock, or persona. Persistence uses the shared ORM adapter.
 
+mod best_first;
+
+use best_first::best_first;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -365,27 +368,9 @@ impl LocalDemandAlignedRecall {
             }
         }
 
-        // Sort descending by combined score. NaN handling: the
-        // spec assumes f32 factors are well-formed; if NaN slips
-        // through, partial_cmp returns None and Ordering::Equal is
-        // the fallback — which preserves input order for NaN
-        // candidates. Better than panicking; the audit trail in
-        // RecallScore lets a debugger see WHICH factor was NaN.
-        layers.sort_by(|a, b| {
-            b.1.combined
-                .partial_cmp(&a.1.combined)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        experts.sort_by(|a, b| {
-            b.1.combined
-                .partial_cmp(&a.1.combined)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
-        engrams.sort_by(|a, b| {
-            b.1.combined
-                .partial_cmp(&a.1.combined)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        });
+        layers.sort_by(|a, b| best_first(a.1.combined, b.1.combined));
+        experts.sort_by(|a, b| best_first(a.1.combined, b.1.combined));
+        engrams.sort_by(|a, b| best_first(a.1.combined, b.1.combined));
 
         RankedPool {
             layers,
@@ -501,6 +486,15 @@ mod tests {
     use crate::genome::recall::AcquireSource;
     use crate::genome::tier::TierRole;
     use uuid::Uuid;
+
+    // what this catches: generic data and vector commands reaching her recall decisions because the collection was no
+    // longer declared private (the store's tests hold the gate itself).
+    #[test]
+    fn recall_decisions_are_protected() {
+        let table = <RecallDecision as crate::orm::OrmEntity>::COLLECTION;
+        let owner = crate::orm::entity::ProtectedCollection::find(table).expect("declared private");
+        assert_eq!(owner.owning_command, "genome/recall/replay");
+    }
 
     fn art(low: u128) -> ArtifactId {
         ArtifactId::new(Uuid::from_u128(low))

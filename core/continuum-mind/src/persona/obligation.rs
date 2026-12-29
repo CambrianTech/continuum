@@ -308,7 +308,7 @@ pub(crate) fn test_store_executor() -> Arc<CommandExecutor> {
     // Registered before the first command, as boot does: the module only reads the registry.
     substrate_entities().unwrap(); // unwrap: test fixture
     let registry = Arc::new(crate::runtime::ModuleRegistry::new());
-    registry.register(Arc::new(continuum_store::DataModule::new(substrate_entities)));
+    registry.register(Arc::new(continuum_store::DataModule::new(continuum_store::Supplied { substrate_entities, recall_embedder: || Box::pin(crate::ai::embedding::resolve_recall_embedder()) })));
     let executor = Arc::new(CommandExecutor::new(registry.clone()));
     registry.install_executor_on_all(executor.clone());
     executor

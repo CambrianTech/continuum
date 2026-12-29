@@ -283,6 +283,10 @@ impl Drop for ResultClaim {
     }
 }
 
+/// The node's recall embedder, asked for each time vectors are to be stored: a node whose embedding model arrives after
+/// boot answers with it from then on. Opening the model is the engine's, so the boot supplies the question.
+pub type RecallEmbedder = fn() -> futures::future::BoxFuture<'static, Arc<dyn continuum_embedding::EmbeddingProvider>>;
+
 /// DataState holds the storage substrate shared between the [`DataModule`]
 /// (its `ServiceModule` shell) and the typed `data/*` commands in
 /// `commands/data/*`. Both capture the same `Arc<DataState>` — the
@@ -294,6 +298,8 @@ impl Drop for ResultClaim {
 ///
 /// NOTE: SqliteAdapter is internally thread-safe via mpsc channels.
 pub struct DataState {
+    /// Asked at each backfill, never once at boot.
+    pub(super) recall_embedder: RecallEmbedder,
     /// Adapter cache: connection_string -> initialized adapter (polymorphic)
     /// Lazy initialization per unique connection string
     pub(crate) adapters: DashMap<String, Arc<dyn StorageAdapter>>,
@@ -331,15 +337,10 @@ pub struct DataState {
     pub(super) query_gate: InFlightBytes,
 }
 
-impl Default for DataState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
 impl DataState {
-    pub fn new() -> Self {
+    pub fn new(recall_embedder: RecallEmbedder) -> Self {
         Self {
+            recall_embedder,
             adapters: DashMap::new(),
             handle_bindings: DashMap::new(),
             init_lock: Mutex::new(()),
