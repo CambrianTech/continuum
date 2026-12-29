@@ -68,6 +68,9 @@ pub fn apply_think(think: crate::ai::types::Think, body: &mut Value) -> Option<u
 /// a tail the body cannot send is refused as [`InferenceError::TailToolsUnreachable`]: dropping
 /// it would leave her a head without verbs she was told she could call.
 ///
+/// A role's reading of a mind (`request.reads`) is refused here as `InferenceError::ReadingUncarried`, before anything
+/// else is decided: `reads` is never serialized, so on a wire it would arrive as the role's own request with no room.
+///
 /// [`InferenceError::TailToolsUnreachable`]: crate::ai::inference_error::InferenceError::TailToolsUnreachable
 pub(crate) fn finish_body(
     cfg: &OpenAICompatibleConfig,
@@ -78,6 +81,7 @@ pub(crate) fn finish_body(
     think: crate::ai::types::Think,
     body: &mut Value,
 ) -> Result<(), crate::ai::inference_error::InferenceError> {
+    crate::ai::adapter::refuse_reading(request)?;
     // Her thinking is her think term's alone (`apply_think`): bounded at what her caller sized from
     // her measured need, so the answer keeps its measured room.
     if let Some(budget) = apply_think(think, body) {
@@ -755,5 +759,19 @@ mod tests {
         );
         let headless = TextGenerationRequest { tail_tools: None, ..request.clone() };
         assert!(finish_body(&cfg(false), &headless, "m", false, crate::ai::types::Think::ModelDefault, &mut json!({ "model": "m" })).is_ok(), "no tail, nothing to refuse");
+    }
+
+    // what this catches (Cormac on #6741): a role's reading of a mind handed to an adapter that serializes. `reads`
+    // is never on the wire, so it would arrive as the role's own request with no room and be captured there as open.
+    #[test]
+    fn a_roles_reading_of_a_mind_is_refused_before_it_is_put_on_a_wire() {
+        let reading = TextGenerationRequest { reads: Some(uuid::Uuid::from_u128(7)), ..TextGenerationRequest::mint(Vec::new()) };
+        let mut body = json!({ "model": "m" });
+        assert_eq!(
+            finish_body(&gateway(true), &reading, "m", true, crate::ai::types::Think::ModelDefault, &mut body),
+            Err(crate::ai::inference_error::InferenceError::ReadingUncarried)
+        );
+        assert_eq!(body, json!({ "model": "m" }), "nothing of it was built");
+        assert!(!crate::ai::inference_error::InferenceError::ReadingUncarried.is_retryable_unchanged());
     }
 }
