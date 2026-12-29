@@ -122,7 +122,11 @@ impl MtmdContext {
         let path = mmproj_path.as_ref();
         let c_path = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|e| format!("invalid mmproj path: {e}"))?;
-        let params = unsafe { sys::mtmd_context_params_default() };
+        // Its compute memory is made for the first picture it is given, and grows if a larger one comes. Warmed up, it was
+        // made for the largest the model could ever take (1472 x 1472): 3,453 MiB on a 4 GiB Radeon, to show a mind a
+        // 320 x 240 view (2026-12-29).
+        let mut params = unsafe { sys::mtmd_context_params_default() };
+        params.warmup = false;
         let raw = unsafe { sys::mtmd_init_from_file(c_path.as_ptr(), model.as_ptr(), params) };
         let ptr = NonNull::new(raw).ok_or_else(|| {
             format!(
