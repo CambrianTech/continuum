@@ -15,6 +15,10 @@ parking_lot = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sysinfo = { workspace = true } # detect_drives reads the disk list
+futures = { workspace = true } # pool futures are boxed on completion
+arc-swap = { workspace = true } # the governor local seat reads through an ArcSwap
+schemars = { workspace = true } # throughput classes appear in command schemas
+toml = { workspace = true } # the policy file is toml
 thiserror = { workspace = true }
 tokio = { workspace = true }
 ts-rs.workspace = true # DiskPressureLevel exports its binding from here now
