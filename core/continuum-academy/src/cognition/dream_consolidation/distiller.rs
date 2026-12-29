@@ -6,6 +6,7 @@ use super::*;
 use crate::ai::types::ResponseFormat;
 use super::lesson_room::LessonRoom;
 use super::part::{next_part, By, PartOverhead, Parts, Unread};
+use super::reader::Reader;
 use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
@@ -86,6 +87,8 @@ pub struct SemanticDistiller {
     max_observation_chars: usize,
     /// How much of a cluster one generation reads, within that window.
     parts: Parts,
+    /// Whose turn each generation is.
+    reader: Reader,
 }
 
 /// A sub-personal LENS — one inner voice of the mind-wanderer arc (#145,
@@ -176,6 +179,7 @@ impl SemanticDistiller {
             model: None,
             max_observation_chars: observation_chars,
             parts: Parts::Window,
+            reader: Reader::OneOff,
         }
     }
 
@@ -183,6 +187,17 @@ impl SemanticDistiller {
     pub(super) fn in_parts(mut self, parts: Parts) -> Self {
         self.parts = parts;
         self
+    }
+
+    /// Send every generation as `reader`'s own turn.
+    pub(super) fn read_by(mut self, reader: Reader) -> Self {
+        self.reader = reader;
+        self
+    }
+
+    /// The reader has work until this is dropped.
+    pub(super) fn hold(&self) -> Option<crate::inference::role_seat::Held> {
+        self.reader.hold()
     }
 
     /// Ask the adapter for a specific served model (the persona's live binding).
@@ -296,7 +311,7 @@ impl SemanticDistiller {
         let unread = Unread::of(sources.iter().map(|episode| episode.content.trim()));
         let part = next_part(&self.parts, overhead, unread, window);
         let observation_budget = part.bytes;
-        let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
+        let (mut block, kept_n) = Self::observations_block(sources, observation_budget, window);
         let observations = &sources[..kept_n];
         // How many prior beliefs the block actually lists (whole beliefs up to the budget): the only
         // ones a `supersedes` number may name.
@@ -456,15 +471,12 @@ impl SemanticDistiller {
             user_id: None,
             room_id: None,
             purpose: Some(lens.purpose.to_string()),
-            // A dream is not her conversation: on the Core it is a one-off with its own context,
-            // released when it ends. Run as her, a ~500-token dream overwrote her conversation's
-            // cached state, and her next act prefilled from scratch (the M5, 20c6586616 and
-            // a4927bf139, 2026-11-21: prefix reuse p50 0.0 against 0.94 before dreams ran,
-            // 40-76 s prefills). Her id still sizes the dream (`LessonRoom::for_mind`).
+            // Never her own turn (`reader`): her id only sizes the dream (`LessonRoom::for_mind`).
             persona_id: None,
             turn_bound: None,
         ..TextGenerationRequest::mint(Vec::new())
     };
+        let request = self.reader.reading(persona_id, request);
 
         // A DREAM YIELDS TO RESIDENTS, and engine admission owns how (`SlotClass::Dream`,
         // `turn_admission::admit`, card 920c43bc). Unguarded, a dream once took any decode
@@ -511,13 +523,18 @@ impl SemanticDistiller {
     /// single large memory still distills (the adapter's overflow backstop is the
     /// last-resort net for that degenerate case). Returns the block AND how many
     /// engrams it kept, so the caller's provenance reflects only what was distilled.
-    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize) -> (String, usize) {
+    ///
+    /// One episode is no pattern: a part takes its second, and the one that would be left behind it, past its own
+    /// budget while `window_chars` holds them (IntelMac, 2026-12-29: four of the first six reviews after a boot read
+    /// one observation of clusters of 3, 4 and 32).
+    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize, window_chars: usize) -> (String, usize) {
         let mut block = String::new();
         let mut kept = 0usize;
         for (i, e) in sources.iter().enumerate() {
             let line = format!("{}. {}\n", i + 1, e.content.trim());
+            let room = if kept < 2 || kept + 1 == sources.len() { window_chars } else { budget_chars };
             // First engram always goes in; after that, stop before overflowing.
-            if kept > 0 && block.len() + line.len() > budget_chars {
+            if kept > 0 && block.len() + line.len() > room {
                 break;
             }
             block.push_str(&line);

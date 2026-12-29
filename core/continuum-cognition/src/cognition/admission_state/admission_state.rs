@@ -680,37 +680,43 @@ impl AdmissionState {
             .collect()
     }
 
-    /// Select whole, unprocessed episodes newest first, before cloning payloads.
-    /// Charge the inline record, text and keys against the caller's observation
-    /// budget. The returned flag distinguishes a bounded selection from exhaustion.
-    pub fn recall_episodes(
-        &self,
-        seen: Option<&std::collections::HashSet<Uuid>>,
-        mut bytes: usize,
-    ) -> (Vec<Engram>, bool) {
-        let mut selected = Vec::new();
-        let mut limited = false;
+    /// What a dream reads next: her unread episodes, clustered by their first recall key. A key that recurs is a
+    /// pattern; one episode is not. Mechanical grouping: the learned step is the distillation, not this.
+    ///
+    /// The cluster she began to live first comes first and each is as she lived it, so an episode that arrives joins
+    /// the end of its cluster and a new cluster comes after the others: what a stopped dream had read is the start of
+    /// what the next one asks (card dd55afa6). A cluster takes the oldest of its episodes that fit what is left of
+    /// `bytes`, and nothing at all when fewer than two do. Chosen one by one across keys, the oldest that fit could be
+    /// one of each, no cluster among them and the same ones every time, so she never dreamt again (Codex and Fable).
+    ///
+    /// The inline record, text and keys are charged before any payload is cloned. The flag distinguishes a bounded
+    /// selection from exhaustion.
+    pub fn recall_clusters(&self, seen: &std::collections::HashSet<Uuid>, mut bytes: usize) -> (Vec<Vec<Engram>>, bool) {
         let engrams = self.engrams.lock();
-        for episode in engrams.iter().rev() {
-            if episode.kind != crate::cognition::engram::EngramKind::Episodic
-                || seen.is_some_and(|ids| ids.contains(&episode.id))
-                || episode.recall_keys.is_empty()
-            {
-                continue;
+        let mut places: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut unread: Vec<Vec<&Engram>> = Vec::new();
+        for episode in engrams.iter().filter(|e| e.kind == crate::cognition::engram::EngramKind::Episodic && !seen.contains(&e.id)) {
+            let Some(key) = episode.recall_keys.first() else { continue };
+            let place = *places.entry(key).or_insert(unread.len());
+            if place == unread.len() {
+                unread.push(Vec::new());
             }
-            let charge = episode.recall_keys.iter().fold(
-                std::mem::size_of::<Engram>().saturating_add(episode.content.len()),
-                |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()),
-            );
-            let Some(rest) = bytes.checked_sub(charge) else {
-                // Oversized arrivals cannot starve earlier, smaller episodes.
-                limited = true;
-                continue;
-            };
-            bytes = rest;
-            selected.push(episode.clone());
+            unread[place].push(episode);
         }
-        (selected, limited)
+        let mut clusters = Vec::new();
+        let mut limited = false;
+        for lived in unread.iter().filter(|lived| lived.len() > 1) {
+            let mut left = bytes;
+            // an episode too large for what is left cannot starve the smaller ones after it
+            let fits = |episode: &&&Engram| left.checked_sub(recall_charge(episode)).map(|rest| left = rest).is_some();
+            let taken: Vec<&Engram> = lived.iter().filter(fits).copied().collect();
+            limited |= taken.len() < lived.len();
+            if taken.len() > 1 {
+                bytes = left;
+                clusters.push(taken.into_iter().cloned().collect());
+            }
+        }
+        (clusters, limited)
     }
 
     pub fn recall_recent(&self, limit: usize) -> Vec<Engram> {
@@ -720,6 +726,11 @@ impl AdmissionState {
         let engrams = self.engrams.lock();
         engrams.iter().rev().take(limit).cloned().collect()
     }
+}
+
+/// What one episode costs a recall's budget: its inline record, its text and its keys.
+fn recall_charge(episode: &Engram) -> usize {
+    episode.recall_keys.iter().fold(std::mem::size_of::<Engram>().saturating_add(episode.content.len()), |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()))
 }
 
 /// The recall metadata an engram starts with when it is admitted: neutral salience, its decay clock starting now.

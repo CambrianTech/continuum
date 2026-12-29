@@ -20,7 +20,7 @@ fn observations_block_budgets_by_dropping_whole_trailing_engrams() {
     let sources: Vec<Engram> = (0..10)
         .map(|i| episodic(Uuid::from_u128(i + 1), &big, &["k"]))
         .collect();
-    let (block, kept) = SemanticDistiller::observations_block(&sources, 350);
+    let (block, kept) = SemanticDistiller::observations_block(&sources, 350, 350);
     assert!(
         kept >= 1 && kept < 10,
         "dropped the tail to fit; kept {kept}"
@@ -51,6 +51,19 @@ fn consolidate_cooldown_gates_the_autonomic_trickle() {
     ));
 }
 
+// what this catches: a part priced smaller than two episodes read as one, a fact distilled from a single episode; or
+// a part that leaves one episode behind, which the next generation then reads alone.
+#[test]
+fn a_part_is_never_one_episode_of_a_cluster_and_leaves_none_alone() {
+    let sources: Vec<Engram> = (0..5).map(|i| episodic(Uuid::from_u128(i + 1), &"x".repeat(100), &["k"])).collect();
+    let kept = |of: &[Engram], budget: usize, window: usize| SemanticDistiller::observations_block(of, budget, window).1;
+    assert_eq!(kept(&sources, 10, 4_096), 2, "a part too small for one takes two");
+    assert_eq!(kept(&sources, 330, 4_096), 3, "a part that holds three takes three");
+    assert_eq!(kept(&sources[..3], 220, 4_096), 3, "the last one is not left alone");
+    assert_eq!(kept(&sources, 440, 4_096), 5, "nor after four");
+    assert_eq!(kept(&sources, 10, 110), 1, "past the window nothing goes");
+}
+
 // what this catches: a single engram larger than the whole budget still distills
 // (kept=1) — the distiller never drops to zero; the adapter's overflow backstop is
 // the last-resort net for that degenerate case, not this composer.
@@ -58,7 +71,7 @@ fn consolidate_cooldown_gates_the_autonomic_trickle() {
 fn observations_block_always_keeps_at_least_one() {
     let huge = "y".repeat(10_000);
     let sources = vec![episodic(Uuid::from_u128(1), &huge, &["k"])];
-    let (block, kept) = SemanticDistiller::observations_block(&sources, 100);
+    let (block, kept) = SemanticDistiller::observations_block(&sources, 100, 100);
     assert_eq!(kept, 1);
     assert!(
         block.contains(&huge),
@@ -263,6 +276,7 @@ mod digested;
 mod lesson_room;
 mod lifetime;
 mod overflow;
+mod reader;
 
 // what this catches: a guessed bound for a mind with no measurement (Fable on #5811: "a constant
 // for an unknown"). With no act of hers measured, the distillation is refused typed before any
