@@ -38,11 +38,23 @@ pub(crate) struct Served<'a> {
 impl Served<'_> {
     /// Its latest cost, for a caller who will ask `model`: `None` when it serves another, or has said nothing.
     pub(crate) fn cost_for(&self, model: &str) -> Option<Arc<ReadCost>> {
-        if self.model != model {
+        if !self.is(model) {
             return None;
         }
         self.said.borrow().as_ref().map(Arc::clone)
     }
+
+    /// Whether a caller who will ask `model` is asking this engine: the one comparison of the two ids.
+    pub(crate) fn is(&self, model: &str) -> bool {
+        self.model == model
+    }
+}
+
+/// Whether this node's own engine serves `model`, by the id serving knows it by: the reads of a caller asking it
+/// run here and are measured here, now or once something has been read. `false` when no in-process engine serves
+/// or it serves another model: that caller's reads are another engine's, which this node cannot price.
+pub fn serves(model: &str) -> bool {
+    crate::inference::in_process_engine::node_engine().is_some_and(|engine| engine.serves(model))
 }
 
 /// What the engine serving this node measured for `model`, by the id serving knows it by (`active_model`): `None`
@@ -68,5 +80,6 @@ mod tests {
         assert!(served.cost_for("ggml-org/Qwen4-35B-A3B-GGUF").is_some_and(|cost| cost.write == Some(Duration::from_millis(20))));
         assert_eq!(served.cost_for("/models/qwen4-35b-a3b.gguf"), None, "the file it was loaded from is not its id");
         assert_eq!(served.cost_for("another/model"), None);
+        assert!(served.is("ggml-org/Qwen4-35B-A3B-GGUF") && !served.is("/models/qwen4-35b-a3b.gguf") && !served.is("another/model"));
     }
 }
