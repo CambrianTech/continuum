@@ -123,6 +123,13 @@ pub fn lane_claim(snap: &ServingSnapshot, vision: bool) -> LaneClaim {
         };
     }
 
+    // The residents' own engine holds its projector and takes frames in process: there is no vision endpoint to
+    // publish and nothing beside the persona lane to charge. The projector's bytes are in that lane's charge
+    // (`resident_bytes_for`), so this is a measured zero, and the node is not blind.
+    if snap.native_projection_incarnation.is_some() {
+        return LaneClaim::HoldsNothing("the residents' engine holds its own projector: vision is charged with the persona lane");
+    }
+
     if !snap.vision_ready {
         // PERSONAS ARE BLIND. Same byte count as the happy case below, opposite meaning.
         return LaneClaim::HoldsNothing("no vision provider is running — personas cannot see");
@@ -462,6 +469,17 @@ mod tests {
         };
 
         assert_ne!(blind, free_why, "two zeros, two meanings, two explanations");
+
+        // what this catches: a node whose in-process engine holds its projector (no vision endpoint is published
+        // for it) reading as blind (the M5, 2026-12-29).
+        let mut native = snap();
+        native.ready = true;
+        native.native_projection_incarnation = Some(1);
+        let native_why = match lane_claim(&native, true) {
+            LaneClaim::HoldsNothing(why) => why,
+            other => panic!("expected HoldsNothing, got {other:?}"),
+        };
+        assert_ne!(native_why, blind, "an engine with its own projector is not a blind node");
         assert!(blind.contains("cannot see"), "the bad zero names the harm: {blind}");
         assert!(
             free_why.contains("no extra residency"),
