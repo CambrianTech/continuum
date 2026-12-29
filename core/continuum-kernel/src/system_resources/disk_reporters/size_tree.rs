@@ -103,6 +103,46 @@ impl Node {
         self.children.push(Node { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown });
     }
 
+    /// Whether any node in this subtree already stands at `path` — a deferred descent is attached once, wherever it
+    /// hangs; measured candidate nodes are never duplicated against a placeholder.
+    fn holds_path(&self, path: &Path) -> bool {
+        self.path == path || self.children.iter().any(|child| child.holds_path(path))
+    }
+
+    /// The deepest node whose path is a prefix of `path` — where an unwalked descent waits so that both this tree's
+    /// lookups and the skip lists of every walk above it see it.
+    fn deepest_holding(&mut self, path: &Path) -> &mut Node {
+        match self.children.iter().position(|child| path.starts_with(&child.path)) {
+            Some(index) => self.children[index].deepest_holding(path),
+            None => self,
+        }
+    }
+
+    /// Every node in this subtree, searched by exact path: unlike `find`, it does not stop at the first child whose
+    /// path is a prefix — a nested placeholder's walk would otherwise be dropped when an earlier sibling matches the
+    /// prefix and holds nothing inside.
+    fn find_node(&mut self, path: &Path) -> Option<&mut Node> {
+        if self.path == path {
+            return Some(self);
+        }
+        for child in self.children.iter_mut() {
+            if let Some(found) = child.find_node(path) {
+                return Some(found);
+            }
+        }
+        None
+    }
+
+    /// Attach a deferred descent under the deepest existing node that holds its path, once. A deferral met below a
+    /// walked node has no node at its true parent; hanging it on the root instead left `find` following the prefix
+    /// into the node above and dropping the walk while coverage latched Complete.
+    fn note_deferred(&mut self, dir: PathBuf) {
+        if self.holds_path(&dir) {
+            return;
+        }
+        self.deepest_holding(&dir).note_unwalked(dir);
+    }
+
     fn find(&mut self, path: &Path) -> Option<&mut Node> {
         if self.path == path {
             return Some(self);
@@ -127,11 +167,11 @@ struct NodeWalk {
     claimed: Vec<Claimed>,
     /// Every repository root met (a directory holding `.git`, a directory or a worktree's file).
     repositories: Vec<PathBuf>,
-    /// Descents this pass's credits could not make yet (card a90fc524 Req 2), as (the directory that met it, the
-    /// child that waits): each is stored as its own dirty node under its true parent and walked whole on a later
-    /// pass, so no entry goes unmeasured between passes. Nested deferrals propagate up unchanged — re-parenting one
-    /// at an outer level would break the disjointness skip lists rely on and double-count what both walks then see.
-    deferred_descents: Vec<(PathBuf, PathBuf)>,
+    /// Descents this pass's credits could not make yet (card a90fc524 Req 2): each waiting descent is attached
+    /// under the deepest existing node that holds its path, deduplicated across the whole subtree, and walked whole
+    /// on a later pass. A deferral met below a walked node has no node at its true parent; hanging it anywhere
+    /// shallower would leave lookups following the prefix into the node above and dropping the walk.
+    deferred_descents: Vec<PathBuf>,
 }
 
 /// What a descent carries through the recursion (card a90fc524 Req 2 keeps the pass's credit line here): whom this
@@ -157,7 +197,8 @@ impl Walk<'_> {
     }
 }
 
-/// Walk `path`, skipping `skip` (its child nodes) and never following a link; a directory the carry's `claim` names
+/// Walk `path`, skipping every entry whose path is listed in `skip` at any depth below `path` (the walked node's
+/// child nodes, and any descent waiting under it) and never following a link; a directory the carry's `claim` names
 /// is measured whole and reported apart (and still counted in `own`). A directory below the class's root counts its
 /// own entry, so that entry leaves with it when it is removed and only its node is re-walked.
 fn walk_node(path: &Path, skip: &[PathBuf], counts_itself: bool, carry: &mut Walk<'_>) -> NodeWalk {
@@ -188,7 +229,7 @@ fn walk_node(path: &Path, skip: &[PathBuf], counts_itself: bool, carry: &mut Wal
         // while the level being counted finishes — no entry is skipped between passes. A completed tree never spends
         // them: steady-state passes carry None and this check never fires.
         if carry.spent() {
-            found.deferred_descents.push((path.to_path_buf(), child));
+            found.deferred_descents.push(child);
             continue;
         }
         carry.spend(); // the descent itself costs one credit
@@ -202,7 +243,9 @@ fn walk_node(path: &Path, skip: &[PathBuf], counts_itself: bool, carry: &mut Wal
                 TreeWalk { bytes: walk.bytes, entries: walk.entries.saturating_add(1) }
             }
             None => {
-                let mut deeper = walk_node(&child, &[], true, carry);
+                // the skip list travels down unchanged: an entry whose descent waits as a placeholder can be met
+                // at any depth, and counting it again here while its placeholder stands would double-count
+                let mut deeper = walk_node(&child, skip, true, carry);
                 found.claimed.append(&mut deeper.claimed);
                 found.repositories.append(&mut deeper.repositories);
                 found.deferred_descents.append(&mut deeper.deferred_descents);
@@ -285,12 +328,14 @@ impl SizeTree {
         let mut cost = TreeWalk::default();
         let mut claimed = Vec::new();
         let mut repositories = Vec::new();
-        let mut deferred: Vec<(PathBuf, PathBuf)> = Vec::new(); // (the walked item's path, a descent it deferred)
+        let mut deferred: Vec<PathBuf> = Vec::new(); // descents this pass could not walk yet
         for (path, mut walk) in walked {
             cost = add(cost, walk.own);
             claimed.append(&mut walk.claimed);
             repositories.append(&mut walk.repositories);
-            let Some(node) = root.find(&path) else { continue }; // its parent dropped it meanwhile: nothing to store
+            // a whole-subtree search by exact path: `find` follows the first child whose path is a prefix and can
+            // stop at a node above a nested placeholder, dropping this walk (Fable's review at 3f8bdecc27)
+            let Some(node) = root.find_node(&path) else { continue }; // its node was pruned meanwhile: nothing to store
             node.own = walk.own;
             node.children.retain(|child| child.path.exists());
             node.subdirs_measured(walk.subdirs);
@@ -301,16 +346,12 @@ impl SizeTree {
         // a subtree above the square root of the class's entries is its own node: node count and node size both stay
         // near the root, which minimises the larger of the two (more nodes cost marks, bigger nodes cost re-walks)
         root.split(total.entries.isqrt());
-        // Deferred descents become dirty nodes only AFTER the split: a placeholder holds no measured entries and
-        // split folds small children back — it would fold an unwalked one away. A directory that met a deferral may
-        // itself have been folded away by the split, so its descent attaches to the root instead; totals stay exact
-        // either way, because each placeholder is counted once, when it is walked (card a90fc524 Req 2).
-        for (parent, dir) in deferred {
-            if let Some(node) = root.find(&parent) {
-                node.note_unwalked(dir);
-            } else {
-                root.note_unwalked(dir);
-            }
+        // Deferred descents become dirty nodes only AFTER the split, under the deepest existing node that holds
+        // their path: a placeholder an inner recursion met has no node at its true parent, and hanging it on the
+        // root instead left `find` following the prefix into the node above and dropping its walk. Totals stay exact
+        // because each placeholder is counted once, when it is walked (card a90fc524 Req 2).
+        for dir in deferred {
+            root.note_deferred(dir);
         }
         // Cold-start coverage (card a90fc524 Req 3): Partial while any descent was deferred or any node still waits;
         // Complete once a pass leaves nothing pending — latched thereafter (see `Coverage`).
@@ -339,7 +380,9 @@ impl Node {
     /// Keep as nodes the children that hold more than `bar` entries; fold the rest back into this node's own count
     /// (a child is never inside its parent's own, so folding adds it exactly once).
     fn split(&mut self, bar: u64) {
-        let (keep, fold): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.children).into_iter().partition(|child| child.total().entries > bar);
+        // a dirty child is never folded away: its pending walk — or a mark that landed while it was being walked —
+        // would be lost with the node
+        let (keep, fold): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.children).into_iter().partition(|child| child.dirty || child.total().entries > bar);
         for small in fold {
             self.own = add(self.own, small.total());
         }
@@ -468,5 +511,37 @@ mod tests {
         let file_tree = SizeTree::new(file.path().to_path_buf());
         file_tree.note_whole_walked();
         assert_eq!(file_tree.coverage(), Coverage::Complete);
+    }
+
+    // what this catches (Fable's review at 3f8bdecc27): a descent deferred two or more levels below a walked node
+    // used to wait on the root under its nested path; `find` followed the prefix into the node above, found nothing
+    // inside and dropped the walk — the tree latched Complete while under-counting.
+    #[test]
+    fn a_nested_deferred_descent_is_counted_once() {
+        let root = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            std::fs::create_dir_all(root.path().join("a")).unwrap();
+            std::fs::write(root.path().join("a").join(format!("loose{i}")), [0u8; 3]).unwrap();
+        }
+        for leaf in ["y1", "y2", "y3", "y4"] {
+            std::fs::create_dir_all(root.path().join("a/x").join(leaf)).unwrap();
+            for i in 0..3 {
+                std::fs::write(root.path().join("a/x").join(leaf).join(i.to_string()), [0u8; 5]).unwrap();
+            }
+        }
+        let tree = SizeTree::new(root.path().to_path_buf());
+        let mut passes = 0;
+        while tree.coverage() != Coverage::Complete {
+            tree.refresh(None, Some(4));
+            passes += 1;
+            assert!(passes < 500);
+        }
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "converged in {passes} passes");
+
+        // the pin: after convergence a change under a leaf re-walks and still matches exactly.
+        let changed = root.path().join("a/x/y2/extra");
+        std::fs::write(&changed, [0u8; 7]).unwrap();
+        tree.mark(&changed);
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "a marked leaf re-walks exactly once more");
     }
 }
