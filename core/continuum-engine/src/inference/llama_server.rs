@@ -47,11 +47,13 @@ mod liveness;
 mod readiness;
 pub use liveness::{
     classify_never_started_timeout, classify_real_decode, consecutive_real_decode_failures,
-    judge_smoke_miss, ms_since_real_decode, ms_since_real_work, note_real_decode,
+    judge_smoke_miss, ms_since_real_decode, ms_since_real_work, ms_since_served_work, note_real_decode,
     note_real_decode_failure, note_real_prefill_progress, reset_real_decode_failures,
     slots_activity_fingerprint_of, slots_max_inflight_prompt_tokens_of, wedge_miss_threshold,
     NeverStartedClass, RealDecodeOutcome, SmokeMissVerdict,
 };
+#[cfg(test)]
+use liveness::served_work_age_ms;
 
 mod convergence_attempt;
 mod reconcile;
@@ -122,6 +124,10 @@ mod external;
 pub use external::{external_serving_pin, probe_external_serving};
 
 mod progress;
+pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
+#[cfg(test)]
+pub(crate) use progress::Condemnations;
+pub(crate) use progress::until_condemned_on;
 pub(crate) use progress::{
     engine_probe, engine_props, restore_probe, slots_probe, unmoved_window, wait_while_engine_progresses, EngineProbe,
     EngineProgress, WaitBounds, UNMOVED_CEILING,
@@ -129,16 +135,6 @@ pub(crate) use progress::{
 #[cfg(test)]
 pub(crate) use progress::{engine_probe_within, slots_progress, window_at_rate, window_rate};
 
-mod slot_work;
-pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
-#[cfg(test)]
-pub(crate) use progress::Condemnations;
-pub(crate) use progress::until_condemned_on;
-pub use slot_work::{engine_work, in_flight_slot, slot_advanced, slot_work, InFlightSlot, SlotWork};
-pub(crate) use slot_work::{engine_begin, engine_ended, engine_step};
-pub(crate) use slot_work::InFlightSlotGuard;
-#[cfg(test)]
-pub(crate) use slot_work::slot_work_of;
 
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;

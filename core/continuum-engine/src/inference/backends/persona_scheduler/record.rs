@@ -63,6 +63,13 @@ pub struct Progress {
     pub rows: std::num::NonZeroU64,
 }
 
+impl Progress {
+    /// How long ago this step ended.
+    pub fn age(&self, now: Instant) -> Duration {
+        now.saturating_duration_since(self.at)
+    }
+}
+
 pub(super) struct Record {
     incarnation: u64,
     steps: u64,

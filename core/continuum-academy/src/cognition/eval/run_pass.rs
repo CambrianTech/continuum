@@ -303,7 +303,7 @@ pub(super) async fn run_pass(
                 match tokio::time::timeout(std::time::Duration::from_secs(60), &mut drive).await {
                     Ok(s) => break s,
                     Err(_) => {
-                        let worked_recently = crate::inference::llama_server::ms_since_real_work()
+                        let worked_recently = crate::inference::llama_server::ms_since_served_work()
                             .is_some_and(|ms| ms < 60_000);
                         if worked_recently {
                             idle = std::time::Duration::ZERO;

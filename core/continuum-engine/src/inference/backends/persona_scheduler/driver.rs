@@ -605,7 +605,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     match outcome {
                         Ok(Advanced::Continues) => {
                             driver.stepped_since_recovery();
-                            crate::inference::llama_server::engine_step(turns[at].req.request);
                         }
                         Ok(Advanced::Done { tokens_generated, end, held }) => ended.push((at, Ending::Answered { tokens_generated, end, held })),
                         Err(refused) if refused.device_failed() => {
@@ -648,7 +647,6 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         let ending = match advanced {
             Ok(Advanced::Continues) => {
                 driver.stepped_since_recovery();
-                crate::inference::llama_server::engine_step(turns[index].req.request); // completed progress the act deadline reads
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
