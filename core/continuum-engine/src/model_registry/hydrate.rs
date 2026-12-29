@@ -134,12 +134,10 @@ pub fn hydrate_model_from_gguf(model: &mut Model) -> Result<(), String> {
 /// (opportunistic, same contract as the main GGUF read). A projector that IS
 /// present but unparseable is a broken artifact the row points at — fail loud.
 fn hydrate_sensory_caps_from_mmproj(model: &mut Model) -> Result<(), String> {
-    let Some(path) = model.mmproj_local_path.clone() else {
+    // the one resolver: a projector fetched beside the weights is the model's as much as one its row names
+    let Some(path) = super::artifacts::resolve_mmproj_for_model(model) else {
         return Ok(());
     };
-    if !path.exists() {
-        return Ok(());
-    }
     let encoders = read_projector_encoders(&path).map_err(|e| {
         format!(
             "hydrating sensory caps for `{}` from projector {}: {e}",

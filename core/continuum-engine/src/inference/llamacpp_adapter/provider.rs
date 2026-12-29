@@ -291,6 +291,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
         let model = crate::model_registry::global().model(&self.default_model)?;
         let mut info = ModelInfo::from(model);
         info.provider = LLAMACPP_PROVIDER_ID.into();
+        // what the engine opened, over what the catalog read at boot: a projector can come while it serves
+        let sees = self.engine.read().as_ref().is_some_and(|started| started.state.now().native_projection().is_some());
+        if sees && !info.capabilities.contains(&Capability::Vision) {
+            info.capabilities.push(Capability::Vision);
+        }
         match self.backend.read().as_ref() {
             Some(backend) => Some(model_info_with_runtime(
                 info,

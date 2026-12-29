@@ -337,6 +337,8 @@ pub(super) enum Submission {
     NeedsChanged,
     /// The KV pager's room changed (driver/arrival.rs): a thread asleep because every turn waits for room looks again.
     RoomChanged,
+    /// A projector for the model this engine serves, come while it serves (driver/sight.rs).
+    Eye(Box<llama::VisualProjector>),
     Suspend(tokio::sync::oneshot::Sender<Suspended>),
     /// What the trainer told (IN-PROCESS-LEARNING.md, L2): worked between her turns.
     Learning(driver::LearningJob),
@@ -391,7 +393,6 @@ pub struct Started {
 #[derive(Clone)]
 pub struct Scheduler {
     projection: projection::Port,
-    pub(crate) preparer: Option<llama::VisualPreparer>,
     request_tx: tokio::sync::mpsc::UnboundedSender<Submission>,
     state: continuum_sage::component::StateReader<EngineState>,
     work: continuum_sage::component::StateReader<Work>,
@@ -480,7 +481,6 @@ impl Scheduler {
     pub fn spawn(model: Arc<Model>, config: SchedulerConfig, projector: Option<llama::VisualProjector>) -> Result<Self, SchedulerError> {
         let projection = projection::Port::default();
         let publish = Arc::clone(&projection);
-        let preparer = projector.as_ref().map(llama::VisualProjector::preparer);
         // Emit and Record run on the runtime's workers beside the driver thread: the driver hands
         // them what it decoded and what it did, and never waits on text, callers or measurement.
         if tokio::runtime::Handle::try_current().is_err() {
@@ -535,7 +535,17 @@ impl Scheduler {
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
         starting.spawned(alive, thread);
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, projection, preparer, state, work, snapshot, progress, read_cost: Arc::new(read_cost) })
+        Ok(Self { request_tx, projection, state, work, snapshot, progress, read_cost: Arc::new(read_cost) })
+    }
+
+    /// What prepares a picture for this engine, once it has opened a projector.
+    pub(crate) fn preparer(&self) -> Option<&llama::VisualPreparer> {
+        self.projection.get().map(|opened| &opened.preparer)
+    }
+
+    /// Hand a serving engine the projector it started without: it opens it between two steps and publishes that it sees.
+    pub(crate) fn see(&self, eye: llama::VisualProjector) -> Result<(), SchedulerError> {
+        self.request_tx.send(Submission::Eye(Box::new(eye))).map_err(|_| SchedulerError::Closed)
     }
 
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job

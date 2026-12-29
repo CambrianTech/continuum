@@ -316,6 +316,7 @@ impl WorkspaceCycle {
             Err(why) => return self.genome.unread(why),
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
+        let runnable = composed.runnable.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
         let outcome = match by_need {
             true => self.genome.propose(composed),
@@ -325,6 +326,8 @@ impl WorkspaceCycle {
             class = "persona.genome.turn_genes",
             persona = %agent_name,
             genes = proposed_genes,
+            runnable,
+            asked_with_need = by_need,
             applied = self.genome.applied().len() as u64,
             phenotype = %phenotype,
             outcome = ?outcome,

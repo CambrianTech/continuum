@@ -7,6 +7,17 @@ use std::num::NonZeroU32;
 const WHITE: u8 = 235;
 const BLACK: u8 = 16;
 
+/// The model under test on this node's device, with `eye` if it starts with one.
+fn config(path: PathBuf, eye: Option<PathBuf>) -> LlamaCppConfig {
+    LlamaCppConfig { model_path: path, mmproj_path: eye, n_gpu_layers: -1, ..Default::default() }
+}
+
+fn projector_beside(path: &Path) -> PathBuf {
+    let projector = path.with_file_name("mmproj.gguf");
+    assert!(projector.exists(), "no projector at {}", projector.display());
+    projector
+}
+
 // what this catches (Joel, 2026-12-29: "Minds can see!"): a device on which a camera's frame does not reach the model:
 // refused, uploaded late, or landed as another picture. Two scenes on one camera, asked the same words, so an answer
 // the model would give without looking fails one of them.
@@ -15,10 +26,29 @@ const BLACK: u8 = 16;
 #[ignore = "runs on real weights (test_model, and its projector mmproj.gguf beside it); run explicitly"]
 async fn a_mind_says_what_the_camera_shows_on_this_nodes_device() {
     let path = test_model();
-    let projector = path.with_file_name("mmproj.gguf");
-    assert!(projector.exists(), "no projector at {}", projector.display());
-    let config = LlamaCppConfig { model_path: path, mmproj_path: Some(projector), n_gpu_layers: -1, ..Default::default() };
-    let (backend, allocation, _started) = serving_as(config, 4096, NonZeroU32::MIN).await;
+    let eye = projector_beside(&path);
+    let (backend, allocation, _started) = serving_as(config(path, Some(eye)), 4096, NonZeroU32::MIN).await;
+    says_what_it_is_shown(&backend, allocation).await;
+}
+
+// what this catches (card 35e11ad2): a projector fetched while minds are served that waits for a restart, starts
+// another engine, or is announced by an engine that then cannot read a picture.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs on real weights (test_model, and its projector mmproj.gguf beside it); run explicitly"]
+async fn a_projector_that_comes_while_an_engine_serves_gives_it_sight() {
+    let path = test_model();
+    let eye = projector_beside(&path);
+    let (backend, allocation, mut started) = serving_as(config(path, None), 4096, NonZeroU32::MIN).await;
+    let before = started.state.now().incarnation();
+    assert_eq!(started.state.now().native_projection(), None, "it started without one");
+    tokio::task::block_in_place(|| backend.see(&eye)).expect("test: the engine takes it");
+    started.state.wait_for(|state| state.native_projection().is_some()).await.expect("test: it says it sees");
+    assert_eq!(started.state.now().incarnation(), before, "the same engine");
+    says_what_it_is_shown(&backend, allocation).await;
+    tokio::task::block_in_place(|| backend.see(&eye)).expect("test: a second one changes nothing");
+}
+
+async fn says_what_it_is_shown(backend: &LlamaCppBackend, allocation: GenerationAllocation) {
     let size = NonZeroU32::new(320).zip(NonZeroU32::new(240)).expect("test: nonzero");
     let mut camera = Camera::new(continuum_frame::SourceId(1), size, 3).expect("test: a camera");
     let binding = Binding::new(1);

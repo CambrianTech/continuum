@@ -193,6 +193,21 @@ impl ServingDaemonModule {
         }
     }
 
+    /// Say on the snapshot what the engine says of its projector: one can come to it while it serves.
+    pub(super) fn publish_sight(&self) {
+        let sees = self.server.native_projection().map(|incarnation| incarnation.get());
+        let came = self.serving_tx.send_if_modified(|snapshot| {
+            let new = snapshot.ready && sees.is_some() && snapshot.native_projection_incarnation != sees;
+            if new {
+                snapshot.native_projection_incarnation = sees;
+            }
+            new
+        });
+        if came {
+            Self::emit_serving(self.bus.get(), &self.serving_tx.borrow());
+        }
+    }
+
     /// Subscribe to the published serving plan. Consumers (scheduler, spawner)
     /// hold the receiver and react to plan changes — the ebb/flow seam.
     pub fn subscribe(&self) -> watch::Receiver<Option<ServingPlan>> {

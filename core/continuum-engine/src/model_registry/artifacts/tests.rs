@@ -130,6 +130,21 @@
         assert!(find_ggufs_under_snapshots(snap.path(), None).is_none());
     }
 
+    // what this catches: two models' weights in one directory, and the projector fetched for one of them given to the
+    // other, whose width it does not have.
+    #[test]
+    fn a_projector_named_for_its_model_is_that_models_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (seeing, other) = (dir.path().join("seeing-Q4_K_M.gguf"), dir.path().join("other-Q4_K_M.gguf"));
+        write_empty_gguf(&seeing);
+        write_empty_gguf(&other);
+        let own = projector_of(&seeing).expect("test: a named file");
+        write_empty_gguf(&own);
+        let sight = |weights: &PathBuf| resolve_mmproj_for_model(&model("org/m", None, Some(weights.clone())));
+        assert_eq!(sight(&seeing), Some(own));
+        assert_eq!(sight(&other), None);
+    }
+
     // what this catches: #440 — the ggml-org Qwen3.8 snapshot ships main + `mtp-*.gguf`
     // draft head + mmproj in ONE dir, and the draft downloads AFTER the main weights
     // (live ordering 2026-08-15: main 02:48, mtp 02:49). Without the mtp exclusion,

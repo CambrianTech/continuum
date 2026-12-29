@@ -514,6 +514,7 @@ fn serving_footprint_fn_resolves_live_catalog_weights() {
         ModelStatus {
             availability: Availability::NotDownloaded,
             verified: None,
+            projector: None,
         },
     );
     let resolve = serving_footprint_fn(&catalog);

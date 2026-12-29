@@ -49,10 +49,10 @@ pub struct Requested {
     pub type_v: KvCacheType,
 }
 
-/// What an engine's context can be shown, said once as the engine starts.
+/// What an engine's context can be shown: said as the engine starts, and again when a projector comes to it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Eye {
-    /// The model has no projector.
+    /// No projector is on this node for the model yet.
     Absent,
     /// A projection worker is installed, its row layout verified, and its frame route built: pictures and camera
     /// views are carried here.
@@ -103,6 +103,11 @@ impl EngineGeometry {
 }
 
 impl EngineGeometry {
+    /// A projection worker came to this engine while it served.
+    pub(super) fn sees(&mut self) {
+        self.projection = Eye::Frames;
+    }
+
     /// How it holds its minds' KV: per mind only where her block is a host-mapped file the device views (unified memory).
     pub fn holding(&self) -> crate::inference::weight_residency::KvHolding {
         match self.blocks_mapped {

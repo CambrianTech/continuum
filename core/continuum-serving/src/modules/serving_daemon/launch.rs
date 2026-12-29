@@ -824,7 +824,7 @@ impl ServingDaemonModule {
                 launched_cache_mib,
                 vision,
             );
-            if native && snapshot.ready && current() && target.model.has(crate::model_registry::Capability::Vision) {
+            if native && snapshot.ready && current() {
                 snapshot.native_projection_incarnation = server.native_projection().map(|id| id.get());
                 continuum_base::probe!(
                     class = "serving.vision.native", model = desired.as_str(),
