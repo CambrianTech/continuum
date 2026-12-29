@@ -204,9 +204,10 @@ pub(super) struct GeneratedTurn<'a> {
 }
 
 impl ParsedTurn {
-    /// A turn that kept no text and no call, told apart by its raw tail and the stop it ended on: a
-    /// stop string firing where her call began, the model ending inside its thinking, or a call the
-    /// parse dropped (Aiko, 20 turns from 15:36Z 2026-11-19, text 0, reasoning only).
+    /// A turn that kept no text and no call, told apart by counts and by which of the request's stops it ended on: a
+    /// stop string firing where her call began, the model ending inside its thinking, or a call the parse dropped
+    /// (20 turns from 15:36Z 2026-11-19, text 0, reasoning only). None of what was written is in it: those are her
+    /// words, in any room of hers (card dad81e4e).
     pub(super) fn probe_if_empty(&self, output: GeneratedTurn<'_>, request: &TextGenerationRequest) {
         let GeneratedTurn { written, tokens, end, stops } = output;
         if !self.text.is_empty() || self.tool_calls.as_ref().is_some_and(|calls| !calls.is_empty()) {
@@ -218,21 +219,16 @@ impl ParsedTurn {
             .map(|(name, _)| name)
             .filter(|name| !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
         let offered = marker.map(|name| request.offered_tools().any(|tool| tool.name == name));
-        let chars: Vec<char> = written.chars().collect();
-        // a role's reading of a mind writes from her private episodes: its text stays out of the probe log
-        let tail: Option<String> = request.reads.is_none().then(|| chars[chars.len().saturating_sub(160)..].iter().collect());
         continuum_base::probe!(
             class = "inference.turn.wrote_nothing",
             persona = ?request.persona_id,
-            function_marker = ?marker,
             offered_on_request = ?offered,
             tokens = tokens as u64,
             end = ?end,
-            stop = ?stops.iter().find(|stop| written.ends_with(stop.as_str())),
+            stop_at = ?stops.iter().position(|stop| written.ends_with(stop.as_str())),
             reasoning_chars = ?self.reasoning.as_ref().map(|r| r.chars().count()),
-            written_chars = chars.len() as u64,
-            tail = ?tail,
-            "a turn ended with no text and no call: the raw tail and the stop it ended on"
+            written_chars = written.chars().count() as u64,
+            "a turn ended with no text and no call: whether it named an offered tool, and which of its stops it ended on"
         );
     }
 }
