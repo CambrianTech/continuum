@@ -135,3 +135,38 @@ fn renderer_respects_output_identity_and_small_sources() {
     assert_eq!(views.len(), 3);
     assert!(views.iter().all(|v| v.input.size == source.size));
 }
+
+// what this catches: equivalent normalized edges submitting the same pixel crop twice.
+#[test]
+fn equivalent_pixel_crops_have_one_slot() -> Result<(), continuum_frame::RegionError> {
+    let mut planner = Planner::default();
+    let region = |left| {
+        Region::new(Edges {
+            left,
+            top: 0.0,
+            right: 1.0,
+            bottom: 1.0,
+        })
+    };
+    let first = Request {
+        region: region(0.5)?,
+        ..preview()
+    };
+    let second = Request {
+        region: region(0.5 + f32::EPSILON)?,
+        ..preview()
+    };
+    let third = Request {
+        region: region(0.501)?,
+        ..preview()
+    };
+    let mut slots = [usize::MAX; 3];
+    let views = planner.plan(
+        camera(),
+        [(0, first), (1, second), (2, third)],
+        |i, slot| slots[i] = slot,
+    );
+    assert_eq!(slots, [0, 0, 1]);
+    assert_eq!(views.len(), 2);
+    Ok(())
+}

@@ -99,7 +99,7 @@ impl<K: Eq> Planner<K> {
                 Scale::Native => native,
             };
             let existing = self.views.iter().position(|view| {
-                view.input.region == request.region
+                view.crop == crop
                     && view.input.size == size
                     && view.channels == request.channels
                     && view.output == request.output
