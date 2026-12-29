@@ -5,6 +5,8 @@
 //! renderer adapters supply the same descriptors. SAGE owns placement, cadence,
 //! access, allocation and completion. See SAGE-MEDIA-ENDPOINTS.md.
 
+#![doc = include_str!("../README.md")]
+
 use continuum_frame::{FrameView, PixelCrop, Pixels, Preview, Region, SurfaceDesc};
 
 /// Limit the upright crop before a transfer. Native resolution is explicit.
