@@ -68,7 +68,6 @@ pub fn apply_think(think: crate::ai::types::Think, body: &mut Value) -> Option<u
 /// a tail the body cannot send is refused as [`InferenceError::TailToolsUnreachable`]: dropping
 /// it would leave her a head without verbs she was told she could call.
 ///
-///
 /// A role's reading of a mind (`request.reads`) is refused here as `InferenceError::ReadingUncarried`, before anything
 /// else is decided: `reads` is never serialized, so on a wire it would arrive as the role's own request with no room.
 ///
@@ -82,9 +81,7 @@ pub(crate) fn finish_body(
     think: crate::ai::types::Think,
     body: &mut Value,
 ) -> Result<(), crate::ai::inference_error::InferenceError> {
-    if request.reads.is_some() {
-        return Err(crate::ai::inference_error::InferenceError::ReadingUncarried);
-    }
+    crate::ai::adapter::refuse_reading(request)?;
     // Her thinking is her think term's alone (`apply_think`): bounded at what her caller sized from
     // her measured need, so the answer keeps its measured room.
     if let Some(budget) = apply_think(think, body) {

@@ -593,3 +593,23 @@ async fn the_grid_lane_carries_a_think_budget_only_to_a_seat_that_advertises_it(
     let plain = RemoteInferenceRequest::new(req("act")).wire_params().expect("serializable");
     assert!(plain.get("think").is_none(), "no budget, no field");
 }
+
+// what this catches (Cormac on #6745): a role's reading of a mind sent to a peer. `reads` is never serialized, so the
+// peer would run it as the role's own open request, on ANOTHER node. Refused typed; nothing reaches the transport.
+#[tokio::test]
+async fn a_roles_reading_of_a_mind_never_reaches_a_peer() {
+    use crate::ai::adapter::DispatchTermsPolicy;
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = sent.clone();
+    let transport = StubInferenceTransport::new(move |_| {
+        counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(RemoteInferenceError::Transport { message: "not reached".to_string() })
+    });
+    let adapter = AircRemoteInferenceAdapter::new(transport).with_target_peer(uuid::Uuid::new_v4().to_string());
+    let (sink, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let reading = TextGenerationRequest { reads: Some(uuid::Uuid::from_u128(7)), ..req("read") };
+    let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
+    let refused = adapter.generate_admitted(reading, terms, sink).await;
+    assert_eq!(refused.err(), Some(crate::ai::inference_error::InferenceError::ReadingUncarried));
+    assert_eq!(sent.load(std::sync::atomic::Ordering::SeqCst), 0, "nothing was sent");
+}
