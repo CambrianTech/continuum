@@ -273,8 +273,15 @@ impl PressureBroker {
     /// eviction was possible" and "eviction freed N bytes" — operators
     /// see both signals on the same surface.
     fn emit_alert(&self, alert: PressureAlert) {
-        tracing::warn!(
+        // The kernel broker's line went out through ModuleLogger (runtime::logger), whose emit
+        // IS this event! on the clog target. Machine cannot name kernel, so the emit shape
+        // crosses rather than the logger object: same target, level, fields and words — and no
+        // counted log site is added, because writes.rs's LOGS list does not name event! and
+        // ModuleLogger itself emits through it. (#6747 ruling: Fable + Cormac — move emit_alert
+        // as it was; warn_fmt cannot cross the crate line.)
+        tracing::event!(
             target: CLOG_TARGET,
+            tracing::Level::WARN,
             category = "modules/pressure-broker",
             component = "pressure-broker",
             "PressureAlert tier={} pool={} pressure={:.2} bytes_freed={} action_taken={}",
