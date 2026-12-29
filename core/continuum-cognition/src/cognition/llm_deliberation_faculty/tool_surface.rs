@@ -102,7 +102,7 @@ impl LlmDeliberationFaculty {
     /// Her hands for this act, every verb whole: her activity's surface (her core hands, or the
     /// room's recipe, with her held cards' moves) and her learned head's verbs.
     pub fn select_tool_surface(&self, ws: &Workspace) -> SelectedSurface {
-        let activity = self.surface.select(&ws.room_affordances, &ws.held.move_commands());
+        let activity = self.surface.select(&ws.room_affordances, &ws.moves());
         self.with_learned_head(activity)
     }
 

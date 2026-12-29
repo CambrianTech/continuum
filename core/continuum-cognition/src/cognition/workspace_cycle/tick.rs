@@ -40,11 +40,18 @@ impl WorkspaceCycle {
             Some(body) => crate::cognition::admission_clock::stage("board_walk.held_work", crate::cognition::extensions::held_work(body.persona_id)).await,
             None => None,
         };
+        // What is before her eyes in the activity's room: the look is in her hands while a camera is.
+        let eyes = self.acting().and_then(|body| Some((body.persona_id, crate::media::perception_registry().get(&body.persona_id)?)));
+        let in_view = match eyes {
+            Some((her, buffer)) if buffer.shows(her, activity_room_id) => InView::Camera,
+            Some(_) | None => InView::Nothing,
+        };
         let mut ws = Workspace::from_burst(burst)
             .with_cycle(cycle)
             .with_attention(framing.attention)
             .workspace_deliverable(framing.workspace_deliverable)
             .room_affordances(room_affordances)
+            .in_view(in_view)
             .held_work(held.unwrap_or_default()) // unwrap_or_default: no read this tick carries no held work, never a fabricated board
             // #169: hand this turn the live streaming sink if the caller set one
             // (service_loop, just before a streamed Speak); `None` otherwise.
