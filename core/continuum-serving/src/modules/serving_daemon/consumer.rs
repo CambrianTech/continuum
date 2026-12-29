@@ -84,7 +84,7 @@ impl crate::modules::serving_prompt_cache::PromptCacheControl for EnginePromptCa
     async fn set_limit(
         &self,
         limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::engine_control::PromptCacheLimit, crate::inference::llama_server::LlamaServerError> {
+    ) -> Result<crate::inference::engine_control::PromptCacheLimit, crate::inference::engine_control::LlamaServerError> {
         self.0.set_prompt_cache_limit(limit_mib).await
     }
 }

@@ -58,7 +58,7 @@ pub(super) fn target(id: &str) -> ServingTarget {
 pub async fn exercise_prepared_restore<F, Fut>(mut command: tokio::process::Command, exercise: F)
 where
     F: FnOnce(
-        Arc<dyn LlamaServerControl>,
+        Arc<LlamaServerProcess>,
         crate::inference::slots::EngineGeneration,
         String,
         tokio::task::JoinHandle<()>,

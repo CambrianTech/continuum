@@ -155,15 +155,6 @@ impl LlamaServerControl for FakeControl {
     fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
         crate::inference::engine_control::StreamLayout::Roster
     }
-
-    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
-        self.verified_launch.clone()
-    }
-    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
-        self.verified_launch
-            .as_ref()
-            .map(|launch| launch.identity.clone())
-    }
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
         match &self.probe {
             Ok(v) => Ok(v.clone()),
@@ -227,6 +218,21 @@ impl LlamaServerControl for FakeControl {
     async fn decode_smoke_ok(&self) -> bool {
         self.decode_ok
     }
+    fn owns_child(&self) -> bool {
+        self.owns
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for FakeControl {
+    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
+        self.verified_launch.clone()
+    }
+    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
+        self.verified_launch
+            .as_ref()
+            .map(|launch| launch.identity.clone())
+    }
     async fn slots_activity_fingerprint(&self) -> Option<u64> {
         self.slots_busy
             .as_ref()
@@ -237,9 +243,6 @@ impl LlamaServerControl for FakeControl {
     }
     fn pool_launch(&self) -> Option<super::PoolLaunch> {
         self.partitioned.then_some(super::PoolLaunch::FixedSlots)
-    }
-    fn owns_child(&self) -> bool {
-        self.owns
     }
     async fn record_observed_placement(&self) {
         self.placements_recorded.fetch_add(1, Ordering::SeqCst);

@@ -69,7 +69,7 @@ use smoke::{
 mod placement_config;
 pub use placement_config::{main_lane_placement, placement_from_config, serving_pool_kind};
 use crate::inference::engine_control::{
-    cold_expert_offload_ot, AdapterEntry, LanePlacement, LeaseKind, PromptCacheLimit, PromptCacheRefusal, ServingTarget, StreamLayout,
+    cold_expert_offload_ot, AdapterEntry, LanePlacement, LeaseKind, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
 };
 mod kv_support;
 use kv_support::ensure_engine_kv_support_recorded;
@@ -140,15 +140,18 @@ pub(crate) use slot_work::InFlightSlotGuard;
 #[cfg(test)]
 pub(crate) use slot_work::slot_work_of;
 
-mod control;
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;
 mod prompt_cache_limit;
-pub use control::{
-    Heartbeat,
-    EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,
-    AdapterChangeRefusal, LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
-    ObservedGeometry, OwnedServingTarget, Reconciling, ServingLifecycleCheck,
+mod process_owner;
+pub use process_owner::{
+    EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, ObservedGeometry, OwnedEngineIdentity,
+    OwnedRestoreSession, OwnedServingTarget, ProcessOwner, Served, Serving,
+};
+mod reconciling;
+pub use reconciling::{EnsureOutcome, Reconciling};
+use crate::inference::engine_control::{
+    AdapterChangeRefusal, Heartbeat, LlamaServerControl, LlamaServerError, ServingLifecycleCheck,
 };
 mod prepared_launch;
 use prepared_launch::{unsupported_launch_environment, PreparedLocalLaunch};

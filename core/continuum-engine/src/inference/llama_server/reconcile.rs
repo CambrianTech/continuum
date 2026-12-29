@@ -13,7 +13,7 @@ use super::*;
 /// fake. `Unreachable` from the probe means "nothing up" → serve; any other
 /// probe error degrades rather than blindly relaunching over a sick server.
 #[cfg(test)]
-pub async fn ensure_model_serving<C: LlamaServerControl + ?Sized>(
+pub async fn ensure_model_serving<C: LlamaServerControl + ProcessOwner>(
     ctrl: &C,
     target: &ServingTarget,
     // Force a decode SMOKE-PROBE even on a child we own, bypassing the "trusted
@@ -26,30 +26,33 @@ pub async fn ensure_model_serving<C: LlamaServerControl + ?Sized>(
 ) -> EnsureOutcome {
     let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
     let operation = gate.try_operation().expect("test: a fresh gate is free");
-    ensure_model_serving_if_current(ctrl, target, force_probe, Reconciling { current: &|| true, operation: &operation }).await
+    ensure_model_serving_if_current(Serving::by_process(ctrl), target, force_probe, Reconciling { current: &|| true, operation: &operation }).await
 }
 
 
 pub async fn ensure_model_serving_if_current<C: LlamaServerControl + ?Sized>(
-    ctrl: &C,
+    serving: Serving<'_, C>,
     target: &ServingTarget,
     force_probe: bool,
     reconciling: Reconciling<'_>,
 ) -> EnsureOutcome {
-    let outcome = serve_or_adopt(ctrl, target, force_probe, reconciling).await;
+    let Serving { control: ctrl, process } = serving;
+    let outcome = serve_or_adopt(Serving { control: ctrl, process }, target, force_probe, reconciling).await;
     // Every adoption, whichever rail took it (an owned child, a decode-proven orphan, a busy
     // one), records the lane's placement when its record lacks one (card 22aa3379).
     // Every adoption also follows the engine's log relay: a no-op for one already followed.
     if matches!(outcome, EnsureOutcome::AlreadyServing) {
-        ctrl.record_observed_placement().await;
-        ctrl.follow_engine_log();
-        ctrl.publish_served_lane();
+        if let Some(process) = process {
+            process.record_observed_placement().await;
+            process.follow_engine_log();
+            process.publish_served_lane();
+        }
     }
     outcome
 }
 
 async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
-    ctrl: &C,
+    serving: Serving<'_, C>,
     target: &ServingTarget,
     // Force a decode SMOKE-PROBE even on a child we own, bypassing the "trusted
     // thereafter" short-circuit. The serving daemon's liveness heartbeat sets this after
@@ -60,6 +63,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
     force_probe: bool,
     reconciling: Reconciling<'_>,
 ) -> EnsureOutcome {
+    let Serving { control: ctrl, process } = serving;
     let Reconciling { current, operation } = reconciling;
     match ctrl.finish_pending_readiness(current).await {
         Ok(()) => {}
@@ -198,7 +202,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             // produce NOW: a different decision is a stale lane and relaunches once, the
             // probe naming both. Unknown (no argv, a fake) is not a mismatch.
             let planned_kv = crate::inference::kv_cache_plan::resolve();
-            let running_kv = ctrl.launch_kv();
+            let running_kv = process.and_then(|process| process.launch_kv());
             let kv_ok = running_kv.as_ref().is_none_or(|r| {
                 r.cache_type_or_default().eq_ignore_ascii_case(&planned_kv.cache_type)
                     && r.flash_attn == planned_kv.flash_attn
@@ -207,7 +211,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             // 2026-11-03) is moved to the shared pool by one relaunch; after that no window,
             // lane or cache change ever relaunches it. Unknown (no argv, a fake) is not a
             // mismatch.
-            let pool_ok = match ctrl.pool_launch() {
+            let pool_ok = match process.and_then(|process| process.pool_launch()) {
                 Some(launch) => launch.current(),
                 None => {
                     // Unknown is not a mismatch (no spurious relaunch), but it is said, so a
@@ -320,11 +324,11 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
                 // advanced during the probe's own window is alive by its own account and
                 // is adopted; the heartbeat keeps verifying it from there. A FROZEN or
                 // unreadable fingerprint is the wedge signature and is reaped as before.
-                let before = ctrl.slots_activity_fingerprint().await;
+                let before = slots_fingerprint(process).await;
                 if ctrl.decode_smoke_ok().await {
                     return EnsureOutcome::AlreadyServing;
                 }
-                let after = ctrl.slots_activity_fingerprint().await;
+                let after = slots_fingerprint(process).await;
                 if judge_smoke_miss(before, after) == SmokeMissVerdict::AliveViaSlotProgress {
                     continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.adopt_busy_alive",
                         model = target.model_id(),
@@ -352,7 +356,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
 
     // Drop also runs on cancellation: only an actual launch-stage advance consumes
     // this pair. A refused checkpoint must remain eligible on the next tick.
-    let _attempt = super::convergence_attempt::ConvergenceAttempt::new(ctrl, convergence_pair);
+    let _attempt = super::convergence_attempt::ConvergenceAttempt::new(process, convergence_pair);
     match ctrl.serve_if_current(target, current).await {
         Ok(()) => {
             // A fresh lane starts with a CLEAN failure record. `serve` kills the old
@@ -365,7 +369,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             // comment on `reset_real_decode_failures` always promised "the freshly
             // relaunched lane starts clean" — this is the site that makes it true.
             reset_real_decode_failures();
-            mark_engine_proven(ctrl.owned_serving_target().map(|t| t.engine_program));
+            mark_engine_proven(process.and_then(|process| process.owned_serving_target()).map(|t| t.engine_program));
             observe_launched_engine(ctrl, target.model_id()).await;
             EnsureOutcome::Spawned {
                 model: target.model_id().to_string(),
@@ -384,7 +388,7 @@ async fn serve_or_adopt<C: LlamaServerControl + ?Sized>(
             match ctrl.serve_if_current(target, current).await {
                 Ok(()) => {
                     reset_real_decode_failures();
-                    mark_engine_proven(ctrl.owned_serving_target().map(|t| t.engine_program));
+                    mark_engine_proven(process.and_then(|process| process.owned_serving_target()).map(|t| t.engine_program));
                     observe_launched_engine(ctrl, target.model_id()).await;
                     EnsureOutcome::Spawned {
                         model: target.model_id().to_string(),
@@ -466,5 +470,13 @@ async fn keep_incumbent<C: LlamaServerControl + ?Sized>(
     };
     EnsureOutcome::Degraded {
         reason: format!("retiring the incumbent was refused ({why}) and it cannot serve the target: {unfit}"),
+    }
+}
+
+/// The `/slots` activity of the process serving this engine; `None` where no process does, as where it cannot say.
+async fn slots_fingerprint(process: Option<&dyn ProcessOwner>) -> Option<u64> {
+    match process {
+        Some(process) => process.slots_activity_fingerprint().await,
+        None => None,
     }
 }

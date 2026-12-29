@@ -53,7 +53,7 @@ async fn an_empty_plan_takes_the_live_lane_down_once() {
         gpu,
         system,
         test_resource_daemon(),
-        server,
+        crate::inference::llama_server::Served::by_process(server),
         Arc::new(ModelCatalog::from_registry(&empty)),
         test_pin_store(),
         super::test_serving(),

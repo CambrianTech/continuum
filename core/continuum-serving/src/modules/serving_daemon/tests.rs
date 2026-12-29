@@ -27,7 +27,8 @@ use crate::inference::planning::serving_plan::footprint::apply_kv_quantization;
 
 pub(super) const GB: u64 = 1_000_000_000;
 
-use crate::inference::llama_server::LlamaServerError;
+use crate::inference::engine_control::LlamaServerError;
+use crate::inference::llama_server::ProcessOwner;
 use std::sync::atomic::AtomicUsize;
 
 /// Fake serving control: counts serve() calls and reports nothing live
@@ -35,7 +36,7 @@ use std::sync::atomic::AtomicUsize;
 /// stub for the reconcile WIRING; the reconcile DECISION itself is tested in
 /// `inference::llama_server` against its own fake.
 pub(super) struct FakeServer {
-    heartbeat: crate::inference::llama_server::Heartbeat,
+    heartbeat: crate::inference::engine_control::Heartbeat,
     serves: Arc<AtomicUsize>,
     idles: Arc<AtomicUsize>,
     ok: bool,
@@ -69,7 +70,7 @@ impl FakeServer {
             ok,
             idles: Arc::new(AtomicUsize::new(0)),
             smoke_ok: Arc::new(AtomicBool::new(true)),
-            heartbeat: crate::inference::llama_server::Heartbeat::External,
+            heartbeat: crate::inference::engine_control::Heartbeat::External,
             wedge: Default::default(),
             slots_fp: Default::default(),
             paging_endpoint: None,
@@ -86,7 +87,7 @@ impl FakeServer {
 
 #[async_trait]
 impl LlamaServerControl for FakeServer {
-    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat { self.heartbeat }
+    fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat { self.heartbeat }
 
     fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
         crate::inference::engine_control::StreamLayout::Roster
@@ -100,11 +101,6 @@ impl LlamaServerControl for FakeServer {
 
     fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
         Some(self.wedge.clone())
-    }
-
-    fn owned_serving_target(&self) -> Option<crate::inference::llama_server::OwnedServingTarget> {
-        self.verified_reads.fetch_add(1, Ordering::SeqCst);
-        None
     }
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
         if let Some(effect) = &self.probe_effect {
@@ -168,6 +164,14 @@ impl LlamaServerControl for FakeServer {
         // liveness-heartbeat tests) independently of the control plane; defaults
         // true (a healthy fake decodes).
         self.smoke_ok.load(Ordering::Relaxed)
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for FakeServer {
+    fn owned_serving_target(&self) -> Option<crate::inference::llama_server::OwnedServingTarget> {
+        self.verified_reads.fetch_add(1, Ordering::SeqCst);
+        None
     }
     async fn slots_body(&self) -> Option<serde_json::Value> {
         self.slots_reads.fetch_add(1, Ordering::SeqCst);
@@ -315,7 +319,7 @@ async fn cancelled_exclusive_teacher_restores_real_owned_child() {
 // inputs, a real child, and the actual HTTP checkpoint acknowledgement.
 #[cfg(windows)]
 pub(crate) async fn exercise_cancelled_exclusive_teacher(
-    server: Arc<dyn LlamaServerControl>,
+    server: Arc<crate::inference::llama_server::LlamaServerProcess>,
     generation: crate::inference::slots::EngineGeneration,
     root: &str,
     checkpoint_http: JoinHandle<()>,
@@ -447,14 +451,14 @@ pub(crate) async fn exercise_cancelled_exclusive_teacher(
     );
 }
 
-pub(super) fn daemon_with(server: Arc<dyn LlamaServerControl>) -> ServingDaemonModule {
+pub(super) fn daemon_with<T: LlamaServerControl + ProcessOwner + 'static>(server: Arc<T>) -> ServingDaemonModule {
     daemon_on_card(server, 53 * GB)
 }
 
 /// The same daemon on a card of a chosen size — the host floor is derived from
 /// PHYSICAL VRAM, so a test about "a genuinely small box" must give it one.
-pub(super) fn daemon_on_card(
-    server: Arc<dyn LlamaServerControl>,
+pub(super) fn daemon_on_card<T: LlamaServerControl + ProcessOwner + 'static>(
+    server: Arc<T>,
     vram_bytes: u64,
 ) -> ServingDaemonModule {
     daemon_on_authority(server, vram_bytes, test_resource_daemon())
@@ -463,8 +467,8 @@ pub(super) fn daemon_on_card(
 /// The harness daemon over a memory authority the test drives (its capacity source, its
 /// leases, its consumers): the owner-to-planner boundary (`host_budget_snapshot`) then reads a
 /// board the test controls.
-pub(super) fn daemon_on_authority(
-    server: Arc<dyn LlamaServerControl>,
+pub(super) fn daemon_on_authority<T: LlamaServerControl + ProcessOwner + 'static>(
+    server: Arc<T>,
     vram_bytes: u64,
     resource_daemon: Arc<ResourceDaemon>,
 ) -> ServingDaemonModule {
@@ -474,7 +478,7 @@ pub(super) fn daemon_on_authority(
         gpu,
         system,
         resource_daemon,
-        server,
+        crate::inference::llama_server::Served::by_process(server),
         test_catalog(),
         test_pin_store(),
         test_serving(),

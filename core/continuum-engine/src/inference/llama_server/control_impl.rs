@@ -14,14 +14,6 @@ impl LlamaServerControl for LlamaServerProcess {
             .paging_recovery_required()
     }
 
-    fn mmproj_on_lane(&self) -> Option<bool> {
-        LlamaServerProcess::mmproj_on_lane(self)
-    }
-
-    fn launched_prompt_cache_mib(&self) -> Option<u32> {
-        LlamaServerProcess::launched_prompt_cache_mib(self)
-    }
-
     async fn set_prompt_cache_limit(&self, limit_mib: std::num::NonZeroU64) -> Result<super::PromptCacheLimit, LlamaServerError> {
         super::prompt_cache_limit::post_prompt_cache_limit(&self.client, &self.root, limit_mib).await
     }
@@ -305,6 +297,81 @@ impl LlamaServerControl for LlamaServerProcess {
         }
     }
 
+    fn owns_child(&self) -> bool {
+        self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() // unwrap_or_else: a poisoned lock still holds the child handle; whether one exists is a plain read
+    }
+
+    fn served_incarnation(&self) -> Option<crate::inference::engine_residency::EngineIncarnation> {
+        let (_host, port) = split_host_port(&self.root);
+        crate::inference::lane_registry::live_incarnation().filter(|lane| lane.port == port)
+    }
+
+    async fn served_template_overhead(&self) -> Option<Vec<super::template_overhead::TemplateSample>> {
+        super::template_overhead::measure(&self.client, &self.root).await
+    }
+
+    fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
+        self.wedge.clone()
+    }
+
+    async fn idle(&self) -> Result<(), LlamaServerError> {
+        self.idle_if_current(&|| true).await
+    }
+
+    async fn idle_if_current(
+        &self,
+        current: &ServingLifecycleCheck<'_>,
+    ) -> Result<(), LlamaServerError> {
+        let endpoint = crate::inference::slots::directory().endpoint(&self.root);
+        let _transition = endpoint
+            .transition_if(current)
+            .await
+            .map_err(|()| LlamaServerError::Superseded)?;
+        let had_own_child = self.child.lock().unwrap().is_some(); // unwrap: poisoned = a prior panic mid-kill; same policy as kill_child's lock
+        self.kill_child();
+        let (_host, port) = split_host_port(&self.root);
+        // An owned child is already retiring under its actual process handle.
+        // Canonical reclaim is for an adopted/orphan lane, not a second signal
+        // followed by pidfile deletion before our owned child has reported exit.
+        let reclaimed = if self.is_live_lane && !had_own_child {
+            Some(format!("{:?}", crate::inference::lane_pidfile::reclaim(port).await))
+        } else {
+            None
+        };
+        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.lane.idled",
+            port,
+            killed_own_child = had_own_child, // Legacy field: signal requested, not proof of exit.
+            reclaim = reclaimed.as_deref().unwrap_or("owned child or non-live lane"), // unwrap_or: None labels the deliberate absence of canonical reclaim, not observed process exit
+            "lane retirement requested on an empty plan; owned-child exit remains independently observed"
+        );
+        Ok(())
+    }
+
+    async fn serve(&self, target: &ServingTarget) -> Result<(), LlamaServerError> {
+        self.serve_if_current(target, &|| true).await
+    }
+
+    async fn serve_if_current(
+        &self,
+        target: &ServingTarget,
+        current: &ServingLifecycleCheck<'_>,
+    ) -> Result<(), LlamaServerError> {
+        let prepared = self.prepare_local_launch(target).await?;
+        self.launch_prepared(Arc::new(prepared), current, None, None)
+            .await
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for LlamaServerProcess {
+    fn mmproj_on_lane(&self) -> Option<bool> {
+        LlamaServerProcess::mmproj_on_lane(self)
+    }
+
+    fn launched_prompt_cache_mib(&self) -> Option<u32> {
+        LlamaServerProcess::launched_prompt_cache_mib(self)
+    }
+
     async fn slots_activity_fingerprint(&self) -> Option<u64> {
         // Control-plane read (`/slots` is on the HTTP thread, answers while compute
         // is saturated). Any failure → None: the caller must not read a fetch error
@@ -354,10 +421,6 @@ impl LlamaServerControl for LlamaServerProcess {
         slots_max_inflight_prompt_tokens_of(&body)
     }
 
-    fn owns_child(&self) -> bool {
-        self.child.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some() // unwrap_or_else: a poisoned lock still holds the child handle; whether one exists is a plain read
-    }
-
     async fn record_observed_placement(&self) {
         self.stamp_observed_placement().await;
     }
@@ -368,15 +431,6 @@ impl LlamaServerControl for LlamaServerProcess {
 
     fn publish_served_lane(&self) {
         crate::inference::lane_registry::sync_live();
-    }
-
-    fn served_incarnation(&self) -> Option<crate::inference::engine_residency::EngineIncarnation> {
-        let (_host, port) = split_host_port(&self.root);
-        crate::inference::lane_registry::live_incarnation().filter(|lane| lane.port == port)
-    }
-
-    async fn served_template_overhead(&self) -> Option<Vec<super::template_overhead::TemplateSample>> {
-        super::template_overhead::measure(&self.client, &self.root).await
     }
 
     fn launch_kv(&self) -> Option<crate::inference::lane_process::LaunchKv> {
@@ -391,10 +445,6 @@ impl LlamaServerControl for LlamaServerProcess {
         let record = crate::inference::lane_registry::live_lane().filter(|r| r.port == port)?;
         let argv = crate::inference::lane_process::command_args(record.pid)?;
         Some(super::shared_pool::pool_launch(&argv))
-    }
-
-    fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
-        self.wedge.clone()
     }
 
     fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
@@ -450,55 +500,8 @@ impl LlamaServerControl for LlamaServerProcess {
         Ok(receipt.identity.generation.exit())
     }
 
-    async fn idle(&self) -> Result<(), LlamaServerError> {
-        self.idle_if_current(&|| true).await
-    }
-
-    async fn idle_if_current(
-        &self,
-        current: &ServingLifecycleCheck<'_>,
-    ) -> Result<(), LlamaServerError> {
-        let endpoint = crate::inference::slots::directory().endpoint(&self.root);
-        let _transition = endpoint
-            .transition_if(current)
-            .await
-            .map_err(|()| LlamaServerError::Superseded)?;
-        let had_own_child = self.child.lock().unwrap().is_some(); // unwrap: poisoned = a prior panic mid-kill; same policy as kill_child's lock
-        self.kill_child();
-        let (_host, port) = split_host_port(&self.root);
-        // An owned child is already retiring under its actual process handle.
-        // Canonical reclaim is for an adopted/orphan lane, not a second signal
-        // followed by pidfile deletion before our owned child has reported exit.
-        let reclaimed = if self.is_live_lane && !had_own_child {
-            Some(format!("{:?}", crate::inference::lane_pidfile::reclaim(port).await))
-        } else {
-            None
-        };
-        continuum_base::probe!(target: "continuum_core::inference::llama_server", class = "serving.lane.idled",
-            port,
-            killed_own_child = had_own_child, // Legacy field: signal requested, not proof of exit.
-            reclaim = reclaimed.as_deref().unwrap_or("owned child or non-live lane"), // unwrap_or: None labels the deliberate absence of canonical reclaim, not observed process exit
-            "lane retirement requested on an empty plan; owned-child exit remains independently observed"
-        );
-        Ok(())
-    }
-
-    async fn serve(&self, target: &ServingTarget) -> Result<(), LlamaServerError> {
-        self.serve_if_current(target, &|| true).await
-    }
-
     fn last_launch_generation(&self) -> Option<crate::inference::slots::EngineGeneration> {
         self.last_started.lock().clone()
-    }
-
-    async fn serve_if_current(
-        &self,
-        target: &ServingTarget,
-        current: &ServingLifecycleCheck<'_>,
-    ) -> Result<(), LlamaServerError> {
-        let prepared = self.prepare_local_launch(target).await?;
-        self.launch_prepared(Arc::new(prepared), current, None, None)
-            .await
     }
 
     async fn validate_owned_launch(
