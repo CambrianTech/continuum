@@ -331,7 +331,7 @@ fn a_read_cost_by_depth_is_this_incarnations_unswitched_prefill_steps() {
     }
     let Some(cost) = history.depth_cost() else { panic!("three full steps were kept") };
     assert_eq!((cost.steps, cost.bands.len()), (3, 2));
-    assert_eq!(cost.read(1_024, 2_048), Some(Duration::from_millis(1_024)));
+    assert_eq!(cost.read(1_024, 2_048), Some(Duration::from_micros(1_024 * 992)), "a token cost 1,000 us, counted at its bucket floor");
     assert_eq!(cost.read(1_024, 70_000), None, "the bands between were never measured");
     let mut saved = Vec::new();
     history.save(&mut saved);

@@ -18,19 +18,20 @@ use std::time::Duration;
 
 use super::measured::Chunk;
 
-/// The cost of a token in one depth band.
+/// The cost of a token in the part of one depth band that was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DepthBand {
-    /// The band's depths, `from` inclusive to `to` exclusive.
+    /// The depths chunks covered in this band, `from` inclusive to `to` exclusive: the band's own bounds only
+    /// where chunks reached them. A gap between two chunks inside one band is not told apart from it.
     pub from: u64,
     pub to: u64,
-    /// The full chunks whose middle fell in it.
+    /// The full chunks that read any of it.
     pub steps: u64,
-    /// The median of those steps' microseconds per token.
+    /// The median of those chunks' microseconds per token, low by under a sixteenth (see [`bucket`]).
     pub median_us_per_token: u64,
 }
 
-/// The least-squares line over every kept step: microseconds a token at depth zero, and per token of depth.
+/// The least-squares line over every kept chunk: microseconds a token at depth zero, and per token of depth.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Fit {
     pub base_us_per_token: f64,
@@ -42,53 +43,84 @@ pub struct Fit {
 pub struct DepthCost {
     /// The full chunk size the measurements are of.
     pub chunk: u64,
-    /// The chunks it stands on, over all bands.
+    /// The chunks it stands on.
     pub steps: u64,
-    /// The shallowest and deepest chunk middles measured.
+    /// The shallowest depth a kept chunk began at, and the deepest one ended at.
     pub shallowest: u64,
     pub deepest: u64,
-    /// The measured bands, shallowest first. A band with no step is absent.
+    /// The measured bands, shallowest first. A band no chunk read is absent.
     pub bands: Vec<DepthBand>,
-    /// The line over the same steps: `None` until two depths were measured.
+    /// The line over the same chunks: `None` until two depths were measured.
     pub fit: Option<Fit>,
 }
 
 impl DepthCost {
-    /// The time to read the tokens from depth `from` to `to`, summed over the bands the span crosses at
-    /// each band's own median. `None` when the span is empty or crosses a band nothing was measured in.
+    /// The time to read the tokens from depth `from` to `to`, each at the median of the band it lies in. `None`
+    /// when the span is empty or any token of it lies at a depth no kept chunk read.
     pub fn read(&self, from: u64, to: u64) -> Option<Duration> {
         if from >= to {
             return None;
         }
-        let mut micros = 0u64;
-        for index in band_of(from)..=band_of(to - 1) {
-            let (low, high) = band_bounds(index);
-            let band = self.bands.iter().find(|band| band.from == low)?;
-            let tokens = to.min(high) - from.max(low);
+        let (mut at, mut micros) = (from, 0u64);
+        while at < to {
+            let band = self.bands.iter().find(|band| band.from <= at && at < band.to)?;
+            let tokens = to.min(band.to) - at;
             micros = micros.checked_add(tokens.checked_mul(band.median_us_per_token)?)?;
+            at += tokens;
         }
         Some(Duration::from_micros(micros))
     }
 }
 
-/// The band a depth falls in: the power of two at or below it (depth 0 reads as 1).
+/// The deepest depth a chunk may end at: half the depths a `u64` counts, so no band's bound overflows. No
+/// window comes within fifty binary orders of it.
+const DEEPEST: u64 = 1 << (u64::BITS - 1);
+
+/// The band a depth under [`DEEPEST`] falls in: the power of two at or below it, depth 0 with depth 1.
 fn band_of(depth: u64) -> u32 {
-    depth.max(1).ilog2()
+    (depth | 1).ilog2() // the low bit set: depth 0 shares depth 1's band, every other depth keeps its own
 }
 
-/// A band's depths: `[2^index, 2^(index+1))`, the first band taking depth 0 as well.
+/// A band's depths: `[2^index, 2^(index+1))`, the first band taking depth 0 as well; for the bands under [`DEEPEST`].
 fn band_bounds(index: u32) -> (u64, u64) {
-    let low = if index == 0 { 0 } else { 1u64 << index };
-    (low, 1u64 << (index + 1))
+    (if index == 0 { 0 } else { 1u64 << index }, 1u64 << (index + 1))
+}
+
+/// The bucket a cost in microseconds per token is counted in: exact under 32, then sixteen to each doubling, so a
+/// band holds at most 976 counts however many costs occur and a bucket's floor is under a sixteenth below any
+/// cost in it.
+fn bucket(cost: u64) -> u16 {
+    let doubling = match cost.checked_ilog2() {
+        Some(doubling) if doubling >= 5 => doubling,
+        Some(_) | None => return cost as u16,
+    };
+    (32 + (doubling - 5) * 16 + ((cost >> (doubling - 4)) & 15) as u32) as u16
+}
+
+/// The lowest cost counted in `bucket`.
+fn floor_of(bucket: u16) -> u64 {
+    if bucket < 32 {
+        return u64::from(bucket);
+    }
+    let (doubling, sixteenth) = (5 + u32::from(bucket - 32) / 16, u64::from(bucket - 32) % 16);
+    (16 + sixteenth) << (doubling - 4)
+}
+
+/// One band's kept chunks.
+#[derive(Debug, Clone)]
+struct Kept {
+    /// The depths chunks covered in it.
+    covered: (u64, u64),
+    steps: u64,
+    /// How many chunks cost each [`bucket`].
+    costs: BTreeMap<u16, u64>,
 }
 
 /// The kept chunks of one Core or one mind.
 #[derive(Debug, Clone, Default)]
 pub struct DepthBands {
     chunk: u64,
-    /// Per band, how many steps cost each whole number of microseconds per token: the median is read
-    /// from the counts, exact to a microsecond, and the map is bounded by the costs that occur.
-    bands: BTreeMap<u32, BTreeMap<u64, u64>>,
+    bands: BTreeMap<u32, Kept>,
     steps: u64,
     shallowest: u64,
     deepest: u64,
@@ -97,23 +129,31 @@ pub struct DepthBands {
 }
 
 impl DepthBands {
-    /// One prefill chunk as it ran, after no switch. Short chunks are left out.
+    /// One prefill chunk as it ran, after no switch. Short chunks are left out, and one that would end past
+    /// [`DEEPEST`] is not a chunk.
     pub fn observe(&mut self, chunk: Chunk) {
-        let Chunk { tokens, at: from, took } = chunk;
-        let Ok(micros) = u64::try_from(took.as_micros()) else { return };
-        if tokens == 0 || micros == 0 || tokens < self.chunk {
+        let Chunk { tokens, at, took } = chunk;
+        let (Ok(micros), Some(end)) = (u64::try_from(took.as_micros()), at.checked_add(tokens)) else { return };
+        if tokens == 0 || micros == 0 || tokens < self.chunk || end > DEEPEST {
             return;
         }
         if tokens > self.chunk {
             *self = Self { chunk: tokens, ..Self::default() };
         }
-        let depth = from + tokens / 2;
         let cost = micros / tokens;
-        *self.bands.entry(band_of(depth)).or_default().entry(cost).or_default() += 1;
-        self.shallowest = if self.steps == 0 { depth } else { self.shallowest.min(depth) };
-        self.deepest = self.deepest.max(depth);
+        // every band the chunk read any of takes it, over the depths of it the chunk read
+        for index in band_of(at)..=band_of(end - 1) {
+            let (low, high) = band_bounds(index);
+            let read = (at.max(low), end.min(high));
+            let kept = self.bands.entry(index).or_insert(Kept { covered: read, steps: 0, costs: BTreeMap::new() });
+            kept.covered = (kept.covered.0.min(read.0), kept.covered.1.max(read.1));
+            kept.steps += 1;
+            *kept.costs.entry(bucket(cost)).or_default() += 1;
+        }
+        self.shallowest = if self.steps == 0 { at } else { self.shallowest.min(at) };
+        self.deepest = self.deepest.max(end);
         self.steps += 1;
-        let (x, y) = (depth as f64, cost as f64);
+        let (x, y) = ((at + tokens / 2) as f64, cost as f64);
         self.sums = [self.sums[0] + x, self.sums[1] + y, self.sums[2] + x * x, self.sums[3] + x * y];
     }
 
@@ -124,12 +164,8 @@ impl DepthBands {
         }
         let bands = self
             .bands
-            .iter()
-            .filter_map(|(index, costs)| {
-                let (from, to) = band_bounds(*index);
-                let steps = costs.values().sum();
-                Some(DepthBand { from, to, steps, median_us_per_token: median(costs, steps)? })
-            })
+            .values()
+            .filter_map(|kept| Some(DepthBand { from: kept.covered.0, to: kept.covered.1, steps: kept.steps, median_us_per_token: median(kept)? }))
             .collect();
         Some(DepthCost { chunk: self.chunk, steps: self.steps, shallowest: self.shallowest, deepest: self.deepest, bands, fit: self.fit() })
     }
@@ -138,7 +174,7 @@ impl DepthBands {
         let n = self.steps as f64;
         let [x, y, xx, xy] = self.sums;
         let spread = n * xx - x * x;
-        if self.shallowest == self.deepest || spread.is_nan() || spread <= 0.0 {
+        if self.steps < 2 || spread.is_nan() || spread <= f64::EPSILON * xx {
             return None;
         }
         let slope = (n * xy - x * y) / spread;
@@ -146,12 +182,12 @@ impl DepthBands {
     }
 }
 
-/// The lower median of `steps` costs held as counts.
-fn median(costs: &BTreeMap<u64, u64>, steps: u64) -> Option<u64> {
+/// The floor of the bucket holding the lower median of a band's costs.
+fn median(kept: &Kept) -> Option<u64> {
     let mut seen = 0u64;
-    costs.iter().find_map(|(cost, count)| {
+    kept.costs.iter().find_map(|(bucket, count)| {
         seen += count;
-        (seen * 2 >= steps).then_some(*cost)
+        (seen * 2 >= kept.steps).then_some(floor_of(*bucket))
     })
 }
 
@@ -162,6 +198,11 @@ mod tests {
     /// A chunk at `at` whose `(tokens, microseconds)` are `ran`.
     fn step(at: u64, ran: (u64, u64)) -> Chunk {
         Chunk { tokens: ran.0, at, took: Duration::from_micros(ran.1) }
+    }
+
+    /// Whether a reported median is `cost`'s bucket floor: at most a sixteenth under it.
+    fn near(median: u64, cost: u64) -> bool {
+        median <= cost && cost - median <= cost / 16
     }
 
     fn ledger(steps: &[Chunk]) -> DepthBands {
@@ -190,10 +231,10 @@ mod tests {
         }
         let Some(cost) = ledger(&steps).measured() else { panic!("steps were kept") };
         let at = |depth: u64| cost.bands.iter().find(|band| band.from <= depth && depth < band.to).map(|band| band.median_us_per_token);
-        assert_eq!(at(20_000), Some(2_500));
-        assert_eq!(at(100_000), Some(3_300));
+        assert!(at(20_000).is_some_and(|cost| near(cost, 2_500)), "{:?}", at(20_000));
+        assert!(at(100_000).is_some_and(|cost| near(cost, 3_300)), "{:?}", at(100_000));
+        assert_eq!(at(50_000), None, "between the two runs nothing was read");
         assert_eq!(cost.steps, steps.len() as u64);
-        assert_eq!(cost.bands.iter().map(|band| band.steps).sum::<u64>(), cost.steps, "every kept step is in exactly one band");
     }
 
     #[test]
@@ -214,7 +255,7 @@ mod tests {
         // what this catches: a slope divided out of a single depth (a zero spread) reaching a caller as a number
         let Some(cost) = ledger(&[step(1_000, (512, 512 * 3_000)), step(1_000, (512, 512 * 3_100))]).measured() else { panic!("steps were kept") };
         assert_eq!(cost.fit, None);
-        assert_eq!(cost.bands.len(), 1);
+        assert_eq!((cost.shallowest, cost.deepest), (1_000, 1_512));
     }
 
     #[test]
@@ -251,6 +292,43 @@ mod tests {
     fn the_median_is_the_lower_middle_of_the_counts() {
         // what this catches: a mean standing in for the median (one slow step among fast ones moving the band)
         let Some(cost) = ledger(&[step(0, (512, 512 * 2_000)), step(0, (512, 512 * 2_100)), step(0, (512, 512 * 90_000))]).measured() else { panic!("steps were kept") };
-        assert_eq!(cost.bands.first().map(|band| band.median_us_per_token), Some(2_100));
+        assert!(cost.bands.first().is_some_and(|band| near(band.median_us_per_token, 2_100)), "{:?}", cost.bands.first());
+    }
+
+    #[test]
+    fn a_read_is_priced_over_the_depths_chunks_read_and_refused_past_them() {
+        // what this catches: Codex's review of #6736: chunks at 0, 512 and 1024 placed by their middles (256, 768,
+        // 1280) left depth 0 to 255 unmeasured for ever, and priced 1536 to 2048, which no chunk read
+        let Some(cost) = ledger(&[step(0, (512, 512 * 20)), step(512, (512, 512 * 20)), step(1_024, (512, 512 * 20))]).measured() else { panic!("steps were kept") };
+        assert_eq!(cost.read(0, 1_536), Some(Duration::from_micros(1_536 * 20)));
+        assert_eq!(cost.read(1_536, 2_048), None, "past the last chunk's end");
+        assert_eq!(cost.read(1_000, 1_537), None, "one token past it");
+        assert_eq!((cost.shallowest, cost.deepest), (0, 1_536));
+    }
+
+    #[test]
+fn the_deepest_band_and_a_chunk_past_the_last_depth_do_not_overflow() {
+        // what this catches: the last band's upper bound shifted out of a u64, and `at + tokens` wrapping on a public u64
+        assert_eq!(ledger(&[step(u64::MAX - 100, (512, 512 * 20))]).measured(), None, "it would wrap");
+        assert_eq!(ledger(&[step(DEEPEST - 511, (512, 512 * 20))]).measured(), None, "it would end past the deepest depth");
+        let Some(cost) = ledger(&[step(DEEPEST - 512, (512, 512 * 20))]).measured() else { panic!("a chunk ending at the deepest depth is kept") };
+        assert_eq!(cost.read(DEEPEST - 512, DEEPEST), Some(Duration::from_micros(512 * 20)));
+        assert_eq!(cost.read(DEEPEST - 1, DEEPEST + 1), None);
+        assert_eq!(cost.read(u64::MAX - 1, u64::MAX), None);
+        assert_eq!(band_bounds(band_of(DEEPEST - 1)), (DEEPEST / 2, DEEPEST));
+    }
+
+    #[test]
+    fn a_band_holds_a_bounded_number_of_counts_and_a_bucket_is_under_a_sixteenth_wide() {
+        // what this catches: one count per distinct microsecond cost (memory growing with the costs that occur), and
+        // a bucket wide enough to move a part size
+        let mut kept = DepthBands::default();
+        for cost in 1..=20_000u64 {
+            kept.observe(step(1_024, (512, 512 * cost)));
+        }
+        assert!(kept.bands.values().all(|band| band.costs.len() <= 976), "{:?}", kept.bands.values().map(|band| band.costs.len()).collect::<Vec<_>>());
+        for cost in [1, 31, 32, 33, 1_000, 2_575, 25_200, u64::MAX] {
+            assert!(near(floor_of(bucket(cost)), cost), "{cost} counted at {}", floor_of(bucket(cost)));
+        }
     }
 }
