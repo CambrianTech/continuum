@@ -72,6 +72,11 @@ impl DreamConsolidationRegion {
             // No live reflective surface for this persona this tick — sleep.
             return rest();
         };
+        // The historian is this node's: before the node knows itself there is nobody to read as.
+        let Some(node) = (self.node)() else {
+            continuum_base::probe!(class = "dream.node_unnamed", persona = %persona_id, "this node's identity is not attached yet: the dream waits for a later tick");
+            return rest();
+        };
 
         // DRAIN — the other half of the source/drain pair
         // ([[source-drain-is-the-universal-pattern]]). Admission is the source (runs every turn);
@@ -147,7 +152,7 @@ impl DreamConsolidationRegion {
                 return rest();
             }
         };
-        let (fresh, limited) = lived(&reflector.admission, &seen, reflector.observation_bytes());
+        let (fresh, limited) = reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes());
         if limited {
             continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
                 episodes = fresh.len(), bytes = reflector.observation_bytes(),
@@ -174,7 +179,7 @@ impl DreamConsolidationRegion {
             // (slice 2c). At most ONE background pass per tick: the first that launches
             // takes the permit, so a dream and a consolidation never run for one persona at once.
             if let Some(permit) = self.try_consolidate_received(persona_id, permit) {
-                self.try_review_only(reflector, persona_id, permit);
+                self.try_review_only(reflector, (persona_id, node), permit);
             }
             return rest();
         }
@@ -200,7 +205,7 @@ impl DreamConsolidationRegion {
                 .await;
                 return rest();
             }
-            self.try_review_only(reflector, persona_id, permit);
+            self.try_review_only(reflector, (persona_id, node), permit);
             return rest();
         }
 
@@ -233,14 +238,14 @@ impl DreamConsolidationRegion {
             if let Some(wait) = idle_wait {
                 wait.notified().await;
             }
-            let Some(distiller) = distiller_for(&reflector) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
+            let Some(distiller) = distiller_for(&reflector, node) else { return PassEnd::Incomplete(Unfinished::NoWindow) };
             let settlement = (!boundary_ids.is_empty()).then_some(ReviewSettlement {
                 pass,
                 ledger: &boundaries,
                 ids: &boundary_ids,
                 store: store.as_ref(),
             });
-            dream_pass(Dream { reflector, distiller, persona_id, digested, reviewed }, clusters, settlement).await
+            dream_pass(Dream { reflector, distiller, persona_id, node, digested, reviewed }, clusters, settlement).await
         });
         // Launched, so rest: its results land through admit_reflection, never in this tick's count.
         rest()
@@ -249,7 +254,7 @@ impl DreamConsolidationRegion {
     /// Launch a REVIEW-ONLY dream pass if any sufficiently-old beliefs remain
     /// unreviewed (#221 slice 2c); a drained queue launches nothing. Selection is mechanical
     /// (oldest-first, age-gated); the judgment happens in the pass.
-    fn try_review_only(&self, reflector: PersonaReflector, persona_id: Uuid, permit: Permit) {
+    fn try_review_only(&self, reflector: PersonaReflector, (persona_id, node): (Uuid, crate::identity::PeerId), permit: Permit) {
         // Rest gate: belief hygiene trickles, never grinds. If this persona ran a
         // review-only pass within the cooldown, sleep instead of launching another
         // — the lane stays free for reactive responding + real work rather than
@@ -269,7 +274,7 @@ impl DreamConsolidationRegion {
             .cloned()
             .unwrap_or_default(); // nothing reviewed yet is the empty set
         // No window, no review: nothing says what one generation could list.
-        let Some(distiller) = distiller_for(&reflector) else { return };
+        let Some(distiller) = distiller_for(&reflector, node) else { return };
         let beliefs = reviewable(&reflector.admission, &distiller, &already, BELIEF_REVIEW_BATCH);
         if beliefs.is_empty() {
             return;
@@ -284,7 +289,7 @@ impl DreamConsolidationRegion {
         self.passes.launch(permit, PassKind::Review, None, async move {
             // Belief hygiene runs while she works, like every dream pass (card a31e72a4); the
             // cooldown above keeps it a trickle, and its generations ask at Ambient priority.
-            match review_pass(&reflector, persona_id, beliefs, &reviewed).await {
+            match review_pass(&reflector, (persona_id, node), beliefs, &reviewed).await {
                 Ok(()) => PassEnd::Finished,
                 Err(why) => PassEnd::Incomplete(why),
             }

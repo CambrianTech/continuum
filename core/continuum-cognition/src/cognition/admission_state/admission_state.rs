@@ -680,30 +680,35 @@ impl AdmissionState {
             .collect()
     }
 
-    /// Select whole, unprocessed episodes newest first, before cloning payloads.
-    /// Charge the inline record, text and keys against the caller's observation
-    /// budget. The returned flag distinguishes a bounded selection from exhaustion.
+    /// The unread episodes a dream can cluster, whole and as she lived them: the oldest first, and only those whose
+    /// first key recurs among the unread (one episode is no pattern, and would hold the budget forever). Within the
+    /// budget the oldest are taken, so an episode that arrives joins the end of its cluster and never moves where the
+    /// cluster begins: what a stopped dream had read of it is the start of what the next one asks (card dd55afa6).
+    ///
+    /// The inline record, text and keys are charged against `bytes` before any payload is cloned. The returned flag
+    /// distinguishes a bounded selection from exhaustion.
     pub fn recall_episodes(
         &self,
         seen: Option<&std::collections::HashSet<Uuid>>,
         mut bytes: usize,
     ) -> (Vec<Engram>, bool) {
+        let engrams = self.engrams.lock();
+        let unread = || engrams.iter().filter(|e| e.kind == crate::cognition::engram::EngramKind::Episodic && seen.is_none_or(|ids| !ids.contains(&e.id))).filter_map(|e| e.recall_keys.first().map(|key| (key.as_str(), e)));
+        let (mut once, mut recurring) = (std::collections::HashSet::new(), std::collections::HashSet::new());
+        for (key, _) in unread() {
+            if !once.insert(key) {
+                recurring.insert(key);
+            }
+        }
         let mut selected = Vec::new();
         let mut limited = false;
-        let engrams = self.engrams.lock();
-        for episode in engrams.iter().rev() {
-            if episode.kind != crate::cognition::engram::EngramKind::Episodic
-                || seen.is_some_and(|ids| ids.contains(&episode.id))
-                || episode.recall_keys.is_empty()
-            {
-                continue;
-            }
+        for (_, episode) in unread().filter(|(key, _)| recurring.contains(key)) {
             let charge = episode.recall_keys.iter().fold(
                 std::mem::size_of::<Engram>().saturating_add(episode.content.len()),
                 |sum, key| sum.saturating_add(std::mem::size_of::<String>()).saturating_add(key.len()),
             );
             let Some(rest) = bytes.checked_sub(charge) else {
-                // Oversized arrivals cannot starve earlier, smaller episodes.
+                // An episode too large for what is left cannot starve the smaller ones after it.
                 limited = true;
                 continue;
             };

@@ -263,6 +263,7 @@ mod digested;
 mod lesson_room;
 mod lifetime;
 mod overflow;
+mod reader;
 
 // what this catches: a guessed bound for a mind with no measurement (Fable on #5811: "a constant
 // for an unknown"). With no act of hers measured, the distillation is refused typed before any

@@ -3,6 +3,7 @@
 // A cluster or a belief list larger than one generation: only what the generation was shown is marked.
 
 use super::*;
+use crate::identity::PeerId;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Two of [`episodes`]' lines fit, a third does not.
@@ -48,7 +49,7 @@ async fn dreamt_in(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInf
     let admission = seeded_admission(&[cluster, beliefs].concat());
     let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
     let (digested, reviewed) = (Arc::default(), Arc::default());
-    let dream = Dream { reflector, distiller, persona_id: persona, digested: Arc::clone(&digested), reviewed: Arc::clone(&reviewed) };
+    let dream = Dream { reflector, distiller, persona_id: persona, node: PeerId::from_u128(1), digested: Arc::clone(&digested), reviewed: Arc::clone(&reviewed) };
     let end = dream_pass(dream, vec![cluster.to_vec()], None).await;
     let reviewed = reviewed.lock().remove(&persona).into_iter().flatten().collect();
     Marks { end, digested, admission, reviewed, persona }
@@ -93,15 +94,17 @@ async fn a_cluster_is_read_to_its_end_in_the_parts_the_engine_measured() {
 fn the_nodes_own_engine_is_asked_for_her_parts() {
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
     assert!(!adapter.serves_on_shared_pool());
-    let reflector = |model: Option<&str>| PersonaReflector { admission: seeded_admission(&[]), adapter: Arc::clone(&adapter), model: model.map(str::to_owned), window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let on = |adapter: &Arc<dyn AIProviderAdapter>, model: Option<&str>| PersonaReflector { admission: seeded_admission(&[]), adapter: Arc::clone(adapter), model: model.map(str::to_owned), window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
     let asked = std::cell::RefCell::new(Vec::new());
     let served = |model: &str| {
         asked.borrow_mut().push(model.to_owned());
-        super::super::part::tests::intel_mac()
+        (super::super::part::tests::intel_mac(), super::super::reader::Reader::OneOff)
     };
-    assert!(distiller_by(&reflector(Some("a/served-model")), served).is_some());
-    assert!(distiller_by(&reflector(None), served).is_some());
-    assert_eq!(*asked.borrow(), ["a/served-model"], "her model, and nothing for an adapter that names none");
+    assert!(distiller_by(&on(&adapter, Some("a/served-model")), served).is_some());
+    assert!(distiller_by(&on(&adapter, None), served).is_some());
+    let peers: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new().on_a_peer());
+    assert!(distiller_by(&on(&peers, Some("a/served-model")), served).is_some());
+    assert_eq!(*asked.borrow(), ["a/served-model"], "her model, nothing for an adapter that names none, and nothing for a lane on a peer that serves the same model");
 }
 
 // what this catches: a small cluster whose part is its own bytes, so the numbers listed beside the episodes push the last
@@ -153,7 +156,7 @@ async fn a_restatement_never_demotes_the_belief_it_duplicates() {
     let salience = || admission.recall_metadata().get(held.id).map(|m| m.salience);
     let before = salience();
     let reviewed = Arc::default();
-    assert!(review_pass(&reflector, persona, vec![held.clone()], &reviewed).await.is_ok());
+    assert!(review_pass(&reflector, (persona, PeerId::from_u128(1)), vec![held.clone()], &reviewed).await.is_ok());
     assert_eq!(salience(), before, "the surviving belief keeps its standing");
     assert!(reviewed.lock()[&persona].contains(&held.id), "the verdict named it");
 }
@@ -174,14 +177,27 @@ async fn a_review_lists_each_belief_once_and_credits_only_that_list() {
     assert!(matches!(judged, Ok((read, listed)) if read == [first.id, second.id] && listed == read), "{fact:?}");
 }
 
-// what this catches: a dream reading her newest part first, so an old episode's fact supersedes a newer one's
-// (recall is newest first, and the lens tells her the observations are in order).
+// what this catches: a dream reading her newest part first, so an old episode's fact supersedes a newer one's (the lens
+// tells her the observations are in order); and an arrival moving where a dream begins, so what a stopped one had read
+// is read again: past the budget the newest were kept, and each arrival pushed the oldest out (card dd55afa6).
 #[test]
-fn a_dream_reads_her_episodes_as_she_lived_them() {
-    let cluster = episodes();
-    let (lived, limited) = super::super::lived(&seeded_admission(&cluster), &HashSet::new(), usize::MAX);
-    assert!(!limited);
-    assert_eq!(lived.iter().map(|e| e.id).collect::<Vec<_>>(), cluster.iter().map(|e| e.id).collect::<Vec<_>>());
+fn a_dream_begins_where_the_last_one_did_whatever_has_arrived_since() {
+    let ids = |clusters: &[Vec<Engram>]| clusters.iter().map(|cluster| cluster.iter().map(|e| e.id).collect::<Vec<_>>()).collect::<Vec<_>>();
+    let one = std::mem::size_of::<Engram>() + std::mem::size_of::<String>() + 101;
+    let (reading, alone) = (episodes(), episodic(Uuid::new_v4(), "said once", &["alone"]));
+    let earlier = [std::slice::from_ref(&alone), &reading].concat();
+    let asked = |admission: &AdmissionState, budget: usize| {
+        let (episodes, limited) = admission.recall_episodes(None, budget);
+        (ids(&super::super::cluster_by_recall_key(&episodes)), limited)
+    };
+    let all: Vec<Uuid> = reading.iter().map(|e| e.id).collect();
+    assert_eq!(asked(&seeded_admission(&earlier), usize::MAX), (vec![all.clone()], false), "as she lived them, and nothing said once");
+    // since then: another of the same, and a new pair whose key sorts first
+    let since = [episodic(Uuid::new_v4(), &"z".repeat(100), &["k"]), episodic(Uuid::new_v4(), &"y".repeat(100), &["a"]), episodic(Uuid::new_v4(), &"x".repeat(100), &["a"])];
+    let now = seeded_admission(&[earlier.as_slice(), &since].concat());
+    let (clusters, limited) = asked(&now, usize::MAX);
+    assert!(!limited && clusters.len() == 2 && clusters[0].starts_with(&all) && clusters[0].last() == Some(&since[0].id), "it joins the end: {clusters:?}");
+    assert_eq!(asked(&now, 3 * one), (vec![all[..3].to_vec()], true), "within a budget, the oldest");
 }
 
 #[test]
@@ -193,8 +209,8 @@ fn oversized_episode_does_not_block_smaller_fresh_experience() {
     let budget = 2 * (std::mem::size_of::<Engram>() + std::mem::size_of::<String>() + 4);
     let (episodes, limited) = admission.recall_episodes(None, budget);
     assert!(limited);
-    assert_eq!(episodes.iter().map(|e| e.id).collect::<Vec<_>>(), [b.id, a.id]);
+    assert_eq!(episodes.iter().map(|e| e.id).collect::<Vec<_>>(), [a.id, b.id]);
     let (rest, limited) = admission.recall_episodes(Some(&HashSet::from([b.id])), usize::MAX);
     assert!(!limited);
-    assert_eq!(rest.iter().map(|e| e.id).collect::<Vec<_>>(), [large.id, a.id]);
+    assert_eq!(rest.iter().map(|e| e.id).collect::<Vec<_>>(), [a.id, large.id]);
 }
