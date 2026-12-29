@@ -477,7 +477,7 @@ impl Scheduler {
     /// last turn ended.
     pub fn spawn(model: Arc<Model>, config: SchedulerConfig, projector: Option<llama::VisualProjector>) -> Result<Self, SchedulerError> {
         let projection = projection::Port::default();
-        let publish = projection.clone();
+        let publish = Arc::clone(&projection);
         let preparer = projector.as_ref().map(llama::VisualProjector::preparer);
         // Emit and Record run on the runtime's workers beside the driver thread: the driver hands
         // them what it decoded and what it did, and never waits on text, callers or measurement.

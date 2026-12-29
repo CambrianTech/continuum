@@ -165,7 +165,7 @@ impl LlmDeliberationFaculty {
         );
         let camera = match ws.stimulus_camera() {
             Ok(choice) => choice,
-            Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
+            Err(error) => return Some(Contribution::deliberation_fault(error.to_string())), // cold: a fault ends this deliberation
         };
         let visual = match self.active_visual_feedback(&binding).await {
             Ok(visual) => visual,
@@ -323,7 +323,7 @@ impl LlmDeliberationFaculty {
                 };
                 match continuum_engine::inference::llamacpp_adapter::frames::FrameInputs::attach_camera(&mut request, choice.camera(), at) {
                     Ok(bound) => frames = Some(bound),
-                    Err(error) => return Some(Contribution::deliberation_fault(error.to_string())),
+                    Err(error) => return Some(Contribution::deliberation_fault(error.to_string())), // cold: a fault ends this deliberation
                 }
                 // Join each fitted attempt to its actual root, independently of the
                 // frame generation selected at acquisition. No prompt text is logged.

@@ -465,15 +465,15 @@ impl LlamaCppAdapter {
             (String::new(), Vec::new(), Some(render))
         } else if let Some(frames) = &frames {
             let (body, wires) = super::chat_turn::visual_request(&request, thinking, frames.message)
-                .map_err(|e| InferenceError::Protocol(e.to_string()))?;
+                .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused visual request ends the turn
             let [wire] = wires.as_slice() else {
                 return Err(InferenceError::Protocol("no unique visual message".into()));
             };
             let render = backend.render_chat_turn(&body.to_string(), &registry_template, llama::ReasoningFormat::Auto, &wires)
-                .map_err(|e| InferenceError::Protocol(e.to_string()))?;
+                .map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused render ends the turn
             let mut positions = render.shown().filter_map(|(id, range)| (id == *wire && !range.is_empty()).then_some(range));
             frame_anchor = positions.next().filter(|range| {
-                positions.next().is_none() && render.prompt().get(range.clone()).is_some_and(|text|
+                positions.next().is_none() && render.prompt().get(range.start..range.end).is_some_and(|text|
                     frames.matches_render(&request.messages[frames.message].content, text))
             }).map(|range| range.start);
             drop(positions);

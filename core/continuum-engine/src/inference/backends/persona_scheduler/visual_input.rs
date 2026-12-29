@@ -78,7 +78,7 @@ impl VisualPlan {
             if start.rows != span.rows.start as usize {
                 return Err(MediaError::InvalidRows);
             }
-            images.accept_span(span, text.clone())?;
+            images.accept_span(span, text.start..text.end)?;
         }
         Ok(images)
     }
@@ -214,7 +214,7 @@ impl VisualCursor {
             return Err(MediaError::InvalidPositions);
         }
         self.next += 1;
-        Ok(&self.plan.text[segment.text.clone()])
+        Ok(&self.plan.text[segment.text.start..segment.text.end])
     }
 }
 

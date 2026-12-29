@@ -232,7 +232,10 @@ impl Driver<'_, '_> {
         continuum_base::probe!(class = "persona.engine.seams", persona = %id.0, request = %req.request, prompt_tokens = prompt.len() as u64,
             owner = ?req.stream.resident().map(|stream| stream.owner()), worn_genes = req.active_loras.len() as u64,
             settled = ?seams.settled, view = ?seams.view, "where her prompt is expected to stay unchanged");
-        let rows = prompt.len() + visual.as_ref().map_or(0, |input| input.rows());
+        let rows = match &visual {
+            Some(input) => prompt.len() + input.rows(),
+            None => prompt.len(),
+        };
         if let Err(infeasible) = self.capacity.admit(rows) {
             let at = transition::At::Infeasible { prompt_tokens: infeasible.prompt_tokens, capacity: infeasible.capacity };
             self.record.send(record::Fact::Transition(transition::Transition { request: req.request, persona: id.0, one_off, at }));

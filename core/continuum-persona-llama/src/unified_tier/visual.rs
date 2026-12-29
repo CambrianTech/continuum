@@ -21,7 +21,7 @@ impl Boundary {
 
     fn begin(&mut self) -> Rc<()> {
         let key = Rc::new(());
-        self.0 = Some(key.clone());
+        self.0 = Some(Rc::clone(&key));
         key
     }
 

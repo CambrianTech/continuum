@@ -36,6 +36,32 @@ use crate::cognition::conversation::salience::{self, ActivityDelta, BoardChange,
 use crate::cognition::channel_digest::ChannelDigest;
 use crate::cognition::conversation::{DeadlineId, Wake};
 
+/// A chosen camera's picture in an activity, as her senses report it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Picture {
+    /// Nothing of it calls her.
+    Settled,
+    /// A publication calls her and has not been looked at.
+    Calls,
+}
+
+impl Picture {
+    fn of(pending: bool) -> Self {
+        if pending { Self::Calls } else { Self::Settled }
+    }
+
+    fn calls(self) -> bool {
+        self == Self::Calls
+    }
+}
+
+/// What she was served last: after a look, a waiting picture yields to her own time and to a deadline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Served {
+    Turn,
+    Look,
+}
+
 /// One activity as she perceives it (EVENT-MIND §6 `ActivityView`), borrowing the
 /// truth; nothing copied.
 #[derive(Clone)]
@@ -49,7 +75,7 @@ pub struct ActivityView {
     /// clones an activity, behind a fixed cap).
     pub speech: usize,
     /// Independent of the transcript cursor. A chat read cannot consume a picture.
-    camera: bool,
+    camera: Picture,
     // Local ordering only. A fresh frame must not move a waiting room to the back.
     last_served: u64,
     camera_available: bool,
@@ -120,13 +146,13 @@ impl std::fmt::Debug for ActivityView {
 impl ActivityView {
     /// Everything she has not perceived here: what the view holds and what its bound let go.
     fn unread(&self) -> usize {
-        self.speech + self.board.len() + usize::from(self.camera) + usize::from(self.camera_available)
+        self.speech + self.board.len() + usize::from(self.camera.calls()) + usize::from(self.camera_available)
     }
 
     fn level(&self) -> SalienceLevel {
         // A subscription she chose is directed to her. Her deep dial still
         // keeps the change pending and other activities retain their priority.
-        if self.camera { self.salience.level.max(SalienceLevel::Addressed) }
+        if self.camera.calls() { self.salience.level.max(SalienceLevel::Addressed) }
         else if self.camera_available { self.salience.level.max(SalienceLevel::Notable) }
         else { self.salience.level }
     }
@@ -137,7 +163,7 @@ impl ActivityView {
             pending.level = self.level();
             pending.reasons.push(salience::SalienceReason::CameraAvailable);
         }
-        if self.camera {
+        if self.camera.calls() {
             pending.level = self.level();
             pending.reasons.push(salience::SalienceReason::CameraChanged);
         }
@@ -161,7 +187,7 @@ pub struct PerceptionRegion {
     turn_budget_tokens: u32,
     resumed: bool,
     service_order: u64,
-    after_look: bool,
+    after: Served,
     /// A deadline calls once. Taking it leaves the plan intact and other wakes eligible.
     pending_deadline: Option<DeadlineId>,
     /// What has reached her and whether a turn of hers runs (`Attention`).
@@ -236,7 +262,7 @@ impl PerceptionRegion {
             Self::record_resume(me, state.continuation.as_ref().map(|c| c.activity));
         }
         let pending_deadline = Self::deadline_for(state.continuation.as_ref());
-        Self { service_order: 0, after_look: false, offers: Arc::default(), me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
+        Self { service_order: 0, after: Served::Turn, offers: Arc::default(), me, humans: Vec::new(), held_cards: Vec::new(), reviews: BTreeMap::new(), state, views: BTreeMap::new(), strip: Strip::Moved, turn_budget_tokens, resumed, pending_deadline, attention: Attention::News }
     }
 
     /// Her cards as the board holds them when she joins: every card she owns that has not settled,
@@ -330,8 +356,8 @@ impl PerceptionRegion {
 
     pub(super) fn camera_pending(&mut self, room: Uuid, pending: bool, now_ms: u64) {
         let Some(view) = self.views.get_mut(&room) else { return };
-        if view.camera == pending { return; }
-        view.camera = pending;
+        if view.camera == Picture::of(pending) { return; }
+        view.camera = Picture::of(pending);
         if pending {
             self.attention = self.attention.heard();
             view.last_activity_ms = Some(now_ms);
@@ -478,12 +504,12 @@ impl PerceptionRegion {
         let own = !self.is_running() && self.attention != Attention::Asleep && !self.waits_by_choice(now_ms);
         // A continuing feed may not displace her own work indefinitely. Only
         // yield the camera boost when another wake is actually available.
-        let yield_picture = self.after_look && (due.is_some() || own);
+        let yield_picture = self.after == Served::Look && (due.is_some() || own);
         let loudest = self
             .views
             .iter()
             .filter(|(_, v)| self.state.dial.admits(v.level()) && v.level() > SalienceLevel::Quiet)
-            .filter(|(_, v)| !yield_picture || !v.camera || v.salience.level >= SalienceLevel::Addressed)
+            .filter(|(_, v)| !yield_picture || !v.camera.calls() || v.salience.level >= SalienceLevel::Addressed)
             .max_by_key(|(_, v)| (v.level(), std::cmp::Reverse(v.last_served), std::cmp::Reverse(v.last_activity_ms)));
         if let Some((activity, view)) = loudest {
             return Some(Wake::Perceive { activity: *activity, salience: view.pending_salience() });
@@ -517,7 +543,7 @@ impl PerceptionRegion {
 
     /// A turn of hers began, whatever woke her.
     pub fn turned(&mut self) {
-        self.after_look = false;
+        self.after = Served::Turn;
         self.attention = Attention::Running;
     }
 
@@ -588,14 +614,14 @@ impl PerceptionRegion {
     pub(super) fn camera_settled(&mut self, room: Uuid, pending: bool, now: u64) {
         if !self.views.contains_key(&room) { return; }
         self.served(room);
-        self.after_look = true;
+        self.after = Served::Look;
         self.camera_pending(room, pending, now);
     }
 
     pub fn perceived(&mut self, activity: Uuid, cursor: &ActivityCursor) {
         // Chat can arrive between actions in another activity. It settles the line,
         // but only camera_settled can rotate a view still awaiting visual service.
-        if !self.views.get(&activity).is_some_and(|view| view.camera) {
+        if !self.views.get(&activity).is_some_and(|view| view.camera.calls()) {
             self.served(activity);
         }
         self.state.perceived(activity, cursor);
@@ -709,7 +735,7 @@ fn blank(name: String, camera_available: bool) -> ActivityView {
             name,
             digest: None,
             speech: 0,
-            camera: false,
+            camera: Picture::Settled,
             last_served: 0,
             camera_available,
             board: Vec::new(),

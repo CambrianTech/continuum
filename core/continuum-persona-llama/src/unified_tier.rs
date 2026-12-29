@@ -336,7 +336,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let views = PersonaBlocks::storage_viewable(ctx);
         let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
         let page_rows = PersonaBlocks::page_rows(ctx);
-        let sight = (0..streams.len()).map(|_| visual::Boundary::default()).collect();
+        let sight = (0..streams.len()).map(|_| visual::Boundary::default()).collect(); // cold: once, when the tier is built
         Self { ctx, streams, sight, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None, replacement: None }
     }
 

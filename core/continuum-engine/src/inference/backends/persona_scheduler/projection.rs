@@ -148,7 +148,7 @@ impl Component for Projection {
     fn wire(&self, _: &mut Wiring<'_, Self>) {}
 
     async fn handle(&mut self, job: Job, _: &mut Ctx<Self>) {
-        let reply = job.turn.response_tx.clone();
+        let reply = job.turn.response_tx.clone(); // cold: one sender handle a projected turn, never her rows
         if reply.is_closed() {
             return;
         }

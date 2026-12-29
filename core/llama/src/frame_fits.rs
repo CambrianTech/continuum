@@ -132,7 +132,7 @@ impl<D: FrameDevice> FrameFits<D> {
         if let Some(found) = slot.as_ref().filter(matches) {
             return Ok(found.clone());
         }
-        let old = slot.replace(fresh.clone());
+        let old = slot.replace(Arc::clone(&fresh));
         drop(slot);
         drop(old);
         Ok(fresh)

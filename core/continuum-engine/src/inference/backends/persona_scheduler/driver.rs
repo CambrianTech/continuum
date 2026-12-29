@@ -406,17 +406,20 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     };
     let projection_worker = if let Some(eye) = projector {
         let _runtime = stages_on.enter();
-        match super::projection::start(eye, &mut ctx, &projection, wake.clone(), incarnation.get()) {
+        match super::projection::start(eye, &mut ctx, &projection, wake.clone(), incarnation.get()) { // cold: once, when the engine thread starts
             Ok(part) => Some(part),
             Err(why) => {
                 let error = StartError::Projection(why);
                 refuse(&error);
-                refuse_all(error.to_string());
+                refuse_all(error.to_string()); // cold: a refused engine start
                 return;
             }
         }
     } else { None };
-    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, projection_worker.is_some());
+    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, match &projection_worker {
+        Some(_) => super::geometry::Eye::Installed,
+        None => super::geometry::Eye::Absent,
+    });
     let capacity = admission::Capacity::new(geometry.n_ctx_seq as usize);
     // The root resume (CONTINUUM-ENGINE 4.16): the minds the last stop preserved come back Warm, in
     // RAM, and bind when they are next scheduled. A mind that does not verify stays on disk, named.

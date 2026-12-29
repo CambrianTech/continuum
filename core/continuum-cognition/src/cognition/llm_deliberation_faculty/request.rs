@@ -226,7 +226,7 @@ impl LlmDeliberationFaculty {
         // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
         // engine in this process since her view was bound refuses the turn here, before a lane is asked for, her
         // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
-        let lane = Lane::resolved(adapter.clone(), planned.frames, |lane| {
+        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, |lane| {
             crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
         });
         if ws.attention.requires_priority() {

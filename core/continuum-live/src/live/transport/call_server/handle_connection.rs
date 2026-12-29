@@ -10,8 +10,6 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
         }
     };
 
-    clog_info!("New WebSocket connection from {}", addr);
-
     let (mut ws_sender, mut ws_receiver) = ws_stream.split();
     let mut participant_handle: Option<Handle> = None;
     let mut is_muted = false; // Track mute state at connection level
@@ -83,8 +81,6 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                 let ws_display_name = display_name.clone();
                                 tokio::spawn(async move {
                                     while let Ok(event) = transcription_rx.recv().await {
-                                        clog_info!("[STEP 7] 🌐 WebSocket sending transcription to {}: \"{}\"",
-                                            ws_display_name, event.text.chars().take(TEXT_PREVIEW_LENGTH).collect::<String>());
                                         let msg = CallMessage::Transcription {
                                             user_id: event.user_id,
                                             display_name: event.display_name,
@@ -157,13 +153,8 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                 if let Some(handle) = &participant_handle {
                                     manager.set_mute(handle, muted).await;
                                 }
-                                clog_info!("Connection mute state set: {}", muted);
                             }
-                            Ok(CallMessage::VideoConfig { width, height, fps, format }) => {
-                                clog_info!(
-                                    "📹 Video config from {}: {}x{} @{}fps format={}",
-                                    addr, width, height, fps, format
-                                );
+                            Ok(CallMessage::VideoConfig { .. }) => {
                                 // Mark this call as having video enabled
                                 if let Some(handle) = &participant_handle {
                                     let call_id = {
@@ -233,7 +224,6 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
         manager.leave_call(&handle).await;
     }
 
-    clog_info!("WebSocket connection closed for {}", addr);
     sender_task.abort();
 }
 
@@ -244,8 +234,6 @@ pub async fn start_call_server(
     manager: Arc<CallManager>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = TcpListener::bind(addr).await?;
-
-    clog_info!("Call server listening on {}", addr);
 
     loop {
         let (stream, addr) = listener.accept().await?;

@@ -41,7 +41,7 @@ pub fn native_input(view: FrameView, frame: llama::Framed, source: impl llama::F
         // which device fits it is the projector's fact (llama knows what it was built with); the node's tiers are ours
         let tiers = |tier| match Topology::node(tier) {
             Ok(regions) => Ok(Arc::new(regions) as Arc<dyn continuum_blocks::Regions>),
-            Err(e) => Err(MediaError::FramePreparation(e.to_string())),
+            Err(e) => Err(MediaError::FramePreparation(e.to_string())), // cold: a frame that could not be prepared ends the turn
         };
         owner.frame_writer(tiers, llama::HeldFrame { view, frame, source, target })
     })
@@ -83,7 +83,7 @@ impl FrameInputs {
     ) -> Result<Self, InferenceError> {
         let scope = super::turn_stream::turn_stream(
             request.persona_id.as_deref(), request.room_id.as_deref(), request.reads, request.external,
-        ).map_err(|e| InferenceError::Protocol(e.to_string()))?;
+        ).map_err(|e| InferenceError::Protocol(e.to_string()))?; // cold: a refused frame ends the turn
         let granted = CameraScope { viewer: camera.viewer(), room: camera.room() };
         if scope != granted.stream() {
             return Err(InferenceError::Protocol(
@@ -135,7 +135,7 @@ impl FrameInputs {
             blank: false,
             inputs: Inputs::Camera {
                 scope: CameraScope { viewer: camera.viewer(), room: camera.room() },
-                views: camera.views().clone(),
+                views: Arc::clone(camera.views()),
             },
         })
     }

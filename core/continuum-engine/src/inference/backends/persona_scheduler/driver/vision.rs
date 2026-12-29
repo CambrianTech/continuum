@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use super::super::visual_turn::VisualTurn;
 use super::{turn::Visual, Driver, Phase, Turn, TurnError};
 use continuum_persona_engine::pipeline::Identified;
@@ -24,7 +25,7 @@ impl Driver<'_, '_> {
                 }
                 VisualTurn::begin(
                     mind,
-                    turn.genes.clone(),
+                    Arc::clone(&turn.genes),
                     input,
                     llama::Pos::try_from(head).map_err(|_| TurnError::TooLong)?,
                     u32::try_from(head).map_err(|_| TurnError::TooLong)?,

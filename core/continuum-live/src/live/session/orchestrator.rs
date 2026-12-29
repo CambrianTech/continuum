@@ -1,4 +1,3 @@
-use crate::clog_info;
 use crate::media::openings::Attendance;
 use crate::live::types::*;
 use parking_lot::RwLock;
@@ -79,12 +78,6 @@ impl VoiceOrchestrator {
         room_id: Uuid,
         participants: Vec<VoiceParticipant>,
     ) {
-        let count = participants.len();
-        let audio_native_count = participants.iter().filter(|p| p.is_audio_native).count();
-        let text_ai_count = participants
-            .iter()
-            .filter(|p| matches!(p.participant_type, SpeakerType::Persona) && !p.is_audio_native)
-            .count();
         let mut sessions = self.sessions.write();
         if let Some(old) = sessions.get(&session_id) {
             old.release_all(session_id);
@@ -99,13 +92,6 @@ impl VoiceOrchestrator {
         );
         drop(sessions);
         roster_changed();
-        clog_info!(
-            "Registered session {} with {} participants ({} text-based AI, {} audio-native)",
-            session_id,
-            count,
-            text_ai_count,
-            audio_native_count
-        );
     }
 
     /// Add ONE participant to a session, creating the session if this is the first
@@ -158,12 +144,6 @@ impl VoiceOrchestrator {
         if changed {
             roster_changed();
         }
-        clog_info!(
-            "Session {} += {} ({:?})",
-            session_id,
-            participant.display_name,
-            participant.participant_type
-        );
     }
 
     /// Every registered session and its participants — the read side the live-call
@@ -192,7 +172,6 @@ impl VoiceOrchestrator {
         old.release_all(session_id);
         drop(sessions);
         roster_changed();
-        clog_info!("Unregistered session {}", session_id);
     }
 
     pub fn leave_participant(&self, call: Uuid, viewer: Uuid) {
@@ -213,11 +192,6 @@ impl VoiceOrchestrator {
     /// Process utterance and return ALL AI participant IDs (broadcast model)
     /// Each AI will decide if they want to respond via their own logic
     pub fn on_utterance(&self, event: UtteranceEvent) -> Vec<Uuid> {
-        clog_info!(
-            "Utterance from {}: \"{}...\"",
-            event.speaker_name,
-            crate::live::audio::tts::truncate_str(&event.transcript, 50)
-        );
 
         let mut sessions = self.sessions.write();
         let Some(session) = sessions.get_mut(&event.session_id) else {

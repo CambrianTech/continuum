@@ -418,7 +418,7 @@ impl LlamaCppBackend {
                 self.config.mmproj_path.as_ref().map(|path| {
                     continuum_base::probe!(class = "engine.projector.begin", model = %self.config.model_path.display(), "loading the visual projector before starting the scheduler");
                     let start = Instant::now();
-                    let loaded = llama::VisualProjector::load(path, self.model.clone());
+                    let loaded = llama::VisualProjector::load(path, Arc::clone(&self.model));
                     continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
                     loaded
                 }).transpose().map_err(|why| super::super::persona_scheduler::SchedulerError::Projector(super::super::persona_scheduler::Unprojected::Load(why))).and_then(|projector|Scheduler::spawn(
@@ -483,7 +483,7 @@ impl LlamaCppBackend {
         };
         let visual = |prepared: Result<llama::PreparedVisual, llama::MediaError>, permits| {
             prepared.and_then(|view| Prompt::visual(view, Default::default(), permits))
-                .map_err(|error| InferenceError::Protocol(error.to_string()))
+                .map_err(|error| InferenceError::Protocol(error.to_string())) // cold: a refused visual input ends the turn
         };
         // The visual preparer takes ownership of the surfaces. Keep only the journal terms.
         let lived = (!matches!(&turn.text, PromptText::Onto { .. })).then_some(turn.privacy);

@@ -49,11 +49,17 @@ pub struct Requested {
     pub type_v: KvCacheType,
 }
 
+/// Whether a projection worker is installed on an engine's context, after its row layout was verified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Eye {
+    Absent,
+    Installed,
+}
+
 /// The applied geometry of one engine, as llama.cpp reports it from the created context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineGeometry {
-    /// A projection worker installed on this exact context after its row layout was verified.
-    projection: bool,
+    projection: Eye,
     pub incarnation: Incarnation,
     /// The cells the context's pool holds, every resident mind's together.
     pub n_ctx: u32,
@@ -76,7 +82,7 @@ pub struct EngineGeometry {
 
 impl EngineGeometry {
     /// Read from the created context; only what it cannot report comes from the request.
-    pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig, projection: bool) -> Self {
+    pub(super) fn applied(incarnation: Incarnation, ctx: &mut llama::Context<'_>, config: &SchedulerConfig, projection: Eye) -> Self {
         Self {
             projection,
             incarnation,
@@ -124,7 +130,10 @@ impl EngineState {
     /// The worker dies with the driver. A starting, retired or faulted lane has no native input.
     pub(crate) fn native_projection(&self) -> Option<Incarnation> {
         let geometry = self.ready()?;
-        geometry.projection.then_some(geometry.incarnation)
+        match geometry.projection {
+            Eye::Installed => Some(geometry.incarnation),
+            Eye::Absent => None,
+        }
     }
 
     pub fn incarnation(&self) -> Incarnation {
@@ -226,7 +235,7 @@ mod tests {
 fn only_a_serving_engine_can_reuse_its_own_answer_for_warmup() {
     let incarnation = Incarnation::fixture(7);
     let serving = EngineState::Ready(EngineGeometry {
-        projection: true,
+        projection: Eye::Installed,
         incarnation,
         n_ctx: 4096,
         n_ctx_seq: 4096,
@@ -238,8 +247,8 @@ fn only_a_serving_engine_can_reuse_its_own_answer_for_warmup() {
         blocks_mapped: false,
     });
     assert_eq!(serving.native_projection(), Some(incarnation));
-    if let EngineState::Ready(mut text) = serving.clone() {
-        text.projection = false;
+    if let EngineState::Ready(mut text) = serving.clone() { // cold: a test
+        text.projection = Eye::Absent;
         assert_eq!(EngineState::Ready(text).native_projection(), None);
     }
     let mut answer = super::record::Record::empty(incarnation.get());
