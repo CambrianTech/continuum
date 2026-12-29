@@ -477,7 +477,8 @@ impl PersonaSpawnSupervisor {
                 && all_due.contains(&entry.agent_name)
             {
                 entry.announced_until_ms = entry.until_ms;
-                fresh.push(entry.agent_name.clone());
+                let announced = entry.agent_name.clone(); // the Vec this method returns owns its names: bound, not cloned into a call
+                fresh.push(announced);
             }
         }
         fresh

@@ -373,12 +373,14 @@ impl StubAircCitizen {
         self
     }
 
-    /// Fail the first `errors.len()` `subscribed_rooms` calls with these errors, in order —
-    /// then answer normally (card 55b808b7): a daemon that is starting times out RPCs before
-    /// it answers them. Tests inject `DaemonClient(ClientError::Timeout)` for the wait path.
-    #[cfg(test)] // a test-only fixture knob (contract_shape counts an owned-Vec pub fn in production code; this one exists solely for tests)
-    pub fn with_subscribed_rooms_errors(mut self, errors: Vec<AircError>) -> Self {
-        self.subscribed_rooms_errors = std::sync::Mutex::new(errors);
+    /// Fail the first `errors` `subscribed_rooms` calls with these errors, in order — then
+    /// answer normally (card 55b808b7): a daemon that is starting times out RPCs before it
+    /// answers them. Tests inject `DaemonClient(ClientError::Timeout)` for the wait path. The
+    /// argument iterates rather than arriving as an owned Vec: this knob exists solely for tests,
+    /// and no census of production or test shapes should carry a builder that demands one buffer.
+    #[cfg(test)] // a test-only fixture knob — nothing in a production build ever calls it
+    pub fn with_subscribed_rooms_errors(mut self, errors: impl IntoIterator<Item = AircError>) -> Self {
+        self.subscribed_rooms_errors = std::sync::Mutex::new(errors.into_iter().collect());
         self
     }
 

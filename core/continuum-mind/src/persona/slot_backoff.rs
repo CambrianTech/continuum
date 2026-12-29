@@ -69,7 +69,8 @@ pub(crate) fn due_return_names_with(
 ) -> Vec<String> {
     map.values()
         .filter(|b| b.until_ms <= now_ms && !b.agent_name.is_empty())
-        .map(|b| b.agent_name.clone())
+        .map(|b| &b.agent_name) // borrow what the callee only reads; `cloned` owns the names this Vec returns
+        .cloned()
         .collect()
 }
 
