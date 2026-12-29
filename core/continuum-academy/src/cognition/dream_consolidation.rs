@@ -129,25 +129,6 @@ fn rest() -> TickOutcome {
     }
 }
 
-/// Cluster episodics that share a recall key. Each engram lands in at most one
-/// cluster (its FIRST recall key — deterministic), and only a key that recurs is a pattern: one
-/// episode is not. Mechanical grouping; the learned step is the
-/// distillation, not this. The cluster she began to live first comes first, so one that starts today never takes the
-/// place of the one a stopped dream was reading.
-fn cluster_by_recall_key(episodics: &[Engram]) -> Vec<Vec<Engram>> {
-    let mut places: HashMap<&str, usize> = HashMap::new();
-    let mut clusters: Vec<Vec<Engram>> = Vec::new();
-    for (key, episode) in episodics.iter().filter_map(|e| e.recall_keys.first().map(|key| (key.as_str(), e))) {
-        let place = *places.entry(key).or_insert(clusters.len());
-        if place == clusters.len() {
-            clusters.push(Vec::new());
-        }
-        clusters[place].push(episode.clone());
-    }
-    clusters.retain(|cluster| cluster.len() > 1);
-    clusters
-}
-
 /// Build the `Semantic` engram for a distilled fact. Records provenance as
 /// `EngramOrigin::SelfReflection` with the FIRST source as `parent_engram_id`
 /// (the engram model carries a single parent today; multi-source provenance —

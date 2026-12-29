@@ -150,13 +150,13 @@ impl DreamConsolidationRegion {
                 return rest();
             }
         };
-        let (fresh, limited) = reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes());
+        let (clusters, limited) = reflector.admission.recall_clusters(&seen, reflector.observation_bytes());
         if limited {
             continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
-                episodes = fresh.len(), bytes = reflector.observation_bytes(),
+                episodes = clusters.iter().map(Vec::len).sum::<usize>(), bytes = reflector.observation_bytes(),
                 "bounded recall cannot prove absence of eligible episodes");
         }
-        if fresh.len() < 2 {
+        if clusters.is_empty() {
             if limited && !boundary_ids.is_empty() {
                 return rest();
             }
@@ -179,31 +179,6 @@ impl DreamConsolidationRegion {
             if let Some(permit) = self.try_consolidate_received(persona_id, permit) {
                 self.try_review_only(reflector, (persona_id, node), permit);
             }
-            return rest();
-        }
-
-        // Group fresh episodics that share a recall key. Mechanical substrate
-        // maintenance (NOT cognition-steering — the LEARNED step is the
-        // distillation, not the grouping). v1 keyword grouping; the
-        // semantic-embedding upgrade is gated on the neural embedder (#40) + the
-        // recall E2E, never deferred indefinitely.
-        let clusters = cluster_by_recall_key(&fresh);
-        if clusters.is_empty() {
-            if limited && !boundary_ids.is_empty() {
-                return rest();
-            }
-            if !boundary_ids.is_empty() {
-                finish_review_boundaries(
-                    &self.review_boundaries,
-                    persona_id,
-                    &boundary_ids,
-                    0,
-                    store.as_ref(),
-                )
-                .await;
-                return rest();
-            }
-            self.try_review_only(reflector, (persona_id, node), permit);
             return rest();
         }
 
