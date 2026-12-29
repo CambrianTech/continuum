@@ -219,7 +219,8 @@ impl ParsedTurn {
             .filter(|name| !name.is_empty() && name.len() <= 128 && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b)));
         let offered = marker.map(|name| request.offered_tools().any(|tool| tool.name == name));
         let chars: Vec<char> = written.chars().collect();
-        let tail: String = chars[chars.len().saturating_sub(160)..].iter().collect();
+        // a role's reading of a mind writes from her private episodes: its text stays out of the probe log
+        let tail: Option<String> = request.reads.is_none().then(|| chars[chars.len().saturating_sub(160)..].iter().collect());
         continuum_base::probe!(
             class = "inference.turn.wrote_nothing",
             persona = ?request.persona_id,
@@ -230,7 +231,7 @@ impl ParsedTurn {
             stop = ?stops.iter().find(|stop| written.ends_with(stop.as_str())),
             reasoning_chars = ?self.reasoning.as_ref().map(|r| r.chars().count()),
             written_chars = chars.len() as u64,
-            tail = %tail,
+            tail = ?tail,
             "a turn ended with no text and no call: the raw tail and the stop it ended on"
         );
     }
