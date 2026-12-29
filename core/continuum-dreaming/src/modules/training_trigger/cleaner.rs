@@ -22,7 +22,7 @@ use continuum_flow::dataflow::{Event, Snapshot, TopicName};
 use continuum_flow::Qos;
 
 use continuum_kernel::system_resources::disk_pressure::DiskPressureLevel;
-use continuum_kernel::system_resources::disk_relief::{Volumes, DISK};
+use continuum_machine::disk_relief::{Volumes, DISK};
 use continuum_kernel::system_resources::drives::drive_holding;
 
 /// One page-out, said by the trainer: the seat's shadow and what came of it.

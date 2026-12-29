@@ -13,7 +13,7 @@
 use continuum_base::time::EpochMs;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 use crate::system_resources::fd_gauge::{fd_soft_limit, open_fds};
 
 /// The budget when the soft limit is unlimited or unreadable: the ceiling this

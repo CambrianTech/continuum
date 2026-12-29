@@ -195,7 +195,7 @@ fn check_volume(
     drive: &crate::system_resources::drives::DriveInfo,
     projected_bytes: u64,
 ) -> Result<(), String> {
-    crate::paging::pool::ensure_projected_disk_capacity(
+    continuum_machine::paging::pool::ensure_projected_disk_capacity(
         "core-artifacts",
         drive.total_bytes.saturating_sub(drive.available_bytes),
         drive.total_bytes,

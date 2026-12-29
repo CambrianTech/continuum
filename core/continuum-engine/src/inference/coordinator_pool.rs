@@ -113,7 +113,7 @@ mod tests {
     use super::*;
     use crate::ai::adapter::AIProviderAdapter;
     use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
-    use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
+    use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
     use crate::inference::planning::adaptive_throughput::ThroughputLaneBudget;
     use crate::identity::PeerId;
     use crate::inference::coordinator::{CoordinatorConfig, OpenLaneRequest};

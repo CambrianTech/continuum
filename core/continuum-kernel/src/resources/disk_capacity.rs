@@ -49,7 +49,7 @@ impl CapacitySource for DiskCapacitySource {
 
 /// `total` bytes up to the write rule's admitted share, floored (a share of `total` never exceeds it, so no overflow).
 fn ceiling(total: u64) -> u64 {
-    let basis = crate::paging::pool::DISK_CAPACITY_REFUSAL_BASIS_POINTS;
+    let basis = continuum_machine::paging::pool::DISK_CAPACITY_REFUSAL_BASIS_POINTS;
     total / 10_000 * basis + total % 10_000 * basis / 10_000
 }
 
@@ -62,7 +62,7 @@ mod tests {
     #[test]
     fn the_disk_ceiling_is_the_write_rules_line() {
         let total = 1_000_000;
-        assert!(crate::paging::pool::ensure_projected_disk_capacity("t", ceiling(total), total, 0).is_ok());
-        assert!(crate::paging::pool::ensure_projected_disk_capacity("t", ceiling(total) + 1, total, 0).is_err());
+        assert!(continuum_machine::paging::pool::ensure_projected_disk_capacity("t", ceiling(total), total, 0).is_ok());
+        assert!(continuum_machine::paging::pool::ensure_projected_disk_capacity("t", ceiling(total) + 1, total, 0).is_err());
     }
 }

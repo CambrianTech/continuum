@@ -18,8 +18,8 @@ impl ResourcePool for CargoTargetPool {
     }
 
     /// Build output: cargo makes it again.
-    fn recovery(&self) -> crate::paging::pool::Recovery {
-        crate::paging::pool::Recovery::Remade
+    fn recovery(&self) -> continuum_machine::paging::pool::Recovery {
+        continuum_machine::paging::pool::Recovery::Remade
     }
 
     /// A CACHE ON A CRITICAL VOLUME IS A CRITICAL POOL. The broker relieves a pool

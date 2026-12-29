@@ -865,7 +865,7 @@ impl Daemon for DiskPressureMonitor {
 /// at 92 % — freed 0 bytes (stuck)" exactly because the monitor is
 /// signal-only. The zero-byte alert is the desired signal: "disk is
 /// hot AND nobody owns the eviction."
-impl crate::paging::pool::ResourcePool for DiskPressureMonitor {
+impl continuum_machine::paging::pool::ResourcePool for DiskPressureMonitor {
     fn tier_name(&self) -> &str {
         "disk-root"
     }
@@ -889,7 +889,7 @@ impl crate::paging::pool::ResourcePool for DiskPressureMonitor {
         0
     }
 
-    fn snapshot(&self) -> Vec<crate::paging::pool::ResourcePoolEntry> {
+    fn snapshot(&self) -> Vec<continuum_machine::paging::pool::ResourcePoolEntry> {
         // No entries — the broker's snapshot view shows
         // capacity/usage/pressure for this tier without any per-entry
         // detail. Per-path detail lives on `DiskPressureSnapshot.paths`

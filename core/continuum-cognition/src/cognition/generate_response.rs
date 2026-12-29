@@ -39,10 +39,10 @@
 use crate::ai::adapter::InferenceDevice;
 use crate::ai::types::{DispatchTerms, ResponseFormat, Think, ThinkBudget};
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest, TextGenerationResponse};
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
+use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
 use crate::inference::resource_admission::{ResourceAdmissionError, ResourceAdmissionGate, ResourceAdmissionGuard, ResourceAdmissionPolicy, ResourceAdmissionRequest};
 use crate::cognition::should_respond::AIDecisionContext;
-use crate::resources::throughput_lease::ThroughputLeaseRevocationPolicy;
+use continuum_machine::throughput_lease::ThroughputLeaseRevocationPolicy;
 use crate::ai::adapter::global_registry;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};

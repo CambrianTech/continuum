@@ -291,7 +291,7 @@ impl ResourceGovernor {
     }
 
     /// `reconcile` plus an external **reclaim demand** per kind — the seam the
-    /// daemon uses to honor a [`PressureBroker`](crate::paging::PressureBroker)
+    /// daemon uses to honor a [`PressureBroker`](continuum_machine::paging::PressureBroker)
     /// `evict_at_least` ask. A cross-resource relief request ("another tier
     /// needs room — shed N bytes of this kind even though you are within your
     /// own budget") folds in as a third target source alongside the over-budget

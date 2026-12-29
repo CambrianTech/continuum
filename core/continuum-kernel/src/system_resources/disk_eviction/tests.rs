@@ -538,7 +538,7 @@
     #[tokio::test]
     async fn broker_reclaims_release_incremental_only_after_profile_custody() {
         super::super::disk_reporters::prepare_writer_fixture().await;
-        use crate::paging::{BrokerConfig, PressureBroker};
+        use continuum_machine::paging::{BrokerConfig, PressureBroker};
         use continuum_cli_lifecycle::cargo_cache_custody as custody;
         let tmp = tempfile::tempdir().unwrap();
         let release = tmp.path().join("release");
@@ -757,7 +757,7 @@
     // is guarded end-to-end, not piecewise.
     #[test]
     fn broker_relieve_actually_deletes_from_an_over_budget_pool() {
-        use crate::paging::{BrokerConfig, PressureBroker};
+        use continuum_machine::paging::{BrokerConfig, PressureBroker};
 
         let tmp = tempfile::tempdir().expect("tempdir");
         let tracked = seeded_target(tmp.path());
@@ -772,7 +772,7 @@
         broker.register(pool.clone() as Arc<dyn ResourcePool>);
 
         let disk_before = dir_size_bytes(tmp.path());
-        let report = past_spawn_windows(&pool, |r: &crate::paging::broker::ReliefReport| r.bytes_freed, || broker.relieve());
+        let report = past_spawn_windows(&pool, |r: &continuum_machine::paging::broker::ReliefReport| r.bytes_freed, || broker.relieve());
 
         assert!(report.triggered, "over-budget pool must trigger relief");
         assert!(report.bytes_freed > 0, "relief must free real bytes");

@@ -32,8 +32,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-use crate::resources::throughput_lease::{
+use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
+use continuum_machine::throughput_lease::{
     ThroughputLease, ThroughputLeaseRegistry, ThroughputLeaseRevocationPolicy,
 };
 

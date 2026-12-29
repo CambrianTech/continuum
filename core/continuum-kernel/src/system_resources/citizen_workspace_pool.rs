@@ -87,7 +87,7 @@ use continuum_base::time::EpochMs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use crate::paging::pool::ResourcePool;
+use continuum_machine::paging::pool::ResourcePool;
 use crate::system_resources::disk_reporters::TrackedDir;
 
 pub(crate) mod cargo_target;
@@ -777,10 +777,10 @@ impl ResourcePool for CitizenWorkspacePool {
 
     /// One entry per workspace on disk, so a reader can see WHOSE space this is and how
     /// long since she worked — the same list the eviction decision reads.
-    fn snapshot(&self) -> Vec<crate::paging::pool::ResourcePoolEntry> {
+    fn snapshot(&self) -> Vec<continuum_machine::paging::pool::ResourcePoolEntry> {
         Self::peers_on_disk(self.tracked.path())
             .into_iter()
-            .map(|p| crate::paging::pool::ResourcePoolEntry {
+            .map(|p| continuum_machine::paging::pool::ResourcePoolEntry {
                 key: p.peer_id.to_string(),
                 size_bytes: p.bytes,
                 pinned_count: 0,

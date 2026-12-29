@@ -31,10 +31,11 @@ pub use continuum_mind::{
     cognition, context, experience, genome, memory, perception, persona, recipe, vdd,
 };
 pub use continuum_kernel::{
-    concurrency, docker_tier, docker_tier_pool, entity_schemas, governor, gpu, identity, logging, orm,
-    paging, paths, probe_query, probe_stream, resource_broker, resources, routing, runtime,
+    concurrency, docker_tier, docker_tier_pool, entity_schemas, gpu, identity, logging, orm,
+    paths, probe_query, probe_stream, resource_broker, resources, routing, runtime,
     sdk_codegen, system_resources,
 };
+pub use continuum_machine::{governor, paging};
 pub use continuum_kernel::{
     action_command, clog_debug, clog_error, clog_info, clog_warn, log_debug, log_error, log_info,
     log_warn, register_command, register_event, register_outcome, register_stateless_command, stack,
