@@ -112,7 +112,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         std::fs::write(&weights, b"model").unwrap();
         let mut requested = target("relative-receipted-input");
         requested.model.gguf_local_path = Some(weights);
-        requested.adapters.push(AdapterEntry {
+        requested.adapters.push(crate::inference::engine_control::AdapterEntry {
             alias: "relative".into(),
             path: PathBuf::from(relative_root.path().file_name().unwrap()).join("adapter.gguf"),
         });
@@ -318,7 +318,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
     let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
     let operation = gate.try_operation().expect("test: a fresh gate is free");
     assert_eq!(
-        ensure_model_serving_if_current(&control, &drifted, false, crate::inference::llama_server::Reconciling { current: &admit, operation: &operation }).await,
+        ensure_model_serving_if_current(crate::inference::llama_server::Serving::by_process(&control), &drifted, false, crate::inference::llama_server::Reconciling { current: &admit, operation: &operation }).await,
         EnsureOutcome::AlreadyServing
     );
     assert_eq!(

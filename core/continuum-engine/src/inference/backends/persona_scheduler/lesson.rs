@@ -288,7 +288,7 @@ mod tests {
     #[test]
     fn a_lived_turn_is_its_own_ids_or_is_refused_by_name() {
         let served = Served {
-            stream: uuid::Uuid::from_u128(5), generation: crate::ai::RequestId::mint(), model: "qwen".into(), vocabulary: 7,
+            stream: uuid::Uuid::from_u128(5), generation: continuum_types::ai::types::RequestId::mint(), model: "qwen".into(), vocabulary: 7,
             genes: String::new(), prompt_tokens: 4, held: 6,
         };
         let turn = LivedLesson { served: Arc::new(served), tokens: [11, 12, 13, 14, 50, 51, 2].into(), reply_from: 4 };

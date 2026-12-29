@@ -267,7 +267,7 @@ mod tests {
     // a room below them fits nothing, and a room the old second stream would have starved now fits.
     #[test]
     fn native_pool_charges_the_fixed_bytes_of_its_one_stream() {
-        use crate::inference::llama_server::StreamLayout;
+        use crate::inference::engine_control::StreamLayout;
         let fp = crate::inference::planning::serving_plan::footprint::footprint_from_parts("m", 20 * GB, 262_144, true, None).expect("test: a footprint");
         let layout = StreamLayout::PersonaScheduler;
         let sequences = layout.sequences(1);

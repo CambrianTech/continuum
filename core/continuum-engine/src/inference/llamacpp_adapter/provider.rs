@@ -4,7 +4,7 @@
 //! without crossing the file limit.
 
 use super::*;
-use crate::ai::inference_error::InferenceError;
+use continuum_types::ai::inference_error::InferenceError;
 
 #[async_trait]
 impl AIProviderAdapter for LlamaCppAdapter {
@@ -42,7 +42,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             .local()
             .context_window(max_ctx)
             .max_output_tokens(output_window)
-            .protocols(crate::ai::adapter::NativeProtocols::ModelTemplate)
+            .protocols(continuum_types::ai::adapter::NativeProtocols::ModelTemplate)
             .follows_generation()
             .build()
     }
@@ -103,7 +103,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // off the first turn; on M5 Metal with a larger model the
         // save is multiples of that.
         let warmup_request = TextGenerationRequest {
-            messages: vec![crate::ai::types::ChatMessage::text("user", "Hi")],
+            messages: vec![continuum_types::ai::types::ChatMessage::text("user", "Hi")],
             system_prompt: None,
             model: None,
             provider: None,
@@ -124,7 +124,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             tool_choice: None,
             response_format: None,
             active_adapters: None,
-            request_id: crate::ai::RequestId::mint(),
+            request_id: continuum_types::ai::types::RequestId::mint(),
             user_id: None,
             room_id: None,
             purpose: Some("warmup".to_string()),
@@ -133,8 +133,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
             turn_bound: None,
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.
-        let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::ModelDefault);
-        match crate::ai::stream_sinks::drain_generation(|sink| crate::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
+        let terms = continuum_types::ai::types::DispatchTerms::thinking(continuum_types::ai::types::Think::ModelDefault);
+        match continuum_types::ai::stream_sinks::drain_generation(|sink| continuum_types::ai::adapter::DispatchTermsPolicy::generate_admitted(self, warmup_request, terms, sink)).await {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("LlamaCppAdapter warmup decode failed: {e}")),
         }
@@ -150,17 +150,17 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_text(
         &self,
         request: TextGenerationRequest,
-        dispatched: crate::ai::adapter::Dispatched,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
-        crate::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
+        continuum_types::ai::stream_sinks::drain_generation(|sink| self.generate_stream(request, sink, dispatched)).await
     }
 
     /// The text form of [`generate_stream_checked`], for callers outside the typed seam.
     async fn generate_stream(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, String> {
         self.generate_stream_checked(request, sink, dispatched).await.map_err(|error| error.to_string()) // cold: refusal path
     }
@@ -173,8 +173,8 @@ impl AIProviderAdapter for LlamaCppAdapter {
     async fn generate_stream_checked(
         &self,
         request: TextGenerationRequest,
-        sink: tokio::sync::mpsc::UnboundedSender<crate::ai::adapter::GenerationChunk>,
-        dispatched: crate::ai::adapter::Dispatched,
+        sink: tokio::sync::mpsc::UnboundedSender<continuum_types::ai::adapter::GenerationChunk>,
+        dispatched: continuum_types::ai::adapter::Dispatched,
     ) -> Result<TextGenerationResponse, InferenceError> {
         let allocation = self.allocation()?;
         // Her think term: a stated zero budget renders no thinking; any other budget is bounded by
@@ -244,9 +244,9 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         parts_msgs += 1;
                         for p in parts {
                             match p {
-                                crate::ai::types::ContentPart::Text { .. } => parts_text += 1,
-                                crate::ai::types::ContentPart::Image { .. } => parts_image += 1,
-                                crate::ai::types::ContentPart::Audio { .. } => parts_audio += 1,
+                                continuum_types::ai::types::ContentPart::Text { .. } => parts_text += 1,
+                                continuum_types::ai::types::ContentPart::Image { .. } => parts_image += 1,
+                                continuum_types::ai::types::ContentPart::Audio { .. } => parts_audio += 1,
                                 _ => parts_other += 1,
                             }
                         }
@@ -342,10 +342,10 @@ impl AIProviderAdapter for LlamaCppAdapter {
                         let mut out = String::new();
                         for p in parts {
                             match p {
-                                crate::ai::types::ContentPart::Text { text } => {
+                                continuum_types::ai::types::ContentPart::Text { text } => {
                                     out.push_str(text);
                                 }
-                                crate::ai::types::ContentPart::Image { image } => {
+                                continuum_types::ai::types::ContentPart::Image { image } => {
                                     // Splice the marker at this exact spot —
                                     // mtmd_tokenize replaces it with the
                                     // image-token chunk. Position matters
@@ -355,7 +355,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
                                     let bytes = decode_image_bytes(image)?;
                                     collected_media.push((llama::MediaKind::Image, bytes));
                                 }
-                                crate::ai::types::ContentPart::Audio { audio } => {
+                                continuum_types::ai::types::ContentPart::Audio { audio } => {
                                     // Same shape as image — splice marker,
                                     // collect bytes. mtmd's bitmap helper
                                     // auto-detects audio from magic bytes;
@@ -367,11 +367,11 @@ impl AIProviderAdapter for LlamaCppAdapter {
                                     let bytes = decode_audio_bytes(audio)?;
                                     collected_media.push((llama::MediaKind::Audio, bytes));
                                 }
-                                crate::ai::types::ContentPart::Video { .. } => {
+                                continuum_types::ai::types::ContentPart::Video { .. } => {
                                     return Err("llamacpp_adapter: encoded video input is unsupported; decode it into timestamped frames and audio before model projection. No video was consumed.".into());
                                 }
-                                crate::ai::types::ContentPart::ToolUse { .. }
-                                | crate::ai::types::ContentPart::ToolResult { .. } => {} // handled by tool path
+                                continuum_types::ai::types::ContentPart::ToolUse { .. }
+                                | continuum_types::ai::types::ContentPart::ToolResult { .. } => {} // handled by tool path
                             }
                         }
                         out
@@ -475,7 +475,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // A JSON schema is enforced through her render's grammar; a turn with no render (a media turn)
         // has none to enforce it with, so it is refused, never answered unconstrained.
         if chat_render.is_none() {
-            crate::ai::adapter::refuse_schema(&request)?;
+            continuum_types::ai::adapter::refuse_schema(&request)?;
         }
         let sampler = backend.turn_sampler(chat_render.as_ref(), &sampling, think_budget.map(|budget| budget.0)).map_err(crate::ai::sampler_refused)?;
         let result: Result<crate::inference::backends::llamacpp::Answer, InferenceError> = if collected_media.is_empty() {
@@ -638,11 +638,6 @@ impl AIProviderAdapter for LlamaCppAdapter {
         // events is the latency dashboard. `text_len` lets the
         // operator catch the silent-truncation class of bug where
         // the model stops short of EOS.
-        // Real tokens on the served lane = proof of life for the health heartbeat, which
-        // otherwise probes for a slot it cannot get while this very work holds them all.
-        if tokens > 0 {
-            crate::inference::llama_server::note_real_decode();
-        }
         super::tail_calls::Exit { model: backend.model_id(), tokens, text_len: text.len(), elapsed, tail }.said();
 
         // No tail-strip. Previously this hand-rolled `text.rfind(stop)` and
@@ -672,7 +667,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             timing: Some(facts.timing()),
             generated,
         };
-        crate::ai::stream_sinks::deliver_whole(&sink, &response).await;
+        continuum_types::ai::stream_sinks::deliver_whole(&sink, &response).await;
         Ok(response)
     }
 

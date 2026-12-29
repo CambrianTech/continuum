@@ -1,10 +1,18 @@
 #![cfg(test)]
 use super::*;
 
+    // what this catches: vectors stored from word overlap while the embedding model is not on the node, or the embedder
+    // asked for once, so a model that arrives after boot is never used.
     #[tokio::test]
-    #[ignore = "Requires libonnxruntime.dylib — run with ORT_DYLIB_PATH set"]
     pub(super) async fn test_backfill_vectors() {
-        let module = DataModule::new(no_substrate_entities);
+        static ARRIVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        let module = DataModule::new(Supplied {
+            substrate_entities: || Ok(0),
+            recall_embedder: || {
+                if ARRIVED.load(std::sync::atomic::Ordering::Relaxed) { return words_for_meaning(); }
+                Box::pin(async { Arc::new(continuum_embedding::LexicalEmbedder::new()) as Arc<dyn EmbeddingProvider> })
+            },
+        });
         let (_tmp, db_path) = test_db_path("backfill");
 
         // Create schema with content and embedding fields
@@ -51,6 +59,11 @@ use super::*;
             )
             .await;
         }
+
+        let asked = json!({ "dbPath": &db_path, "collection": "test_backfill", "textField": "content", "batchSize": 10 });
+        let refused = backfill_via_state(&module, asked).await.expect_err("word overlap is never stored as meaning");
+        assert!(refused.contains("not on this node"), "{refused}");
+        ARRIVED.store(true, std::sync::atomic::Ordering::Relaxed);
 
         // Run backfill — VectorBackfillStats serializes at top level (the new
         // contract); counts live directly on the object, not under a `data` envelope.
@@ -151,7 +164,7 @@ use super::*;
         suffix: &str,
         rows: usize,
     ) -> (DataModule, tempfile::TempDir, String) {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (tmp, db_path) = test_db_path(suffix);
 
         let schema = CollectionSchema {

@@ -38,29 +38,6 @@ async fn a_wait_hears_the_next_condemnation_the_moment_it_happens() {
     tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
     assert!(!wait.is_finished(), "a closed channel never condemns");
 }
-// what this catches (card 6f3218ed, the act-bound half): the per-request rule that keeps
-// a lost request from riding someone else's progress. The first checkpoint needs only a
-// processing slot; a later one needs the SAME task with its work moved; a new task on the
-// slot, an idle slot, or no reading at all ends the act.
-#[test]
-fn an_act_extends_only_while_its_own_slot_advances() {
-    let body = serde_json::json!([
-        {"id": 0, "id_task": 7, "is_processing": true, "n_prompt_tokens_processed": 4096, "next_token": [{"n_decoded": 0}]},
-        {"id": 3, "id_task": 9, "is_processing": false, "n_prompt_tokens_processed": 2048, "next_token": [{"n_decoded": 0}]}
-    ]);
-    let ours = slot_work_of(&body, 0).expect("slot 0");
-    assert_eq!((ours.task, ours.processing, ours.work), (7, true, 4096));
-    assert_eq!(slot_work_of(&body, 5), None, "no such slot");
-    let idle = slot_work_of(&body, 3);
-    assert!(slot_advanced(None, Some(ours)), "first checkpoint: processing is enough");
-    assert!(!slot_advanced(None, idle), "an idle slot is not progress, whatever its counters");
-    assert!(!slot_advanced(None, None), "no reading is no evidence");
-    let moved = SlotWork { work: 6144, ..ours };
-    assert!(slot_advanced(Some(ours), Some(moved)), "same task, work moved");
-    assert!(!slot_advanced(Some(ours), Some(ours)), "same task, nothing moved: stuck");
-    assert!(!slot_advanced(Some(ours), Some(SlotWork { task: 8, ..moved })), "another task on the slot: ours is gone");
-}
-
 // what this catches (card 6f3218ed, IntelMac 2026-09-27): a generation's header wait
 // killing a request that is queued or prefilling. With quiet_checkpoints = 1 (the header
 // wait's setting), an engine whose work fingerprint keeps moving holds the wait across

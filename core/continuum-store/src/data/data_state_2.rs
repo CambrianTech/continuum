@@ -30,7 +30,7 @@ impl DataState {
         let start = Instant::now();
 
         // Stored vectors outlive this call, so they are only ever the embedding model's: never word overlap.
-        let embedder = continuum_engine::ai::embedding::resolve_recall_embedder().await;
+        let embedder = (self.recall_embedder)().await;
         if !embedder.is_semantic() {
             return Err(String::from("vector/backfill: the embedding model is not on this node yet"));
         }

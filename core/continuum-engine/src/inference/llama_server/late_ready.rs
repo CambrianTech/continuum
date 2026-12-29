@@ -21,7 +21,7 @@ use super::*;
 /// A launch whose readiness wait ended while its engine was still alive and loading.
 pub(super) struct LoadingLaunch {
     tail: ReadyTail,
-    terminal: Option<super::control::ReadinessRefusal>,
+    terminal: Option<crate::inference::engine_control::ReadinessRefusal>,
 }
 
 /// What makes two launches the same launch: everything the engine was started with.
@@ -556,7 +556,7 @@ mod tests {
         target.placement = LanePlacement::Cpu;
         let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
         let operation = gate.try_operation().expect("test: a fresh gate is free");
-        let outcome = ensure_model_serving_if_current(&fresh, &target, false, crate::inference::llama_server::Reconciling { current: &|| true, operation: &operation }).await;
+        let outcome = ensure_model_serving_if_current(crate::inference::llama_server::Serving::by_process(&fresh), &target, false, crate::inference::llama_server::Reconciling { current: &|| true, operation: &operation }).await;
         assert!(matches!(outcome, EnsureOutcome::AlreadyServing), "a healthy engine is adopted, not replaced: {outcome:?}");
         assert!(!fresh.owns_child(), "the restarted core spawned nothing");
     }
@@ -623,7 +623,7 @@ mod tests {
         let flag = process.loading.lock().as_ref().expect("retained launch").tail.debug_flag.clone();
         DebugBuildWatch::new(flag).observe("warning: DEBUG BUILD (asserts enabled)");
         let err = process.finish_pending_readiness(&|| true).await.expect_err("debug build refused");
-        assert!(matches!(err, LlamaServerError::ReadinessRefused(super::super::control::ReadinessRefusal::DebugBuild { .. })));
+        assert!(matches!(err, LlamaServerError::ReadinessRefused(crate::inference::engine_control::ReadinessRefusal::DebugBuild { .. })));
         health.store(false, std::sync::atomic::Ordering::SeqCst);
         let repeated = tokio::time::timeout(Duration::from_secs(2), process.finish_pending_readiness(&|| true))
             .await.expect("a terminal refusal does not wait for health").expect_err("still refused");

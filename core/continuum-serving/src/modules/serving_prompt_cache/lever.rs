@@ -9,7 +9,8 @@ use async_trait::async_trait;
 use parking_lot::Mutex;
 
 use crate::inference::engine_residency::EngineIncarnation;
-use crate::inference::llama_server::{LlamaServerError, PromptCacheLimit};
+use crate::inference::engine_control::PromptCacheLimit;
+use crate::inference::engine_control::LlamaServerError;
 
 /// Whole MiB that hold `bytes`, rounded up: a reclaim is never answered short by rounding.
 fn whole_mib(bytes: u64) -> u64 {

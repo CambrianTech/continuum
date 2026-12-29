@@ -35,10 +35,9 @@ use crate::inference::planning::serving_plan::{
 };
 use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
-use crate::inference::llama_server::{
-    ensure_model_serving_if_current, serving_v1_url, AdapterEntry, EnsureOutcome,
-    LlamaServerControl, LlamaServerProcess, NoModel, ServingSnapshot, ServingTarget, Unserved, READY_TIMEOUT,
-};
+use crate::inference::engine_control::{AdapterEntry, ServingTarget};
+use crate::inference::engine_control::LlamaServerControl;
+use crate::inference::llama_server::{ensure_model_serving_if_current, serving_v1_url, EnsureOutcome, LlamaServerProcess, NoModel, ServingSnapshot, Unserved, READY_TIMEOUT};
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
 use crate::persona::hw_tier_descriptor::HwTierCategory;
@@ -164,6 +163,8 @@ pub struct ServingDaemonModule {
     /// production it is a `LlamaServerProcess` (which kills its child on Drop —
     /// so the daemon owning it means the daemon owns the server's lifetime).
     server: Arc<dyn LlamaServerControl>,
+    /// The process side of the same engine as `server`, when a process serves it; the in-process engine has none.
+    process: Option<Arc<dyn crate::inference::llama_server::ProcessOwner>>,
     /// The published serving state — which model is live, is it ready, on what
     /// `/v1` url. Adapters read THIS instead of probing the process; a grid
     /// allocator reads it to contract `(model, genome)` leases. Node down →
@@ -430,7 +431,7 @@ impl ServingDaemonModule {
             gpu,
             system,
             resource_daemon,
-            Arc::new(LlamaServerProcess::new()),
+            crate::inference::llama_server::Served::by_process(Arc::new(LlamaServerProcess::new())),
             catalog,
             pin_store,
             serving,
@@ -446,7 +447,7 @@ impl ServingDaemonModule {
         gpu: Arc<GpuMemoryManager>,
         system: Arc<SystemResourceMonitor>,
         resource_daemon: Arc<ResourceDaemon>,
-        server: Arc<dyn LlamaServerControl>,
+        served: crate::inference::llama_server::Served,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
         serving: crate::inference::llama_server::ServingState,
@@ -519,7 +520,8 @@ impl ServingDaemonModule {
             )),
             plan_tx,
             plan_view_tx,
-            server,
+            server: served.control,
+            process: served.process,
             serving_tx: serving,
             lifecycle: LifecycleGate::new(plan_published.clone()),
             reconcile_busy_said_ms: Arc::new(AtomicU64::new(0)),

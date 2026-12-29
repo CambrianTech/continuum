@@ -325,7 +325,7 @@ fn checkpoint(port: &dyn LearnPort, held: &mut EngineSeat) -> Result<(), OnEngin
 /// of the engine itself (the 5090, 2026-11-24: the trainer read the serving snapshot's model, said
 /// no learning engine, and never seated).
 pub(crate) async fn served_model() -> Option<String> {
-    use crate::inference::llama_server::LlamaServerControl;
+    use crate::inference::engine_control::LlamaServerControl;
     let engine = crate::inference::in_process_engine::node_engine()?;
     match engine.active_model().await {
         Ok(model) => model,

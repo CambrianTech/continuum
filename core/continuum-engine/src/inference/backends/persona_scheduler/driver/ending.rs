@@ -55,7 +55,6 @@ impl Driver<'_, '_> {
         if !self.is_bound(turn.id) {
             self.withdraw(turn.id); // her turn ended before her bind: nothing is held for her arrival
         }
-        crate::inference::llama_server::engine_ended(turn.req.request);
         // Her prefill watch ends with her turn (card 421fa7ee / #6580): every admitted turn leaves through here, so a
         // cancelled or replaced mid-prefill stops being named at once instead of until an unrelated timeout. This is the
         // one request-checked clear — a decode landing calls it too (driver/prefill_rate.rs), and for an answered turn

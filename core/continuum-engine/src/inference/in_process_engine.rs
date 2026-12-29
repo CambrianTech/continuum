@@ -17,11 +17,10 @@ use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 
-use crate::ai::adapter::AIProviderAdapter;
+use continuum_types::ai::adapter::AIProviderAdapter;
 use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Incarnation, Started, Work};
-use crate::inference::llama_server::{
-    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
-};
+use crate::inference::engine_control::{LanePlacement, PromptCacheLimit, PromptCacheRefusal, ServingTarget};
+use crate::inference::engine_control::{LlamaServerControl, LlamaServerError};
 use crate::inference::llamacpp_adapter::{EngineKv, EngineLaunch, LlamaCppAdapter, Offload};
 use crate::inference::weight_residency::ContextGeometry;
 
@@ -324,8 +323,8 @@ impl InProcessEngine {
 
 #[async_trait]
 impl LlamaServerControl for InProcessEngine {
-    fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat {
-        use crate::inference::llama_server::Heartbeat;
+    fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat {
+        use crate::inference::engine_control::Heartbeat;
         let serving = self.serving.read();
         let Some(engine) = serving.as_ref() else { return Heartbeat::Unpublished };
         let state = engine.state.now();
@@ -336,8 +335,8 @@ impl LlamaServerControl for InProcessEngine {
         Heartbeat::Published { incarnation: state.incarnation(), work: *engine.work.now(), progress }
     }
 
-    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
-        crate::inference::llama_server::StreamLayout::PersonaScheduler
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::PersonaScheduler
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {

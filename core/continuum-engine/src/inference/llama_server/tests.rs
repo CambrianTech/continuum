@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::inference::engine_control::{AdapterEntry, PromptCacheRefusal};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fake control: scripted probe result + a counter of serve() calls, so the
@@ -152,17 +153,8 @@ impl FakeControl {
 impl LlamaServerControl for FakeControl {
     fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
 
-    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
-        crate::inference::llama_server::StreamLayout::Roster
-    }
-
-    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
-        self.verified_launch.clone()
-    }
-    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
-        self.verified_launch
-            .as_ref()
-            .map(|launch| launch.identity.clone())
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::Roster
     }
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
         match &self.probe {
@@ -227,6 +219,21 @@ impl LlamaServerControl for FakeControl {
     async fn decode_smoke_ok(&self) -> bool {
         self.decode_ok
     }
+    fn owns_child(&self) -> bool {
+        self.owns
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for FakeControl {
+    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
+        self.verified_launch.clone()
+    }
+    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
+        self.verified_launch
+            .as_ref()
+            .map(|launch| launch.identity.clone())
+    }
     async fn slots_activity_fingerprint(&self) -> Option<u64> {
         self.slots_busy
             .as_ref()
@@ -237,9 +244,6 @@ impl LlamaServerControl for FakeControl {
     }
     fn pool_launch(&self) -> Option<super::PoolLaunch> {
         self.partitioned.then_some(super::PoolLaunch::FixedSlots)
-    }
-    fn owns_child(&self) -> bool {
-        self.owns
     }
     async fn record_observed_placement(&self) {
         self.placements_recorded.fetch_add(1, Ordering::SeqCst);

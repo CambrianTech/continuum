@@ -5,7 +5,7 @@ use super::*;
 #[tokio::test]
 async fn published_idle_and_busy_work_never_displace_a_resident_to_prove_health() {
     use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Work};
-    use crate::inference::llama_server::Heartbeat;
+    use crate::inference::engine_control::Heartbeat;
     use crate::inference::engine_time::Work as Step;
     use crate::inference::backends::persona_scheduler::Progress;
     for (doing, last) in [
@@ -44,33 +44,72 @@ async fn published_idle_and_busy_work_never_displace_a_resident_to_prove_health(
     }
 }
 
+// what this catches: an engine that learns steadily while it can no longer serve a mind's turn reading as healthy.
+// The in-process engine's evidence of that is its own: a step its device failed is recovered in place, and when
+// that cannot be done it raises its wedge flag. Fresh learning progress on the heartbeat must not hide the flag.
 #[tokio::test]
 async fn recent_learning_progress_cannot_exonerate_a_lane_rejecting_real_turns() {
     use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Progress, Work};
-    use crate::inference::llama_server::Heartbeat;
+    use crate::inference::engine_control::Heartbeat;
     let now = std::time::Instant::now();
-    let mut d = daemon_with(Arc::new(FakeServer {
-        heartbeat: Heartbeat::Published {
-            incarnation: Incarnation::fixture(2),
-            work: Work {
-                doing: Doing::Learning,
-                since: now,
-                longest: None,
-            },
-            progress: Some(Progress {
-                at: now,
-                work: crate::inference::engine_time::Work::Learn,
-                rows: std::num::NonZeroU64::MIN,
-            }),
+    let learning = Heartbeat::Published {
+        incarnation: Incarnation::fixture(2),
+        work: Work {
+            doing: Doing::Learning,
+            since: now,
+            longest: None,
         },
+        progress: Some(Progress {
+            at: now,
+            work: crate::inference::engine_time::Work::Learn,
+            rows: std::num::NonZeroU64::MIN,
+        }),
+    };
+    let server = Arc::new(FakeServer {
+        heartbeat: learning,
         ..FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)
-    }));
+    });
+    let mut d = daemon_with(Arc::clone(&server));
     d.set_decode_age_source(Arc::new(|| Some(0)));
-    d.set_real_fails_source(Arc::new(|| HEALTH_FAILS_TO_RELAUNCH as u64));
+    d.set_real_fails_source(Arc::new(|| 0));
     d.serving_tx.send_replace(ready_snapshot());
+    server.wedge.raise();
     assert!(d.spawn_health_heartbeat_if_due().is_none());
+    assert!(d.serving_tx.borrow().ready, "the heartbeat read alone declares nothing");
+    d.take_reported_wedge();
     assert!(!d.serving_tx.borrow().ready);
     assert!(d.force_relaunch.load(Ordering::Acquire));
+}
+
+// what this catches (Cormac and Codex on #6731): the HTTP lane's failure streak declaring an in-process engine
+// wedged. That streak is counted and cleared only by the HTTP adapters, so nothing an in-process engine does moves
+// it; at the threshold it must restart only a lane a process serves, never an engine that publishes its own work or
+// one that is still starting.
+#[tokio::test]
+async fn the_http_lanes_failure_streak_judges_only_a_lane_a_process_serves() {
+    use crate::inference::backends::persona_scheduler::{Doing, Incarnation, Work};
+    use crate::inference::engine_control::Heartbeat;
+    let published = Heartbeat::Published {
+        incarnation: Incarnation::fixture(3),
+        work: Work {
+            doing: Doing::Decode,
+            since: std::time::Instant::now(),
+            longest: None,
+        },
+        progress: None,
+    };
+    for (heartbeat, wedged) in [(published, false), (Heartbeat::Unpublished, false), (Heartbeat::External, true)] {
+        let mut d = daemon_with(Arc::new(FakeServer {
+            heartbeat,
+            ..FakeServer::healthy(Arc::new(AtomicUsize::new(0)), true)
+        }));
+        d.set_decode_age_source(Arc::new(|| None));
+        d.set_real_fails_source(Arc::new(|| HEALTH_FAILS_TO_RELAUNCH as u64));
+        d.serving_tx.send_replace(ready_snapshot());
+        assert!(d.spawn_health_heartbeat_if_due().is_none());
+        assert_eq!(!d.serving_tx.borrow().ready, wedged, "{heartbeat:?}");
+        assert_eq!(d.force_relaunch.load(Ordering::Acquire), wedged, "{heartbeat:?}");
+    }
 }
 
 

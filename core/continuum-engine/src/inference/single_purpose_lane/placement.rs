@@ -1,7 +1,7 @@
 //! Where a single-purpose lane runs: GPU-first under a governed VRAM lease, spilling to the
 //! CPU only when the governor refuses, with the decision recorded in the placement glass box.
 
-use crate::inference::llama_server::LanePlacement;
+use crate::inference::engine_control::LanePlacement;
 use continuum_base::time::EpochMs;
 
 /// Who holds a single-purpose lane's governed slot, and for how long before the governor may

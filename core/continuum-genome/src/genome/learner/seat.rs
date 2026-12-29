@@ -15,10 +15,8 @@
 //! the residency released. Leaving is the reverse order: [`Seat::unload`], then [`Seat::release`].
 
 use super::custody::{Claim, Custody};
-use crate::inference::llama_server::{
-    CoveringLease, LeaseKind, LearningEngine, LedgerAnswer, LedgerEngine, LoadedAdapter, ResidencyId,
-    ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind,
-};
+use crate::inference::engine_control::LeaseKind;
+use crate::inference::llama_server::{CoveringLease, LearningEngine, LedgerAnswer, LedgerEngine, LoadedAdapter, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind};
 use crate::inference::serving_lifecycle::Admission;
 use crate::resources::{LeaseGuard, ResourceKind};
 
@@ -126,7 +124,7 @@ pub async fn seat_gene(authority: &Authority, load: GeneLoad<'_>) -> Result<Seat
 }
 
 /// The seat an adapter change inside `claim`'s residency came to.
-async fn seated(engine: LearningEngine, ledger: LedgerEngine, claim: Claim, loaded: Result<LoadedAdapter, crate::inference::llama_server::LlamaServerError>) -> Result<Seat, SeatRefusal> {
+async fn seated(engine: LearningEngine, ledger: LedgerEngine, claim: Claim, loaded: Result<LoadedAdapter, crate::inference::engine_control::LlamaServerError>) -> Result<Seat, SeatRefusal> {
     match loaded {
         Ok(loaded) => Ok(Seat { engine, ledger, claim, shadow: loaded }),
         // a lost reply is not proof that nothing loaded: settle unloads whatever the ledger shows bound
@@ -254,7 +252,7 @@ pub fn lease_memory_within(authority: &Authority, reserve: &[LeaseGuard], consum
 impl Seat {
     /// Unload the shadow (the engine releases its optimizer first). Its residency stays until
     /// released.
-    pub async fn unload(&self) -> Result<(), crate::inference::llama_server::LlamaServerError> {
+    pub async fn unload(&self) -> Result<(), crate::inference::engine_control::LlamaServerError> {
         self.engine.unseat(&self.ledger, self.shadow.id).await.map(|_| ())
     }
 

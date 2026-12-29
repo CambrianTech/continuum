@@ -69,6 +69,7 @@ pub mod engine_residency;
 pub mod learning;
 pub mod kept_turns;
 pub mod lived;
+pub mod engine_control;
 pub mod llama_server;
 pub mod llamacpp_adapter;
 pub mod in_process_engine;

@@ -44,7 +44,7 @@ fn a_malformed_record_fails_the_checked_census_and_only_that_one() {
 // record survives (record_in would have cleared it).
 #[test]
 fn a_restamp_writes_only_onto_the_record_it_read() {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     let dir = tempfile::tempdir().expect("tempdir");
     let kept = LaneRecord { started_s: 7, ..rec(10, 58057, LaneRole::Live) };
     record_in(dir.path(), &kept).expect("write");

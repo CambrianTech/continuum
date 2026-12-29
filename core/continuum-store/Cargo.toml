@@ -15,7 +15,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-kernel = { workspace = true }
-continuum-engine = { workspace = true } # the recall embedder, until the store is handed one (cut 5, f6fda277)
+continuum-embedding = { workspace = true } # what an embedder is; which one, the boot supplies (`module::Supplied`)
 continuum-base = { workspace = true }
 tokio.workspace = true
 serde.workspace = true
@@ -34,7 +34,6 @@ inventory = { workspace = true }  # the action_command! / register_command! expa
 
 [dev-dependencies]
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build gets the per-process continuum home (card d11d9827)
-continuum-genome = { workspace = true, features = ["test-fixtures"] }  # the recall collections the tests clear
 tokio = { workspace = true, features = ["test-util"] }
 tempfile = { workspace = true }
 
