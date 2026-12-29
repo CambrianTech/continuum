@@ -37,9 +37,14 @@ struct Marks {
 
 /// One pass over `cluster`, with `beliefs` already hers, each generation reading [`TWO_EPISODES`].
 async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter) -> Marks {
+    dreamt_in(cluster, beliefs, adapter, (TWO_EPISODES, super::super::part::Parts::Window)).await
+}
+
+/// One pass over `cluster` with `beliefs` already hers, each generation reading `parts` of at most `window` bytes.
+async fn dreamt_in(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter, (window, parts): (usize, super::super::part::Parts)) -> Marks {
     let persona = measured(Uuid::new_v4());
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
-    let distiller = SemanticDistiller::new(Arc::clone(&adapter), TWO_EPISODES);
+    let distiller = SemanticDistiller::new(Arc::clone(&adapter), window).in_parts(parts);
     let admission = seeded_admission(&[cluster, beliefs].concat());
     let reflector = PersonaReflector { admission: Arc::clone(&admission), adapter, model: None, window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
     let (digested, reviewed) = (Arc::default(), Arc::default());
@@ -68,6 +73,45 @@ async fn a_cluster_larger_than_one_generation_is_read_to_its_end() {
     assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
     assert!(fresh_episodics(&marks.digested, marks.persona, &marks.admission, &cluster).await.is_empty());
     assert!(asked.load(Ordering::SeqCst) >= 2, "two at a time");
+}
+
+// what this catches: the part's size computed and not used (278k tokens in one read for one fact, the M5, 2026-12-29),
+// or a cluster left with a part unread.
+#[tokio::test]
+async fn a_cluster_is_read_to_its_end_in_the_parts_the_engine_measured() {
+    let cluster: Vec<Engram> = (0..40u8).map(|n| episodic(Uuid::new_v4(), &char::from(b'0' + n).to_string().repeat(4_000), &["k"])).collect();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let marks = dreamt_in(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked)), (400_000, super::super::part::tests::intel_mac())).await;
+    assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
+    assert!(fresh_episodics(&marks.digested, marks.persona, &marks.admission, &cluster).await.is_empty());
+    assert!((3..=8).contains(&asked.load(Ordering::SeqCst)), "40k tokens in parts of 8k to 16k, and the historian's look: {asked:?}");
+}
+
+// what this catches: a mind on the node's own engine given the whole window. Her adapter runs in process, so it is no
+// shared pool, and her parts were asked for on that branch only (the M5 at decb5d9f6b, 2026-12-29: 7 of 7 by Window).
+#[test]
+fn the_nodes_own_engine_is_asked_for_her_parts() {
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
+    assert!(!adapter.serves_on_shared_pool());
+    let reflector = |model: Option<&str>| PersonaReflector { admission: seeded_admission(&[]), adapter: Arc::clone(&adapter), model: model.map(str::to_owned), window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let asked = std::cell::RefCell::new(Vec::new());
+    let served = |model: &str| {
+        asked.borrow_mut().push(model.to_owned());
+        super::super::part::tests::intel_mac()
+    };
+    assert!(distiller_by(&reflector(Some("a/served-model")), served).is_some());
+    assert!(distiller_by(&reflector(None), served).is_some());
+    assert_eq!(*asked.borrow(), ["a/served-model"], "her model, and nothing for an adapter that names none");
+}
+
+// what this catches: a small cluster whose part is its own bytes, so the numbers listed beside the episodes push the last
+// one out into a generation of its own.
+#[tokio::test]
+async fn a_cluster_worth_one_part_is_read_in_one() {
+    let (cluster, asked) = (episodes(), Arc::new(AtomicUsize::new(0)));
+    let marks = dreamt_in(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked)), (400_000, super::super::part::tests::intel_mac())).await;
+    assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the cluster once, and the historian's look");
 }
 
 // what this catches: a rotating belief marked reviewed though the list had no room for it.
@@ -128,6 +172,16 @@ async fn a_review_lists_each_belief_once_and_credits_only_that_list() {
     let fact = distiller.review(LENS_REVIEWER, Some(measured(Uuid::new_v4())), &[first.clone(), second.clone(), third]).await;
     let judged = fact.as_ref().map(|fact| (fact.source_ids.as_slice(), fact.reviewed.as_slice()));
     assert!(matches!(judged, Ok((read, listed)) if read == [first.id, second.id] && listed == read), "{fact:?}");
+}
+
+// what this catches: a dream reading her newest part first, so an old episode's fact supersedes a newer one's
+// (recall is newest first, and the lens tells her the observations are in order).
+#[test]
+fn a_dream_reads_her_episodes_as_she_lived_them() {
+    let cluster = episodes();
+    let (lived, limited) = super::super::lived(&seeded_admission(&cluster), &HashSet::new(), usize::MAX);
+    assert!(!limited);
+    assert_eq!(lived.iter().map(|e| e.id).collect::<Vec<_>>(), cluster.iter().map(|e| e.id).collect::<Vec<_>>());
 }
 
 #[test]

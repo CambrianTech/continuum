@@ -221,6 +221,12 @@ impl InProcessEngine {
         crate::inference::read_cost::Served { model: served, said: &started.read_cost }.cost_for(model)
     }
 
+    /// Whether the engine serving now serves `model`, by its catalog id.
+    pub fn serves(&self, model: &str) -> bool {
+        let serving = self.serving.read();
+        serving.as_ref().is_some_and(|(started, served)| crate::inference::read_cost::Served { model: served, said: &started.read_cost }.is(model))
+    }
+
     /// What the engine serving now is doing, and since when: answered while its thread is stuck.
     pub fn work(&self) -> Option<Work> {
         self.serving.read().as_ref().map(|(started, _)| *started.work.now())

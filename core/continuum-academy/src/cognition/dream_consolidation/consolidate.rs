@@ -147,7 +147,7 @@ impl DreamConsolidationRegion {
                 return rest();
             }
         };
-        let (fresh, limited) = reflector.admission.recall_episodes(Some(&seen), reflector.observation_bytes());
+        let (fresh, limited) = lived(&reflector.admission, &seen, reflector.observation_bytes());
         if limited {
             continuum_base::probe!(class = "dream.recall_limited", persona = %persona_id,
                 episodes = fresh.len(), bytes = reflector.observation_bytes(),
