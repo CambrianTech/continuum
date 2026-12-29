@@ -127,7 +127,9 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
             card_id: spec_card,
             clone_path: &mirror,
             branch: &branch_for_spawn,
-            start_point: None,
+            // The base: what is already pushed for her card arrives in the step below (`arrive_for`), which
+            // also stands her hands at it.
+            start: airc_lib::work_worktree::Start::Base,
         })
         .map(|outcome| {
             // A held linked worktree replaced by a card clone (airc #1582): said once, with
@@ -137,7 +139,9 @@ pub async fn stage_for_card(home: &Path, claimer: Uuid, card: &airc_lib::WorkCar
                 airc_lib::work_worktree::WorktreeOutcome::Reallocated { path, retired } => {
                     continuum_base::probe!(class = "card.checkout.reallocated", card = %spec_card, path = %path.display(), retired = %retired.display(), "a card clone with no allocation evidence held nothing unpublished; re-allocated, old tree kept aside");
                 }
-                airc_lib::work_worktree::WorktreeOutcome::Created(_) | airc_lib::work_worktree::WorktreeOutcome::Reused(_) => {}
+                airc_lib::work_worktree::WorktreeOutcome::Created(_)
+                | airc_lib::work_worktree::WorktreeOutcome::Resumed { .. }
+                | airc_lib::work_worktree::WorktreeOutcome::Reused(_) => {}
             }
             outcome.path().to_path_buf()
         })
