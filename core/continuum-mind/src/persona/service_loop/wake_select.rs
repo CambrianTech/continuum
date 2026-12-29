@@ -1,5 +1,6 @@
 use super::*;
 use crate::cognition::conversation::Wake as Calls;
+use crate::cognition::model_binding::Carries;
 
 /// What the loop head carries between wake selections: what calls her, as her senses publish
 /// it (object model 5.7), taken once they start; and a Perceive wake waiting for its recheck,
@@ -109,6 +110,15 @@ pub(super) async fn await_wake(
         // Her mind's wake is read when she is free and not quiesced: an unread change waits in
         // the state (never lost, never queued) until then.
         calls = next_calling(&mut mind.calling, deferred_input), if !quiesced => match calls {
+            // A picture alone, on a lane that takes none: there is nothing for a turn to be about. The offer is kept.
+            Some((Calls::Perceive { activity, salience }, Some(_)))
+                if salience.is_a_picture_alone() && ctx.cycles.for_room(activity).carries() == Carries::WordsOnly =>
+            {
+                if let Some(senses) = crate::persona::senses::of(me) {
+                    senses.cannot_look(activity).await;
+                }
+                Wake::Idle
+            }
             Some((Calls::Perceive { activity, .. }, camera)) => mind.perceive(activity, camera),
             Some((taken @ (Calls::Continuation { .. } | Calls::Resume), _)) => {
                 let why = if taken == Calls::Resume { "resume" } else { "continuation" };
