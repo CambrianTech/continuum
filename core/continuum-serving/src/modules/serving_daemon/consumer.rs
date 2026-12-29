@@ -47,14 +47,10 @@ pub(super) fn serving_footprint_fn(catalog: &Arc<ModelCatalog>) -> FootprintFn {
             catalog
                 .snapshot()
                 .get(id)
-                .and_then(|live| footprint_for(&live.model))
-                .map(|fp| {
-                    attribute_serving(
-                        fp.peak_resident_bytes(served_window, lanes),
-                        lanes,
-                        grant_mib,
-                    )
-                })
+                // Weights, KV, compute and the projector, from the one owner that sizes a lane: sight is part of
+                // what the residents' engine holds, so it is charged here, once.
+                .and_then(|live| crate::inference::serving_footprints::resident_bytes_for(&live.model, served_window, lanes))
+                .map(|resident| attribute_serving(resident, lanes, grant_mib))
                 .unwrap_or(0) // unwrap_or: a model the catalog does not know, or one with no local weights, holds nothing to attribute
         },
     )

@@ -334,18 +334,14 @@ impl LlamaServerControl for InProcessEngine {
         self.serving.read().as_ref()?.0.state.now().native_projection()
     }
 
-    /// Whether the serving engine holds its projector: the engine's own state, the one fact serving's vision
-    /// readiness reads. Left at the trait's "unknown", readiness fell through to `/props`, which this engine has
-    /// not, and published a blind node beside a loaded projector (the M5, 2026-12-29: `engine.projector.done`
-    /// ok and `serving.vision.not_ready` in the same boot), so the footprint charged nothing for sight and the
-    /// image bridge refused. `None` only while no engine serves.
-    fn mmproj_on_lane(&self) -> Option<bool> {
-        Some(self.serving.read().as_ref()?.0.state.now().native_projection().is_some())
-    }
-
-    /// What this engine takes, from the same state: pictures when its projector is held. It has no hearing yet.
+    /// What the serving engine takes, from its own state: pictures when it holds its projector. This is the fact
+    /// serving's vision readiness reads for a lane it has no process handle for. Left at the trait's "the engine
+    /// does not say", readiness published a blind node beside a loaded projector (the M5, 2026-12-29:
+    /// `engine.projector.done` ok and `serving.vision.not_ready` in one boot), so the image bridge refused and
+    /// nothing was charged for sight. `None` only while no engine serves. It has no hearing yet.
     async fn multimodal_support(&self) -> Result<Option<crate::inference::llama_server::MultimodalSupport>, LlamaServerError> {
-        Ok(self.mmproj_on_lane().map(|vision| crate::inference::llama_server::MultimodalSupport { vision, audio: false }))
+        let vision = self.serving.read().as_ref().map(|serving| serving.0.state.now().native_projection().is_some());
+        Ok(vision.map(|vision| crate::inference::llama_server::MultimodalSupport { vision, audio: false }))
     }
 
     fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat {

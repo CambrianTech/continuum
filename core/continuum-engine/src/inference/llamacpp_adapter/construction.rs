@@ -270,15 +270,6 @@ impl LlamaCppAdapter {
             reg.model(&self.default_model)
                 .and_then(crate::model_registry::artifacts::resolve_mmproj_for_model)
         });
-        // Sight is part of the model a mind runs on, as her genome is: a row that declares Vision and resolves no
-        // projector does not start as a words-only engine. The refusal names the missing file's place so the
-        // node's model delivery fetches it; nothing serves blind meanwhile.
-        if mmproj_path.is_none() && crate::model_registry::try_global().and_then(|reg| reg.model(&self.default_model)).is_some_and(|row| row.has(crate::model_registry::Capability::Vision)) {
-            return Err(format!(
-                "model `{}` declares Vision and no projector (mmproj GGUF) is beside {:?}: refusing to start it without sight",
-                self.default_model, self.model_path,
-            ));
-        }
         let config = match &self.plan {
             engine_start::LoadPlan::Engine(launch) => launch.config(mmproj_path),
             engine_start::LoadPlan::Registry => self.registry_config(mmproj_path, &active_kv),
