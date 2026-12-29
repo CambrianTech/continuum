@@ -519,3 +519,95 @@ pub(super) struct TurnShape {
     pub(super) cached: u32,
     pub(super) output: u32,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ai::adapter::GenerationChunk;
+    use crate::ai::heuristic_adapter::HeuristicInferenceAdapter;
+    use crate::ai::inference_error::InferenceError;
+    use crate::ai::types::{ChatMessage, DispatchTerms, Think};
+    use continuum_frame_block::{Acquired, CameraViews, FrameSource, Unacquired};
+    use std::sync::Mutex;
+    use uuid::Uuid;
+
+    type Recorded = Arc<Mutex<Vec<TextGenerationRequest>>>;
+
+    /// A view nobody may acquire in these tests: the door under test is a recorder, and a lane without one
+    /// must refuse before it reaches a frame.
+    struct Unleased;
+    impl FrameSource for Unleased {
+        fn acquire(&self, _: Uuid, _: Uuid) -> Result<Acquired, Unacquired> {
+            panic!("a frame was acquired")
+        }
+    }
+
+    /// The in-process door, standing in: it records what came through with views, and answers as a lane does.
+    struct Door {
+        seen: Mutex<Vec<(crate::ai::RequestId, FrameInputs)>>,
+        answers: HeuristicInferenceAdapter,
+    }
+
+    #[async_trait::async_trait]
+    impl SeesFrames for Door {
+        async fn generate_admitted_seeing(
+            &self,
+            request: TextGenerationRequest,
+            frames: FrameInputs,
+            terms: DispatchTerms,
+            sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
+        ) -> Result<TextGenerationResponse, InferenceError> {
+            self.seen.lock().expect("door record").push((request.request_id, frames)); // a poisoned record is a failed test
+            crate::ai::adapter::DispatchTermsPolicy::generate_admitted(&self.answers, request, terms, sink).await
+        }
+    }
+
+    /// A request with one camera view bound beside it, and the wire lane's record of what it was sent.
+    fn seeing_turn() -> (TextGenerationRequest, FrameInputs, Arc<dyn crate::ai::adapter::AIProviderAdapter>, Recorded) {
+        let (viewer, room) = (Uuid::from_u128(5), Uuid::from_u128(9));
+        let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "what moved?")]);
+        request.persona_id = Some(viewer.to_string());
+        request.room_id = Some(room.to_string());
+        let camera = CameraViews::new(viewer, room, vec![Box::new(Unleased) as Box<dyn FrameSource>].into());
+        let frames = FrameInputs::attach_camera(&mut request, &camera, 0).expect("her own room's view binds"); // a failed setup fails the test
+        let sent: Recorded = Arc::default();
+        let wire = Arc::new(HeuristicInferenceAdapter::new().with_request_recorder(Arc::clone(&sent)));
+        (request, frames, wire, sent)
+    }
+
+    // what this catches: a turn with views reaching the adapter's wire verb (where the views would be lost and
+    // the turn answered blind), or the door being handed a different request or called twice.
+    #[tokio::test]
+    async fn views_go_through_the_door_once_with_the_request_they_were_bound_to() {
+        let (request, frames, wire, sent) = seeing_turn();
+        let door = Arc::new(Door { seen: Mutex::default(), answers: HeuristicInferenceAdapter::new() });
+        let through: Arc<dyn SeesFrames> = door.clone();
+        let lane = Lane::resolved(wire, Some(frames), |_| Some(through)).expect("a lane with a door carries her views"); // a failed setup fails the test
+        let id = request.request_id;
+        let (sink, _chunks) = tokio::sync::mpsc::unbounded_channel();
+        lane.generate(request, DispatchTerms::thinking(Think::ModelDefault), sink).await.expect("the door answers"); // a failed setup fails the test
+        let seen = door.seen.lock().expect("door record"); // a failed setup fails the test
+        assert_eq!(seen.iter().map(|(request, _)| *request).collect::<Vec<_>>(), vec![id]);
+        assert!(sent.lock().expect("wire record").is_empty(), "the wire lane was sent a turn that carries views"); // a failed setup fails the test
+    }
+
+    // what this catches: a placement that moved her off the in-process engine after her view was bound turning
+    // the turn into a text-only wire call, or leasing a frame for a lane that cannot carry it. `Unleased` panics
+    // on any acquire, and the wire lane's record stays empty.
+    #[tokio::test]
+    async fn a_lane_with_no_door_refuses_before_a_frame_is_acquired_or_anything_is_sent() {
+        let (_request, frames, wire, sent) = seeing_turn();
+        let refused = Lane::resolved(wire, Some(frames), |_| None).err();
+        assert!(matches!(refused, Some(InferenceError::SightUncarried)), "{refused:?}");
+        assert!(sent.lock().expect("wire record").is_empty()); // a failed setup fails the test
+    }
+
+    // what this catches: a text turn asking the engine for a door it has no use for, or being refused for
+    // lacking one.
+    #[test]
+    fn a_turn_without_views_takes_the_lane_as_it_is() {
+        let (_request, _frames, wire, _sent) = seeing_turn();
+        let lane = Lane::resolved(wire, None, |_| panic!("the door was asked for a turn that carries no view"));
+        assert!(matches!(lane, Ok(Lane::Text(_))));
+    }
+}

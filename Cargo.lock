@@ -2924,6 +2924,7 @@ dependencies = [
  "continuum-engram",
  "continuum-experience",
  "continuum-flow",
+ "continuum-frame-block",
  "continuum-genome",
  "continuum-grounding",
  "continuum-hands",

@@ -47,11 +47,15 @@ impl Membership {
                 loop {
                     self.epoch.changed().await.ok()?;
                     let citizen = self.citizen.upgrade()?;
-                    let rooms = citizen.subscribed_rooms().await.unwrap_or_else(|why| {
-                        continuum_base::probe!(class="mind.channels.membership_unread", persona=%citizen.peer_id(), %why,
-                            "subscription read failed, withdrawing media grants");
-                        Vec::new()
-                    });
+                    // An unread membership grants nothing: her media grants are withdrawn until it reads again.
+                    let rooms = match citizen.subscribed_rooms().await {
+                        Ok(rooms) => rooms,
+                        Err(why) => {
+                            continuum_base::probe!(class="mind.channels.membership_unread", persona=%citizen.peer_id(), %why,
+                                "subscription read failed, withdrawing media grants");
+                            Vec::new()
+                        }
+                    };
                     if !matches!(self.epoch.has_changed(), Ok(true)) {
                         return Some(rooms);
                     }

@@ -44,7 +44,7 @@ impl Component for Sight {
         }
         let id = event.value.id;
         if let Some(signal) = CameraSignal::receive(self.viewer, event.value, &self.opened) {
-            continuum_base::probe!(class="mind.sight.received", persona=%self.viewer, room=%signal.channel_grant().room(), %id, "a camera change reached its current viewer");
+            Stage::Received.trace(Some(self.viewer), signal.channel_grant().room(), id, None);
             ctx.emit(&mut self.changes, signal);
         }
     }
@@ -69,11 +69,86 @@ use std::sync::Arc;
 
 const READY: TopicName = TopicName("mind/camera/ready");
 
+/// Why a look she was offered did not end read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missed {
+    /// The camera's grant or its surface ended before her glance: the offer is gone.
+    Withdrawn,
+    /// Her turn had no place for it. The offer stays for a later turn in the room and does not call her again.
+    Unplaced,
+    /// The walk over it was cut. It calls her once more; cut again, it stays without calling.
+    Unfinished,
+}
+
+/// How a look at one offer ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Looked {
+    Read,
+    Missed(Missed),
+}
+
+/// Where one offer stands until its camera publishes again: a new publication is a new offer that calls.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Standing {
+    Calls,
+    /// One walk over it was cut: it still calls, once.
+    Retried,
+    /// Offered to a turn that comes for another cause; never a wake of its own.
+    Kept(Missed),
+}
+
+impl Standing {
+    fn calls(self) -> bool {
+        !matches!(self, Self::Kept(_))
+    }
+
+    /// Which comes first among a room's offers: one that calls before any kept one, then the oldest.
+    fn order(self, since: u64, id: Uuid) -> (bool, u64, Uuid) {
+        (!self.calls(), since, id)
+    }
+
+    /// What a word about publication `about` leaves of the offer for publication `held`. A late word about an
+    /// older publication changes nothing.
+    fn settled(self, held: Uuid, about: Uuid, looked: Looked) -> Option<Self> {
+        if held == about { self.after(looked) } else { Some(self) }
+    }
+
+    fn after(self, looked: Looked) -> Option<Self> {
+        match (looked, self) {
+            (Looked::Read | Looked::Missed(Missed::Withdrawn), _) => None,
+            (Looked::Missed(Missed::Unplaced), _) => Some(Self::Kept(Missed::Unplaced)),
+            (Looked::Missed(Missed::Unfinished), Self::Calls) => Some(Self::Retried),
+            (Looked::Missed(Missed::Unfinished), Self::Retried | Self::Kept(_)) => Some(Self::Kept(Missed::Unfinished)),
+        }
+    }
+}
+
+/// One camera offer's life, one probe class: joined across parts by her id, the room (her stream) and the offer's
+/// id (the publication's revision); the request that carried it joins on the same id in `mind.sight.fitted`.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Stage {
+    Received,
+    Ready,
+    Joined,
+    Bound,
+    Settled(Looked),
+    /// Her senses had stopped before the look was settled.
+    Unclaimed,
+}
+
+impl Stage {
+    pub(super) fn trace(self, persona: Option<Uuid>, room: Uuid, id: Uuid, why: Option<&(dyn std::fmt::Display + Sync)>) {
+        continuum_base::probe!(class = "mind.sight", stage = ?self, persona = persona.map(tracing::field::display), %room, %id,
+            why = why.map(tracing::field::display), "a camera offer moved");
+    }
+}
+
 struct Offer {
     signal: Arc<CameraSignal>,
     observation: Observation,
     id: Uuid,
     since: u64,
+    standing: Standing,
 }
 
 #[derive(Clone)]
@@ -84,12 +159,18 @@ struct Channel {
 }
 
 impl Channel {
-    // Wake and dispatch must agree about which publication comes next.
+    // Wake and dispatch agree about which publication comes next: an offer that still calls, oldest first, before
+    // any kept one. A kept offer is dispatched only when no camera in the room calls.
     fn next<'a>(channels: impl Iterator<Item = &'a Self>, room: Uuid) -> Option<Arc<Offer>> {
         channels
             .filter(|channel| channel.grant.room() == room)
             .filter_map(Self::offer)
-            .min_by_key(|o| (o.since, o.id))
+            .min_by_key(|o| o.standing.order(o.since, o.id))
+    }
+
+    /// The offer that may wake her: never a kept one.
+    fn calling<'a>(channels: impl Iterator<Item = &'a Self>, room: Uuid) -> Option<Arc<Offer>> {
+        Self::next(channels, room).filter(|offer| offer.standing.calls())
     }
 
     fn offer(&self) -> Option<Arc<Offer>> {
@@ -144,22 +225,17 @@ impl TurnSight {
             None => burst.attach_notice(views),
         };
         if let Err(error) = result {
-            continuum_base::probe!(class="mind.sight.binding_failed", %persona, %room, %id, %error, "could not place a camera observation");
-            mind.missed_camera(room, id).await;
+            mind.looked(room, id, Looked::Missed(Missed::Unplaced), Some(&error)).await;
             return None;
         }
-        continuum_base::probe!(class="mind.sight.bound", %persona, %room, %id, event=?speaker.map(|s| s.event), "a view joined her turn");
+        Stage::Bound.trace(Some(persona), room, id, None);
         Some(Self { mind, room, id, receipt })
     }
 
     pub(crate) async fn finish(self) {
         let Self { mind, room, id, receipt } = self;
-        if receipt.observed() {
-            mind.considered_camera(room, id).await;
-        } else {
-            continuum_base::probe!(class="mind.sight.unconsumed", %room, %id, "the visual walk did not finish");
-            mind.missed_camera(room, id).await;
-        }
+        let looked = if receipt.observed() { Looked::Read } else { Looked::Missed(Missed::Unfinished) };
+        mind.looked(room, id, looked, None).await;
     }
 }
 
@@ -172,22 +248,17 @@ impl super::Handle {
         match offer.signal.glance(offer.observation.clone()) {
             Ok(views) => Some(views),
             Err(error) => {
-                continuum_base::probe!(class="mind.sight.withdrawn", %room, %id, %error, "the selected view retired");
-                self.missed_camera(room, id).await;
+                self.looked(room, id, Looked::Missed(Missed::Withdrawn), Some(&error)).await;
                 None
             }
         }
     }
 
-    pub(crate) async fn missed_camera(&self, room: Uuid, id: Uuid) {
-        if !self.tell(super::Sensed::CameraMissed { room, id }).await {
-            continuum_base::probe!(class="mind.sight.unclaimed", %room, %id, "her senses stopped before retiring the missed look");
-        }
-    }
-
-    pub(crate) async fn considered_camera(&self, room: Uuid, id: Uuid) {
-        if !self.tell(super::Sensed::Considered { room, id }).await {
-            continuum_base::probe!(class="mind.sight.unclaimed", %room, %id, "her senses stopped before settling the look");
+    /// How her look at offer `id` ended, told to her senses: the one place an offer is settled.
+    async fn looked(&self, room: Uuid, id: Uuid, looked: Looked, why: Option<&(dyn std::fmt::Display + Sync)>) {
+        Stage::Settled(looked).trace(None, room, id, why);
+        if !self.tell(super::Sensed::Looked { room, id, looked }).await {
+            Stage::Unclaimed.trace(None, room, id, None);
         }
     }
 }
@@ -226,8 +297,9 @@ pub(super) struct Watching {
 }
 
 impl Watching {
+    /// The offer that calls her in `room`, if one does.
     pub(super) fn selected(&self, room: Uuid) -> Option<Uuid> {
-        Channel::next(self.views.values().map(|view| &view.channel), room).map(|offer| offer.id)
+        Channel::calling(self.views.values().map(|view| &view.channel), room).map(|offer| offer.id)
     }
 
     pub(super) fn new(bus: &Bus) -> Result<Self, Taken> {
@@ -275,6 +347,7 @@ impl Watching {
         &mut self,
         signal: Arc<CameraSignal>,
         observation: Observation,
+        now: u64,
         ctx: &Ctx<Owner>,
     ) -> Option<(Uuid, Uuid)> {
         let notice = signal.current()?;
@@ -283,39 +356,36 @@ impl Watching {
             return None;
         }
         let id = notice.id;
-        let since = view
-            .channel
-            .offer()
-            .map(|o| o.since)
-            .unwrap_or_else(|| continuum_base::time::EpochMs::now().millis());
-        view.ready.publish(
-            Some(Arc::new(Offer {
-                signal,
-                observation,
-                id,
-                since,
-            })),
-            ctx.provenance(),
-        );
+        // A camera keeps its place in her queue across its own publications; the same publication, made ready
+        // again, keeps where it stood. A new publication calls.
+        let (since, standing) = match view.channel.offer() {
+            Some(prior) if prior.id == id => (prior.since, prior.standing),
+            Some(prior) => (prior.since, Standing::Calls),
+            None => (now, Standing::Calls),
+        };
+        view.ready.publish(Some(Arc::new(Offer { signal, observation, id, since, standing })), ctx.provenance());
         Some((view.channel.grant.room(), id))
     }
 
-    pub(super) fn retire(&mut self, room: Uuid, id: Uuid, ctx: &Ctx<Owner>) -> bool {
-        let mut pending = false;
-        for view in self
-            .views
-            .values_mut()
-            .filter(|v| v.channel.grant.room() == room)
-        {
-            if let Some(slot) = view.channel.offer() {
-                if slot.id == id {
-                    view.ready.publish(None, ctx.provenance());
-                } else {
-                    pending = true;
-                }
+    /// Her look at offer `id` ended. Only that publication moves: a late word about an older one changes nothing.
+    /// Returns whether a camera in the room still calls her.
+    pub(super) fn settle(&mut self, room: Uuid, id: Uuid, looked: Looked, ctx: &Ctx<Owner>) -> bool {
+        let mut calls = false;
+        for view in self.views.values_mut().filter(|v| v.channel.grant.room() == room) {
+            let Some(slot) = view.channel.offer() else { continue };
+            let next = slot.standing.settled(slot.id, id, looked);
+            calls |= next.is_some_and(Standing::calls);
+            if slot.id != id {
+                continue;
             }
+            view.ready.publish(
+                next.map(|standing| {
+                    Arc::new(Offer { signal: slot.signal.clone(), observation: slot.observation.clone(), id, since: slot.since, standing })
+                }),
+                ctx.provenance(),
+            );
         }
-        pending
+        calls
     }
 
     pub(super) fn recheck(&mut self, ctx: &Ctx<Owner>) -> Vec<Uuid> {
@@ -337,7 +407,7 @@ impl Watching {
                 !self
                     .views
                     .values()
-                    .any(|v| v.channel.grant.room() == *room && v.channel.offer().is_some())
+                    .any(|v| v.channel.grant.room() == *room && v.channel.offer().is_some_and(|offer| offer.standing.calls()))
             });
         }
         removed
@@ -350,5 +420,86 @@ impl Watching {
             .map(|(key, view)| (key.clone(), view.channel.clone()))
             .collect();
         ctx.publish(&mut self.directory, CameraChanges(readers));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OLD: Uuid = Uuid::from_u128(1);
+    const NEW: Uuid = Uuid::from_u128(2);
+    const CUT: Looked = Looked::Missed(Missed::Unfinished);
+
+    /// A room's cameras as the rule sees them: each camera's one offer, by where it stands.
+    struct Room(Vec<Option<(Standing, u64, Uuid)>>);
+
+    impl Room {
+        fn next(&self) -> Option<(Standing, Uuid)> {
+            self.0.iter().flatten().min_by_key(|(standing, since, id)| standing.order(*since, *id)).map(|(standing, _, id)| (*standing, *id))
+        }
+        fn calls(&self) -> Option<Uuid> {
+            self.next().filter(|(standing, _)| standing.calls()).map(|(_, id)| id)
+        }
+        fn looked(&mut self, about: Uuid, looked: Looked) {
+            for slot in &mut self.0 {
+                *slot = slot.and_then(|(standing, since, id)| standing.settled(id, about, looked).map(|next| (next, since, id)));
+            }
+        }
+    }
+
+    // what this catches: a still scene whose first walk was cut and where nothing else happens. She is called
+    // again for the same publication once; cut again, it stays for a turn that comes for another cause and no
+    // wake of its own follows, however often it is cut after that (no loop).
+    #[test]
+    fn an_interrupted_look_at_a_still_scene_calls_once_more_and_then_waits() {
+        let mut room = Room(vec![Some((Standing::Calls, 10, OLD))]);
+        room.looked(OLD, CUT);
+        assert_eq!(room.calls(), Some(OLD), "the first cut walk calls her again");
+        room.looked(OLD, CUT);
+        assert_eq!(room.calls(), None);
+        assert_eq!(room.next(), Some((Standing::Kept(Missed::Unfinished), OLD)), "kept for dispatch, with its reason");
+        room.looked(OLD, CUT);
+        assert_eq!((room.calls(), room.next().map(|(_, id)| id)), (None, Some(OLD)));
+    }
+
+    // what this catches: a look her turn had no place for waking her again with nothing new to see, or being
+    // dropped so a later turn in the room is never offered it. A read look and a withdrawn camera both end it.
+    #[test]
+    fn an_unplaced_look_stays_for_a_later_turn_without_calling() {
+        let mut room = Room(vec![Some((Standing::Calls, 10, OLD))]);
+        room.looked(OLD, Looked::Missed(Missed::Unplaced));
+        assert_eq!((room.calls(), room.next()), (None, Some((Standing::Kept(Missed::Unplaced), OLD))));
+        room.looked(OLD, Looked::Read);
+        assert_eq!(room.next(), None);
+        let mut gone = Room(vec![Some((Standing::Retried, 10, OLD))]);
+        gone.looked(OLD, Looked::Missed(Missed::Withdrawn));
+        assert_eq!(gone.next(), None);
+    }
+
+    // what this catches: a kept retry of an older camera standing in front of a second camera that still
+    // calls, for the wake or for dispatch; and a late word about an older publication settling a newer one.
+    #[test]
+    fn a_calling_camera_comes_before_a_kept_one_and_a_late_word_moves_nothing() {
+        let mut room = Room(vec![Some((Standing::Kept(Missed::Unplaced), 10, OLD)), Some((Standing::Calls, 20, NEW))]);
+        assert_eq!(room.calls(), Some(NEW));
+        assert_eq!(room.next(), Some((Standing::Calls, NEW)), "dispatch agrees with the wake");
+        let stale = Uuid::from_u128(9);
+        for looked in [Looked::Read, CUT, Looked::Missed(Missed::Withdrawn)] {
+            room.looked(stale, looked);
+        }
+        assert_eq!(room.next(), Some((Standing::Calls, NEW)));
+        room.looked(NEW, Looked::Read);
+        assert_eq!((room.calls(), room.next().map(|(_, id)| id)), (None, Some(OLD)), "the kept look is offered once nothing calls");
+    }
+
+    // what this catches: a camera that closed and was replaced inheriting the suppression of the publication
+    // it replaced. `Watching::ready` gives a new publication `Standing::Calls`; only the same one keeps its standing.
+    #[test]
+    fn a_new_publication_calls_whatever_the_old_one_stood_at() {
+        let kept = Standing::Kept(Missed::Unfinished);
+        assert_eq!(kept.settled(OLD, NEW, Looked::Read), Some(kept), "a word about the replacement is not about this one");
+        assert!(Standing::Calls.calls() && Standing::Retried.calls() && !kept.calls());
+        assert!(Standing::Calls.order(20, NEW) < kept.order(10, OLD));
     }
 }

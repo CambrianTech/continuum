@@ -251,7 +251,7 @@ impl ActionCommand for ActivityInvite {
     ) -> Result<ActivityInviteResult, CommandError> {
         if p.members.is_empty() {
             return Err(CommandError::Invalid(
-                "members is empty — name at least one citizen to invite (see presence/directory)"
+                "members is empty: name at least one citizen to invite"
                     .into(),
             ));
         }

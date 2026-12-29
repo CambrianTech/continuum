@@ -36,7 +36,11 @@ impl<F: PartialEq> Layout<F> {
         self.after(n, text)
     }
     fn after(&self, n: usize, text: usize) -> Option<Boundary> {
-        let end = n.checked_sub(1).map(|i| self.0[i].end).unwrap_or_default();
+        // Before the first image the boundary is the origin: no text and no rows precede it.
+        let end = match n.checked_sub(1) {
+            Some(last) => self.0[last].end,
+            None => Default::default(),
+        };
         let delta = text.checked_sub(end.text)?;
         Some(Boundary {
             text,

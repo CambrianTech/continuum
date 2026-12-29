@@ -27,8 +27,8 @@ use crate::persona::perception_region::PerceptionRegion;
 pub enum Sensed {
     Camera(Event<CameraSignal>),
     Surface(Result<Option<(Arc<CameraSignal>, continuum_live::media::Observation)>, continuum_sage::component::Panicked>),
-    Considered { room: Uuid, id: Uuid },
-    CameraMissed { room: Uuid, id: Uuid },
+    /// Her look at one camera offer ended, read or missed.
+    Looked { room: Uuid, id: Uuid, looked: super::sight::Looked },
     OpeningsChanged,
     Available(Arc<CameraOffers>),
     /// A room event of her rooms from the one feed (classified once there), after her thread took it in.
@@ -128,19 +128,19 @@ impl Component for Senses {
         match input {
             Sensed::Camera(event) => return self.cameras.notice(event, ctx),
             Sensed::Surface(Ok(Some((signal, observation)))) => {
-                let Some((room, id)) = self.cameras.ready(signal, observation, ctx) else { return };
-                continuum_base::probe!(class="mind.sight.ready", persona=%self.identity.id, %room, %id,
-                    member=self.region.is_in(room), "the selected camera has a surface for this notice");
-                self.region.camera_pending(room, true, now);
+                let Some((room, id)) = self.cameras.ready(signal, observation, now, ctx) else { return };
+                super::sight::Stage::Ready.trace(Some(self.identity.id), room, id, None);
+                // A publication made ready again keeps where it stood: a kept offer does not call her.
+                self.region.camera_pending(room, self.cameras.selected(room).is_some(), now);
             }
             Sensed::Surface(Ok(None)) => return,
             Sensed::Surface(Err(_)) => {
                 continuum_base::probe!(class="mind.sight.failed", persona=%self.identity.id, "surface readiness failed");
                 return;
             }
-            // Retire only this revision. A miss cannot acknowledge a newer image.
-            Sensed::Considered { room, id } | Sensed::CameraMissed { room, id } => {
-                self.region.camera_settled(room, self.cameras.retire(room, id, ctx), now);
+            // Settle only this revision. A miss cannot acknowledge a newer image.
+            Sensed::Looked { room, id, looked } => {
+                self.region.camera_settled(room, self.cameras.settle(room, id, looked, ctx), now);
             }
             Sensed::Available(offers) => self.region.camera_offers(offers, now),
             Sensed::OpeningsChanged => {
@@ -164,8 +164,7 @@ impl Component for Senses {
                     // may already be ready and no later frame need ever arrive.
                     self.region.join_observed(room, name, selected, now);
                     if let Some(id) = selected {
-                        continuum_base::probe!(class="mind.sight.joined", persona=%self.identity.id, %room, %id,
-                            "membership and an authorized camera observation are both present");
+                        super::sight::Stage::Joined.trace(Some(self.identity.id), room, id, None);
                     }
                 }
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
@@ -353,10 +352,6 @@ impl Senses {
         let calling = Calling { wake, camera, pending: self.pending() };
         if calling == self.published {
             return;
-        }
-        if self.published.camera.is_some() != calling.camera.is_some() {
-            continuum_base::probe!(class="mind.sight.calling", persona=%self.identity.id,
-                prior=?self.published.camera, current=?calling.camera, "camera participation in the wake changed");
         }
         self.published = calling.clone();
         ctx.publish(&mut self.calling, calling);

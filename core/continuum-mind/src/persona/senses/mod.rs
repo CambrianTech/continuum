@@ -21,7 +21,7 @@ mod digest;
 mod ears;
 mod sight;
 pub(crate) use sight::TurnSight;
-pub use sight::{CameraChanges, CAMERAS};
+pub use sight::{CameraChanges, Looked, Missed, CAMERAS};
 mod worker;
 
 pub use chooser::{Act, Choice};

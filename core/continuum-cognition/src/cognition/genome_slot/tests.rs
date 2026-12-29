@@ -197,5 +197,5 @@ fn a_resumed_base_only_stream_takes_its_first_genes_before_dispatch() {
     let next = [gene("vision", 0.5), gene("owner", 0.5)];
     assert_eq!(slot.propose(composed(&next, Some(&first))), Proposed::Deferred);
     assert_eq!(*slot.applied(), first);
-    assert_eq!(*slot.adopt_at_start().unwrap(), next);
+    assert_eq!(*slot.adopt_at_start().unwrap(), next); // the deferred set is what a start adopts; none fails the test
 }
