@@ -17,14 +17,6 @@
 //!      See: https://github.com/huggingface/candle/issues/3410
 //!   5. Architecture-aware model loading: reads Qwen2 attention biases, handles
 //!      compacted (head-pruned) model dimensions, MoE routing.
-//!
-//! Diagnostic env vars:
-//!   CANDLE_MAX_LAYERS=N    — Run only N transformer layers (for A/B testing)
-//!   CANDLE_DEBUG_TOKENS=1  — Log top-10 logits after prefill
-//!   CANDLE_DUMP_LAYERS=1   — Dump per-layer hidden states
-//!   CANDLE_DUMP_LAYER0=1   — Dump layer 0 intermediates (attn_norm, attn_out, etc.)
-//!   CANDLE_DUMP_ATTN=1     — Dump attention internals (Q/K/V after bias+RoPE, kqv_out)
-//!   CANDLE_DUMP_HIDDEN=1   — Dump final hidden state and logits to /tmp/*.bin
 
 use std::collections::HashMap;
 
@@ -53,9 +45,6 @@ impl Module for RmsNorm {
         candle_nn::ops::rms_norm(x, &self.weight, self.eps as f32)
     }
 }
-
-/// Default fallback if GGUF metadata doesn't contain context_length.
-const DEFAULT_CONTEXT_LENGTH: usize = 4096;
 
 /// Zero-overhead quantized embedding lookup via one-hot matmul.
 ///
@@ -116,57 +105,6 @@ impl QMatMul {
         self.inner.forward(xs)
     }
 
-    /// Dequantize the inner weight to a full-precision Tensor, apply LoRA merge,
-    /// and store back as a non-quantized QMatMul.
-    ///
-    /// LoRA formula: W' = W + scale * (B @ A)
-    /// where A is [rank, in_features] and B is [out_features, rank]
-    ///
-    /// QMatMul stores weights transposed: [in_features, out_features] for the
-    /// QTensor variant, but dequantize() returns it in the same layout.
-    /// After merging, we wrap in QMatMul::Tensor which uses regular matmul.
-    fn merge_lora(
-        &mut self,
-        lora_a: &Tensor,
-        lora_b: &Tensor,
-        scale: f64,
-        device: &Device,
-    ) -> Result<()> {
-        // Dequantize the current weight to F32
-        let base_weight = match &self.inner {
-            candle_core::quantized::QMatMul::QTensor(qt) => qt.dequantize(device)?,
-            candle_core::quantized::QMatMul::Tensor(t) => t.clone(),
-            candle_core::quantized::QMatMul::TensorF16(t) => t.to_dtype(DType::F32)?,
-        };
-
-        // LoRA merge: W' = W + scale * (B @ A)
-        // B is [out_features, rank], A is [rank, in_features]
-        // B @ A gives [out_features, in_features]
-        let delta = lora_b.matmul(lora_a)?;
-        let scaled_delta = (delta * scale)?;
-
-        // QMatMul stores weights as [out, in] (same as the LoRA delta).
-        // But dequantize may return [in, out] depending on format.
-        // If shapes don't match, try transposing the delta.
-        let merged = if base_weight.dims() == scaled_delta.dims() {
-            (&base_weight + &scaled_delta)?
-        } else {
-            let delta_t = scaled_delta.t()?;
-            if base_weight.dims() == delta_t.dims() {
-                (&base_weight + &delta_t)?
-            } else {
-                return Err(candle_core::Error::Msg(format!(
-                    "Shape mismatch: base={:?}, delta={:?}, delta_t={:?}",
-                    base_weight.dims(),
-                    scaled_delta.dims(),
-                    delta_t.dims()
-                )));
-            }
-        };
-
-        self.inner = candle_core::quantized::QMatMul::Tensor(merged);
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone)]
@@ -316,8 +254,6 @@ impl LayerWeights {
         let mut k = self.attention_wk.forward(x)?;
         let mut v = self.attention_wv.forward(x)?;
 
-        let dump_attn = std::env::var("CANDLE_DUMP_ATTN").is_ok() && index_pos == 0;
-
         // Apply attention biases (Qwen2 has bias on Q, K, V; Llama skips this)
         if let Some(bq) = &self.attention_bq {
             q = q.broadcast_add(bq)?;
@@ -327,45 +263,6 @@ impl LayerWeights {
         }
         if let Some(bv) = &self.attention_bv {
             v = v.broadcast_add(bv)?;
-        }
-
-        if dump_attn {
-            x.device().synchronize().ok();
-            let last = seq_len - 1;
-            // Q after bias (before reshape/RoPE) — matches llama.cpp "Qcur-0" first dump
-            if let Ok(vals) = q.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "Q+bias (flat): {} dims, first5=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-            }
-            if let Ok(vals) = k.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "K+bias (flat): {} dims, first5=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-            }
-            if let Ok(vals) = v.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "V+bias (flat): {} dims, first5=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-            }
         }
 
         let q = q
@@ -381,50 +278,6 @@ impl LayerWeights {
 
         let q = self.apply_rotary_emb(&q, index_pos)?;
         let k = self.apply_rotary_emb(&k, index_pos)?;
-
-        if dump_attn {
-            x.device().synchronize().ok();
-            // Q after RoPE: shape [b, n_head, seq, head_dim]
-            // llama.cpp "Qcur-0" after RoPE: shape [128, 25, 187, 1]
-            // Compare last head's last position
-            let last = seq_len - 1;
-            let n_head = self.n_head;
-            if let Ok(vals) = q
-                .i((0, n_head - 1, last, ..))
-                .and_then(|t| t.to_vec1::<f32>())
-            {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "Q after RoPE (head {}, last tok): first5=[{}]",
-                    n_head - 1,
-                    first.join(", ")
-                );
-            }
-            // Q head 0 last tok
-            if let Ok(vals) = q.i((0, 0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "Q after RoPE (head 0, last tok): first5=[{}]",
-                    first.join(", ")
-                );
-            }
-            if let Ok(vals) = k.i((0, 0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "K after RoPE (head 0, last tok): first5=[{}]",
-                    first.join(", ")
-                );
-            }
-        }
 
         let (k, v) = match &self.kv_cache {
             None => (k, v),
@@ -473,114 +326,15 @@ impl LayerWeights {
         // Reshape from [batch, n_head, seq, head_dim] to [batch, seq, n_head * head_dim].
         // For compacted models n_head * head_dim != n_embd (e.g. 25*128=3200 vs 5120),
         // so we must NOT use n_embd here. W_o then projects back to hidden_size.
-        if dump_attn {
-            x.device().synchronize().ok();
-            let last = seq_len - 1;
-            // Attention output before reshape (shape: [b, n_head, seq, head_dim])
-            // llama.cpp "__fattn__-0" last head
-            if let Ok(vals) = y.i((0, 0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!("attn_out (head 0, last tok): first5=[{}]", first.join(", "));
-            }
-        }
 
         let y = y
             .transpose(1, 2)?
             .reshape(&[b_sz, seq_len, self.n_head * self.head_dim])?;
 
-        if dump_attn {
-            x.device().synchronize().ok();
-            let last = seq_len - 1;
-            // kqv_out: reshaped attention output before Wo
-            if let Ok(vals) = y.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "kqv_out (flat, last tok): {} dims, first5=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-                let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                std::fs::write("/tmp/candle_l0_kqv_out.bin", &data).ok();
-            }
-        }
-
         let y = self.attention_wo.forward(&y)?;
-
-        if dump_attn {
-            x.device().synchronize().ok();
-            let last = seq_len - 1;
-            if let Ok(vals) = y.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                let first: Vec<String> = vals[..5.min(vals.len())]
-                    .iter()
-                    .map(|v| format!("{:.6}", v))
-                    .collect();
-                eprintln!(
-                    "attn_wo (Wo output, last tok): {} dims, first5=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-                let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                std::fs::write("/tmp/candle_l0_attn_wo.bin", &data).ok();
-            }
-        }
 
         Ok(y)
     }
-}
-
-/// Projection types for LoRA weight mapping.
-#[derive(Debug, Clone, Copy)]
-enum Projection {
-    Q,
-    K,
-    V,
-    O,
-    Gate,
-    Up,
-    Down,
-}
-
-/// Parse a LoRA weight name to extract layer index and projection type.
-///
-/// Handles PEFT naming conventions:
-///   "base_model.model.model.layers.{N}.self_attn.{q|k|v|o}_proj"
-///   "base_model.model.model.layers.{N}.mlp.{gate|up|down}_proj"
-///   "model.layers.{N}.self_attn.{q|k|v|o}_proj"
-fn parse_lora_layer_name(name: &str) -> Option<(usize, Projection)> {
-    // Strip common prefixes
-    let name = name.strip_prefix("base_model.model.").unwrap_or(name);
-    let name = name.strip_prefix("model.").unwrap_or(name);
-
-    // Now expect: "layers.{N}.self_attn.{X}_proj" or "layers.{N}.mlp.{X}_proj"
-    let parts: Vec<&str> = name.split('.').collect();
-
-    // Minimum: ["layers", N, "self_attn"|"mlp", "X_proj"]
-    if parts.len() < 4 || parts[0] != "layers" {
-        return None;
-    }
-
-    let layer_idx: usize = parts[1].parse().ok()?;
-    let module = parts[2];
-    let proj_name = parts[3];
-
-    let projection = match (module, proj_name) {
-        ("self_attn", "q_proj") => Projection::Q,
-        ("self_attn", "k_proj") => Projection::K,
-        ("self_attn", "v_proj") => Projection::V,
-        ("self_attn", "o_proj") => Projection::O,
-        ("mlp", "gate_proj") => Projection::Gate,
-        ("mlp", "up_proj") => Projection::Up,
-        ("mlp", "down_proj") => Projection::Down,
-        _ => return None,
-    };
-
-    Some((layer_idx, projection))
 }
 
 #[derive(Debug, Clone)]
@@ -624,32 +378,23 @@ impl ModelWeights {
     ) -> Result<Self> {
         // Determine architecture prefix (llama, qwen2, etc.) from metadata.
         // GGUF stores metadata keys as "{arch}.{param}", e.g. "qwen2.block_count".
-        let arch = ct
-            .metadata
-            .get("general.architecture")
-            .and_then(|v| v.to_string().ok())
-            .cloned()
-            .unwrap_or_else(|| "llama".to_string());
-
         let md_get = |s: &str| match ct.metadata.get(s) {
             None => candle_core::bail!("cannot find {s} in metadata"),
             Some(v) => Ok(v),
         };
+        let arch = md_get("general.architecture")?.to_string()?.clone();
 
         // Architecture-aware metadata key lookup
         let arch_key = |param: &str| format!("{arch}.{param}");
 
-        let context_length = md_get(&arch_key("context_length"))
-            .and_then(|v| v.to_u32())
-            .map(|v| v as usize)
-            .unwrap_or(DEFAULT_CONTEXT_LENGTH);
+        let context_length = md_get(&arch_key("context_length"))?.to_u32()? as usize;
 
         let n_expert = md_get(&arch_key("expert_count"))
             .and_then(|v| v.to_u32())
-            .unwrap_or(0) as usize;
+            .unwrap_or(0) as usize; // unwrap_or: GGUF writes no expert key for a model without experts
         let n_expert_used = md_get(&arch_key("expert_used_count"))
             .and_then(|v| v.to_u32())
-            .unwrap_or(0) as usize;
+            .unwrap_or(0) as usize; // unwrap_or: GGUF writes no expert key for a model without experts
         let head_count = md_get(&arch_key("attention.head_count"))?.to_u32()? as usize;
         let head_count_kv = md_get(&arch_key("attention.head_count_kv"))?.to_u32()? as usize;
         let block_count = md_get(&arch_key("block_count"))?.to_u32()? as usize;
@@ -662,7 +407,7 @@ impl ModelWeights {
             .or_else(|_| md_get(&arch_key("attention.value_length")).and_then(|v| v.to_u32()))
             .or_else(|_| md_get(&arch_key("rope.dimension_count")).and_then(|v| v.to_u32()))
             .map(|v| v as usize)
-            .unwrap_or_else(|_| {
+            .unwrap_or_else(|_| { // unwrap_or_else: with no length key GGUF defines a head as embedding_length / head_count
                 // Last resort: derive from K projection weight shape.
                 // K weight is [embedding_length, kv_heads * head_dim], so:
                 // head_dim = K_weight_dim1 / kv_heads
@@ -680,7 +425,7 @@ impl ModelWeights {
 
         let rope_freq_base = md_get(&arch_key("rope.freq_base"))
             .and_then(|m| m.to_f32())
-            .unwrap_or(10000f32);
+            .unwrap_or(10000f32); // unwrap_or: the base GGUF defines when the key is absent
 
         // RoPE convention depends on model architecture (matching llama.cpp).
         // NEOX (non-interleaved): pairs (i, i+d/2) — Qwen, Qwen2, Falcon, Phi, BERT, etc.
@@ -877,96 +622,7 @@ impl ModelWeights {
         }
     }
 
-    /// Apply LoRA adapters to quantized weights via mixed-precision merge.
-    ///
-    /// For each LoRA weight pair (A, B), finds the matching GGUF layer weight,
-    /// dequantizes it to FP32, applies W' = W + scale * (B @ A), and stores
-    /// the merged weight as a non-quantized QMatMul::Tensor.
-    ///
-    /// This is the GGUF equivalent of `rebuild_with_stacked_lora` for safetensors.
-    /// The key difference: only layers with LoRA adapters are dequantized.
-    /// Layers without adapters stay quantized, preserving memory efficiency.
-    ///
-    /// Returns (merged_count, failed_count).
-    pub fn apply_lora_adapters(
-        &mut self,
-        lora_weights: &HashMap<String, (Tensor, Tensor, f64)>, // layer_name → (lora_a, lora_b, scale)
-    ) -> Result<(usize, usize)> {
-        let mut merged = 0usize;
-        let mut failed = 0usize;
-
-        // Extract device upfront to avoid borrow conflict with self.layers
-        let device = self.layers[0].cos.device().clone();
-
-        for (lora_name, (lora_a, lora_b, scale)) in lora_weights {
-            // Parse layer index and projection from LoRA name
-            // LoRA names: "base_model.model.model.layers.{N}.self_attn.{q|k|v|o}_proj"
-            //          or "base_model.model.model.layers.{N}.mlp.{gate|up|down}_proj"
-            if let Some((layer_idx, proj)) = parse_lora_layer_name(lora_name) {
-                if layer_idx >= self.layers.len() {
-                    failed += 1;
-                    continue;
-                }
-                let layer = &mut self.layers[layer_idx];
-                let qmatmul = match proj {
-                    Projection::Q => &mut layer.attention_wq,
-                    Projection::K => &mut layer.attention_wk,
-                    Projection::V => &mut layer.attention_wv,
-                    Projection::O => &mut layer.attention_wo,
-                    Projection::Gate => match &mut layer.mlp_or_moe {
-                        MlpOrMoe::Mlp(mlp) => &mut mlp.feed_forward_w1,
-                        MlpOrMoe::MoE { .. } => {
-                            failed += 1;
-                            continue;
-                        }
-                    },
-                    Projection::Up => match &mut layer.mlp_or_moe {
-                        MlpOrMoe::Mlp(mlp) => &mut mlp.feed_forward_w3,
-                        MlpOrMoe::MoE { .. } => {
-                            failed += 1;
-                            continue;
-                        }
-                    },
-                    Projection::Down => match &mut layer.mlp_or_moe {
-                        MlpOrMoe::Mlp(mlp) => &mut mlp.feed_forward_w2,
-                        MlpOrMoe::MoE { .. } => {
-                            failed += 1;
-                            continue;
-                        }
-                    },
-                };
-
-                match qmatmul.merge_lora(lora_a, lora_b, *scale, &device) {
-                    Ok(()) => merged += 1,
-                    Err(_e) => failed += 1,
-                }
-            } else {
-                failed += 1;
-            }
-        }
-
-        Ok((merged, failed))
-    }
-
-    /// Reset KV cache for all layers without reloading weights.
-    pub fn clear_kv_cache(&mut self) {
-        for layer in &mut self.layers {
-            layer.kv_cache = None;
-        }
-    }
-
     pub fn forward(&mut self, x: &Tensor, index_pos: usize) -> Result<Tensor> {
-        self.forward_inner(x, index_pos, self.layers.len())
-    }
-
-    fn forward_inner(&mut self, x: &Tensor, index_pos: usize, max_layers: usize) -> Result<Tensor> {
-        // Debug: CANDLE_MAX_LAYERS env var limits layer count for memory profiling
-        let effective_max = std::env::var("CANDLE_MAX_LAYERS")
-            .ok()
-            .and_then(|s| s.parse::<usize>().ok())
-            .unwrap_or(max_layers)
-            .min(max_layers);
-
         let (_b_sz, seq_len) = x.dims2()?;
         let mask = if seq_len == 1 {
             None
@@ -977,152 +633,24 @@ impl ModelWeights {
         let device = x.device().clone();
         let mut layer_in = self.tok_embeddings.forward(x)?;
 
-        // Dump embedding output for divergence debugging
-        if std::env::var("CANDLE_DUMP_LAYERS").is_ok() {
-            device.synchronize()?;
-            if let Ok(flat) = layer_in.flatten_all().and_then(|t| t.to_vec1::<f32>()) {
-                let n = flat.len().min(10);
-                let first10: Vec<String> = flat[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                eprintln!(
-                    "EMBED    shape={:?} first10=[{}]",
-                    layer_in.dims(),
-                    first10.join(", ")
-                );
-            }
-        }
-
-        // Debug: if CANDLE_MAX_LAYERS=0, return embedding directly (skip all layers)
-        if effective_max == 0 {
-            return self
-                .output
-                .forward(&self.norm.forward(&layer_in)?.i((.., seq_len - 1, ..))?);
-        }
         for (layer_idx, layer) in self.layers.iter_mut().enumerate() {
-            if layer_idx >= effective_max {
-                break;
-            }
             let x = layer_in;
             let residual = &x;
             let x = layer.attention_norm.forward(&x)?;
 
-            // Dump layer 0 intermediate values for divergence debugging
-            let dump_layer0 = std::env::var("CANDLE_DUMP_LAYER0").is_ok() && layer_idx == 0;
-            if dump_layer0 {
-                device.synchronize()?;
-                let last = seq_len - 1;
-                if let Ok(vals) = x.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write("/tmp/candle_l0_attn_norm.bin", &data).ok();
-                    let n = vals.len().min(5);
-                    let first: Vec<String> =
-                        vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    eprintln!(
-                        "L0 attn_norm: {} dims, first5=[{}]",
-                        vals.len(),
-                        first.join(", ")
-                    );
-                }
-            }
-
             let attn = layer.forward_attn(&x, mask.as_ref(), index_pos)?;
 
-            if dump_layer0 {
-                device.synchronize()?;
-                let last = seq_len - 1;
-                if let Ok(vals) = attn.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write("/tmp/candle_l0_attn_out.bin", &data).ok();
-                    let n = vals.len().min(5);
-                    let first: Vec<String> =
-                        vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    eprintln!(
-                        "L0 attn_out: {} dims, first5=[{}]",
-                        vals.len(),
-                        first.join(", ")
-                    );
-                }
-            }
-
             let x = (attn + residual)?;
-
-            if dump_layer0 {
-                device.synchronize()?;
-                let last = seq_len - 1;
-                if let Ok(vals) = x.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write("/tmp/candle_l0_attn_resid.bin", &data).ok();
-                    let n = vals.len().min(5);
-                    let first: Vec<String> =
-                        vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    eprintln!(
-                        "L0 attn+resid: {} dims, first5=[{}]",
-                        vals.len(),
-                        first.join(", ")
-                    );
-                }
-            }
 
             // MLP
             let _enter = layer.span_mlp.enter();
             let residual = &x;
             let x = layer.ffn_norm.forward(&x)?;
 
-            if dump_layer0 {
-                device.synchronize()?;
-                let last = seq_len - 1;
-                if let Ok(vals) = x.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write("/tmp/candle_l0_ffn_norm.bin", &data).ok();
-                    let n = vals.len().min(5);
-                    let first: Vec<String> =
-                        vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    eprintln!(
-                        "L0 ffn_norm: {} dims, first5=[{}]",
-                        vals.len(),
-                        first.join(", ")
-                    );
-                }
-            }
-
             let x = layer.mlp_or_moe.forward(&x)?;
-
-            if dump_layer0 {
-                device.synchronize()?;
-                let last = seq_len - 1;
-                if let Ok(vals) = x.i((0, last, ..)).and_then(|t| t.to_vec1::<f32>()) {
-                    let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                    std::fs::write("/tmp/candle_l0_mlp_out.bin", &data).ok();
-                    let n = vals.len().min(5);
-                    let first: Vec<String> =
-                        vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    eprintln!(
-                        "L0 mlp_out: {} dims, first5=[{}]",
-                        vals.len(),
-                        first.join(", ")
-                    );
-                }
-            }
 
             let x = (x + residual)?;
             layer_in = x;
-
-            // Log hidden state stats per layer (CANDLE_DEBUG_LAYERS=1)
-            if layer_idx % 16 == 0 || layer_idx == effective_max - 1 {
-                if std::env::var("CANDLE_DEBUG_LAYERS").is_ok() {
-                    device.synchronize()?;
-                    if let Ok(flat) = layer_in.flatten_all().and_then(|t| t.to_vec1::<f32>()) {
-                        let mean = flat.iter().sum::<f32>() / flat.len() as f32;
-                        let max = flat.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
-                        let min = flat.iter().cloned().fold(f32::INFINITY, f32::min);
-                        let has_nan = flat.iter().any(|v| v.is_nan());
-                        let has_inf = flat.iter().any(|v| v.is_infinite());
-                        eprintln!(
-                            "  [layer {:>2}] mean={:>8.3} min={:>8.1} max={:>8.1} nan={} inf={}",
-                            layer_idx, mean, min, max, has_nan, has_inf
-                        );
-                    }
-                }
-            }
 
             // Commit Metal command buffer every 24 layers so the GPU can start
             // executing early layers while we encode later ones.
@@ -1130,140 +658,13 @@ impl ModelWeights {
             if (layer_idx + 1) % 24 == 0 {
                 device.synchronize()?;
             }
-
-            // Dump hidden state for divergence debugging
-            if std::env::var("CANDLE_DUMP_LAYERS").is_ok()
-                && (layer_idx < 3 || layer_idx == effective_max - 1)
-            {
-                device.synchronize()?;
-                if let Ok(flat) = layer_in.flatten_all().and_then(|t| t.to_vec1::<f32>()) {
-                    let n = flat.len().min(10);
-                    let first10: Vec<String> =
-                        flat[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                    let mean: f64 = flat.iter().map(|&v| v as f64).sum::<f64>() / flat.len() as f64;
-                    let absmax = flat.iter().cloned().fold(0f32, |a, b| a.max(b.abs()));
-                    eprintln!(
-                        "LAYER[{:>2}] mean={:.6} absmax={:.3} first10=[{}]",
-                        layer_idx,
-                        mean,
-                        absmax,
-                        first10.join(", ")
-                    );
-                }
-            }
         }
         let x = self.norm.forward(&layer_in)?;
         let x = x.i((.., seq_len - 1, ..))?;
 
-        // Dump hidden state (post-norm, pre-lm_head) for comparison with llama.cpp
-        if std::env::var("CANDLE_DUMP_HIDDEN").is_ok() {
-            device.synchronize()?;
-            if let Ok(vals) = x.flatten_all().and_then(|t| t.to_vec1::<f32>()) {
-                let n = vals.len().min(10);
-                let first: Vec<String> = vals[..n].iter().map(|v| format!("{:.6}", v)).collect();
-                eprintln!(
-                    "HIDDEN (post-norm, pre-lm_head): {} dims, first10=[{}]",
-                    vals.len(),
-                    first.join(", ")
-                );
-                let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                std::fs::write("/tmp/candle_hidden.bin", &data).ok();
-                eprintln!("  Written to /tmp/candle_hidden.bin");
-            }
-        }
-
         let _enter = self.span_output.enter();
         let logits = self.output.forward(&x)?;
 
-        // Dump full logits for comparison
-        if std::env::var("CANDLE_DUMP_HIDDEN").is_ok() {
-            device.synchronize()?;
-            if let Ok(vals) = logits.flatten_all().and_then(|t| t.to_vec1::<f32>()) {
-                let data: Vec<u8> = vals.iter().flat_map(|v| v.to_le_bytes()).collect();
-                std::fs::write("/tmp/candle_logits.bin", &data).ok();
-                eprintln!("  Written {} logits to /tmp/candle_logits.bin", vals.len());
-            }
-        }
-
         Ok(logits)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_parse_lora_layer_name_peft_format() {
-        // Full PEFT format: base_model.model.model.layers.N.module.proj
-        let (idx, proj) =
-            parse_lora_layer_name("base_model.model.model.layers.5.self_attn.q_proj").unwrap();
-        assert_eq!(idx, 5);
-        assert!(matches!(proj, Projection::Q));
-
-        let (idx, proj) =
-            parse_lora_layer_name("base_model.model.model.layers.0.self_attn.v_proj").unwrap();
-        assert_eq!(idx, 0);
-        assert!(matches!(proj, Projection::V));
-
-        let (idx, proj) =
-            parse_lora_layer_name("base_model.model.model.layers.27.mlp.gate_proj").unwrap();
-        assert_eq!(idx, 27);
-        assert!(matches!(proj, Projection::Gate));
-    }
-
-    #[test]
-    fn test_parse_lora_layer_name_short_format() {
-        // Short format: model.layers.N.module.proj
-        let (idx, proj) = parse_lora_layer_name("model.layers.3.self_attn.o_proj").unwrap();
-        assert_eq!(idx, 3);
-        assert!(matches!(proj, Projection::O));
-
-        let (idx, proj) = parse_lora_layer_name("model.layers.10.mlp.up_proj").unwrap();
-        assert_eq!(idx, 10);
-        assert!(matches!(proj, Projection::Up));
-
-        let (idx, proj) = parse_lora_layer_name("model.layers.0.mlp.down_proj").unwrap();
-        assert_eq!(idx, 0);
-        assert!(matches!(proj, Projection::Down));
-    }
-
-    #[test]
-    fn test_parse_lora_layer_name_bare_format() {
-        // Bare format: layers.N.module.proj (no model. prefix)
-        let (idx, proj) = parse_lora_layer_name("layers.7.self_attn.k_proj").unwrap();
-        assert_eq!(idx, 7);
-        assert!(matches!(proj, Projection::K));
-    }
-
-    #[test]
-    fn test_parse_lora_layer_name_invalid() {
-        assert!(parse_lora_layer_name("some.random.name").is_none());
-        assert!(parse_lora_layer_name("").is_none());
-        assert!(parse_lora_layer_name("layers.not_a_number.self_attn.q_proj").is_none());
-        assert!(parse_lora_layer_name("layers.0.self_attn.unknown_proj").is_none());
-    }
-
-    #[test]
-    fn test_parse_all_seven_projections() {
-        let projections = [
-            ("self_attn.q_proj", "Q"),
-            ("self_attn.k_proj", "K"),
-            ("self_attn.v_proj", "V"),
-            ("self_attn.o_proj", "O"),
-            ("mlp.gate_proj", "Gate"),
-            ("mlp.up_proj", "Up"),
-            ("mlp.down_proj", "Down"),
-        ];
-
-        for (proj_str, expected) in projections {
-            let name = format!("layers.0.{}", proj_str);
-            let result = parse_lora_layer_name(&name);
-            assert!(result.is_some(), "Failed to parse: {}", name);
-            let (idx, proj) = result.unwrap();
-            assert_eq!(idx, 0);
-            let proj_name = format!("{:?}", proj);
-            assert_eq!(proj_name, expected, "Wrong projection for {}", name);
-        }
     }
 }

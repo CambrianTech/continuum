@@ -83,9 +83,9 @@ members = [
     "core/continuum-rooms",
 
     # On the engine, below the mind: serving's parts, the stores, her hands and senses.
+    "core/continuum-embedding",
     "core/continuum-engine",
     "core/continuum-capture",
-    "core/continuum-embedding",
     "core/continuum-engram",
     "core/continuum-genome",
     "core/continuum-hands",

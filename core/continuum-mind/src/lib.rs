@@ -8,6 +8,10 @@
 #![deny(clippy::await_holding_lock, clippy::significant_drop_in_scrutinee)] // clean on 2026-11-08 (#5858 CI); CI's clippy step enforces it
 
 pub use continuum_hands::code;
+pub use continuum_engine::{
+    ai, capacity, inference, inference_capability, model_registry, plasticity, sensory, serving_pin_store,
+    serving_tier_down,
+};
 pub use continuum_live::*;
 pub use continuum_genome::genome;
 pub use continuum_memory::memory;
