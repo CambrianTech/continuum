@@ -317,7 +317,7 @@ impl Plan {
         };
         let bytes = |count: u64| usize::try_from(count).map_err(|_| FitRefused::TooLarge);
         let table_bytes = words.0.len().checked_mul(4).ok_or(FitRefused::TooLarge)?;
-        let mut tables = regions.region(table_bytes)?;
+        let mut tables = regions.working(table_bytes)?;
         // made once per layout, a few kilobytes
         for (stored, word) in tables.as_mut_slice().chunks_exact_mut(4).zip(&words.0) {
             stored.copy_from_slice(&word.to_ne_bytes());
@@ -359,7 +359,7 @@ impl Plan {
 
     /// The resource owner supplies the working tier for this submission.
     pub fn working(self: &std::sync::Arc<Self>, regions: &dyn Regions) -> Result<Fitting, FitRefused> {
-        Ok(Fitting { plan: self.clone(), working: crate::Addressed::new(regions.region(self.working_bytes)?) })
+        Ok(Fitting { plan: self.clone(), working: crate::Addressed::new(regions.working(self.working_bytes)?) })
     }
 }
 
