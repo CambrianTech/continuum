@@ -20,6 +20,15 @@ pub struct GraphGpu {
 
 /// One op kind's device time in a profiled graph.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What an attention kernel read (the fork's `ggml_metal_timing_note_read`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Read {
+    pub rows: u64,
+    pub row_bytes: u64,
+    pub listed: u64,
+    pub variant: u64,
+}
+
 pub struct OpTime {
     /// ggml's name of the op that leads each kernel.
     pub op: &'static str,
@@ -32,6 +41,9 @@ pub struct OpTime {
     /// The same kernels run once more straight after, for an op that reads what it does not write (an attention);
     /// zero otherwise. A second run much shorter than `gpu` means the first paid to reach the memory it reads.
     pub again: std::time::Duration,
+    /// What the op's last kernel read, said by an attention and zero otherwise: the K/V rows it attends over, the bytes
+    /// of one, the cells each query row lists, and the kernel's variant (the fork's `ggml_metal_timing_note_read`).
+    pub read: Read,
 }
 
 impl Context<'_> {
@@ -46,7 +58,7 @@ impl Context<'_> {
     /// The last profiled graph's device time by op, read after it landed; empty where no backend profiles.
     pub fn last_graph_ops(&self) -> Vec<OpTime> {
         const OPS: usize = 128; // more than ggml's op kinds: every kind that ran fits
-        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0, groups: 0, threads: 0, again_us: 0 }; OPS];
+        let mut got = [sys::llama_op_time { op: std::ptr::null(), gpu_us: 0, kernels: 0, groups: 0, threads: 0, again_us: 0, rows: 0, row_bytes: 0, listed: 0, variant: 0 }; OPS];
         // SAFETY: `self` is a live context; the call writes at most `OPS` entries into `got`.
         let n = unsafe { sys::llama_last_graph_ops(self.ptr.as_ptr(), got.as_mut_ptr(), OPS as i32) };
         got.iter()
@@ -61,6 +73,12 @@ impl Context<'_> {
                     groups: u64::try_from(t.groups).ok()?,
                     threads: u64::try_from(t.threads).ok()?,
                     again: std::time::Duration::from_micros(u64::try_from(t.again_us).ok()?),
+                    read: Read {
+                        rows: u64::try_from(t.rows).ok()?,
+                        row_bytes: u64::try_from(t.row_bytes).ok()?,
+                        listed: u64::try_from(t.listed).ok()?,
+                        variant: u64::try_from(t.variant).ok()?,
+                    },
                 })
             })
             .collect()
