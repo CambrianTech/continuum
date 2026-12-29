@@ -26,7 +26,7 @@
 //! exact anti-pattern this codebase forbids
 //! (`[[no-hardcoded-heuristics-to-steer-cognition]]`).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -48,6 +48,7 @@ mod lesson_room;
 mod lifetime;
 mod part;
 mod passes;
+mod reader;
 mod region;
 mod review_boundary_ledger;
 mod running;
@@ -126,31 +127,6 @@ fn rest() -> TickOutcome {
         cadence_hint: Some(CadenceHint::Sleep),
         ..TickOutcome::idle()
     }
-}
-
-/// Her episodes no dream has read, as she lived them: the oldest first. Recall picks the newest that fit and hands them
-/// back newest first; read so in parts, an older part would be judged after a newer one and could supersede it.
-fn lived(admission: &AdmissionState, seen: &HashSet<Uuid>, bytes: usize) -> (Vec<Engram>, bool) {
-    let (mut episodes, limited) = admission.recall_episodes(Some(seen), bytes);
-    episodes.reverse();
-    (episodes, limited)
-}
-
-/// Cluster episodics that share a recall key. Each engram lands in at most one
-/// cluster (its FIRST recall key — deterministic), and only a key that recurs is a pattern: one
-/// episode is not. Mechanical grouping; the learned step is the
-/// distillation, not this.
-fn cluster_by_recall_key(episodics: &[Engram]) -> Vec<Vec<Engram>> {
-    let mut buckets: BTreeMap<String, Vec<Engram>> = BTreeMap::new();
-    for e in episodics {
-        if let Some(key) = e.recall_keys.first() {
-            buckets.entry(key.clone()).or_default().push(e.clone());
-        }
-    }
-    buckets
-        .into_values()
-        .filter(|bucket| bucket.len() > 1)
-        .collect()
 }
 
 /// Build the `Semantic` engram for a distilled fact. Records provenance as
@@ -347,9 +323,14 @@ pub mod test_support {
         })
     }
 
+    /// The fixture's node, its identity attached.
+    pub fn a_node() -> continuum_hands::code::ports::NodeIdentity {
+        Arc::new(|| Some(crate::identity::PeerId::from_u128(1)))
+    }
+
     /// A region over `source` whose minds are all hosted, with no engine owner to hear from.
     pub fn region_of(source: StubReflectionSource) -> DreamConsolidationRegion {
-        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None)
+        DreamConsolidationRegion::new(Arc::new(source), Arc::new(StubHost::hosting()), None, a_node())
     }
 
     /// One hosting every mind shares; a test ends it, or begins another as a rehost does.

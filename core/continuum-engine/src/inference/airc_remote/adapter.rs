@@ -596,6 +596,8 @@ impl crate::ai::adapter::DispatchTermsPolicy for AircRemoteInferenceAdapter {
         terms: crate::ai::types::DispatchTerms,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        // a peer is a wire: `reads` would not cross it, and the peer would run the role's request as an open one
+        crate::ai::adapter::refuse_reading(&request)?;
         crate::ai::adapter::refuse_unenforceable_admission(&request, &terms)?;
         // which peer still holds her stream is not tracked here, and a peer's refusal does not cross typed
         crate::ai::adapter::refuse_continuation(&terms)?;

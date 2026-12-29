@@ -26,6 +26,11 @@ async fn started(home: &std::path::Path, engrams: usize) -> Result<Arc<Admission
 
 /// One finished pass over `cluster`; every request it made.
 async fn dreamt(persona: Uuid, mind: &Arc<AdmissionState>, cluster: &[Engram], adapter: HeuristicInferenceAdapter) -> Vec<TextGenerationRequest> {
+    dreamt_by((super::super::reader::Reader::OneOff, adapter), persona, mind, cluster).await
+}
+
+/// [`dreamt`], each generation `reader`'s own turn.
+pub(super) async fn dreamt_by((reader, adapter): (super::super::reader::Reader, HeuristicInferenceAdapter), persona: Uuid, mind: &Arc<AdmissionState>, cluster: &[Engram]) -> Vec<TextGenerationRequest> {
     let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
     let reflector = PersonaReflector {
         admission: Arc::clone(mind),
@@ -33,8 +38,8 @@ async fn dreamt(persona: Uuid, mind: &Arc<AdmissionState>, cluster: &[Engram], a
         model: None,
         window: std::num::NonZeroU32::MIN.saturating_add(8_191),
     };
-    let distiller = SemanticDistiller::new(Arc::clone(&reflector.adapter), OBSERVATION_CHARS);
-    let dream = Dream { reflector, distiller, persona_id: persona, digested: Arc::default(), reviewed: Arc::default() };
+    let distiller = SemanticDistiller::new(Arc::clone(&reflector.adapter), OBSERVATION_CHARS).read_by(reader);
+    let dream = Dream { reflector, distiller, persona_id: persona, node: crate::identity::PeerId::from_u128(1), digested: Arc::default(), reviewed: Arc::default() };
     let end = dream_pass(dream, vec![cluster.to_vec()], None).await;
     assert!(matches!(end, PassEnd::Finished), "{end:?}");
     let mut asked = asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner); // unwrap_or_else: a poisoned recorder still holds what was asked

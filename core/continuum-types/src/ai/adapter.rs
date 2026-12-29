@@ -14,4 +14,4 @@ mod inference_device;
 pub use inference_device::*;
 mod dispatch_terms;
 mod selection_error;
-pub use dispatch_terms::{generate_without_thinking, refuse_continuation, refuse_schema, refuse_unenforceable_admission, Dispatched, DispatchTermsPolicy};
+pub use dispatch_terms::{generate_without_thinking, refuse_continuation, refuse_reading, refuse_schema, refuse_unenforceable_admission, Dispatched, DispatchTermsPolicy};

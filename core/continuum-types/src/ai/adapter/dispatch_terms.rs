@@ -104,6 +104,16 @@ pub fn refuse_continuation(terms: &DispatchTerms) -> Result<(), InferenceError> 
     }
 }
 
+/// The refusal of a role's reading of a mind (`request.reads`) by an adapter that puts requests on a wire. `reads`
+/// is never serialized, so the request would arrive as the role's own with no room and be captured there as open:
+/// on a peer, or in a cloud. Every adapter but the engine in this process calls this before it builds anything.
+pub fn refuse_reading(request: &TextGenerationRequest) -> Result<(), InferenceError> {
+    match request.reads {
+        Some(_) => Err(InferenceError::ReadingUncarried),
+        None => Ok(()),
+    }
+}
+
 /// The refusal of a JSON schema an adapter cannot enforce, when the request asks for one.
 pub fn refuse_schema(request: &TextGenerationRequest) -> Result<(), InferenceError> {
     match request.response_format {

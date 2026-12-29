@@ -31,7 +31,7 @@ fn run(base_ref: &str) -> Result<bool, String> {
     let record = scratch.with_extension("counts");
     let head_record = scratch.with_extension("head-counts");
     let touched = scratch.with_extension("touched");
-    std::fs::write(&touched, touched_files(&base)?).map_err(|e| format!("cannot write the touched-file list {}: {e}", touched.display()))?;
+    std::fs::write(&touched, touched_files(&repo, &base)?).map_err(|e| format!("cannot write the touched-file list {}: {e}", touched.display()))?;
     git(&["worktree", "add", "--detach", &scratch.to_string_lossy(), &base])?;
     eprintln!("ratchets: base {base} ({base_ref}) at {}", scratch.display());
 
@@ -54,11 +54,28 @@ fn run(base_ref: &str) -> Result<bool, String> {
 
 /// The receipt: every ratchet's base and head count, the moved ones first.
 /// The Rust files this change touches, one repository path per line: the working tree against
-/// `base` (so a local run judges uncommitted work too) and new files git does not track yet.
-fn touched_files(base: &str) -> Result<String, String> {
-    let changed = git(&["diff", "--name-only", "--diff-filter=ACMR", base])?;
+/// `base` (so a local run judges uncommitted work too) and new files git does not track yet. A file
+/// the change only re-pathed (`repath::only_repathed`: a crate cut's callers) is not touched.
+fn touched_files(repo: &Path, base: &str) -> Result<String, String> {
+    let changed = git(&["diff", "-M", "--name-status", "--diff-filter=ACMR", base])?;
     let untracked = git(&["ls-files", "--others", "--exclude-standard"])?;
-    Ok(changed.lines().chain(untracked.lines()).filter(|path| path.ends_with(".rs")).collect::<Vec<_>>().join("\n"))
+    let mut touched: Vec<&str> = untracked.lines().collect();
+    for line in changed.lines() {
+        let mut fields = line.split('\t');
+        let (Some(status), Some(old)) = (fields.next(), fields.next()) else { continue };
+        let new = fields.next().unwrap_or(old); // unwrap_or: only a rename or a copy names a second path
+        if new.ends_with(".rs") && !(status.starts_with(['M', 'R']) && repathed(repo, base, (old, new))?) {
+            touched.push(new);
+        }
+    }
+    Ok(touched.into_iter().filter(|path| path.ends_with(".rs")).collect::<Vec<_>>().join("\n"))
+}
+
+/// Whether `old` at `base` became `new` in this tree by paths alone.
+fn repathed(repo: &Path, base: &str, (old, new): (&str, &str)) -> Result<bool, String> {
+    let before = git(&["show", &format!("{base}:{old}")])?;
+    let after = std::fs::read_to_string(repo.join(new)).map_err(|e| format!("cannot read {new}: {e}"))?;
+    Ok(source_hygiene::repath::only_repathed(&before, &after))
 }
 
 fn print_movement(base: &Path, head: &Path) {
