@@ -575,6 +575,17 @@ impl PerceptionBuffer {
         views
     }
 
+    /// Every publication `viewer` could look at now, in any activity, in a stable order.
+    pub fn sources_for(&self, viewer: uuid::Uuid) -> Vec<VideoSource> {
+        let mut sources: Vec<_> = self.rings.lock().iter()
+            .filter(|(source, ring)| ring.head().is_some_and(|frame| Observation::at(source, frame).is_none_or(|view| view.visible_to(viewer))))
+            .map(|(source, _)| source)
+            .cloned()
+            .collect();
+        sources.sort_unstable_by(|a, b| (a.room, a.call, &a.participant, &a.track).cmp(&(b.room, b.call, &b.participant, &b.track)));
+        sources
+    }
+
     pub(super) fn head_planes(&self, view: &Observation) -> Option<super::frame_block::Lease> {
         let rings = self.rings.lock();
         let planes = rings.get(view.source())?.head()?.planes();

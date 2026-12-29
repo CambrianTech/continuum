@@ -11,9 +11,8 @@ export type LookResult = {
  */
 success: boolean, 
 /**
- * One view per participant: one for a named participant, the whole gallery for
- * an everyone-look. Empty with `success == true` only if the call has no video
- * flowing yet.
+ * One view per camera looked at. Never empty when `success`: a look that finds nothing is refused, with what can
+ * be looked at instead.
  */
 views: Array<LookView>, 
 /**

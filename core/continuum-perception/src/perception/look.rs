@@ -41,8 +41,8 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 use super::ObservedImage;
-use crate::media::{perception_registry, LookFidelity, LookImage, LookScope};
-use crate::sdk_codegen::{ActionCommand, CommandError, Ctx};
+use crate::media::{perception_registry, LookFidelity, LookImage, LookScope, VideoSource};
+use crate::sdk_codegen::{ActionCommand, Category, CommandError, Ctx, NextCall, NextMoves, NoMove, Refusal, RefusalCause, VerbRef};
 
 /// How much detail a look returns for each frame — the persona's fidelity knob.
 /// `Thumbnail` is the cheap default (the ~480w ambient look, shared with the warm
@@ -77,6 +77,14 @@ pub enum LookDetail {
     export_to = "../../../protocol/typescript/perception/LookParams.ts"
 )]
 pub struct LookParams {
+    /// The activity whose cameras to look at, by id: one you have opened a camera in. Omit: the one you are in now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "string")]
+    pub room: Option<uuid::Uuid>,
+    /// One camera, by its name (`track`). Omit to see every camera of whoever you look at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub camera: Option<String>,
     /// Who to look at — a live-call participant id. Omit to see EVERYONE at once (a
     /// contact sheet of every participant's current frame).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -127,9 +135,8 @@ pub struct LookView {
 pub struct LookResult {
     /// The look was satisfied (`views` are your current frames).
     pub success: bool,
-    /// One view per participant: one for a named participant, the whole gallery for
-    /// an everyone-look. Empty with `success == true` only if the call has no video
-    /// flowing yet.
+    /// One view per camera looked at. Never empty when `success`: a look that finds nothing is refused, with what can
+    /// be looked at instead.
     pub views: Vec<LookView>,
     /// Why the look could NOT be satisfied (not in a call, unknown participant) —
     /// fail loud, never an empty success that reads as "I saw nothing".
@@ -204,6 +211,63 @@ fn to_data_url(mime: &str, bytes: &[u8]) -> String {
     format!("data:{mime};base64,{b64}")
 }
 
+const LOOK: VerbRef<LookCommand> = VerbRef::in_hands();
+
+/// Why a look showed nothing, with the looks that would.
+#[derive(Debug, thiserror::Error)]
+enum NothingToSee {
+    #[error("no camera you see there is the one you asked for")]
+    NotThatOne(Vec<LookParams>),
+    #[error("you see no camera in that activity; you see some in another")]
+    Elsewhere(Vec<LookParams>),
+    #[error("no camera is showing you a picture now, there or anywhere")]
+    Nowhere,
+}
+
+impl NothingToSee {
+    /// What `seen`, all she could look at, offers in place of a look in `room` that found nothing.
+    fn among(seen: &[VideoSource], room: uuid::Uuid) -> Self {
+        let here: Vec<_> = seen
+            .iter()
+            .filter(|source| source.room == room)
+            .map(|source| LookParams { room: Some(room), participant: Some(source.participant.to_string()), camera: Some(source.track.to_string()), detail: None })
+            .collect();
+        if !here.is_empty() {
+            return Self::NotThatOne(here);
+        }
+        let mut rooms: Vec<_> = seen.iter().map(|source| source.room).collect();
+        rooms.dedup(); // `sources_for` lists them in order
+        if rooms.is_empty() {
+            return Self::Nowhere;
+        }
+        Self::Elsewhere(rooms.into_iter().map(|room| LookParams { room: Some(room), ..LookParams::default() }).collect())
+    }
+
+    fn refused(self) -> CommandError {
+        let looks = match &self {
+            Self::NotThatOne(looks) => looks.iter().map(|look| NextCall::new(LOOK, look, "a camera you do see there")).collect(),
+            Self::Elsewhere(looks) => looks.iter().map(|look| NextCall::new(LOOK, look, "an activity where you see one")).collect(),
+            Self::Nowhere => Ok(Vec::new()),
+        };
+        let looks: Vec<NextCall> = match looks {
+            Ok(looks) => looks,
+            Err(malformed) => return CommandError::Internal(malformed.to_string()),
+        };
+        let mut looks = looks.into_iter();
+        let next = match looks.next() {
+            Some(first) => NextMoves::Calls { first, more: looks.collect() },
+            None => NextMoves::None(NoMove::AwaitsAnother),
+        };
+        Refusal::new(self, next).into()
+    }
+}
+
+impl RefusalCause for NothingToSee {
+    fn category(&self) -> Category {
+        Category::NotFound
+    }
+}
+
 /// `perception/look` — the persona-facing live-call PULL. `AiSafe`, so it auto-joins
 /// every persona's tool surface; substrate-served (`Bare`) off the in-process
 /// perception buffer. Stateless: it reaches the process-global perception registry
@@ -222,7 +286,8 @@ impl ActionCommand for LookCommand {
          the call. Pass `participant` (an id) to see one person, or omit it to see \
          EVERYONE at once (a contact sheet of every participant). Pass `detail` = \
          \"thumbnail\" (default, a quick small look) or \"full\" (the full-resolution \
-         frame) when you need to look closely. Returns the current frame(s) as images. \
+         frame) when you need to look closely. Pass `room` to look into another activity \
+         where you opened a camera. Returns the current frame(s) as images. \
          This is your own eyes on the call; to look at a web page or UI instead, use \
          perception/observe with a URL.";
 
@@ -264,35 +329,22 @@ impl ActionCommand for LookCommand {
             None | Some(LookDetail::Thumbnail) => LookFidelity::Thumbnail,
             Some(LookDetail::Full) => LookFidelity::Full,
         };
-        let scope = match p.participant.as_deref() {
-            Some(id) => LookScope::Source(id.to_string()),
-            None => LookScope::Everyone,
+        let Some(room) = p.room.or(ctx.context_id) else {
+            return Ok(LookResult::cannot("A live look needs an activity: this call is in none and names none."));
         };
-
-        let Some(room) = ctx.context_id else {
-            return Ok(LookResult::cannot("A live look needs the current room."));
-        };
-        let images = buffer.look(persona_id, room, scope, fidelity, &compute).await;
-
-        // A NAMED participant that yields nothing is an honest miss — teach who is
-        // actually present (fail loud, never a fabricated look).
-        if let Some(who) = p.participant.as_deref() {
-            if images.is_empty() {
-                let present: Vec<String> = buffer
-                    .current_percepts(room, &compute)
-                    .into_iter()
-                    .filter(|pc| pc.observation.as_ref().is_none_or(|view| view.visible_to(persona_id)))
-                    .map(|pc| pc.source.participant.to_string())
-                    .collect();
-                let hint = if present.is_empty() {
-                    "No video is flowing in this call yet.".to_string()
-                } else {
-                    format!("Present participants: {}.", present.join(", "))
-                };
-                return Ok(LookResult::cannot(format!(
-                    "No participant '{who}' in your live view. {hint}"
-                )));
-            }
+        let seen = buffer.sources_for(persona_id);
+        let asked: Vec<_> = seen
+            .iter()
+            .filter(|source| source.room == room && p.participant.as_deref().is_none_or(|who| *source.participant == *who) && p.camera.as_deref().is_none_or(|camera| *source.track == *camera))
+            .cloned()
+            .collect();
+        let mut images = Vec::with_capacity(asked.len());
+        for source in asked {
+            // Her grant is checked again as each picture is taken: she may have left, or closed it, since.
+            images.extend(buffer.look(persona_id, room, LookScope::Track(source), fidelity, &compute).await);
+        }
+        if images.is_empty() {
+            return Err(NothingToSee::among(&seen, room).refused());
         }
 
         Ok(LookResult::seen(
@@ -482,6 +534,7 @@ mod tests {
                 LookParams {
                     participant: Some("alice".into()),
                     detail: Some(LookDetail::Full),
+                    ..Default::default()
                 },
             )
             .await
@@ -499,38 +552,60 @@ mod tests {
         perception_registry().remove(&pid);
     }
 
-    // what this catches: naming a participant who isn't in the call fails loud and
-    // LISTS who is actually present — never an empty success. This is the honest miss
-    // that lets a persona correct its aim.
+    /// A frame from `who`'s camera `track` in activity `room`, held for `mind`.
+    fn camera(mind: Uuid, room: u128, who: &str, track: &str) {
+        let source = VideoSource { room: Uuid::from_u128(room), call: Uuid::from_u128(room + 1), participant: who.into(), track: track.into() };
+        perception_registry().handle(mind).seed_frame_for_test(source, MediaFrame::from_bytes(png(50, 40)));
+    }
+
+    /// The refusal of a look, and the looks it offers instead.
+    async fn refusal(mind: Uuid, look: LookParams) -> (String, Vec<serde_json::Value>) {
+        match LookCommand.run(&persona_ctx(mind), look).await {
+            Err(CommandError::Refused(refusal)) => (refusal.cause().to_string(), refusal.next().calls().map(|call| serde_json::Value::Object(call.args().to_owned())).collect()),
+            other => panic!("test: a refusal, got {other:?}"),
+        }
+    }
+
+    // what this catches (Kimi, 2026-12-28 01:00Z): a camera open in one activity, looked for from a turn in another,
+    // answered success with no views, which reads as a camera that sends nothing. The refusal hands over the look that
+    // works, and that look shows it.
     #[tokio::test]
-    async fn look_at_an_absent_participant_lists_who_is_present() {
-        let pid = Uuid::new_v4();
-        let buffer = perception_registry().handle(pid);
-        buffer.seed_frame_for_test(
-            crate::media::VideoSource {
-                room: uuid::Uuid::from_u128(11),
-                call: uuid::Uuid::from_u128(12),
-                participant: "alice".into(),
-                track: "camera".into(),
-            },
-            MediaFrame::from_bytes(png(50, 40)),
-        );
+    async fn a_look_from_another_activity_is_told_where_the_camera_is_and_can_look_there() -> Result<(), Box<dyn std::error::Error>> {
+        let kimi = Uuid::new_v4();
+        camera(kimi, 21, "joel", "desk");
+        let (why, offered) = refusal(kimi, LookParams::default()).await;
+        assert!(why.contains("in another"), "{why}");
+        let [there] = &offered[..] else { panic!("test: one activity, {offered:?}") };
+        let seen = LookCommand.run(&persona_ctx(kimi), serde_json::from_value(there.to_owned())?).await?;
+        assert!(seen.success);
+        assert_eq!(seen.views.iter().map(|view| &*view.track).collect::<Vec<_>>(), ["desk"]);
+        perception_registry().remove(&kimi);
+        Ok(())
+    }
 
-        let r = LookCommand
-            .run(
-                &persona_ctx(pid),
-                LookParams {
-                    participant: Some("nobody".into()),
-                    detail: None,
-                },
-            )
-            .await
-            .expect("command runs");
-        assert!(!r.success, "absent participant → honest miss");
-        let msg = r.error.unwrap_or_default();
-        assert!(msg.contains("nobody"), "names who was asked for");
-        assert!(msg.contains("alice"), "lists who is actually present");
+    // what this catches: one camera of several guessed at, or a miss that names nothing she can look at.
+    #[tokio::test]
+    async fn one_camera_is_looked_at_by_name_and_a_wrong_name_is_offered_the_right_ones() -> Result<(), Box<dyn std::error::Error>> {
+        let mind = Uuid::new_v4();
+        camera(mind, 11, "alice", "desk");
+        camera(mind, 11, "alice", "door");
+        let look = |camera: &str| LookParams { camera: Some(camera.into()), ..Default::default() };
+        let door = LookCommand.run(&persona_ctx(mind), look("door")).await?;
+        assert_eq!(door.views.iter().map(|view| &*view.track).collect::<Vec<_>>(), ["door"]);
+        let (why, offered) = refusal(mind, look("window")).await;
+        assert!(why.contains("the one you asked for"), "{why}");
+        assert_eq!(offered.iter().map(|look| &look["camera"]).collect::<Vec<_>>(), ["desk", "door"]);
+        perception_registry().remove(&mind);
+        Ok(())
+    }
 
-        perception_registry().remove(&pid);
+    // what this catches: a live buffer with no picture in it read as an empty room.
+    #[tokio::test]
+    async fn a_look_with_no_picture_anywhere_is_refused_never_an_empty_success() {
+        let mind = Uuid::new_v4();
+        let _held = perception_registry().handle(mind);
+        let (why, offered) = refusal(mind, LookParams::default()).await;
+        assert!(why.contains("anywhere") && offered.is_empty(), "{why}");
+        perception_registry().remove(&mind);
     }
 }
