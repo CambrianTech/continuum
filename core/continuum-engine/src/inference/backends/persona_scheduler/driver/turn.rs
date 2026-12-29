@@ -37,11 +37,6 @@ impl Turn {
         self.req.stream.resident().map(|stream| PersonaId(stream.owner()))
     }
 
-    /// Whether this turn continues a private stream (her mind room). Its text is never put in a probe.
-    pub(super) fn private(&self) -> bool {
-        self.req.stream.resident().is_some_and(|stream| stream.is_private())
-    }
-
     /// How long her blocks stay: a resident's are parked between turns, a one-off's end with this turn.
     pub(super) fn tenure(&self) -> Tenure {
         self.req.stream.into()

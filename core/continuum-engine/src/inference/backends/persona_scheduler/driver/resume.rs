@@ -34,7 +34,7 @@ impl Driver<'_, '_> {
         }
         turn.spent.shared_prefix_tokens = shared;
         // a private stream's divergence is counted and never worded: without the model there is nothing to word it with
-        let wording = (!turn.private()).then_some(self.model);
+        let wording = divergence::worded(turn.req.stream).then_some(self.model);
         divergence::probe(wording, turn.id, her.parts().tokens.tokens(), &turn.prompt, shared);
         // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
         let can_learn = match decided {

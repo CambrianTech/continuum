@@ -9,6 +9,8 @@
 use continuum_persona_engine::persona::PersonaId;
 use llama::Model;
 
+use super::super::TurnStream;
+
 /// The words read on each side of the divergence: enough to name the item that changed.
 const AROUND: usize = 96;
 
@@ -27,6 +29,11 @@ pub(super) fn probe(model: Option<&Model>, persona: PersonaId, held: &[i32], pro
     );
 }
 
+/// Whether a divergence on `stream` may be put in words: never on a private stream, whose text is hers alone.
+pub(super) fn worded(stream: TurnStream) -> bool {
+    !stream.resident().is_some_and(|stream| stream.is_private())
+}
+
 /// The words on each side of a divergence.
 struct Words {
     before: String,
@@ -42,5 +49,23 @@ impl Words {
             of[from.min(to)..to].iter().map(|&token| model.token_to_piece(token)).collect::<String>()
         };
         Self { before: words(held, shared.saturating_sub(AROUND), shared), held_after: words(held, shared, shared + AROUND), prompt_after: words(prompt, shared, shared + AROUND) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use continuum_base::mind_room::{mind_room_id, Stream};
+    use uuid::Uuid;
+
+    // what this catches (Cormac, 2026-12-29; the M5 held 15 such rows): a divergence in her mind room written to the
+    // probe log with the text on each side of it. An open room's and a one-off's stay worded: that is what names the
+    // item that changed.
+    #[test]
+    fn a_private_streams_divergence_is_never_put_in_words() {
+        let (her, room) = (Uuid::from_u128(31), Uuid::from_u128(32));
+        assert!(!worded(TurnStream::Resident(Stream::of(her, mind_room_id(her)))));
+        assert!(worded(TurnStream::Resident(Stream::of(her, room))));
+        assert!(worded(TurnStream::OneOff));
     }
 }
