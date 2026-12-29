@@ -163,6 +163,11 @@ impl WorkspaceCycle {
             .unwrap_or_default() // JUSTIFIED: no source, no manifest, or none declared all mean no room-selected surface (doc above)
     }
 
+    /// What `room` is for, as its recipe says; `None` where no recipe names it.
+    fn purpose_of(&self, room: Uuid) -> Option<String> {
+        Some(self.experience.as_ref()?.experience_for(room)?.purpose)
+    }
+
     /// Re-home the persona's deliberation onto a newly served model — swap the
     /// {adapter, model, context window} triple ATOMICALLY into the shared binding
     /// the faculty reads. The genome, working memory, admission, and hippocampus are
@@ -290,26 +295,30 @@ impl WorkspaceCycle {
     /// view's next start (`genome_slot`). Kept, her request carries what those blocks hold, so a turn in one
     /// activity never carries another's genes to blocks the engine would then clear. An unreadable genome
     /// proposes nothing, and the turn is refused before it is sent (`GenomeSlot::why_unread`).
-    pub(super) async fn compose_genes(&self, activity_room: Uuid) {
+    pub(super) async fn compose_genes(&self, activity_room: Uuid, said: &crate::cognition::room::said::Said) {
         use super::super::genome_slot::Asked;
         let (Some(asked), Some(body)) = (self.genome.asked(), self.acting()) else {
             return;
         };
         let blocks = continuum_base::mind_room::Stream::of(body.persona_id, activity_room);
-        let line = match &asked {
-            Asked::By(line) => line.as_str(),
-            Asked::Kept => "",
+        // Nobody spoke, and nothing was ever chosen here (a camera's first view in a call): the activity is the need.
+        // Without it she watched with none of what she had learned (the 5090, 2026-12-29: two residents, 0 genes of 45 and 30).
+        let need = match asked {
+            Asked::By(line) => Some(line),
+            Asked::Kept if self.genome.chosen(blocks) => None,
+            Asked::Kept => said.about(activity_room, self.purpose_of(activity_room).as_deref()),
         };
+        let by_need = need.is_some();
         let agent_name = &body.persona_name;
-        let composed = match crate::genome::composer::compose(blocks, line).await {
+        let composed = match crate::genome::composer::compose(blocks, need.as_deref().unwrap_or("") /* unwrap_or: no need is an empty perception, which keeps what her blocks hold */).await {
             Ok(composed) => composed,
             Err(why) => return self.genome.unread(why),
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
-        let outcome = match asked {
-            Asked::By(_) => self.genome.propose(composed),
-            Asked::Kept => self.genome.keep(composed),
+        let outcome = match by_need {
+            true => self.genome.propose(composed),
+            false => self.genome.keep(composed),
         };
         continuum_base::probe!(
             class = "persona.genome.turn_genes",
