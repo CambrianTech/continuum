@@ -266,7 +266,7 @@ impl History {
             end: kept.end,
             basis: &kept.basis,
         });
-        reuse::choose_with_boundary(self.images.first(),visual,
+        reuse::choose_with_boundary(
             reuse::History {
                 basis: under,
                 tokens: &self.held,
@@ -276,6 +276,7 @@ impl History {
                 basis,
                 tokens: prompt,
             },
+            reuse::Pictures { first_held: self.images.first(), next_brings: visual },
         )
     }
 }

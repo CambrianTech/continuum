@@ -15,7 +15,7 @@ use std::time::Instant;
 
 use llama::{FlashAttn, KvCacheType, Model, ModelParams};
 
-use super::persona_scheduler::{GenerationRequest, Prompt, Scheduler, TurnRequest, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
+use super::persona_scheduler::{GenerationRequest, Prompt, Scheduler, Selection, TurnRequest, SchedulerConfig, SchedulerError, TokenEvent, TurnEnd, TurnFacts};
 use super::SamplingConfig;
 use crate::runtime;
 

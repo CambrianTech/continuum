@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use super::super::visual_turn::VisualTurn;
+use super::super::visual_turn::{Place, VisualTurn};
 use super::{turn::Visual, Driver, Phase, Turn, TurnError};
 use continuum_persona_engine::pipeline::Identified;
 use continuum_persona_llama::SightError;
@@ -27,8 +27,10 @@ impl Driver<'_, '_> {
                     mind,
                     Arc::clone(&turn.genes),
                     input,
-                    llama::Pos::try_from(head).map_err(|_| TurnError::TooLong)?,
-                    u32::try_from(head).map_err(|_| TurnError::TooLong)?,
+                    Place {
+                        start: llama::Pos::try_from(head).map_err(|_| TurnError::TooLong)?,
+                        held_rows: u32::try_from(head).map_err(|_| TurnError::TooLong)?,
+                    },
                 )?
             }
             Visual::Running(running) => running,

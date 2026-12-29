@@ -56,9 +56,24 @@ pub(super) struct Decision {
 
 #[cfg(test)]
 pub(super) fn choose<'a, B: PartialEq + 'a>(held: History<'_, B>, kept: impl IntoIterator<Item = Kept<'a, B>>, next: History<'_, B>) -> Decision {
-    choose_with_boundary(None,false,held,kept,next)
+    choose_with_boundary(held, kept, next, Pictures::default())
 }
-pub(super) fn choose_with_boundary<'a,B:PartialEq+'a>(first_frame:Option<usize>, visual:bool,held:History<'_,B>,kept:impl IntoIterator<Item=Kept<'a,B>>,next:History<'_,B>)->Decision{
+
+/// What pictures change in the comparison of two token histories, which cannot see them: where the first one she
+/// holds stands, and whether the next prompt brings one of its own.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Pictures {
+    pub first_held: Option<usize>,
+    pub next_brings: bool,
+}
+
+pub(super) fn choose_with_boundary<'a, B: PartialEq + 'a>(
+    held: History<'_, B>,
+    kept: impl IntoIterator<Item = Kept<'a, B>>,
+    next: History<'_, B>,
+    pictures: Pictures,
+) -> Decision {
+    let Pictures { first_held: first_frame, next_brings: visual } = pictures;
     let comparison = held.compare(&next);
     let shared = first_frame.map_or(comparison.shared,|at|at.min(comparison.shared));
     let decide = |action| Decision { shared, action };

@@ -271,7 +271,7 @@ pub(super) fn next_manifest(last: &[PreservedMind], held: &[PreservedMind], writ
 /// custody. A shorter view after compaction still supersedes the older one.
 /// Only a verified restore closes the stream to further attempts.
 pub(super) fn resume_published<T>(
-    minds: Vec<PreservedMind>,
+    minds: impl IntoIterator<Item = PreservedMind>,
     mut restore: impl FnMut(continuum_persona_engine::persona::PersonaId, PreservedMind) -> Option<T>,
 ) -> std::collections::HashMap<continuum_persona_engine::persona::PersonaId, T> {
     use continuum_persona_engine::persona::PersonaId;

@@ -295,7 +295,30 @@ pub(crate) fn wire_messages_marking(
     provider: &str,
     mark: Option<usize>,
 ) -> (Vec<Value>, Option<usize>) {
-    wire_with_origins(messages, system_prompt, vision_native, audio_native, provider, mark, |_, _| {})
+    wire_with_origins(messages, system_prompt, Served { vision: vision_native.into(), audio: audio_native.into(), provider, mark }, |_, _| {})
+}
+
+/// Whether a served model takes what a sense brings itself, or is told of it in words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Itself,
+    Told,
+}
+
+impl From<bool> for Takes {
+    fn from(native: bool) -> Self {
+        if native { Self::Itself } else { Self::Told }
+    }
+}
+
+/// Who the messages are laid out for: what the model takes itself, the provider it is asked through, and the input
+/// message whose place on the wire is wanted (`mark`, [`wire_messages_marking`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Served<'p> {
+    pub vision: Takes,
+    pub audio: Takes,
+    pub provider: &'p str,
+    pub mark: Option<usize>,
 }
 
 /// Report (input index, wire index) at emission, including observations that
@@ -304,12 +327,11 @@ pub(crate) fn wire_messages_marking(
 pub(crate) fn wire_with_origins(
     messages: &[ChatMessage],
     system_prompt: Option<&str>,
-    vision_native: bool,
-    audio_native: bool,
-    provider: &str,
-    mark: Option<usize>,
+    served: Served<'_>,
     mut emitted: impl FnMut(usize, usize),
 ) -> (Vec<Value>, Option<usize>) {
+    let Served { vision, audio, provider, mark } = served;
+    let (vision_native, audio_native) = (vision == Takes::Itself, audio == Takes::Itself);
     // Pre-size: one wire message per input message + the optional system
     // prompt. The common text path lands exactly; tool-result turns push a
     // few extra and realloc once. Runs on every inference call — no
@@ -743,7 +765,7 @@ mod tests {
         // The second reply moves ahead of the first observation. Identical
         // observation text cannot tell us which occurrence each belongs to.
         let mut origins = Vec::new();
-        let (traced, boundary) = wire_with_origins(&next_act, Some("system"), true, true, "test", Some(3), |input, wire| {
+        let (traced, boundary) = wire_with_origins(&next_act, Some("system"), Served { vision: Takes::Itself, audio: Takes::Itself, provider: "test", mark: Some(3) }, |input, wire| {
             origins.push((input, wire));
         });
         assert_eq!(traced, next);

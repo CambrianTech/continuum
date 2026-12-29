@@ -258,12 +258,14 @@ pub enum Prompt<T = llama::PreparedVisual> {
 
 mod projection;
 mod visual_input;
+pub use visual_input::Selection;
 mod visual_turn;
 
 impl Prompt {
-    pub fn visual(prepared: llama::PreparedVisual, seams: Seams, permits: Vec<continuum_frame_block::delivery::Delivery>) -> Result<Self, llama::MediaError> {
-        let (head, rest) = prepared.split_text_prefix()?;
-        Ok(Self::Visual { head: head.into(), seams, input: Box::new(visual_input::VisualInput::new(rest, permits)?) })
+    pub fn visual(selection: Selection, seams: Seams) -> Result<Self, llama::MediaError> {
+        let (head, prepared) = selection.prepared.split_text_prefix()?;
+        let rest = Selection { prepared, permits: selection.permits };
+        Ok(Self::Visual { head: head.into(), seams, input: Box::new(visual_input::VisualInput::new(rest)?) })
     }
     /// The tokens this submission carries: her whole prompt, or only the tail.
     #[must_use]

@@ -48,7 +48,7 @@ impl Layout<FrameView> {
             .ok_or(MediaError::InvalidPositions)?;
         match &span.image_rows {
             Some(interval) if text.is_empty() && interval.len() == span.rows.len() => {
-                self.append_image(text.start, interval.len(), advance, span.frame)
+                self.append_image(text.start, layout::Extent { rows: interval.len(), positions: advance }, span.frame)
                     .ok_or(MediaError::InvalidRows)?;
             }
             None if span.frame.is_none()
@@ -83,9 +83,16 @@ impl VisualPlan {
         Ok(images)
     }
 }
+/// Prepared views and the permits that guard them, one for each native frame: they move together.
+pub struct Selection {
+    pub prepared: PreparedVisual,
+    pub permits: Vec<continuum_frame_block::delivery::Delivery>,
+}
+
 impl VisualInput {
     /// Run on the submission worker, before admission or any KV mutation.
-    pub fn new(prepared: PreparedVisual, permits: Vec<continuum_frame_block::delivery::Delivery>) -> Result<Self, MediaError> {
+    pub fn new(selection: Selection) -> Result<Self, MediaError> {
+        let Selection { prepared, permits } = selection;
         let cost = prepared.cost();
         let mut plan = VisualPlan {
             permits,
