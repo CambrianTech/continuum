@@ -116,7 +116,7 @@ impl Watch {
                     return;
                 };
                 latest = None;
-                let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4);
+                let happening = watched.happening.take().unwrap_or_else(Uuid::new_v4); // unwrap_or_else: nothing was going on, so this change begins what happens now
                 if matches!(change, Change::Began(_)) {
                     watched.happening = Some(happening);
                 }

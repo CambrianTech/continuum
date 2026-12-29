@@ -1,9 +1,11 @@
+#![cfg(test)]
+
 use super::*;
 use crate::cognition::conversation::salience::{Expectation, ExpectedVerdict, ObservedVerdict, SalienceReason};
 
 const ME: Uuid = Uuid::from_u128(0x1);
 const PEER: Uuid = Uuid::from_u128(0x2);
-const JOEL: Uuid = Uuid::from_u128(0x3);
+const PERSON: Uuid = Uuid::from_u128(0x3);
 const A: Uuid = Uuid::from_u128(0xa);
 const B: Uuid = Uuid::from_u128(0xb);
 
@@ -73,7 +75,7 @@ fn her_own_time_is_hers_whenever_no_turn_runs_and_louder_calls_go_first() {
     assert_eq!(r.wake_for(3), Some(Wake::Own), "a quiet world is still her own time: never a coma");
     r.turned();
     r.turn_ended(TurnEnd::Went);
-    r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
+    r.observe_speech(A, line(&event(A, PERSON, airc_core::MentionTarget::All, 1, "how is it going?")), 4);
     assert!(matches!(r.wake_for(5), Some(Wake::Perceive { activity: A, .. })), "a human calls before her own time");
 }
 
@@ -88,7 +90,7 @@ fn her_pass_is_her_rest_until_something_new_reaches_her() {
     r.turned();
     r.turn_ended(TurnEnd::Slept);
     assert_eq!(r.wake_for(2), None, "she slept: her own time does not call her");
-    r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 1, "anyone around?")), 3);
+    r.observe_speech(A, line(&event(A, PERSON, airc_core::MentionTarget::All, 1, "anyone around?")), 3);
     assert!(matches!(r.wake_for(4), Some(Wake::Perceive { activity: A, .. })), "something new wakes her");
     r.turned();
     r.perceived(A, &ActivityCursor { chat_lamport: 1, chat_event_id: None, views: Default::default() });
@@ -101,7 +103,7 @@ fn her_pass_is_her_rest_until_something_new_reaches_her() {
 // Restored at boot, her first wake is Resume, exactly as for an open one.
 #[test]
 fn a_restored_private_continuation_resumes_her_first_wake() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("test: a temp dir");
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
     assert_ne!(r.wake_for(1), Some(Wake::Resume), "nothing saved, nothing to resume");
     let mind = crate::cognition::mind_room::mind_room_id(ME);
@@ -117,40 +119,43 @@ fn a_restored_private_continuation_resumes_her_first_wake() {
 // memory; the file holds neither it nor its note, and an open continuation still saves.
 #[test]
 fn a_private_continuation_is_never_written_to_her_mind_state() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("test: a temp dir");
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
     let mind = crate::cognition::mind_room::mind_room_id(ME);
     r.set_continuation(
         Some(Continuation { activity: mind, note: "a private plan".into(), expectation: None, written_at_ms: 1 }),
     );
-    r.save(dir.path(), 2).unwrap();
+    r.save(dir.path(), 2).expect("test: the region saves");
     assert_eq!(r.continuation().map(|c| c.activity), Some(mind), "she still holds it");
-    let on_disk: String = std::fs::read_dir(dir.path())
-        .unwrap()
-        .filter_map(|e| std::fs::read_to_string(e.ok()?.path()).ok())
+    // raw bytes: a sealed file is not text, and skipping what is not text would check nothing
+    let on_disk: Vec<Vec<u8>> = std::fs::read_dir(dir.path())
+        .expect("test: the dir lists")
+        .map(|entry| std::fs::read(entry.expect("test: an entry").path()).expect("test: a saved file reads"))
         .collect();
-    assert!(!on_disk.contains("a private plan"), "no plaintext note on disk");
+    assert!(!on_disk.is_empty(), "something was saved");
+    let plan = b"a private plan";
+    assert!(!on_disk.iter().any(|file| file.windows(plan.len()).any(|bytes| bytes == plan)), "no plaintext note on disk");
     assert!(MindState::load(dir.path()).continuation.is_none(), "no continuation on disk");
     r.set_continuation(
         Some(Continuation { activity: A, note: "an open plan".into(), expectation: None, written_at_ms: 3 }),
     );
-    r.save(dir.path(), 4).unwrap();
+    r.save(dir.path(), 4).expect("test: the region saves");
     assert_eq!(MindState::load(dir.path()).continuation.map(|c| c.note), Some("an open plan".to_string()));
 }
 
 /// Boot from a peer dir that holds `saved` (a prior sitting's continuation), so
 /// Resume means what it means in production: a continuation read from disk.
 fn region_with_saved(saved: Option<Continuation>) -> PerceptionRegion {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().expect("test: a temp dir");
     if let Some(c) = saved {
         let mut m = MindState::default();
         m.continuation = Some(c);
-        m.save(dir.path(), 0).unwrap();
+        m.save(dir.path(), 0).expect("test: the region saves");
     }
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
-    r.note_human(JOEL);
+    r.note_human(PERSON);
     r.join(A, "career-wrangler");
-    r.join(B, "cambriantech");
+    r.join(B, "workshop");
     std::mem::forget(dir);
     r
 }
@@ -193,7 +198,7 @@ fn a_chosen_camera_can_call_in_silence_and_a_chat_cursor_cannot_consume_it() {
     r.camera_pending(A, false, 33);
     assert!(!r.is_pending(A));
     r.camera_pending(A, true, 34);
-    r.observe_speech(A, line(&event(A, JOEL, airc_core::MentionTarget::All, 4, "ready?")), 35);
+    r.observe_speech(A, line(&event(A, PERSON, airc_core::MentionTarget::All, 4, "ready?")), 35);
     r.camera_pending(A, false, 36);
     assert!(r.is_pending(A), "retiring a view cannot consume speech");
     r.leave(A);
@@ -205,7 +210,7 @@ fn a_chosen_camera_can_call_in_silence_and_a_chat_cursor_cannot_consume_it() {
 fn a_room_she_took_in_is_no_longer_pending() {
     let mut r = region_with_saved(None);
     let _ = r.wake_for(0);
-    r.observe_speech(B, line(&event(B, JOEL, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
+    r.observe_speech(B, line(&event(B, PERSON, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
     assert!(r.is_pending(B), "a human's unread line in B is pending");
     assert!(!r.is_pending(A), "nothing arrived in A");
     r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() });
@@ -234,7 +239,7 @@ fn she_knows_both_activities_and_wakes_only_past_her_dial() {
     assert_eq!(snap.load.unread_total, 2, "awareness is total even when the door is shut");
     assert!(snap.render_lines()[0].contains("next: run the suite"));
 
-    let wake = r.observe_speech(B, line(&event(B, JOEL, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
+    let wake = r.observe_speech(B, line(&event(B, PERSON, airc_core::MentionTarget::All, 3, "how is it going?")), 12);
     assert_eq!(wake, None, "Addressed does not pass Deep either");
     assert_eq!(r.wake_for(13), None);
 
@@ -242,15 +247,15 @@ fn she_knows_both_activities_and_wakes_only_past_her_dial() {
     match r.wake_for(15) {
         Some(Wake::Perceive { activity, salience }) => {
             assert_eq!(activity, B);
-            assert!(salience.reasons.iter().any(|x| matches!(x, SalienceReason::HumanSpoke { who } if *who == JOEL)));
+            assert!(salience.reasons.iter().any(|x| matches!(x, SalienceReason::HumanSpoke { who } if *who == PERSON)));
         }
         other => panic!("Normal admits a human in B: {other:?}"),
     }
     // She looks at B; her cursor there moves; A is still unread and still hers.
     r.perceived(B, &ActivityCursor { chat_lamport: 3, chat_event_id: None, views: Default::default() });
-    assert_eq!(r.cursor(B).unwrap().chat_lamport, 3);
+    assert_eq!(r.cursor(B).expect("test: B is joined").chat_lamport, 3);
     assert!(r.cursor(A).is_none(), "a turn that did not look at A leaves A unread");
-    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().unread, 1);
+    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).expect("test: A has a line").unread, 1);
 }
 
 // what this catches: the three-job signal reaching the wake. A failed verdict on
@@ -261,7 +266,7 @@ fn she_knows_both_activities_and_wakes_only_past_her_dial() {
 fn surprise_passes_a_deep_dial_and_her_own_deadline_wakes_her() {
     let mut r = region();
     let card = Uuid::from_u128(0x9);
-    r.note_human(JOEL);
+    r.note_human(PERSON);
     r.seed_her_cards(vec![card]);
     r.set_dial(AttentionDial::deep());
     r.set_continuation(
@@ -293,7 +298,7 @@ fn surprise_passes_a_deep_dial_and_her_own_deadline_wakes_her() {
 #[test]
 fn the_loop_drains_board_changes_once_and_counts_speech() {
     let mut r = region();
-    r.note_human(JOEL);
+    r.note_human(PERSON);
     r.seed_her_cards(vec![Uuid::from_u128(0x9)]);
     r.observe_board(A, vec![BoardChange::Moved { card_id: Uuid::from_u128(0x9), by: PEER }], 1);
     r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 1, "hi")), 2);
@@ -315,9 +320,9 @@ fn an_untimed_event_does_not_set_recency() {
     let mut e = event(A, PEER, airc_core::MentionTarget::All, 1, "old");
     e.occurred_at_ms = 0;
     r.observe_speech(A, line(&e), 50);
-    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, None);
+    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).expect("test: A has a line").last_activity_ms, None);
     r.observe_speech(A, line(&event(A, PEER, airc_core::MentionTarget::All, 2, "new")), 60);
-    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).unwrap().last_activity_ms, Some(1_002));
+    assert_eq!(r.snapshot(0).lines.iter().find(|l| l.activity == A).expect("test: A has a line").last_activity_ms, Some(1_002));
 }
 
 // what this catches: the 2026-10-04 leak (a view growing with every line in a room nobody drained),
@@ -326,7 +331,7 @@ fn an_untimed_event_does_not_set_recency() {
 // so a flood of moves keeps one while a review beside them stays. Perceiving clears both.
 #[test]
 fn an_unperceived_view_holds_a_count_of_lines_and_the_newest_change_of_each_kind_per_card() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().expect("test: a temp dir");
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
     r.join(A, "a");
     for i in 0..1_000 {
@@ -338,11 +343,11 @@ fn an_unperceived_view_holds_a_count_of_lines_and_the_newest_change_of_each_kind
     for _ in 0..50 {
         r.observe_board(A, vec![BoardChange::Moved { card_id: card, by: PEER }], 3_001);
     }
-    let view = r.views.get(&A).expect("the view");
+    let view = r.views.get(&A).expect("test: A has a view");
     assert_eq!(view.speech, 1_000, "every line counted, none held");
     assert_eq!(view.board, vec![review, BoardChange::Moved { card_id: card, by: PEER }], "one move, and the review beside it");
     r.perceived(A, &ActivityCursor { chat_lamport: 1_000, chat_event_id: None, views: Default::default() });
-    let view = r.views.get(&A).expect("the view");
+    let view = r.views.get(&A).expect("test: A has a view");
     assert!(view.speech == 0 && view.board.is_empty(), "perceiving the activity clears the count and the changes");
 }
 
@@ -354,12 +359,12 @@ fn an_unperceived_view_holds_a_count_of_lines_and_the_newest_change_of_each_kind
 // perceiving the activity never clears it; the strip renders it with its counts.
 #[test]
 fn her_surprise_is_a_number_with_its_counts_and_only_her_expectations_move_it() {
-    let dir = tempfile::tempdir().expect("tempdir");
+    let dir = tempfile::tempdir().expect("test: a temp dir");
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
     r.join(A, "career-wrangler");
     let mine = Uuid::from_u128(0x9);
     let theirs = Uuid::from_u128(0x10);
-    r.note_human(JOEL);
+    r.note_human(PERSON);
     r.seed_her_cards(vec![mine]);
     // No expectation stated: a verdict is news, not a surprise count.
     r.observe_board(A, vec![BoardChange::Reviewed { card_id: mine, outcome: ObservedVerdict::Failed, reviewer: PEER, review: Uuid::new_v4() }], 5);

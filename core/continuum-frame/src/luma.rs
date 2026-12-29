@@ -81,8 +81,8 @@ impl Preview {
         }
         let scale = |n: NonZeroU32| {
             let pixels = (u64::from(n.get()) * edge + longest / 2) / longest;
-            // A subpixel edge still occupies one pixel. The other bound is a u16.
-            NonZeroU32::new(pixels as u32).unwrap_or(NonZeroU32::MIN)
+            // no larger than the edge, which is a u16
+            NonZeroU32::new(pixels as u32).unwrap_or(NonZeroU32::MIN) // unwrap_or: a side that fits to less than a pixel still occupies one
         };
         (scale(w), scale(h))
     }
