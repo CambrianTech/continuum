@@ -126,7 +126,7 @@ runs:
         sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
 
     - name: Save system package downloads
-      if: inputs.save-apt == 'true' && steps.apt-cache.outputs.cache-hit != 'true'
+      if: inputs.save-apt == 'true' && steps.apt-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
       uses: actions/cache/save@v4
       with:
         path: ~/apt-archives
