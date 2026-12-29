@@ -7,6 +7,9 @@
 
 #![doc = include_str!("../README.md")]
 
+mod graph;
+pub use graph::{Batch, FrameGraph, Pipeline, Port, Step};
+
 use continuum_frame::{FrameView, PixelCrop, Pixels, Preview, Region, SurfaceDesc};
 
 /// Limit the upright crop before a transfer. Native resolution is explicit.
@@ -26,7 +29,7 @@ pub enum Channels {
 /// K identifies compatible output semantics within one authorized sharing group.
 /// Include transforms beyond the source rotation, filter, redaction, color
 /// conversion and model revisions whenever they affect the requested result.
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Request<K> {
     pub region: Region,
     pub scale: Scale,

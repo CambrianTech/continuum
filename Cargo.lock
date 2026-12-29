@@ -3328,10 +3328,12 @@ dependencies = [
 ]
 
 [[package]]
-name = "continuum-frame-plan"
+name = "continuum-frame-graph"
 version = "0.1.0"
 dependencies = [
  "continuum-frame",
+ "futures",
+ "wgpu",
 ]
 
 [[package]]

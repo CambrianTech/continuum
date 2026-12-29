@@ -170,3 +170,61 @@ fn equivalent_pixel_crops_have_one_slot() -> Result<(), continuum_frame::RegionE
     assert_eq!(views.len(), 2);
     Ok(())
 }
+
+// what this catches: a shared prefix computed once per sink, or identical
+// filters incorrectly shared across different input sizes or predecessors.
+#[test]
+fn branching_filters_share_only_the_same_input_and_parameters() {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Filter {
+        Blur(u8),
+        Edge,
+        Contrast,
+    }
+    use Filter::*;
+    let watch = Pipeline::new(preview()).then(Blur(2));
+    let outline = Pipeline::new(preview()).then(Blur(2)).then(Edge);
+    let sharpen = Pipeline::new(preview()).then(Blur(2)).then(Contrast);
+    let other = Pipeline::new(preview()).then(Blur(3)).then(Edge);
+    let native = Pipeline::new(Request {
+        scale: Scale::Native,
+        ..preview()
+    })
+    .then(Blur(2));
+    let mut graph = FrameGraph::default();
+    let due = [&watch, &outline, &sharpen, &other, &native, &outline];
+    let mut outputs = [None; 6];
+    let batch = graph.plan(camera(), due.into_iter().enumerate(), |r, port| {
+        outputs[r] = Some(port)
+    });
+    assert_eq!(batch.views.len(), 2);
+    assert_eq!(batch.steps.len(), 6);
+    assert_eq!(outputs, [0, 1, 2, 4, 5, 1].map(|i| Some(Port::Filter(i))));
+    assert_eq!(batch.steps[1].input, Port::Filter(0));
+    assert_eq!(batch.steps[2].input, Port::Filter(0));
+    assert_eq!(batch.steps[4].input, Port::Filter(3));
+    assert_eq!(batch.steps[5].input, Port::View(1));
+    let idle = graph.plan(camera(), [], |_: usize, _| {});
+    assert!(idle.views.is_empty() && idle.steps.is_empty());
+}
+
+// what this catches: materializing color, or keeping the previous filter chain
+// alive, after the only consumer needing it has stopped watching.
+#[test]
+fn unsubscribed_branch_disappears_even_when_another_reader_stays() {
+    let plain = Pipeline::new(preview());
+    let detail = Pipeline::new(Request {
+        channels: Channels::Color,
+        ..preview()
+    })
+    .then(42_u8);
+    let mut graph = FrameGraph::default();
+    let active = graph.plan(camera(), [(0, &plain), (1, &detail)], |_, _| {});
+    assert_eq!((active.views.len(), active.steps.len()), (2, 1));
+    let next = graph.plan(camera(), [(0, &plain)], |_, port| {
+        assert_eq!(port, Port::View(0))
+    });
+    assert_eq!(next.views.len(), 1);
+    assert_eq!(next.views[0].planes(), 1);
+    assert!(next.steps.is_empty());
+}

@@ -123,7 +123,9 @@ The graph describes independent consumers. A slow encoder never holds up live pe
 
 ### First Rust slice
 
-[continuum-frame-plan](../../core/continuum-frame-plan/src/lib.rs) resolves one capture for a set of already authorized, due readers. The caller supplies a typed output key and receives a slot per reader in a borrowed list of distinct views. An empty list schedules no image work. The planner owns reusable descriptor storage only. The existing frame crate supplies rotation, normalized crop geometry and aspect-preserving scale. Cadence, permissions, device choice, leases and GPU fences stay with their current owners.
+The [GPU example](../../core/continuum-frame-graph/examples/edges.rs) feeds a synthetic luminance texture through a Gaussian convolution and Sobel edge detection. Three readers share two filter dispatches. Only four output samples return to the CPU for verification. Camera import and resident delivery require separate integration tests.
+
+[continuum-frame-graph](../../core/continuum-frame-graph/src/lib.rs) resolves one capture for a set of already authorized, due readers. Each caller supplies a typed view and a chain of deterministic filters. Readers share the same resolved pixel crop and common filter prefix. Each branch receives a batch-local port. The dependency order permits a backend to fuse compatible steps without materializing intermediate images. An empty list schedules no image work. The planner owns reusable descriptor storage only. The existing frame crate supplies rotation, normalized crop geometry and aspect-preserving scale. Cadence, permissions, device choice, leases and GPU fences stay with their current owners.
 
 This slice runs in isolation. The camera and avatar callers still use the paths in the first two diagrams. The next integration point is upstream of bridge file creation and renderer slot allocation. Keep the demand alive independently of the first delivered frame so a resident does not have to ask for sight.
 
