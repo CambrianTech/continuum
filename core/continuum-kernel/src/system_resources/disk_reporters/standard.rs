@@ -106,10 +106,6 @@ pub fn standard_tracked_dirs(home: &std::path::Path, continuum: &std::path::Path
         TrackedDir::derived("models", continuum.join("models")),
         TrackedDir::new("genome-models", continuum.join("genome/models")),
         kept(continuum, "citizens"),
-        // Peer jtag logs: `<continuum>/citizens/jtags/<label>/airc/` — writes agent-to-agent
-        // communication logs that can reach 8 GB (measured on the M5). Evicted by a JtagPool
-        // keyed on peer-relationship liveness, not age.
-        TrackedDir::new("jtags", continuum.join("citizens/jtags")),
         // Development worktrees, one checkout per branch an agent works on: 40 GB untracked on the M5
         // (2026-11-22). Measured, and evicted by nothing until a lifecycle owner records custody (card 8f4d85b9).
         kept(continuum, "worktrees"),
@@ -290,6 +286,27 @@ fn kept(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
 /// can regenerate lives together; derived, so kept out of backups and indexers.
 fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
     TrackedDir::derived(name, continuum.join("cache").join(name))
+}
+
+/// Loose top-level files at a home root that match an observed stray shape and belong to no
+/// tracked class. The 2026-11-14 inventory (card 12ad2a0a) measured twelve `config.env.bak-*`
+/// and ten `last*.jsonl` at the M5's home root: hand-made backups and stale captures, written by
+/// no code in this repo (git grep on canary finds no writer), invisible to every TrackedDir row
+/// because those track directories UNDER a home. The scan is pure over `home`, so its verdict
+/// comes from what it is given and never from whichever host runs it — the unit test that read
+/// the real home was red on every used node and green on CI whatever the code said (Fable on
+/// 5210d414); a reporter row measured at run time is the shape that surfaces these. Extending
+/// the rule is one pattern here plus its fixture in disk_eviction's tests.
+pub fn root_level_stray_files(home: &std::path::Path) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(home) else { return Vec::new() };
+    let mut found: Vec<String> = entries
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("config.env.bak-") || (name.starts_with("last") && name.ends_with(".jsonl")))
+        .collect();
+    // read_dir yields filesystem-native order; sorted so a reporter row and a test see one order.
+    found.sort();
+    found
 }
 
 /// Where build trees no writer announced are found: continuum's cache, and airc's own (an airc

@@ -821,43 +821,33 @@
     }
 
 
-    // what this catches: root-level stray files at the home directory are invisible to all
-    // TrackedDirs (which track subdirectories) and therefore accumulate without any observer.
-    // config.env.bak-* are leftover backups from config migrations; last*.jsonl are stale prompt-
-    // capture outputs. The test fails if either pattern is found, naming the files so they can be
-    // cleaned up or migrated into a tracked class.
+    // what this catches (Fable on 5210d414): the first shape of this test read the real home and
+    // its verdict came from the host — red on every used node, green on CI, whatever the code said.
+    // The scan is now a pure function over a directory it is given
+    // (disk_reporters::root_level_stray_files) and the fixture plants strays in a tempdir: same
+    // result on every host, naming exactly the shapes the 2026-11-14 inventory measured at the
+    // M5's home root. The reporter row that would measure these at run time is the runtime half;
+    // this test pins what such a row says.
     #[test]
-    fn root_level_stray_files_cause_test_failure() {
-        let home = std::env::var_os("CONTINUUM_HOME")
-            .filter(|v| !v.is_empty())
-            .map(std::path::PathBuf::from)
-            .or_else(|| {
-                std::env::var_os("HOME").map(|h| {
-                    std::path::PathBuf::from(h).join(".continuum")
-                })
-            })
-            .expect("CONTINUUM_HOME or HOME must be set");
-        let mut found: Vec<String> = Vec::new();
-
-        // No home directory on this machine means no root-level files can stray into it — the scan
-        // domain is empty and the test passes vacuously (a fresh CI runner has no ~/.continuum;
-        // panicking there would red the job for a state that cannot exist).
-        let Ok(entries) = std::fs::read_dir(&home) else { return };
-        for entry in entries {
-            let entry = entry.expect("entry readable");
-            let name = entry.file_name().to_string_lossy().into_owned();
-            // One condition, one move: the two patterns are disjoint, so a file matching either
-            // is named once — and `name` is never borrowed after it moves into `found`.
-            if name.starts_with("config.env.bak-") || (name.starts_with("last") && name.ends_with(".jsonl")) {
-                found.push(name);
-            }
-        }
-
+    fn root_level_strays_are_named_from_the_fixture_not_the_host() {
+        let tmp = tempfile::tempdir().expect("tempdir"); // test: a failure here is the fixture failing to plant, not the code under test
+        let home = tmp.path();
+        // A fixture home with nothing planted names nothing — and a home that does not exist is
+        // empty, not an error (a fresh runner has no ~/.continuum to scan).
         assert!(
-            found.is_empty(),
-            "root-level stray files detected — these are invisible to all TrackedDirs and \
-             accumulate without any observer: {}", 
-            found.join(", ")
+            super::super::disk_reporters::root_level_stray_files(home).is_empty(),
+            "an unplanted fixture home must name no strays"
+        );
+        // The observed accumulation shapes are named...
+        std::fs::write(home.join("config.env.bak-20260101"), b"old config").expect("plant stray"); // test: the fixture's own planting, outside any class — a tempdir that cannot be written has no verdict to give
+        std::fs::write(home.join("last-run.jsonl"), b"{}").expect("plant stray"); // test: as above
+        // ...while a legitimate root file and tracked-class directories are not strays.
+        std::fs::write(home.join("config.env"), b"current config").expect("plant legit file"); // test: the fixture's own planting, outside any class
+        std::fs::create_dir(home.join("citizens")).expect("plant class dir"); // test: the fixture's own planting, outside any class
+        assert_eq!(
+            super::super::disk_reporters::root_level_stray_files(home),
+            vec!["config.env.bak-20260101".to_string(), "last-run.jsonl".to_string()],
+            "the scan names exactly the planted stray shapes, sorted"
         );
     }
 

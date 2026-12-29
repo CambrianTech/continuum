@@ -288,7 +288,7 @@ mod class_writer;
 mod change_feed;
 mod size_tree;
 mod standard;
-pub use standard::{build_tree_roots, standard_tracked_dirs};
+pub use standard::{build_tree_roots, root_level_stray_files, standard_tracked_dirs};
 mod relocate;
 pub use relocate::{moved_classes, relocate_class, relocate_classes, RelocateRefused, Relocated};
 pub use class_writer::ClassWriter;
