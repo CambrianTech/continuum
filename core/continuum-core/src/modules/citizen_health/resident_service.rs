@@ -94,11 +94,13 @@ pub(super) async fn judge_residents(now_ms: u64) -> Vec<ResidentAlarm> {
         let verdict = resident::judge(state, &RESIDENT_POLICY, &window, span, &facts);
         let Some(mut alarm) = ResidentAlarm::of(persona, &name, &window, span, &verdict) else { continue };
         if matches!(alarm.state, AlarmState::Stalled) {
-            // A stall whose cause is a long cold prefill names that prefill: the engine's driver is the one place
-            // measuring it per mind (card 421fa7ee — zero completions was a 365k-token prefill, not idle work).
-            if let Some((fresh_tokens, prompt_tokens)) = continuum_engine::inference::prefill_watch::in_flight(persona) {
-                alarm.in_flight_prefill = Some(resident::InFlightPrefill { fresh_tokens, prompt_tokens });
-            }
+            // A stall whose cause is work in flight names it: the engine's driver is the one place measuring a turn
+            // per mind (card 421fa7ee: zero completions was a 365k-token prefill; the M5 12-29: a ten-minute answer).
+            use continuum_engine::inference::prefill_watch::InFlight as Measured;
+            alarm.in_flight = continuum_engine::inference::prefill_watch::in_flight(persona).map(|doing| match doing {
+                Measured::Prefilling { fresh_tokens, prompt_tokens } => resident::InFlight::Prefilling { fresh_tokens, prompt_tokens },
+                Measured::Decoding { generated_tokens, prompt_tokens } => resident::InFlight::Decoding { generated_tokens, prompt_tokens },
+            });
         }
         probe(&alarm);
         alarms.push(alarm);
@@ -122,10 +124,8 @@ fn probe(alarm: &ResidentAlarm) {
         Some(resident::Refusal::LaneStarved) => "lane_starved",
         None => "none",
     };
-    // absent measurements are emitted as null, never as a measured zero (Codex on #6580): 0 fresh of 0 prompt
-    // reads as "she prefilled nothing", which is not what None says.
-    let prefill_fresh_tokens = alarm.in_flight_prefill.as_ref().map(|prefill| prefill.fresh_tokens);
-    let prefill_prompt_tokens = alarm.in_flight_prefill.as_ref().map(|prefill| prefill.prompt_tokens);
+    // an absent measurement is emitted as null, never as a measured zero (Codex on #6580)
+    let in_flight = alarm.in_flight.as_ref().map(tracing::field::debug);
     match alarm.state {
         AlarmState::Stalled => continuum_base::probe!(
             class = "resident.stalled",
@@ -142,8 +142,7 @@ fn probe(alarm: &ResidentAlarm) {
             required_tokens = required_tokens,
             budget_tokens = budget_tokens,
             context_window = context_window,
-            prefill_fresh_tokens = prefill_fresh_tokens,
-            prefill_prompt_tokens = prefill_prompt_tokens,
+            in_flight = in_flight,
             "a resident was asked for work and completed none this window"
         ),
         AlarmState::Regressed { observed_p50_ms, slowest_healthy_p50_ms, streak } => continuum_base::probe!(
