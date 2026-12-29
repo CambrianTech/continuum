@@ -33,12 +33,7 @@ pub struct VisualProjector(std::sync::Arc<Projection>);
 pub struct VisualPreparer(std::sync::Arc<Projection>);
 
 struct Projection {
-    #[cfg(llama_cuda)]
-    ordinal: Option<i32>,
-    #[cfg(llama_cuda)]
-    fits: std::sync::OnceLock<crate::FrameFits<crate::cuda_frame::Adapter>>,
-    #[cfg(llama_metal)]
-    fits: std::sync::OnceLock<crate::FrameFits<crate::metal_frame::Adapter>>,
+    route: std::sync::OnceLock<crate::frame_route::FrameRoute>,
     ctx: MtmdContext,
     // Native context borrows the model. Drop it first even if the last
     // preparation task outlives the evaluation owner.
@@ -52,10 +47,7 @@ impl VisualProjector {
             return Err(MediaError::NoVision.to_string());
         }
         Ok(Self(std::sync::Arc::new(Projection {
-            #[cfg(llama_cuda)]
-            ordinal: projector_device(&ctx),
-            #[cfg(any(llama_cuda, llama_metal))]
-            fits: std::sync::OnceLock::new(),
+            route: std::sync::OnceLock::new(),
             ctx, _model: model,
         })))
     }
@@ -278,22 +270,6 @@ mod tests {
 }
 
 
-#[cfg(llama_cuda)]
-impl VisualPreparer {
-    pub fn cuda_fits(
-        &self,
-        regions: impl Fn(continuum_blocks::TierKind) -> Result<std::sync::Arc<dyn continuum_blocks::Regions>, MediaError>,
-    ) -> Result<&crate::FrameFits<crate::cuda_frame::Adapter>, MediaError> {
-        use continuum_blocks::TierKind;
-        if let Some(fits) = self.0.fits.get() { return Ok(fits); }
-        let ordinal = self.0.ordinal.ok_or(MediaError::UnsupportedFrame)?;
-        let device = crate::cuda_frame::Adapter::new(ordinal, regions(TierKind::Vram)?)
-            .map_err(|e| MediaError::FramePreparation(e.to_string()))?;
-        let tables = regions(TierKind::Ram)?;
-        Ok(self.0.fits.get_or_init(|| crate::FrameFits::new(device, tables)))
-    }
-}
-
 /// One held observation and the projector input it is to be fitted into.
 pub struct HeldFrame<H> {
     pub view: FrameView,
@@ -303,58 +279,43 @@ pub struct HeldFrame<H> {
 }
 
 impl VisualPreparer {
-    /// Build this projector's device frame adapter now, so an engine knows as it starts whether camera frames
-    /// can be fitted here (a discrete Metal GPU and a build with no device adapter cannot) instead of at a
-    /// resident's first look. Built once: `frame_writer` uses the same one.
-    pub fn fits_frames(
-        &self,
-        regions: impl Fn(continuum_blocks::TierKind) -> Result<std::sync::Arc<dyn continuum_blocks::Regions>, MediaError>,
-    ) -> Result<(), MediaError> {
-        #[cfg(llama_cuda)]
-        return self.cuda_fits(regions).map(|_| ());
-        #[cfg(llama_metal)]
-        return self.metal_fits(regions).map(|_| ());
-        #[cfg(not(any(llama_cuda, llama_metal)))]
-        {
-            let _ = regions;
-            Err(MediaError::UnsupportedFrame)
+    /// This projector's way in for camera frames, made once; an engine asks as it starts, so a fault of the device is
+    /// said then and not at a resident's first look.
+    fn route(&self, tiers: impl crate::frame_route::Tiers) -> Result<&crate::frame_route::FrameRoute, MediaError> {
+        if let Some(route) = self.0.route.get() {
+            return Ok(route);
         }
+        let made = crate::frame_route::FrameRoute::of(&self.0.ctx, tiers)?;
+        Ok(self.0.route.get_or_init(|| made))
     }
 
-    /// The writer that fits `held` into this projector's input, on the device this build runs the projector on.
-    /// The one place that names the adapter: a caller brings the node's tiers and never asks which backend it has.
-    /// `UnsupportedFrame` where the build has no device adapter.
-    pub fn frame_writer<H: crate::FrameHold>(
-        &self,
-        regions: impl Fn(continuum_blocks::TierKind) -> Result<std::sync::Arc<dyn continuum_blocks::Regions>, MediaError>,
-        held: HeldFrame<H>,
-    ) -> Result<Box<dyn FrameWriter>, MediaError> {
-        let HeldFrame { view, frame, source, target } = held;
-        #[cfg(llama_cuda)]
-        return self.cuda_fits(regions)?.prepare(view, frame, source, target);
-        #[cfg(llama_metal)]
-        return self.metal_fits(regions)?.prepare(view, frame, source, target);
-        #[cfg(not(any(llama_cuda, llama_metal)))]
-        {
-            let _ = (regions, view, frame, source, target);
-            Err(MediaError::UnsupportedFrame)
-        }
+    pub fn fits_frames(&self, tiers: impl crate::frame_route::Tiers) -> Result<(), MediaError> {
+        self.route(tiers).map(|_| ())
+    }
+
+    /// The writer that puts `held` into this projector's input. A caller brings the node's tiers and never asks which
+    /// device it has.
+    pub fn frame_writer<H: crate::FrameHold>(&self, tiers: impl crate::frame_route::Tiers, held: HeldFrame<H>) -> Result<Box<dyn FrameWriter>, MediaError> {
+        self.route(tiers)?.writer(held)
     }
 }
 
 #[cfg(llama_metal)]
-impl VisualPreparer {
-    /// As `cuda_fits`, where the projector runs on Metal. One memory, so one tier: the plan's tables and each
-    /// frame's working rows are regions of the unified tier, viewed by the device where they lie.
-    pub fn metal_fits(
-        &self,
-        regions: impl Fn(continuum_blocks::TierKind) -> Result<std::sync::Arc<dyn continuum_blocks::Regions>, MediaError>,
-    ) -> Result<&crate::FrameFits<crate::metal_frame::Adapter>, MediaError> {
-        if let Some(fits) = self.0.fits.get() { return Ok(fits); }
-        let unified = regions(continuum_blocks::TierKind::Unified)?;
-        let device = crate::metal_frame::Adapter::new(std::sync::Arc::clone(&unified))
-            .map_err(|e| MediaError::FramePreparation(e.to_string()))?;
-        Ok(self.0.fits.get_or_init(|| crate::FrameFits::new(device, unified)))
+impl MtmdContext {
+    /// Whether the projector runs on a Metal device, rather than on the CPU beside one.
+    pub(crate) fn on_metal(&self) -> bool {
+        // SAFETY: a live context's backend, borrowed for the call
+        unsafe {
+            let backend = sys::mtmd_frame_backend(self.ptr.as_ptr());
+            !backend.is_null() && sys::ggml_backend_is_metal(backend)
+        }
+    }
+}
+
+#[cfg(llama_cuda)]
+impl MtmdContext {
+    pub(crate) fn cuda_ordinal(&self) -> Option<i32> {
+        projector_device(self)
     }
 }
 
