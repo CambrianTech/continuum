@@ -1878,8 +1878,8 @@ Each concern is measured once, where it happens, and published as a typed snapsh
 - **`EngineSnapshot`** (`Record`): busy permille and the longest idle gap over a window; a step's span is the engine
   thread's time on it, including the wait for the device.
 - **Turn rows** (`Record`): per turn, tokens, prefill reused and fresh, waits and the end.
-- **`inference.turn.wrote_nothing`:** a turn that wrote no text, with its token count, end, matched stop, reasoning
-  and written lengths, and the raw tail.
+- **`inference.turn.wrote_nothing`:** a turn that wrote no text, with its token count, end, which of its stops matched,
+  whether it named an offered tool, and its reasoning and written lengths. Never what was written.
 - **The lane's history and records:** every decision with the revisions it read and the outcome that followed.
 
 **Simulation first.** Every change is iterated on its simulator before a live node: the capacity dyno
