@@ -210,8 +210,11 @@ fn an_alarm_names_the_in_flight_prefill_as_a_stalls_cause() {
     assert!(matches!(verdict, Verdict::Stalled { .. }), "{verdict:?}");
     let mut alarm = ResidentAlarm::of(Uuid::from_u128(0x421f), "Benchy", &window, span(1), &verdict)
         .expect("a stall raises an alarm");
-    assert_eq!(alarm.in_flight_prefill, None, "the window alone never claims a prefill; the node overlays it");
+    assert_eq!(alarm.in_flight, None, "the window alone never claims a turn in flight; the node overlays it");
 
-    alarm.in_flight_prefill = Some(InFlightPrefill { fresh_tokens: 334_357, prompt_tokens: 365_105 });
+    alarm.in_flight = Some(InFlight::Prefilling { fresh_tokens: 334_357, prompt_tokens: 365_105 });
     assert_eq!(alarm.line(), "Benchy stalled: 1 asked, 0 completed, prefilling 334357 fresh of 365105 prompt tokens, one turn in flight 4500 s");
+    // the M5, 2026-12-29: a ten-minute answer read as a stall because nothing named the decode
+    alarm.in_flight = Some(InFlight::Decoding { generated_tokens: 3_915, prompt_tokens: 738_635 });
+    assert_eq!(alarm.line(), "Benchy stalled: 1 asked, 0 completed, answering: 3915 tokens so far after 738635 prompt tokens, one turn in flight 4500 s");
 }
