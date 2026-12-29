@@ -60,7 +60,7 @@ pub(crate) fn place_refused(refused: &continuum_context::block::PlaceRefused) ->
                 tier: *tier,
                 consumer: continuum_kernel::resources::topology::BLOCKS_CONSUMER_ID,
             },
-            RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::Mapping(_) => {
+            RegionRefusal::Empty | RegionRefusal::Layout { .. } | RegionRefusal::OutOfMemory { .. } | RegionRefusal::NotHost { .. } | RegionRefusal::Mapping(_) => {
                 continuum_types::ai::inference_error::InferenceError::Transient(format!("no place for her prompt's forms: {region}"))
             }
         },
