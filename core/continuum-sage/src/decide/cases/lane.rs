@@ -388,10 +388,9 @@ pub enum Head {
     Ready(Slot),
 }
 
-/// The background turn served next: the one already on the Core, else the first offered, which is the first admitted
-/// (the driver offers turns in admission order), so she keeps her place across a refused step and one is finished
-/// before the next is begun. A mind who decodes on a stream rides every step and is passed over: only one who prefills,
-/// or decodes and was left out of the last round, needs the lead.
+/// Keep a paid visit together. Finish a leading read within one batch. Otherwise the longest wait wins,
+/// with admission order breaking ties. This also preserves position on a refused step.
+/// A waiting decoder already riding another stream needs no separate lead.
 pub fn background_head<K>(situation: &Situation<K>) -> Option<(Head, &Mind<K>)> {
     let round = situation.ready.len() as u64 + 1; // usize to u64: lossless on every target we build
     let needs_the_lead = |mind: &Mind<K>| {
@@ -401,8 +400,20 @@ pub fn background_head<K>(situation: &Situation<K>) -> Option<(Head, &Mind<K>)> 
                 (Phase::Decode, Measured::Value(frames)) => frames > round,
             }
     };
-    let running = situation.running.as_ref().map(|mind| (Head::Running, mind));
-    running.into_iter().chain(situation.ready.iter().enumerate().map(|(slot, mind)| (Head::Ready(slot), mind))).find(|(_, mind)| needs_the_lead(mind))
+    // A recent step on her own lead says nothing about whether she can ride another stream.
+    // Keep charging her visit until its credit runs out. Only a waiting decoder may be riding.
+    if let Some(mind) = situation.running.as_ref().filter(|mind| mind.deadline.is_none()) {
+        return Some((Head::Running, mind));
+    }
+    let mut waiting = situation.ready.iter().enumerate().filter(|(_, mind)| needs_the_lead(mind));
+    let first = waiting.next()?;
+    let picked = match first.1.phase {
+        Phase::Prefill { remaining, .. } if remaining <= u64::from(situation.batch_tokens) => first,
+        _ => {
+            waiting.fold(first, |oldest, next| if next.1.waited > oldest.1.waited { next } else { oldest })
+        }
+    };
+    Some((Head::Ready(picked.0), picked.1))
 }
 
 /// The least Core time a background step is worth taking for: what it costs whatever it moves (her step's fixed part
@@ -433,6 +444,68 @@ pub fn served(moved: u64, left: Known<u64>) -> Measured<f64> {
     }
 }
 
+/// One step per bounded stream, including the cost of getting back to it.
+#[derive(Clone, Copy)]
+struct Round {
+    cost: Duration,
+    bound: Duration,
+    count: u32,
+}
+
+impl Round {
+    fn bounded<K>(s: &Situation<K>) -> Self {
+        let empty = Self { cost: Duration::ZERO, bound: Duration::MAX, count: 0 };
+        s.running.iter().chain(&s.ready).filter(|m| m.deadline.is_some()).fold(empty, Self::with)
+    }
+
+    fn with<K>(self, m: &Mind<K>) -> Self {
+        Self {
+            cost: self.cost.saturating_add(m.switch_in.value()).saturating_add(m.step.value()),
+            bound: m.deadline.map_or(self.bound, |limit| self.bound.min(limit)),
+            count: self.count.saturating_add(1),
+        }
+    }
+
+    fn fits(self) -> bool {
+        self.cost <= self.bound
+    }
+}
+
+/// On a single sequence, spend useful decode time up to the cost of the
+/// bind. A new urgent arrival can interrupt. An urgent stream already
+/// waiting when we started is included in the round like every other peer.
+fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
+    let Some(running) = s.running.as_ref() else { return false };
+    let (Some(held), Some(bind)) = (running.on_core.measured(), running.switch_in.measured()) else { return false };
+    if s.batch_width > 1 || running.phase != Phase::Decode || running.deadline.is_none()
+        || held >= bind || running.switch_unpriced || s.ready.is_empty()
+    {
+        return false;
+    }
+    let urgent = |m: &Mind<K>| m.urgency > running.urgency;
+    // Equal-class voluntary switches already pay chosen_tenure. Only
+    // enforce a floor where the queue can bypass that policy decision.
+    if !crowded && !s.background_owed && !s.ready.iter().any(urgent) {
+        return false;
+    }
+    if round.fits() {
+        // Each stream's first step is already priced. Split only the spare
+        // time. Check the actual queue too: a peer may have arrived late.
+        let step = running.step.value();
+        let spare = round.bound.saturating_sub(round.cost) / round.count;
+        if held >= step.saturating_add(spare) || s.ready.iter().any(|m| urgent(m) && m.waited <= held) {
+            return false;
+        }
+        return !crowded;
+    }
+    // The bounded running stream above contributes at least one visit.
+    // Never renew this protection past a peer's deadline plus a full
+    // circuit. A single cold restore can otherwise keep resetting it.
+    held < round.bound / round.count && !s.ready.iter().any(|m| {
+        urgent(m) || m.deadline.is_some_and(|limit| m.waited >= limit.saturating_add(round.cost))
+    })
+}
+
 /// The lane as a use case, over any `Copy` mind key.
 #[derive(Debug, Clone, Copy)]
 pub struct Lane<K>(PhantomData<K>);
@@ -460,24 +533,71 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         // waiting. Ranked under the bounds it was no guarantee, since a crowd is always at its bound: the M5 on
         // b25fb1774d, 2026-12-25 08:12-12:29Z, a dream review waited 15,423 s while 573 turns finished. What it takes
         // from the acts is its equal share and no more (`lane_core::Debt`), in chunks cut to what is owed.
+        // Room includes measured binds. Budget a completed step too, using the current bind
+        // as an estimate only when a waiting peer has yet to pay its own.
+        let resume = || {
+            let active = situation.running.as_ref().and_then(|running| running.switch_in.measured());
+            ready.iter().filter(|peer| peer.deadline.is_some()).map(|peer| {
+                match (peer.switch_in.measured(), active) {
+                    (None, Some(cost)) => peer.step.value() + cost,
+                    _ => peer.step.value(),
+                }
+            }).max()
+        };
+        let pressed = || ready.iter().enumerate().filter(|(_, mind)| mind.deadline.is_some()).min_by_key(|(_, mind)| mind.pressed());
+        let background = background_head(situation);
+        let competing = background.filter(|(_, mind)| mind.phase == Phase::Decode);
+        let bounded_round = Round::bounded(situation);
+        let round = competing.map_or(bounded_round, |(_, mind)| bounded_round.with(mind));
+        let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
+        let remaining = room(situation, situation.running.as_ref().map(|running| &running.mind)).zip(resume());
+        let crowded = remaining.is_some_and(|(left, step)| left <= next + step);
+        if earning_bind(situation, round, crowded) {
+            return Gate::Forced(Action::Continue);
+        }
         if situation.background_owed {
-            match background_head(situation) {
+            match background {
+                Some((Head::Running, mind)) if mind.phase == Phase::Decode => {
+                    // The first step guarantees progress. Further tokens spend credit only while the
+                    // waiting turns still have room for the return switch and their own step.
+                    // When the binds alone exhaust a round, buying another bind for every
+                    // token makes the overload worse. Spend at most one bind of earned time.
+                    // The background head has no deadline, so the bounded round excludes
+                    // even the bind and first step of the visit we have just paid for.
+                    let amortize = mind.on_core.value() < mind.switch_in.value() && !round.fits();
+                    if amortize || remaining.is_none_or(|(left, step)| left >= mind.step.value() + step) {
+                        return Gate::Forced(Action::Continue);
+                    }
+                }
                 Some((Head::Running, _)) => return Gate::Forced(Action::Continue),
-                Some((Head::Ready(slot), _)) => return Gate::Forced(Action::Switch(slot)),
+                Some((Head::Ready(slot), mind)) => {
+                    // Renew the earliest deadline before paying for a decode that would miss it.
+                    // The credit stays owed. An infeasible round must still make progress.
+                    if let (Phase::Decode, Some((peer, waiter))) = (mind.phase, pressed()) {
+                        let visit = mind.switch_in.value() + mind.step.value();
+                        if situation.running.as_ref().is_some_and(|active| active.on_core.measured().is_some())
+                            && waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value())
+                            && round.fits()
+                        {
+                            return Gate::Forced(batch_with(situation, peer).map_or(Action::Switch(peer), Action::Batch));
+                        }
+                    }
+                    return Gate::Forced(Action::Switch(slot));
+                }
                 None => {} // nobody of the class needs the lead: the acts decide
             }
         }
-        let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
-        // Only minds with a per-item bound crowd it (`room`); background work has none.
-        let crowded = room(situation, situation.running.as_ref().map(|running| &running.mind)).is_some_and(|room| room <= next);
-        let overdue = ready.iter().enumerate().filter(|(_, mind)| crowded && mind.deadline.is_some()).min_by_key(|(_, mind)| mind.pressed());
-        if let Some((slot, _)) = overdue {
+        if let Some((slot, waiter)) = crowded.then(pressed).flatten() {
             // a waiter at her bound who decodes is served by a batch with the running mind: one step, both advance
             if let Some(batch) = batch_with(situation, slot) {
                 return Gate::Forced(Action::Batch(batch));
             }
-            // her switch is paid for only once the running mind has been served as long: until then it buys transitions
-            if situation.running.as_ref().is_some_and(|running| tenure(situation, running, &ready[slot]).is_some()) {
+            // A two-party tenure cannot spend the time needed to bring back another
+            // class. Keep the measurement step and amortize when the round cannot fit.
+            if situation.running.as_ref().is_some_and(|running| {
+                (running.switch_unpriced || competing.is_none() || !bounded_round.fits())
+                    && tenure(situation, running, waiter).is_some()
+            }) {
                 return Gate::Forced(Action::Continue);
             }
             return Gate::Forced(Action::Switch(slot));

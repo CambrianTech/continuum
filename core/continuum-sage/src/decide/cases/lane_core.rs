@@ -468,6 +468,115 @@ mod tests {
     use super::*;
     use super::lane::Phase;
 
+    // Only the lead can step. A token taken on her own lead cannot establish service beside another.
+    fn single_stream(acts: usize, switch_ms: impl Fn(usize) -> u64, prompts: &[u64]) -> (Vec<usize>, Vec<usize>, Duration) {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        core.batch_carries(NonZeroU32::new(512).expect("nonzero batch"));
+        let mut now = Duration::ZERO;
+        let mut since = vec![now; acts + prompts.len()];
+        let mut on = None;
+        let mut bound_at = now;
+        let mut visits = vec![0; since.len()];
+        let mut tokens = vec![0; since.len()];
+        let mut worst = Duration::ZERO;
+        let mut remaining = vec![0; acts];
+        remaining.extend_from_slice(prompts);
+        while now < Duration::from_secs(60) {
+            core.begin();
+            for (mind, &last) in since.iter().enumerate() {
+                let (urgency, deadline) = if mind < acts { (Urgency::Want, Some(Duration::from_secs(1))) } else { (Urgency::Content, None) };
+                let phase = match remaining[mind] {
+                    0 => Phase::Decode,
+                    left => Phase::Prefill { remaining: left, at: prompts[mind - acts] - left },
+                };
+                let held = if on == Some(mind) { now - bound_at } else { Duration::ZERO };
+                core.offer(Seen { mind, urgency, waited: now - last, deadline, phase, held }, on == Some(mind));
+            }
+            let Closed::Decided(step) = core.decide(now, 0) else { panic!("no decision") };
+            let lead = match step.action {
+                Action::Switch(slot) => (0..since.len()).filter(|&mind| Some(mind) != on).nth(slot).expect("ready slot"),
+                Action::Continue => on.expect("a running mind"),
+                _ => panic!("expected one decoder"),
+            };
+            let switched = on != Some(lead);
+            if switched {
+                let switch = Duration::from_millis(switch_ms(lead));
+                core.observe(Observation::SwitchedIn { mind: lead, took: switch });
+                now += switch;
+                bound_at = now;
+                visits[lead] += 1;
+            }
+            let rows = remaining[lead].min(step.rows.map_or(512, |n| u64::from(n.get())));
+            let at = if rows > 0 { prompts[lead - acts] - remaining[lead] } else { 0 };
+            let took = Duration::from_millis(if rows == 0 { 25 } else { 20 + rows * 3 });
+            core.observe(Observation::Stepped { mind: lead, took, tokens: rows.max(1), at, prefill: rows > 0, switched });
+            remaining[lead] -= rows;
+            now += took;
+            if lead < acts {
+                worst = worst.max(now - since[lead]);
+            }
+            if rows == 0 {
+                tokens[lead] += 1;
+            }
+            since[lead] = now;
+            on = Some(lead);
+        }
+        eprintln!("acts={acts} visits={visits:?} decoded={tokens:?} worst={worst:?}");
+        (visits, tokens, worst)
+    }
+
+    #[test]
+    fn a_paid_decode_visit_survives_its_first_token() {
+        for (acts, switch_ms) in [(1, 160), (2, 80), (3, 20), (2, 3)] {
+            let (visits, tokens, worst) = single_stream(acts, |_| switch_ms, &[0]);
+            assert!(visits[acts] > 1 && tokens[acts] > visits[acts], "the decoder was evicted after every token");
+            assert!(worst <= Duration::from_secs(1), "resident service gap {worst:?}");
+        }
+    }
+
+    #[test]
+    fn different_bind_costs_do_not_buy_a_late_turn_or_a_single_token() {
+        // The four streams on the 5090, 06:14 to 06:29 UTC on 2026-12-29. Replay the
+        // median and p95 switch costs separately, with every stream continuously decoding.
+        for costs in [[137, 136, 273, 51], [285, 146, 303, 55]] {
+            let (visits, tokens, worst) = single_stream(2, |i| costs[i], &[0, 0]);
+            assert!(worst <= Duration::from_secs(1), "{costs:?} service gap {worst:?}");
+            for i in 2..4 {
+                assert!(visits[i] > 1 && tokens[i] > visits[i], "{costs:?} visits {visits:?}, tokens {tokens:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_includes_the_earned_background_decode() {
+        // Two residents, each working and watching, plus two background decoders.
+        // A one-token circuit of the four alone fits in one second. Including
+        // even the cheaper background visit makes that circuit impossible.
+        let costs = [301, 127, 307, 97, 55, 245];
+        let (visits, tokens, _) = single_stream(4, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().all(|&n| n > 1), "visits {visits:?}");
+        assert!(tokens.iter().zip(&visits).all(|(&t, &v)| t > v), "tokens {tokens:?}, visits {visits:?}");
+    }
+
+    #[test]
+    fn a_round_that_cannot_fit_still_pays_every_decoder() {
+        // Two return binds alone exhaust the bound. Deferring to whichever resident
+        // is closest to it would leave both background decoders waiting indefinitely.
+        let costs = [530, 510, 275, 50];
+        let (visits, tokens, _) = single_stream(2, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().zip(&tokens).all(|(&n, &count)| n > 1 && count > n), "visits {visits:?}, tokens {tokens:?}");
+    }
+
+    #[test]
+    fn small_reads_make_progress_beside_a_long_consolidation() {
+        let (visits, tokens, _) = single_stream(2, |_| 20, &[277_866, 589, 262_388, 753, 25]);
+        assert!(visits.iter().all(|&n| n > 0), "never visited: {visits:?}");
+        assert!([3, 5, 6].iter().all(|&i| tokens[i] > 0), "small reads never reached decode: {tokens:?}");
+        assert_eq!((tokens[2], tokens[4]), (0, 0), "both long reads must still be in progress");
+    }
+
     /// A node whose residents never stop, and what each class got: two acts at Want always decoding (a resident's turn is
     /// 400 tokens, her next begins at once), and `dreams` cold background turns of 5,000 prompt rows and 300 tokens, all
     /// waiting from the start. With `lesson`, a seat learns beside them: each job takes that long, and the next is told the

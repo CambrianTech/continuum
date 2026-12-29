@@ -164,6 +164,56 @@ fn envelope<U: UseCase>(situation: &U::Situation) -> (Gate<U::Action>, Vec<U::Ac
     (gate, admissible)
 }
 
+#[test]
+fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
+    let ms = Duration::from_millis;
+    // 5090, 2026-12-29: once admitted beside a sustained urgent stream,
+    // the camera stream paid 138 ms to get one 26 ms step, repeatedly.
+    let running = Mind { switch_in: hers(ms(138)), on_core: hers(ms(26)), ..mind(1, 0) };
+    let call = Mind { urgency: Urgency::Urgent, switch_in: hers(ms(130)), ..mind(2, 180) };
+    let mut s = lane::Situation { running: Some(running), ready: vec![call], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+    let protected = |s: &lane::Situation<u8>| matches!(envelope::<Lane<u8>>(s).0, Gate::Forced(lane::Action::Continue));
+    assert!(protected(&s), "the same request was already waiting at admission");
+    s.ready[0].waited = ms(10);
+    assert!(!protected(&s), "a new call can interrupt");
+    s.ready[0].waited = ms(840);
+    assert!(!protected(&s), "the return bind and next step must fit");
+    s.ready[0].waited = ms(400);
+    s.running.as_mut().unwrap().on_core = hers(ms(156));
+    assert!(!protected(&s), "the visit repaid its bind");
+    s.running.as_mut().unwrap().on_core = hers(ms(26));
+    s.running.as_mut().unwrap().switch_in = hers(ms(3));
+    assert!(!protected(&s), "a pointer swap was already repaid");
+}
+
+#[test]
+fn expensive_decode_gets_service_even_with_a_late_peer_but_yields_to_a_call() {
+    let ms = Duration::from_millis;
+    let active = Mind { on_core: hers(ms(26)), switch_in: hers(ms(300)), ..mind(1, 0) };
+    let peer = Mind { switch_in: hers(ms(750)), ..mind(2, 2_000) };
+    let mut s = lane::Situation { running: Some(active), ready: vec![peer], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+    let decision = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(decision(&s), Gate::Forced(lane::Action::Continue));
+    s.ready[0].urgency = Urgency::Urgent;
+    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
+    s.ready[0].urgency = Urgency::Want;
+    s.batch_width = 2;
+    assert!(matches!(decision(&s), Gate::Forced(lane::Action::Batch(_))));
+    s.batch_width = 1;
+    s.ready[0].waited = ms(2_200);
+    s.running.as_mut().unwrap().on_core = hers(ms(300));
+    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
+    // Four bounded decoders fit alone. A competing background decoder
+    // makes five visits and a 200 ms share of the shortest deadline.
+    s.running.as_mut().unwrap().switch_in = hers(ms(220));
+    s.ready = (2..=4).map(|id| Mind { switch_in: hers(ms(220)), ..mind(id, 1_100) }).collect();
+    s.ready.push(Mind { urgency: Urgency::Content, deadline: None, switch_in: hers(ms(120)), ..mind(5, 100) });
+    s.running.as_mut().unwrap().on_core = hers(ms(199));
+    assert_eq!(decision(&s), Gate::Forced(lane::Action::Continue));
+    s.running.as_mut().unwrap().on_core = hers(ms(200));
+    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
+}
+
 // what this catches: the lane's envelope letting a policy starve a mind past her deadline, offering a
 // switch to nobody, or a batch wider than the Core can step; and a decision that allocates per step
 // (actions are slots and masks, so the record ring and the buffer are reused).
