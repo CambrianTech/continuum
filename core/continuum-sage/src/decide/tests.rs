@@ -164,6 +164,10 @@ fn envelope<U: UseCase>(situation: &U::Situation) -> (Gate<U::Action>, Vec<U::Ac
     (gate, admissible)
 }
 
+fn active_decoder(s: &mut lane::Situation<u8>) -> &mut Mind<u8> {
+    s.running.as_mut().expect("decoder fixture has an active visit") // JUSTIFIED: both fixtures set Some and only change its costs
+}
+
 #[test]
 fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
     let ms = Duration::from_millis;
@@ -179,10 +183,10 @@ fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
     s.ready[0].waited = ms(840);
     assert!(!protected(&s), "the return bind and next step must fit");
     s.ready[0].waited = ms(400);
-    s.running.as_mut().unwrap().on_core = hers(ms(156));
+    active_decoder(&mut s).on_core = hers(ms(156));
     assert!(!protected(&s), "the visit repaid its bind");
-    s.running.as_mut().unwrap().on_core = hers(ms(26));
-    s.running.as_mut().unwrap().switch_in = hers(ms(3));
+    active_decoder(&mut s).on_core = hers(ms(26));
+    active_decoder(&mut s).switch_in = hers(ms(3));
     assert!(!protected(&s), "a pointer swap was already repaid");
 }
 
@@ -201,16 +205,16 @@ fn expensive_decode_gets_service_even_with_a_late_peer_but_yields_to_a_call() {
     assert!(matches!(decision(&s), Gate::Forced(lane::Action::Batch(_))));
     s.batch_width = 1;
     s.ready[0].waited = ms(2_200);
-    s.running.as_mut().unwrap().on_core = hers(ms(300));
+    active_decoder(&mut s).on_core = hers(ms(300));
     assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
     // Four bounded decoders fit alone. A competing background decoder
     // makes five visits and a 200 ms share of the shortest deadline.
-    s.running.as_mut().unwrap().switch_in = hers(ms(220));
+    active_decoder(&mut s).switch_in = hers(ms(220));
     s.ready = (2..=4).map(|id| Mind { switch_in: hers(ms(220)), ..mind(id, 1_100) }).collect();
     s.ready.push(Mind { urgency: Urgency::Content, deadline: None, switch_in: hers(ms(120)), ..mind(5, 100) });
-    s.running.as_mut().unwrap().on_core = hers(ms(199));
+    active_decoder(&mut s).on_core = hers(ms(199));
     assert_eq!(decision(&s), Gate::Forced(lane::Action::Continue));
-    s.running.as_mut().unwrap().on_core = hers(ms(200));
+    active_decoder(&mut s).on_core = hers(ms(200));
     assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
 }
 
