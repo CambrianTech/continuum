@@ -1,5 +1,6 @@
 //! The dream, review and supersession passes (free functions over a reflector).
 
+use super::part::Parts;
 use super::*;
 
 /// A lens reports the same typed reason the pass owner uses for retry.
@@ -256,14 +257,16 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
 
 /// Use this mind's granted budget. Only a shared lane can override its binding with a genome alias.
 pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
-    let model = if reflector.adapter.serves_on_shared_pool() {
+    let (model, parts) = if reflector.adapter.serves_on_shared_pool() {
         let live = crate::inference::llama_server::current_serving();
         if !live.ready { return None; }
-        Some(live.active_model?)
+        let model = live.active_model?;
+        let parts = Parts::served(&model);
+        (Some(model), parts)
     } else {
-        reflector.model.clone()
+        (reflector.model.clone(), Parts::Window) // cold: once a pass
     };
-    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model))
+    Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model).in_parts(parts))
 }
 
 /// Apply the model's supersession verdict: demote each replaced belief to the

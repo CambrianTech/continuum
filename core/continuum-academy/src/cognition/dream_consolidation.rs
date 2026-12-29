@@ -128,6 +128,14 @@ fn rest() -> TickOutcome {
     }
 }
 
+/// Her episodes no dream has read, as she lived them: the oldest first. Recall picks the newest that fit and hands them
+/// back newest first; read so in parts, an older part would be judged after a newer one and could supersede it.
+fn lived(admission: &AdmissionState, seen: &HashSet<Uuid>, bytes: usize) -> (Vec<Engram>, bool) {
+    let (mut episodes, limited) = admission.recall_episodes(Some(seen), bytes);
+    episodes.reverse();
+    (episodes, limited)
+}
+
 /// Cluster episodics that share a recall key. Each engram lands in at most one
 /// cluster (its FIRST recall key — deterministic), and only a key that recurs is a pattern: one
 /// episode is not. Mechanical grouping; the learned step is the

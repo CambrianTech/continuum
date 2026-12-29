@@ -3,6 +3,7 @@
 use super::*;
 use crate::ai::types::ResponseFormat;
 use super::lesson_room::LessonRoom;
+use super::part::{next_part, By, PartOverhead, Parts, BYTES_PER_TOKEN};
 use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
@@ -81,6 +82,8 @@ pub struct SemanticDistiller {
     /// (where the live served window is known) so the distiller itself stays a
     /// pure fn of (engrams, budget). Defaults conservative.
     max_observation_chars: usize,
+    /// How much of a cluster one generation reads, within that window.
+    parts: Parts,
 }
 
 /// A sub-personal LENS — one inner voice of the mind-wanderer arc (#145,
@@ -170,7 +173,14 @@ impl SemanticDistiller {
             adapter,
             model: None,
             max_observation_chars: observation_chars,
+            parts: Parts::Window,
         }
+    }
+
+    /// Read clusters in parts sized by what a read costs on this node.
+    pub(super) fn in_parts(mut self, parts: Parts) -> Self {
+        self.parts = parts;
+        self
     }
 
     /// Ask the adapter for a specific served model (the persona's live binding).
@@ -275,7 +285,15 @@ impl SemanticDistiller {
         } else {
             self.max_observation_chars / 4
         };
-        let observation_budget = self.max_observation_chars.saturating_sub(belief_floor);
+        let mut room = LessonRoom::for_mind(persona_id)?;
+        let instruction = DistilledLesson::instruction();
+        let held: usize = prior_beliefs.iter().map(|belief| belief.content.trim().len()).sum();
+        let head = lens.system_prompt.len() + PRIOR_BELIEFS.len() + held + instruction.len();
+        let overhead = PartOverhead { head_tokens: head.div_ceil(BYTES_PER_TOKEN) as u64, answer_tokens: u64::from(room.max_tokens) };
+        let window = self.max_observation_chars.saturating_sub(belief_floor);
+        let waiting: usize = sources.iter().map(|episode| episode.content.trim().len()).sum();
+        let part = next_part(&self.parts, overhead, waiting, window);
+        let observation_budget = part.bytes;
         let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
         let observations = &sources[..kept_n];
         // How many prior beliefs the block actually lists (whole beliefs up to the budget): the only
@@ -338,7 +356,7 @@ impl SemanticDistiller {
         };
         // The shape she answers in, from the type the engine holds the answer to (`lesson`).
         block.push_str("\n\n");
-        block.push_str(&DistilledLesson::instruction());
+        block.push_str(&instruction);
         // Sized and thought from her measured distillation need (`LessonRoom::for_mind`); the answer held to
         // the lesson. A lesson cut inside its answer raises that need at once (the answer a lower
         // bound), so the cluster is retried in this same dream while the room grows (Cormac on
@@ -350,10 +368,9 @@ impl SemanticDistiller {
         // The 5090, 2026-12-19: blocks of 749,163 and 785,451 bytes, a first omitted belief alone 57,340 to 145,947
         // bytes, and frames of 146,137 and 151,341 tokens next in time (matched by time only, no request id then).
         let sized = |engrams: &[Engram]| engrams.iter().map(|engram| engram.content.trim().len()).fold(Half::default(), |half, bytes| Half { items: half.items + 1, bytes: half.bytes + bytes, max: half.max.max(bytes) });
-        let sizes = Sizes { cluster: sources.len(), observations: sized(observations), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: self.max_observation_chars };
+        let sizes = Sizes { cluster: sources.len(), observations: sized(observations), prior_beliefs: prior_beliefs.len(), beliefs: sized(&prior_beliefs[..listed]), budget_bytes: observation_budget, sized_by: part.by };
         let format = DistilledLesson::format(listed)?;
         let prompt = LessonPrompt { lens: &lens, block: &block, format: &format, sizes };
-        let mut room = LessonRoom::for_mind(persona_id)?;
         let (lesson, request) = loop {
             let response = self.generate_lesson(&prompt, persona_id, room).await?;
             let read = DistilledLesson::read(response.text.trim(), &prior_beliefs[..listed]);
@@ -470,6 +487,7 @@ impl SemanticDistiller {
             belief_max = sizes.beliefs.max,
             block_bytes = block.len(),
             budget_bytes = sizes.budget_bytes,
+            sized_by = ?sizes.sized_by,
             "what a dream review's message holds, by half, for this request; observations below cluster means the cluster was cut to its budget and the rest wait for a later pass"
         );
         // DEFER BEFORE ANY GATE (2026-08-29, the leaked-permit ledger): hold-defer first,
@@ -574,4 +592,6 @@ struct Sizes {
     prior_beliefs: usize,
     beliefs: Half,
     budget_bytes: usize,
+    /// What sized `budget_bytes`.
+    sized_by: By,
 }
