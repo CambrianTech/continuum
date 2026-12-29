@@ -228,3 +228,74 @@ fn unsubscribed_branch_disappears_even_when_another_reader_stays() {
     assert_eq!(next.views[0].planes(), 1);
     assert!(next.steps.is_empty());
 }
+
+// what this catches: a narrow inspection importing unrelated cameras, a
+// repeated reader duplicating a lease, or ticket drop recycling a busy slot.
+#[test]
+fn mixed_resolution_and_seam_leases() -> Result<(), Box<dyn std::error::Error>> {
+    use std::sync::Arc;
+    struct Slot(Arc<()>);
+    #[derive(Default)]
+    struct Queue(Vec<Input<Slot>>);
+    impl<'a> Backend<u8, u8, &'a Arc<()>> for Queue {
+        type Ticket = usize;
+        type Error = std::io::Error;
+        fn submit(
+            &mut self,
+            _: &Batch<'_, u8, u8>,
+            inputs: impl Iterator<Item = Input<&'a Arc<()>>>,
+        ) -> Result<usize, Self::Error> {
+            self.0.extend(inputs.map(|i| Input {
+                placement: i.placement,
+                source: Slot(Arc::clone(i.source)),
+            }));
+            if self.0.is_empty() {
+                return Err(std::io::ErrorKind::NotFound.into());
+            }
+            Ok(self.0.len())
+        }
+    }
+    let span = |left, right| {
+        Region::new(Edges {
+            left,
+            right,
+            top: 0.,
+            bottom: 1.,
+        })
+    };
+    let bounds = [span(0., 0.25)?, span(0.25, 0.5)?, span(0.5, 1.)?];
+    let ring = [Arc::new(()), Arc::new(()), Arc::new(())];
+    let tiles = || {
+        bounds.into_iter().zip(&ring).map(|(bounds, slot)| Tile {
+            bounds,
+            source: slot,
+        })
+    };
+    let detail = Pipeline::new(Request {
+        region: span(0.125, 0.375)?,
+        scale: Scale::Native,
+        channels: Channels::Color,
+        ..preview()
+    })
+    .then(1_u8);
+    let wide = Pipeline::new(preview()).then(1);
+    let mut graph = FrameGraph::default();
+    let mut queue = Queue::default();
+    let mixed = graph.plan(camera(), [(0, &wide), (1, &detail), (2, &wide)], |_, _| {});
+    assert_eq!(mixed.views.len(), 2);
+    assert_eq!(mixed.views[0].input.size.0.get(), 256);
+    assert_eq!(mixed.views[1].input.size.0.get(), 480);
+    assert_eq!(mixed.submit(&mut queue, tiles())?, Some(3));
+    queue.0.clear();
+    let narrow = graph.plan(camera(), [(0, &detail), (1, &detail)], |_, _| {});
+    assert!(narrow.submit(&mut queue, []).is_err());
+    assert_eq!(narrow.submit(&mut queue, tiles())?, Some(2));
+    assert_eq!(queue.0[1].placement.left, 480);
+    assert!(Arc::ptr_eq(&queue.0[1].source.0, &ring[1]));
+    let idle = graph.plan(camera(), [], |_: usize, _| {});
+    assert_eq!(idle.submit(&mut queue, tiles())?, None);
+    assert_eq!(ring.each_ref().map(Arc::strong_count), [2, 2, 1]);
+    queue.0.clear();
+    assert_eq!(ring.each_ref().map(Arc::strong_count), [1, 1, 1]);
+    Ok(())
+}

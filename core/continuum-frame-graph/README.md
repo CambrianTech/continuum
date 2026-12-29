@@ -55,12 +55,23 @@ The root planner resolves rotation and normalized regions against the current su
 
 Run `cargo test -p continuum-frame-graph` from the workspace. See the [endpoint diagrams](https://github.com/CambrianTech/continuum/pull/6757) for the proposed integration.
 
+## Native adapters
+
+Plan one synchronized, authorized publication at a time. A single camera fills the canvas. A composite uses a logical surface descriptor and a set of `Tile<T>` placements in upright normalized coordinates. The canvas requires no backing pixels. Change its generation when calibration or layout changes.
+
+- Pass cheap tokens as `T`, such as borrowed capture slots. `batch.submit(&mut backend, tiles)` selects each supplied tile once if it intersects any resolved crop. With no due views it skips submission entirely.
+- Implement `Backend<K, F, T>` in the package that owns the device queue. Keep native pitch, plane offsets, format, device, calibration and readiness on the token. Import only selected sources. The canvas format describes the virtual image. Source layouts can differ.
+- Keep independently timed feeds in separate publications. For a seam, validate alignment and coverage before sampling. A missing tile must remain distinguishable from a measured black region. Include the necessary sampling margin in the bounds.
+- Hold acquired slots until device completion even if all subscribers leave. Return a ticket for the outputs. Reuse compatible downstream tensors only under matching access, calibration and model settings.
+
+DMA capture, OpenCV UMat and model runtimes can provide separate adapters. Verify interop per device and account for any staging. No native SDK is required by the planner. The example below implements the trait for a specific two-tile layout.
+
 ## Run the GPU example
 
 ```sh
 cargo run -p continuum-frame-graph --features gpu-example --example edges
 ```
 
-The example generates a 256×144 luminance test pattern on the GPU. One reader takes a 3×3 Gaussian blur. Two readers take Sobel edges from that same blur. The three dispatches (source, blur, edges) share one submission. Each filter binds its predecessor's texture. Only four samples (16 bytes) return to the CPU for verification.
+Two GPU-generated 128×144 luminance textures meet at the center of a 256×144 virtual canvas. A Gaussian convolution samples directly across their seam. One reader takes the blur and two share its Sobel edges. Four dispatches (two fixtures and two filters) share one submission. Only four samples (16 bytes) return to the CPU for verification.
 
-The fixture uses 8-bit values in writable R32Uint textures. It exercises stage wiring. A streaming backend would import the camera plane, cache pipelines and reuse leased surfaces across captures.
+The fixture uses 8-bit values in writable R32Uint textures. A streaming backend would import native planes, cache pipelines and reuse leased surfaces across captures.

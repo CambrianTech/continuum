@@ -7,6 +7,8 @@
 
 #![doc = include_str!("../README.md")]
 
+mod backend;
+pub use backend::{Backend, Input, Tile};
 mod graph;
 pub use graph::{Batch, FrameGraph, Pipeline, Port, Step};
 
