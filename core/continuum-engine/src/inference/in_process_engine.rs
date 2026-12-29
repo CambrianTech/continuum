@@ -19,9 +19,8 @@ use async_trait::async_trait;
 
 use continuum_types::ai::adapter::AIProviderAdapter;
 use crate::inference::backends::persona_scheduler::{EngineGeometry, EngineState, Incarnation, Started, Work};
-use crate::inference::llama_server::{
-    LanePlacement, LlamaServerControl, LlamaServerError, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
-};
+use crate::inference::engine_control::{LanePlacement, PromptCacheLimit, PromptCacheRefusal, ServingTarget};
+use crate::inference::llama_server::{LlamaServerControl, LlamaServerError};
 use crate::inference::llamacpp_adapter::{EngineKv, EngineLaunch, LlamaCppAdapter, Offload};
 use crate::inference::weight_residency::ContextGeometry;
 
@@ -336,8 +335,8 @@ impl LlamaServerControl for InProcessEngine {
         Heartbeat::Published { incarnation: state.incarnation(), work: *engine.work.now(), progress }
     }
 
-    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
-        crate::inference::llama_server::StreamLayout::PersonaScheduler
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::PersonaScheduler
     }
 
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {

@@ -15,10 +15,8 @@
 //! the residency released. Leaving is the reverse order: [`Seat::unload`], then [`Seat::release`].
 
 use super::custody::{Claim, Custody};
-use crate::inference::llama_server::{
-    CoveringLease, LeaseKind, LearningEngine, LedgerAnswer, LedgerEngine, LoadedAdapter, ResidencyId,
-    ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind,
-};
+use crate::inference::engine_control::LeaseKind;
+use crate::inference::llama_server::{CoveringLease, LearningEngine, LedgerAnswer, LedgerEngine, LoadedAdapter, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind};
 use crate::inference::serving_lifecycle::Admission;
 use crate::resources::{LeaseGuard, ResourceKind};
 

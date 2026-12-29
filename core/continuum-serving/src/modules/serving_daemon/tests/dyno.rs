@@ -149,7 +149,7 @@ mod boot_during_memory_settle {
     #[test]
     fn the_core_launches_its_whole_window_while_the_host_returns_memory() {
         use super::super::super::host_fit::{Bound, HostRoom, PoolFit};
-        use crate::inference::llama_server::StreamLayout;
+        use crate::inference::engine_control::StreamLayout;
         let (pool, need) = (u64::from(TRAINED), 748_305);
         let returning = HostSettle::default().observe(Some(&compressed(34 * GIB))).observe(Some(&compressed(30 * GIB)));
         let whole = PoolFit::Fits { demand: pool, fit: pool };

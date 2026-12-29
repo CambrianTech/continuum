@@ -35,10 +35,8 @@ use crate::inference::planning::serving_plan::{
 };
 use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
-use crate::inference::llama_server::{
-    ensure_model_serving_if_current, serving_v1_url, AdapterEntry, EnsureOutcome,
-    LlamaServerControl, LlamaServerProcess, NoModel, ServingSnapshot, ServingTarget, Unserved, READY_TIMEOUT,
-};
+use crate::inference::engine_control::{AdapterEntry, ServingTarget};
+use crate::inference::llama_server::{ensure_model_serving_if_current, serving_v1_url, EnsureOutcome, LlamaServerControl, LlamaServerProcess, NoModel, ServingSnapshot, Unserved, READY_TIMEOUT};
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
 use crate::persona::hw_tier_descriptor::HwTierCategory;

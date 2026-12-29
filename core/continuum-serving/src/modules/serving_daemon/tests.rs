@@ -88,8 +88,8 @@ impl FakeServer {
 impl LlamaServerControl for FakeServer {
     fn heartbeat(&self) -> crate::inference::llama_server::Heartbeat { self.heartbeat }
 
-    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
-        crate::inference::llama_server::StreamLayout::Roster
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::Roster
     }
 
     fn paging_recovery_required(&self) -> bool {
@@ -122,10 +122,10 @@ impl LlamaServerControl for FakeServer {
     async fn set_prompt_cache_limit(
         &self,
         _limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::llama_server::PromptCacheLimit, LlamaServerError> {
+    ) -> Result<crate::inference::engine_control::PromptCacheLimit, LlamaServerError> {
         // No daemon test here resizes the cache: the fake is an engine without the route.
         Err(LlamaServerError::PromptCacheRefused(
-            crate::inference::llama_server::PromptCacheRefusal::RouteMissing,
+            crate::inference::engine_control::PromptCacheRefusal::RouteMissing,
         ))
     }
     async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {

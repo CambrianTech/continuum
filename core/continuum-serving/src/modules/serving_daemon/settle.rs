@@ -97,8 +97,8 @@ pub(super) enum PoolGrowth {
 
 impl PoolGrowth {
     /// How `layout`'s pool, fitted as `fit`, can grow.
-    pub(super) fn of(layout: crate::inference::llama_server::StreamLayout, fit: &super::host_fit::PoolFit) -> Self {
-        use crate::inference::llama_server::StreamLayout;
+    pub(super) fn of(layout: crate::inference::engine_control::StreamLayout, fit: &super::host_fit::PoolFit) -> Self {
+        use crate::inference::engine_control::StreamLayout;
         match layout {
             StreamLayout::Roster => Self::WithTheHost,
             StreamLayout::PersonaScheduler => match fit {

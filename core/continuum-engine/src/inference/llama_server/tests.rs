@@ -152,8 +152,8 @@ impl FakeControl {
 impl LlamaServerControl for FakeControl {
     fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
 
-    fn stream_layout(&self) -> crate::inference::llama_server::StreamLayout {
-        crate::inference::llama_server::StreamLayout::Roster
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::Roster
     }
 
     fn owned_serving_target(&self) -> Option<OwnedServingTarget> {

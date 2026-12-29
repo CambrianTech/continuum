@@ -3,7 +3,7 @@
 use super::*;
 use crate::inference::planning::window_allocator::Measure;
 use crate::inference::planning::MIN_SERVE_CTX;
-use crate::inference::llama_server::StreamLayout;
+use crate::inference::engine_control::StreamLayout;
 
 /// Owned inputs that passed the reconcile decision guards. The operation remains held
 /// through launch and is moved into the same asynchronous lifecycle task.

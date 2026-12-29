@@ -9,7 +9,8 @@ use super::*;
 /// base not in the registry, or the lane not coming up.
 pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, CommandError> {
     use crate::ai::adapter::AIProviderAdapter; // brings `initialize` into scope
-    use crate::inference::llama_server::{AdapterEntry, EphemeralServingLane, ServingTarget, PROVIDER_ID};
+    use crate::inference::engine_control::{AdapterEntry, ServingTarget};
+    use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
 
     // 1. The gene declares its forged base in the trained-adapter manifest.
     let manifest = crate::genome::adapter_manifest::load()
@@ -185,7 +186,8 @@ pub(crate) async fn spawn_base_eval_lane(base_id: &str) -> Result<EvalLane, Comm
 /// The actual cold-load for a bare base lane — invoked ONLY on a warm-pool miss.
 pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLaneInner, CommandError> {
     use crate::ai::adapter::AIProviderAdapter;
-    use crate::inference::llama_server::{EphemeralServingLane, ServingTarget, PROVIDER_ID};
+    use crate::inference::engine_control::ServingTarget;
+    use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
 
     let base = crate::model_registry::try_global()
         .and_then(|r| r.model(base_id).cloned())
@@ -285,7 +287,7 @@ pub async fn share_teacher_lane(
 /// the serving owner stores this value before starting its child.
 pub struct PrivateTeacherLane {
     pub(super) lane: crate::inference::llama_server::EphemeralServingLane,
-    pub(super) target: crate::inference::llama_server::ServingTarget,
+    pub(super) target: crate::inference::engine_control::ServingTarget,
     pub(super) adapter: Option<std::sync::Arc<dyn crate::ai::adapter::AIProviderAdapter>>,
 }
 
@@ -294,7 +296,8 @@ impl PrivateTeacherLane {
         base: &crate::model_registry::Model,
         daemon: &std::sync::Arc<crate::resources::ResourceDaemon>,
     ) -> Result<Option<Self>, CommandError> {
-        use crate::inference::llama_server::{EphemeralServingLane, ServingTarget, PROVIDER_ID};
+        use crate::inference::engine_control::ServingTarget;
+        use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
         if base.provider != PROVIDER_ID {
             return Err(CommandError::Invalid(
                 "private local borrower requires a local model".into(),
@@ -318,7 +321,7 @@ impl PrivateTeacherLane {
                 )))
             }
         };
-        let placement = crate::inference::llama_server::LanePlacement::Gpu;
+        let placement = crate::inference::engine_control::LanePlacement::Gpu;
         let target = ServingTarget {
             host_prompt_cache_mib: 0, // one slot: nothing to restore
             context_window: crate::inference::single_purpose_lane::plan_lane_ctx(base),
@@ -506,7 +509,7 @@ pub(super) async fn share_live_serving_lane_from_snapshot(
         // budgets against (task #50) — never a recomputed plan value.
         served_ctx: snap.served_context_window,
         placement: crate::inference::single_purpose_lane::PlacementEvidence {
-            placement: crate::inference::llama_server::LanePlacement::Cpu,
+            placement: crate::inference::engine_control::LanePlacement::Cpu,
             device: "shared:live-serving-lane".to_string(),
             reason: format!(
                 "model '{}' is already resident on the live lane at {} — shared, no lane \
@@ -576,7 +579,7 @@ pub(super) async fn build_external_eval_lane_inner(
         // `Cpu` carries the honest zero-VRAM-contention semantics, and the device
         // string names the real host.
         placement: crate::inference::single_purpose_lane::PlacementEvidence {
-            placement: crate::inference::llama_server::LanePlacement::Cpu,
+            placement: crate::inference::engine_control::LanePlacement::Cpu,
             device: format!("external:{}", base.provider),
             reason: format!(
                 "model is served by external provider '{}' at {base_url} — no lane spawned, no VRAM leased",

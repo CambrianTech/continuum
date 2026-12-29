@@ -111,7 +111,7 @@ pub struct LaneRecord {
     /// the pool its work leases is the one it actually uses, never the next launch's
     /// configuration (Codex on #5264). `None` for lanes recorded before this field existed.
     #[serde(default)]
-    pub placement: Option<crate::inference::llama_server::LanePlacement>,
+    pub placement: Option<crate::inference::engine_control::LanePlacement>,
     /// The weights file the engine was launched on, stamped before spawn: what an adapter
     /// trained in this lane names as its base (card 3fd98325). `None` for lanes recorded before
     /// this field existed, or whose file could not be stamped; their adapters stay where they
@@ -123,7 +123,7 @@ pub struct LaneRecord {
 impl LaneRecord {
     /// The governed pool this lane's bytes live in, when its placement was recorded.
     pub fn memory(&self) -> Option<crate::resources::ResourceKind> {
-        self.placement.map(crate::inference::llama_server::LanePlacement::pool_kind)
+        self.placement.map(crate::inference::engine_control::LanePlacement::pool_kind)
     }
 
     /// The lane's root url, the one spelling every in-process client addresses it by (the
@@ -600,7 +600,7 @@ fn writes() -> std::sync::MutexGuard<'static, ()> {
 /// records). The write is a temp file renamed over the record.
 pub fn restamp_placement(
     expected: &LaneRecord,
-    placement: crate::inference::llama_server::LanePlacement,
+    placement: crate::inference::engine_control::LanePlacement,
 ) -> std::io::Result<bool> {
     let dir = lanes_dir().ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, "no home dir for lane registry"))?;
     restamp_placement_in(&dir, expected, placement)
@@ -609,7 +609,7 @@ pub fn restamp_placement(
 pub(crate) fn restamp_placement_in(
     dir: &Path,
     expected: &LaneRecord,
-    placement: crate::inference::llama_server::LanePlacement,
+    placement: crate::inference::engine_control::LanePlacement,
 ) -> std::io::Result<bool> {
     let _writes = writes();
     let path = record_path(dir, expected.pid);

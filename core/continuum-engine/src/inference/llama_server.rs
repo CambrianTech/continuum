@@ -66,12 +66,10 @@ use smoke::{
     scratch_slot_for, smoke_answer_tokens, smoke_attempt, smoke_attempt_verdict, smoke_seat,
     smoke_verdict, SmokeCap, SmokeSeat, SmokeVerdict,
 };
-mod stream_layout;
-pub use stream_layout::StreamLayout;
-mod target;
-pub use target::{
-    cold_expert_offload_ot, main_lane_placement, placement_from_config, serving_pool_kind, AdapterEntry,
-    LanePlacement, ServingTarget,
+mod placement_config;
+pub use placement_config::{main_lane_placement, placement_from_config, serving_pool_kind};
+use crate::inference::engine_control::{
+    cold_expert_offload_ot, AdapterEntry, LanePlacement, LeaseKind, PromptCacheLimit, PromptCacheRefusal, ServingTarget, StreamLayout,
 };
 mod kv_support;
 use kv_support::ensure_engine_kv_support_recorded;
@@ -87,7 +85,7 @@ pub mod genome_catalog;
 mod learn_ledger;
 pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
 mod learn_residency;
-pub use learn_residency::{CoveringLease, LeaseKind, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
+pub use learn_residency::{CoveringLease, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;
@@ -146,7 +144,6 @@ mod control;
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;
 mod prompt_cache_limit;
-pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
 pub use control::{
     Heartbeat,
     EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,

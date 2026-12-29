@@ -5,7 +5,8 @@
 
 use super::*;
 use crate::inference::engine_residency::EngineIncarnation;
-use crate::inference::llama_server::{LlamaServerError, PromptCacheLimit, PromptCacheRefusal};
+use crate::inference::engine_control::{PromptCacheLimit, PromptCacheRefusal};
+use crate::inference::llama_server::LlamaServerError;
 use crate::system_resources::memory_pressure::HeldAtPriority;
 use async_trait::async_trait;
 use std::num::NonZeroU64;
