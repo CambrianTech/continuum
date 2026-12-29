@@ -310,7 +310,8 @@ impl WorkspaceCycle {
         };
         let by_need = need.is_some();
         let agent_name = &body.persona_name;
-        let composed = match crate::genome::composer::compose(blocks, need.as_deref().unwrap_or("") /* unwrap_or: no need is an empty perception, which keeps what her blocks hold */).await {
+        let perceived = need.as_deref().unwrap_or(""); // unwrap_or: no need is an empty perception, which keeps what her blocks hold
+        let composed = match crate::genome::composer::compose(blocks, perceived).await {
             Ok(composed) => composed,
             Err(why) => return self.genome.unread(why),
         };
