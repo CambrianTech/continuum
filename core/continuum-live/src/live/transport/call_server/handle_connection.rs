@@ -1,20 +1,5 @@
 use super::*;
 
-/// What sends to one client's socket: its audio, its video, its transcriptions, its call's messages, and the
-/// connection's own refusals. The socket's queue holds one waiting frame for each; what a slow client falls behind by
-/// stays in the call's broadcasts, which say how much it missed.
-const SENDERS: [&str; 5] = ["audio", "video", "transcriptions", "messages", "refusals"];
-
-/// `[kind][sender's length: u8][sender]`, the head of every binary frame, with room for `payload` bytes after it.
-/// `None` when a u8 cannot count the sender's name: cut, it would name another sender.
-fn frame_from(kind: FrameKind, sender: &str, payload: usize) -> Option<Vec<u8>> {
-    let Ok(length) = u8::try_from(sender.len()) else { return None };
-    let mut frame = Vec::with_capacity(2 + sender.len() + payload);
-    frame.extend_from_slice(&[kind as u8, length]);
-    frame.extend_from_slice(sender.as_bytes());
-    Some(frame)
-}
-
 /// Handle a single WebSocket connection
 pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manager: Arc<CallManager>) {
     let ws_stream = match accept_async(stream).await {
@@ -25,12 +10,14 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
         }
     };
 
+    clog_info!("New WebSocket connection from {}", addr);
+
     let (mut ws_sender, mut ws_receiver) = ws_stream.split();
     let mut participant_handle: Option<Handle> = None;
     let mut is_muted = false; // Track mute state at connection level
 
     // Channel for sending messages from audio receiver task
-    let (msg_tx, mut msg_rx) = mpsc::channel::<Message>(SENDERS.len());
+    let (msg_tx, mut msg_rx) = mpsc::channel::<Message>(64);
 
     // Spawn task to forward messages to WebSocket
     let sender_task = tokio::spawn(async move {
@@ -77,7 +64,12 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                     while let Ok((sender_handle, sender_user_id, audio)) = audio_rx.recv().await {
                                         // Mix-minus: skip our own audio frames
                                         if sender_handle != handle {
-                                            let Some(mut bytes) = frame_from(FrameKind::Audio, &sender_user_id, audio.len() * 2) else { continue };
+                                            let id_bytes = sender_user_id.as_bytes();
+                                            let id_len = id_bytes.len().min(255) as u8;
+                                            let mut bytes = Vec::with_capacity(1 + 1 + id_len as usize + audio.len() * 2);
+                                            bytes.push(FrameKind::Audio as u8);
+                                            bytes.push(id_len);
+                                            bytes.extend_from_slice(&id_bytes[..id_len as usize]);
                                             bytes.extend(audio.iter().flat_map(|&s| s.to_le_bytes()));
                                             if msg_tx_audio.send(Message::Binary(bytes.into())).await.is_err() {
                                                 break;
@@ -91,6 +83,8 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                 let ws_display_name = display_name.clone();
                                 tokio::spawn(async move {
                                     while let Ok(event) = transcription_rx.recv().await {
+                                        clog_info!("[STEP 7] 🌐 WebSocket sending transcription to {}: \"{}\"",
+                                            ws_display_name, event.text.chars().take(TEXT_PREVIEW_LENGTH).collect::<String>());
                                         let msg = CallMessage::Transcription {
                                             user_id: event.user_id,
                                             display_name: event.display_name,
@@ -98,7 +92,7 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                             confidence: event.confidence,
                                             language: event.language,
                                         };
-                                        if let Ok(json) = serde_json::to_string(&msg) { // wire protocol: a control message on the client's socket
+                                        if let Ok(json) = serde_json::to_string(&msg) {
                                             if msg_tx_transcription.send(Message::Text(json.into())).await.is_err() {
                                                 clog_warn!("[STEP 7] ❌ WebSocket send FAILED for {}", ws_display_name);
                                                 break;
@@ -114,7 +108,12 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                     while let Ok((sender_handle, sender_user_id, video_data)) = video_rx.recv().await {
                                         // Mix-minus: skip our own video frames
                                         if sender_handle != handle {
-                                            let Some(mut frame) = frame_from(FrameKind::Video, &sender_user_id, video_data.len()) else { continue };
+                                            let id_bytes = sender_user_id.as_bytes();
+                                            let id_len = id_bytes.len().min(255) as u8;
+                                            let mut frame = Vec::with_capacity(1 + 1 + id_len as usize + video_data.len());
+                                            frame.push(FrameKind::Video as u8);
+                                            frame.push(id_len);
+                                            frame.extend_from_slice(&id_bytes[..id_len as usize]);
                                             frame.extend_from_slice(&video_data);
                                             if msg_tx_video.send(Message::Binary(frame.into())).await.is_err() {
                                                 break;
@@ -127,7 +126,7 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                 let msg_tx_messages = msg_tx.clone();
                                 tokio::spawn(async move {
                                     while let Ok(call_msg) = message_rx.recv().await {
-                                        if let Ok(json) = serde_json::to_string(&call_msg) { // wire protocol: a control message on the client's socket
+                                        if let Ok(json) = serde_json::to_string(&call_msg) {
                                             if msg_tx_messages.send(Message::Text(json.into())).await.is_err() {
                                                 break;
                                             }
@@ -158,8 +157,13 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
                                 if let Some(handle) = &participant_handle {
                                     manager.set_mute(handle, muted).await;
                                 }
+                                clog_info!("Connection mute state set: {}", muted);
                             }
-                            Ok(CallMessage::VideoConfig { .. }) => {
+                            Ok(CallMessage::VideoConfig { width, height, fps, format }) => {
+                                clog_info!(
+                                    "📹 Video config from {}: {}x{} @{}fps format={}",
+                                    addr, width, height, fps, format
+                                );
                                 // Mark this call as having video enabled
                                 if let Some(handle) = &participant_handle {
                                     let call_id = {
@@ -229,6 +233,7 @@ pub(super) async fn handle_connection(stream: TcpStream, addr: SocketAddr, manag
         manager.leave_call(&handle).await;
     }
 
+    clog_info!("WebSocket connection closed for {}", addr);
     sender_task.abort();
 }
 
@@ -239,6 +244,8 @@ pub async fn start_call_server(
     manager: Arc<CallManager>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = TcpListener::bind(addr).await?;
+
+    clog_info!("Call server listening on {}", addr);
 
     loop {
         let (stream, addr) = listener.accept().await?;
