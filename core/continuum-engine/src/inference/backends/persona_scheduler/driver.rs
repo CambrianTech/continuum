@@ -90,7 +90,7 @@ enum PreserveError {
 #[derive(Debug, thiserror::Error)]
 enum StartError {
     #[error("visual projection: {0}")]
-    Projection(String),
+    Projection(super::projection::Unprojected),
     #[error("the persona scheduler's context was refused: {0}")]
     Context(String),
     #[error("the persona scheduler's batch size is zero")]

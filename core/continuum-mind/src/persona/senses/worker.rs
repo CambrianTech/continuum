@@ -139,8 +139,11 @@ impl Component for Senses {
                 return;
             }
             // Settle only this revision. A miss cannot acknowledge a newer image.
+            // A late word about a superseded publication is no look served: her region is not told, so it cannot
+            // rotate a newer pending camera behind her own time or another room.
             Sensed::Looked { room, id, looked } => {
-                self.region.camera_settled(room, self.cameras.settle(room, id, looked, ctx), now);
+                let Some(calls) = self.cameras.settle(room, id, looked, ctx) else { return };
+                self.region.camera_settled(room, calls, now);
             }
             Sensed::Available(offers) => self.region.camera_offers(offers, now),
             Sensed::OpeningsChanged => {

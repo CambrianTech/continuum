@@ -122,13 +122,12 @@ impl VisualInput {
         layout: &llama::RowLayout,
         regions: &dyn continuum_blocks::Regions,
     ) -> Result<VisualInput<llama::ProjectedVisual>, crate::ai::inference_error::InferenceError> {
-        self.plan.validate().map_err(|e| e.to_string())?;
-        let bytes = layout.bytes(&self.prepared).map_err(|e| e.to_string())?;
+        use super::projection::Unprojected;
+        self.plan.validate().map_err(Unprojected::Media)?;
+        let bytes = layout.bytes(&self.prepared).map_err(Unprojected::Media)?;
         let hold = regions.held(bytes).map_err(projection_refusal)?;
-        let prepared = eye
-            .project(self.prepared, layout, hold)
-            .map_err(|e| e.to_string())?;
-        self.plan.validate().map_err(|e| e.to_string())?;
+        let prepared = eye.project(self.prepared, layout, hold).map_err(Unprojected::Media)?;
+        self.plan.validate().map_err(Unprojected::Media)?;
         Ok(VisualInput {
             prepared,
             rows: self.rows,

@@ -14,6 +14,33 @@ use tokio::sync::mpsc::{UnboundedSender, WeakUnboundedSender};
 
 pub(super) type Port = Arc<OnceLock<Teller<Projection>>>;
 
+/// Why an engine has no projector, or a turn with images was not projected.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum Unprojected {
+    #[error("the visual projector did not load: {0}")]
+    Load(String),
+    #[error(transparent)]
+    Media(#[from] llama::MediaError),
+    #[error("the node's regions are out of reach: {0}")]
+    Node(Arc<continuum_kernel::resources::topology::NoNode>),
+    #[error("a projector already serves this engine")]
+    Duplicate,
+    #[error("this engine runs no projector")]
+    Unavailable,
+    #[error("the projector's intake is full")]
+    Full,
+    #[error("the projection worker failed")]
+    Worker,
+    #[error("the engine that asked has stopped")]
+    EngineStopped,
+}
+
+impl From<Unprojected> for InferenceError {
+    fn from(why: Unprojected) -> Self {
+        Self::Transient(why.to_string()) // cold: a refused projection ends the turn
+    }
+}
+
 pub(super) struct Job {
     head: Arc<[i32]>,
     seams: Seams,
@@ -34,7 +61,7 @@ pub(super) fn submit(
         Prompt::Visual { head, seams, input } => {
             let owner = port
                 .get()
-                .ok_or_else(|| SchedulerError::Projector("projection unavailable".into()))?;
+                .ok_or(SchedulerError::Projector(Unprojected::Unavailable))?;
             return owner
                 .try_tell(Job {
                     head,
@@ -43,9 +70,7 @@ pub(super) fn submit(
                     turn,
                 })
                 .map_err(|refusal| match refusal {
-                    PushError::Full(_) => {
-                        SchedulerError::Projector("projection intake full".into())
-                    }
+                    PushError::Full(_) => SchedulerError::Projector(Unprojected::Full),
                     PushError::Stopped(_) => SchedulerError::Closed,
                 });
         }
@@ -98,10 +123,9 @@ pub(super) fn start(
     port: &Port,
     lane: WeakUnboundedSender<Submission>,
     epoch: u64,
-) -> Result<Running<Projection>, String> {
-    let layout = eye.row_layout(ctx).map_err(|e| e.to_string())?;
-    let regions =
-        Topology::node(layout.tier().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+) -> Result<Running<Projection>, Unprojected> {
+    let layout = eye.row_layout(ctx)?;
+    let regions = Topology::node(layout.tier()?).map_err(|unreached| Unprojected::Node(Arc::new(unreached)))?;
     let encoder = Some(Encoder {
         eye,
         layout,
@@ -113,8 +137,7 @@ pub(super) fn start(
         OwnerId(uuid::Uuid::nil()),
         epoch,
     );
-    port.set(part.teller())
-        .map_err(|_| "duplicate projection owner".to_owned())?;
+    port.set(part.teller()).map_err(|_| Unprojected::Duplicate)?;
     Ok(part)
 }
 
@@ -134,11 +157,11 @@ impl Component for Projection {
             let _ = reply.send(TokenEvent::Error(why));
         };
         let Some(mut encoder) = self.encoder.take() else {
-            return error("projection worker failed".to_owned().into());
+            return error(Unprojected::Worker.into());
         };
         if self.lane.strong_count() == 0 {
             self.encoder = Some(encoder);
-            return error("visual engine stopped".to_owned().into());
+            return error(Unprojected::EngineStopped.into());
         }
         // Only this projector is exclusive. The inference lane and async
         // runtime continue serving other inputs throughout native encoding.
@@ -150,7 +173,7 @@ impl Component for Projection {
         .await;
         let (encoder, result, took) = match result {
             Ok(done) => done,
-            Err(why) => return error(format!("projection worker failed: {why}").into()),
+            Err(_panicked) => return error(Unprojected::Worker.into()),
         };
         self.encoder = Some(encoder);
         continuum_base::probe!(class = "persona.visual.projected", request = %request, took_us = took.as_micros() as u64, ok = result.is_ok(), "native visual projection finished");
@@ -166,7 +189,7 @@ impl Component for Projection {
             .upgrade()
             .is_none_or(|lane| lane.send(Submission::Turn(turn)).is_err())
         {
-            error("visual engine stopped".to_owned().into());
+            error(Unprojected::EngineStopped.into());
         }
     }
 }

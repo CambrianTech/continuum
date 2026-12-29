@@ -38,6 +38,7 @@ pub(crate) use admission::Capacity;
 mod transition;
 mod handoff;
 pub use handoff::LastEnginePanicked;
+pub use projection::Unprojected;
 mod turn_stream;
 pub use turn_stream::TurnStream;
 pub mod lesson; // public for the S5 replay: a lesson rendered as learning renders it (continuum-capture examples/shared_prefix.rs)
@@ -571,7 +572,7 @@ impl Scheduler {
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum SchedulerError {
     #[error("projector: {0}")]
-    Projector(String),
+    Projector(Unprojected),
     #[error("the persona scheduler thread could not be spawned: {0}")]
     Spawn(Arc<std::io::Error>),
     #[error("the persona scheduler has stopped")]

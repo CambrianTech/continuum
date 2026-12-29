@@ -421,7 +421,7 @@ impl LlamaCppBackend {
                     let loaded = llama::VisualProjector::load(path, self.model.clone());
                     continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");
                     loaded
-                }).transpose().map_err(super::super::persona_scheduler::SchedulerError::Projector).and_then(|projector|Scheduler::spawn(
+                }).transpose().map_err(|why| super::super::persona_scheduler::SchedulerError::Projector(super::super::persona_scheduler::Unprojected::Load(why))).and_then(|projector|Scheduler::spawn(
                     self.model.clone(),
                     SchedulerConfig {
                         model: self.config.model_path.display().to_string(),

@@ -4,7 +4,7 @@
 use continuum_flow::dataflow::{Emitter, Event, Reader};
 use continuum_flow::Qos;
 use continuum_live::media::{
-    noticing::{CameraSignal, Noticed, NOTICED},
+    noticing::{CameraSignal, Change, Noticed, NOTICED},
     openings::{Openings, OPENED},
 };
 use continuum_sage::component::{node, Bus, Component, Ctx, Key, Slack, Taken, Wiring};
@@ -95,11 +95,37 @@ enum Standing {
     Retried,
     /// Offered to a turn that comes for another cause; never a wake of its own.
     Kept(Missed),
+    /// The picture as it is now, of a scene that did not change: there for a turn that comes for another cause.
+    Still,
+}
+
+/// What a publication is to her when its surface is ready. A frame of an unchanged scene is a state; a change
+/// is an event (Joel, 12-01: "We wake them when we have something").
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrival {
+    /// Something began or settled.
+    Change,
+    /// The first full view of an opening she has not seen: new to her.
+    FirstView,
+    /// A later full frame of the same scene.
+    Frame,
 }
 
 impl Standing {
     fn calls(self) -> bool {
-        !matches!(self, Self::Kept(_))
+        !matches!(self, Self::Kept(_) | Self::Still)
+    }
+
+    /// Where the offer for publication `id` stands once its surface is ready, given the offer that stands for
+    /// its camera. `None`: the standing offer stays as it is. A look leases the camera's newest frame, so a
+    /// later frame of the same scene has nothing to add to an offer and never makes it call again.
+    fn arriving(prior: Option<(Uuid, Self)>, id: Uuid, arrival: Arrival) -> Option<Self> {
+        match (prior, arrival) {
+            (Some((held, standing)), _) if held == id => Some(standing),
+            (_, Arrival::Change | Arrival::FirstView) => Some(Self::Calls),
+            (None, Arrival::Frame) => Some(Self::Still),
+            (Some(_), Arrival::Frame) => None,
+        }
     }
 
     /// Which comes first among a room's offers: one that calls before any kept one, then the oldest.
@@ -119,6 +145,7 @@ impl Standing {
             (Looked::Missed(Missed::Unplaced), _) => Some(Self::Kept(Missed::Unplaced)),
             (Looked::Missed(Missed::Unfinished), Self::Calls) => Some(Self::Retried),
             (Looked::Missed(Missed::Unfinished), Self::Retried | Self::Kept(_)) => Some(Self::Kept(Missed::Unfinished)),
+            (Looked::Missed(Missed::Unfinished), Self::Still) => Some(Self::Still),
         }
     }
 }
@@ -267,6 +294,8 @@ struct View {
     channel: Channel,
     change: Publisher<CameraSignal>,
     ready: Publisher<Option<Arc<Offer>>>,
+    /// Whether this opening has shown her a full view yet.
+    shown: bool,
 }
 
 impl View {
@@ -281,6 +310,7 @@ impl View {
             },
             change,
             ready,
+            shown: false,
         }
     }
 }
@@ -331,6 +361,10 @@ impl Watching {
         let Some(view) = self.views.get_mut(key) else {
             return;
         };
+        // A frame of the same scene adds nothing to an offer that stands: no waiter, no new publication.
+        if matches!(notice.change, Change::Frame) && view.channel.offer().is_some() {
+            return;
+        }
         view.change.publish_shared(signal.clone(), ctx.provenance());
         let mut changes = view.channel.changes.clone();
         // Wait off this component. A newer change or a retired directory
@@ -356,21 +390,29 @@ impl Watching {
             return None;
         }
         let id = notice.id;
-        // A camera keeps its place in her queue across its own publications; the same publication, made ready
-        // again, keeps where it stood. A new publication calls.
-        let (since, standing) = match view.channel.offer() {
-            Some(prior) if prior.id == id => (prior.since, prior.standing),
-            Some(prior) => (prior.since, Standing::Calls),
-            None => (now, Standing::Calls),
+        let arrival = match (notice.change, view.shown) {
+            (Change::Began(_) | Change::Settled, _) => Arrival::Change,
+            (Change::Frame, false) => Arrival::FirstView,
+            (Change::Frame, true) => Arrival::Frame,
+        };
+        view.shown = true;
+        // A camera keeps its place in her queue across its own publications.
+        let prior = view.channel.offer();
+        let standing = Standing::arriving(prior.as_ref().map(|offer| (offer.id, offer.standing)), id, arrival)?;
+        let since = match prior {
+            Some(prior) => prior.since,
+            None => now,
         };
         view.ready.publish(Some(Arc::new(Offer { signal, observation, id, since, standing })), ctx.provenance());
         Some((view.channel.grant.room(), id))
     }
 
-    /// Her look at offer `id` ended. Only that publication moves: a late word about an older one changes nothing.
-    /// Returns whether a camera in the room still calls her.
-    pub(super) fn settle(&mut self, room: Uuid, id: Uuid, looked: Looked, ctx: &Ctx<Owner>) -> bool {
+    /// Her look at offer `id` ended. Only that publication moves. Returns whether a camera in the room still
+    /// calls her, or `None` when no offer stands for `id`: a late word about a superseded publication settles
+    /// nothing, so her region must not count it as a look served.
+    pub(super) fn settle(&mut self, room: Uuid, id: Uuid, looked: Looked, ctx: &Ctx<Owner>) -> Option<bool> {
         let mut calls = false;
+        let mut matched = false;
         for view in self.views.values_mut().filter(|v| v.channel.grant.room() == room) {
             let Some(slot) = view.channel.offer() else { continue };
             let next = slot.standing.settled(slot.id, id, looked);
@@ -378,6 +420,7 @@ impl Watching {
             if slot.id != id {
                 continue;
             }
+            matched = true;
             view.ready.publish(
                 next.map(|standing| {
                     Arc::new(Offer { signal: slot.signal.clone(), observation: slot.observation.clone(), id, since: slot.since, standing })
@@ -385,7 +428,7 @@ impl Watching {
                 ctx.provenance(),
             );
         }
-        calls
+        matched.then_some(calls)
     }
 
     pub(super) fn recheck(&mut self, ctx: &Ctx<Owner>) -> Vec<Uuid> {
@@ -441,10 +484,24 @@ mod tests {
         fn calls(&self) -> Option<Uuid> {
             self.next().filter(|(standing, _)| standing.calls()).map(|(_, id)| id)
         }
-        fn looked(&mut self, about: Uuid, looked: Looked) {
+        /// A publication of camera `at` became ready, as `Watching::ready` places it.
+        fn arrive(&mut self, at: usize, id: Uuid, arrival: Arrival) {
+            let prior = self.0[at];
+            if let Some(standing) = Standing::arriving(prior.map(|(standing, _, held)| (held, standing)), id, arrival) {
+                let since = match prior {
+                    Some((_, since, _)) => since,
+                    None => 50,
+                };
+                self.0[at] = Some((standing, since, id));
+            }
+        }
+        /// As `Watching::settle`: `None` when the word is about no standing offer.
+        fn looked(&mut self, about: Uuid, looked: Looked) -> Option<bool> {
+            let matched = self.0.iter().flatten().any(|(_, _, id)| *id == about);
             for slot in &mut self.0 {
                 *slot = slot.and_then(|(standing, since, id)| standing.settled(id, about, looked).map(|next| (next, since, id)));
             }
+            matched.then(|| self.calls().is_some())
         }
     }
 
@@ -486,11 +543,38 @@ mod tests {
         assert_eq!(room.next(), Some((Standing::Calls, NEW)), "dispatch agrees with the wake");
         let stale = Uuid::from_u128(9);
         for looked in [Looked::Read, CUT, Looked::Missed(Missed::Withdrawn)] {
-            room.looked(stale, looked);
+            assert_eq!(room.looked(stale, looked), None, "a word about no standing offer is not a look served");
         }
         assert_eq!(room.next(), Some((Standing::Calls, NEW)));
         room.looked(NEW, Looked::Read);
         assert_eq!((room.calls(), room.next().map(|(_, id)| id)), (None, Some(OLD)), "the kept look is offered once nothing calls");
+    }
+
+    // what this catches: a still scene waking her at frame rate. On this branch every sampled full frame is a
+    // notice with a new id; taken as a new publication it called her again a second after she had read the same
+    // picture, for as long as the camera was on, and reset a kept offer so the unplaced loop reopened.
+    #[test]
+    fn a_still_camera_calls_for_its_first_view_and_for_changes_and_never_for_frames() {
+        let mut room = Room(vec![None]);
+        room.arrive(0, Uuid::from_u128(100), Arrival::FirstView);
+        assert_eq!(room.calls(), Some(Uuid::from_u128(100)), "the first view of an opening is new to her");
+        room.looked(Uuid::from_u128(100), Looked::Read);
+        let mut woken = 0;
+        for frame in 101..201u128 {
+            room.arrive(0, Uuid::from_u128(frame), Arrival::Frame);
+            woken += usize::from(room.calls().is_some());
+        }
+        assert_eq!(woken, 0);
+        assert_eq!(room.next(), Some((Standing::Still, Uuid::from_u128(101))), "a turn that comes for another cause is still offered the picture");
+        // an unplaced look stays kept across frames
+        room.looked(Uuid::from_u128(101), Looked::Read);
+        room.arrive(0, Uuid::from_u128(300), Arrival::Change);
+        room.looked(Uuid::from_u128(300), Looked::Missed(Missed::Unplaced));
+        room.arrive(0, Uuid::from_u128(301), Arrival::Frame);
+        assert_eq!((room.calls(), room.next()), (None, Some((Standing::Kept(Missed::Unplaced), Uuid::from_u128(300)))));
+        // and a change after that calls
+        room.arrive(0, Uuid::from_u128(302), Arrival::Change);
+        assert_eq!(room.calls(), Some(Uuid::from_u128(302)));
     }
 
     // what this catches: a camera that closed and was replaced inheriting the suppression of the publication
