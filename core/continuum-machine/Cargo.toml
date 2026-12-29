@@ -1,0 +1,22 @@
+[package]
+name = "continuum-machine"
+version = "0.1.0"
+edition = "2021"
+description = "What this machine has and who holds it: the governor's pressure policy, paging pools and their relief, throughput standing, a drive's hardware profile — cut out of continuum-kernel (card 8c8508cf). Names nothing above itself; links neither airc nor rusqlite."
+
+[dependencies]
+continuum-base = { workspace = true } # probes on the moves below
+continuum-blocks = { workspace = true } # relief ranks and drains what blocks hold
+continuum-flow = { workspace = true }
+continuum-sage = { workspace = true }
+notify = { workspace = true } # the governor's policy watcher: file changes, not polls
+parking_lot = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true } # the pressure broker's alert line rides the clog target
+uuid = { workspace = true }
+
+[dev-dependencies]
+tempfile = { workspace = true }
