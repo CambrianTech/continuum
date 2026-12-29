@@ -123,7 +123,7 @@ The graph describes independent consumers. A slow encoder never holds up live pe
 
 ### First Rust slice
 
-The [GPU example](../../core/continuum-frame-graph/examples/edges.rs) feeds a synthetic luminance texture through a Gaussian convolution and Sobel edge detection. Three readers share two filter dispatches. Only four output samples return to the CPU for verification. Camera import and resident delivery require separate integration tests.
+The [GPU example](../../core/continuum-frame-graph/examples/edges/main.rs) feeds two synthetic luminance textures across a seam through a Gaussian convolution and Sobel edge detection. Three readers share two filter dispatches. Only four output samples return to the CPU for verification. Camera import and resident delivery require separate integration tests.
 
 [continuum-frame-graph](../../core/continuum-frame-graph/src/lib.rs) resolves one capture for a set of already authorized, due readers. Each caller supplies a typed view and a chain of deterministic filters. Readers share the same resolved pixel crop and common filter prefix. Each branch receives a batch-local port. The dependency order permits a backend to fuse compatible steps without materializing intermediate images. An empty list schedules no image work. The planner owns reusable descriptor storage only. The existing frame crate supplies rotation, normalized crop geometry and aspect-preserving scale. Cadence, permissions, device choice, leases and GPU fences stay with their current owners.
 
