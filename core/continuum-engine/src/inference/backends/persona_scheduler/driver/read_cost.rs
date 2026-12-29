@@ -9,9 +9,6 @@ impl super::Driver<'_, '_> {
     /// ends, never per step: building the bands is paid here, a few times a turn.
     pub(super) fn say_read_cost(&self) {
         let Some((read, write)) = self.lane.read_cost() else { return };
-        let (said, model) = &self.read_cost;
-        continuum_base::probe!(class = "persona.engine.read_cost", steps = read.steps, bands = read.bands.len() as u64, shallowest = read.shallowest,
-            deepest = read.deepest, write_us = ?write.map(|token| token.as_micros()), "the lane's measured read cost by depth and write cost, as published");
-        said.send_replace(Some(Arc::new(ReadCost { model: Arc::clone(model), read, write })));
+        self.read_cost.send_replace(Some(Arc::new(ReadCost { read, write })));
     }
 }
