@@ -66,7 +66,7 @@
 //! - Sweep policy under pressure (Critical → delete oldest cargo
 //!   incremental, oldest probe JSONL files, etc.).
 
-use async_trait::async_trait;
+\1use continuum_machine::disk_pressure::DiskPressureLevel;
 use serde::Serialize;
 use std::panic::AssertUnwindSafe;
 use std::path::PathBuf;
@@ -95,7 +95,7 @@ static CURRENT_DISK_LEVEL: std::sync::atomic::AtomicU8 = std::sync::atomic::Atom
 /// The last published snapshot, for the command surface (`system/resources`). A
 /// brief `RwLock` written once per 30 s poll and read on demand — never across an
 /// await.
-static CURRENT_DISK_SNAPSHOT: parking_lot::RwLock<Option<(DiskPressureSnapshot, Vec<crate::system_resources::drives::DriveInfo>)>> =
+static CURRENT_DISK_SNAPSHOT: parking_lot::RwLock<Option<(DiskPressureSnapshot, Vec<continuum_machine::drives::DriveInfo>)>> =
     parking_lot::RwLock::new(None);
 
 /// Check if the disk gate is closed (critical pressure sustained).
@@ -111,79 +111,6 @@ pub fn close_disk_gate() {
 
 fn open_disk_gate() {
     DISK_GATE_CLOSED.store(false, Ordering::Relaxed);
-}
-
-// =============================================================================
-// Pressure levels — mirror memory exactly so operators don't learn two ladders
-// =============================================================================
-
-/// Disk pressure severity. Same tier boundaries as memory pressure
-/// (`PressureLevel` in `memory_pressure.rs`) — substrate-wide one ladder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, TS)]
-#[ts(
-    export,
-    export_to = "../../../protocol/typescript/system/DiskPressureLevel.ts"
-)]
-#[serde(rename_all = "snake_case")]
-pub enum DiskPressureLevel {
-    /// < 80 % used. Normal operation.
-    Normal,
-    /// 80 – 90 %. Log warnings; consider sweeping stale fixtures.
-    Warning,
-    /// 90 – 95 %. Refuse non-essential downloads; broker may evict cold tiers.
-    High,
-    /// > 95 %. Emergency: refuse new bulk writes; broker evicts aggressively.
-    Critical,
-    /// The monitor CANNOT SEE: no mounted volume was found at all. A typed absence
-    /// — never derived from a zero-sized reading. Until 2026-09-19 the no-volume
-    /// branch announced "UNKNOWN" in a probe and then handed on `(0, 0)`, so the
-    /// number said Normal while the words said unknown (Cormac + a027688a's review
-    /// of #4185). Ordered last so `level >= High` treats it as hot: an unseen disk
-    /// is not a disk with room.
-    Unknown,
-}
-
-impl DiskPressureLevel {
-    /// The level a used/total ratio reads at: the one place the thresholds live, so a writer that
-    /// asks "would this write push the volume into pressure" agrees with the monitor.
-    pub fn from_pressure(p: f64) -> Self {
-        if p >= Self::CRITICAL_AT {
-            Self::Critical
-        } else if p >= Self::HIGH_AT {
-            Self::High
-        } else if p >= Self::WARNING_AT {
-            Self::Warning
-        } else {
-            Self::Normal
-        }
-    }
-
-    /// The used/total ratios the levels start at. Relief at High aims back below `WARNING_AT`.
-    pub const WARNING_AT: f64 = 0.80;
-    pub const HIGH_AT: f64 = 0.90;
-    pub const CRITICAL_AT: f64 = 0.95;
-
-    fn to_u8(self) -> u8 {
-        match self {
-            Self::Normal => 0,
-            Self::Warning => 1,
-            Self::High => 2,
-            Self::Critical => 3,
-            Self::Unknown => 4,
-        }
-    }
-}
-
-impl std::fmt::Display for DiskPressureLevel {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Normal => write!(f, "normal"),
-            Self::Warning => write!(f, "warning"),
-            Self::High => write!(f, "high"),
-            Self::Critical => write!(f, "critical"),
-            Self::Unknown => write!(f, "unknown"),
-        }
-    }
 }
 
 // =============================================================================
@@ -365,7 +292,7 @@ const QUARANTINE_AFTER: u32 = 3;
 pub const REPORTER_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// THE VOLUME WE MEASURE IS THE ONE THAT HOLDS THE SUBSTRATE'S HOME — resolved
-/// through the drive adapter ([`crate::system_resources::drives::drive_holding`]),
+/// through the drive adapter ([`continuum_machine::drives::drive_holding`]),
 /// never named. Until 2026-09-18 this file held `const ROOT_MOUNT = "/"` and
 /// matched every mount point against it by string equality. On Windows no mount is
 /// `/` (`C:\`), so the lookup found nothing, read `(0, 0)`, computed pressure 0.0,
@@ -412,10 +339,10 @@ struct VolumeReading {
 /// Normal, which is the lie #4185 was written to end and then re-committed in its
 /// own no-match arm (2026-09-19).
 fn volume_reading(
-    drives: &[crate::system_resources::drives::DriveInfo],
+    drives: &[continuum_machine::drives::DriveInfo],
     home: &std::path::Path,
 ) -> VolumeReading {
-    if let Some(d) = crate::system_resources::drives::drive_holding(drives, home)
+    if let Some(d) = continuum_machine::drives::drive_holding(drives, home)
         .filter(|d| d.total_bytes > 0)
     {
         return VolumeReading {
@@ -503,10 +430,10 @@ impl DiskPressureMonitor {
     }
 
     /// Same mount sample as the monitor snapshot; no caller starts another probe.
-    pub fn volume_for(path: &std::path::Path) -> Option<crate::system_resources::drives::DriveInfo> {
+    pub fn volume_for(path: &std::path::Path) -> Option<continuum_machine::drives::DriveInfo> {
         let current = CURRENT_DISK_SNAPSHOT.read();
         let (_, drives) = current.as_ref()?;
-        crate::system_resources::drives::drive_holding(drives, path).cloned()
+        continuum_machine::drives::drive_holding(drives, path).cloned()
     }
     /// Lock-free current level. Updated every poll.
     pub fn current_level() -> DiskPressureLevel {
@@ -599,7 +526,7 @@ impl DiskPressureMonitor {
             // it), so even a momentarily slow stat can't stall a reader.
             st.disks.refresh(true);
             let home = crate::paths::continuum_root();
-            let drives = crate::system_resources::drives::drives_of(&st.disks);
+            let drives = continuum_machine::drives::drives_of(&st.disks);
             let reading = volume_reading(&drives, &home);
             match reading.source {
                 VolumeSource::Home => {}

@@ -2,14 +2,14 @@
     // Broker fixtures own their volume input as well as their temp files. The
     // constructor budget is only a fallback: a concurrently published monitor
     // sample must not turn a custody test into a test of the runner's free disk.
-    fn critical_fixture_volume(path: &Path) -> Option<crate::system_resources::drives::DriveInfo> {
-        use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+    fn critical_fixture_volume(path: &Path) -> Option<continuum_machine::drives::DriveInfo> {
+        use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole};
         Some(DriveInfo { mount: path.into(), total_bytes: 100_000, available_bytes: 0, role: DriveRole::System, kind: DriveKind::Unknown })
     }
 
     #[test]
     fn cache_pressure_follows_its_own_mount_instead_of_the_home_mount() {
-        use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole, drive_holding};
+        use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole, drive_holding};
         let home = tempfile::tempdir().unwrap();
         let other = tempfile::tempdir().unwrap();
         let drives = [

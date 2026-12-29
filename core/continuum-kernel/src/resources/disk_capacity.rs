@@ -24,7 +24,7 @@ impl DiskCapacitySource {
         Self { volume: scratch.volume, flash: scratch.dir.clone() }
     }
 
-    fn drive(&self) -> Option<crate::system_resources::drives::DriveInfo> {
+    fn drive(&self) -> Option<continuum_machine::drives::DriveInfo> {
         crate::system_resources::DiskPressureMonitor::volume_for(&self.flash)
     }
 }

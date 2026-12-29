@@ -4,7 +4,9 @@
 //! It names nothing above itself and links neither airc nor rusqlite.
 
 pub mod duty_cycle;
+pub mod disk_pressure;
 pub mod disk_relief;
+pub mod drives;
 pub mod governor;
 pub mod hardware_profile;
 pub mod paging;

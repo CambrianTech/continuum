@@ -46,7 +46,7 @@ use crate::runtime::admission_gate::AdmissionGate;
 use crate::system_resources::disk_eviction::{
     cache_pool_pressure, cargo_target_budget_bytes, DEFAULT_CARGO_TARGET_BUDGET_BYTES,
 };
-use crate::system_resources::drives::DriveInfo;
+use continuum_machine::drives::DriveInfo;
 use crate::system_resources::{DiskPressureMonitor, TrackedDir};
 
 /// The broker's owner of the `kv-pages` class. Shares its [`TrackedDir`] with the disk
