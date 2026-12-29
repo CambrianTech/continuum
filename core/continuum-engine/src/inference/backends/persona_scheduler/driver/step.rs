@@ -247,8 +247,8 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
-        let learns = match turn.owner() {
+        let lived = turn.learner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let learns = match turn.learner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner, &turn.genes),
             Some(_) | None => None,
         };

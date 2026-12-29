@@ -16,6 +16,19 @@ pub const MIND_ROOM_NAMESPACE: Uuid = Uuid::from_bytes([
 /// stream a mind holds, and each activity of hers would start once from nothing.
 const ROOM_STREAM_NAMESPACE: Uuid = Uuid::from_bytes(*b"stream-of-a-room");
 
+/// The namespace the id of a role's stream over one source mind is made in. Fixed forever: changing it would move
+/// every such stream, and a role would read each mind again from nothing.
+const READING_STREAM_NAMESPACE: Uuid = Uuid::from_bytes(*b"a-role-reads-her");
+
+/// Two ids as the one name a derived id is made from, in this order.
+fn pair(first: Uuid, second: Uuid) -> [u8; 32] {
+    let mut both = [0u8; 32];
+    let (head, tail) = both.split_at_mut(16);
+    head.copy_from_slice(first.as_bytes());
+    tail.copy_from_slice(second.as_bytes());
+    both
+}
+
 /// Her mind room's id: the same on every boot and every node she lives on, and different for every
 /// citizen.
 pub fn mind_room_id(persona: Uuid) -> Uuid {
@@ -29,14 +42,16 @@ pub fn is_private_room(persona: Uuid, room: Uuid) -> bool {
 }
 
 /// One of her streams in the engine: whose it is, the id the engine keys its context by, and whether it is her
-/// private thinking. Made only by [`Stream::of`], so privacy is decided once, from her identity and the room, and
-/// every later reader (what she learns from her own reflections stays sealed with her, PRIVACY-OF-THOUGHT §5) asks
-/// the stream, never compares ids again.
+/// private thinking. Made only by [`Stream::of`] and [`Stream::reading`], so privacy is decided once, from her identity
+/// and the room (or from whose material a role reads), and every later reader (what she learns from her own
+/// reflections stays sealed with her, PRIVACY-OF-THOUGHT §5) asks the stream, never compares ids again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Stream {
     owner: Uuid,
     id: Uuid,
     private: bool,
+    /// The mind whose material a role reads on this stream; `None` for a stream of her own activity.
+    reads: Option<Uuid>,
 }
 
 impl Stream {
@@ -51,16 +66,18 @@ impl Stream {
     pub fn of(persona: Uuid, room: Uuid) -> Self {
         let private = is_private_room(persona, room);
         // Her mind room's id is hers alone already. An open room is everyone's, so her stream there is named by both.
-        let id = if private {
-            room
-        } else {
-            let mut hers_there = [0u8; 32];
-            let (hers, there) = hers_there.split_at_mut(16);
-            hers.copy_from_slice(persona.as_bytes());
-            there.copy_from_slice(room.as_bytes());
-            Uuid::new_v5(&ROOM_STREAM_NAMESPACE, &hers_there)
-        };
-        Self { owner: persona, id, private }
+        let id = if private { room } else { Uuid::new_v5(&ROOM_STREAM_NAMESPACE, &pair(persona, room)) };
+        Self { owner: persona, id, private, reads: None }
+    }
+
+    /// The stream a role's mind (the historian) reads one source mind on (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM §12,
+    /// rule 1: one stream per security boundary). It is the role's own: its turns, its age and its lessons are the
+    /// role's, never the source's. It is always private, because what it reads is hers (rule 2: private if any source
+    /// was private); naming her mind room through [`Stream::of`] would make an open stream of the role's, since only a
+    /// mind's OWN mind room is private there. One for each source, the same on every boot, so what the role has read
+    /// of her is kept and resumed, and two sources never share a context.
+    pub fn reading(role: Uuid, source: Uuid) -> Self {
+        Self { owner: role, id: Uuid::new_v5(&READING_STREAM_NAMESPACE, &pair(role, source)), private: true, reads: Some(source) }
     }
 
     /// Whose stream it is: who she is for learning, fairness and resources, whichever stream of hers runs.
@@ -76,6 +93,33 @@ impl Stream {
     /// Her private thinking: what it holds, and what she learns from it, is hers alone.
     pub fn is_private(&self) -> bool {
         self.private
+    }
+
+    /// The mind whose material this stream reads, when it is a role's reading of her ([`Stream::reading`]): capture
+    /// and learning ask this, so a role's reading is never taken for a view of hers or a lesson of her own.
+    pub fn reads(&self) -> Option<Uuid> {
+        self.reads
+    }
+}
+
+/// A role a node's own mind plays for the minds it hosts: work that reads them and is scheduled like any mind's
+/// (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM.md, section 12). The role's mind belongs to the NODE: its id is derived
+/// from the node's durable identity, so two nodes' historians are two minds and one node's is the same after every
+/// restart (the M5, 2026-12-29: nine boots, one node identity). Never from the role's name alone, which would make
+/// every node's historian one mind (Codex, 2026-12-29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Reads a mind's episodes and distils what she keeps.
+    Historian,
+}
+
+impl Role {
+    /// This role's mind on the node whose durable identity is `node`.
+    pub fn mind_on(self, node: Uuid) -> Uuid {
+        let namespace = match self {
+            Self::Historian => Uuid::from_bytes(*b"nodes-historian-"),
+        };
+        Uuid::new_v5(&namespace, node.as_bytes())
     }
 }
 
@@ -114,5 +158,32 @@ mod tests {
             assert_ne!(hers.id(), Stream::of(saoirse, room).id(), "two minds in one room each have their own");
         }
         assert_ne!(Stream::of(kimi, here).id(), Stream::of(kimi, there).id(), "each room of hers has its own");
+        assert_eq!(Stream::of(kimi, here).reads(), None, "a stream of her own activity reads nobody");
+    }
+
+    // what this catches: a role's reading of a mind's private episodes kept on an open stream (Stream::of with her
+    // mind room is open for anyone but her, so a dream's read would be captured and learned as open material), two
+    // source minds sharing one context of the role's, a reading that is the source's own stream (it would replace
+    // her private thinking), or an id that moves between boots (what the role read of her starts from nothing).
+    #[test]
+    fn a_roles_mind_is_one_per_node_and_the_same_at_every_start() {
+        // what this catches: a role id derived from its name alone, so every node's historian is one mind and one
+        // node's dream rows could be taken for another's; or an id minted at start, so a restart loses its streams
+        let (m5, intel) = (Uuid::from_u128(0x2f0a), Uuid::from_u128(0x9bb2));
+        assert_eq!(Role::Historian.mind_on(m5), Role::Historian.mind_on(m5));
+        assert_ne!(Role::Historian.mind_on(m5), Role::Historian.mind_on(intel));
+        assert_ne!(Role::Historian.mind_on(m5), m5, "the role is a mind of the node, not the node");
+    }
+
+    #[test]
+    fn a_roles_reading_of_a_mind_is_private_the_roles_own_and_one_for_each_source() {
+        let (historian, kimi, saoirse) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        let reading = Stream::reading(historian, kimi);
+        assert_eq!((reading.owner(), reading.is_private(), reading.reads()), (historian, true, Some(kimi)));
+        assert_eq!(reading.id(), Stream::reading(historian, kimi).id(), "the same on every boot");
+        assert_ne!(reading.id(), Stream::reading(historian, saoirse).id(), "each source has its own");
+        assert_ne!(reading.id(), Stream::reading(kimi, historian).id(), "who reads whom is part of the name");
+        let never = [mind_room_id(kimi), mind_room_id(historian), Stream::of(historian, mind_room_id(kimi)).id(), historian, kimi];
+        assert!(!never.contains(&reading.id()), "never her private stream, the role's own, or the open stream her mind room would name");
     }
 }

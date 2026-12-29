@@ -415,6 +415,14 @@ pub struct TextGenerationRequest {
     #[ts(skip)]
     #[schemars(skip)]
     pub external: Option<continuum_base::external_session::ExternalKey>,
+    /// The mind whose material this turn of a role's reads (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM §12): set only in
+    /// process, by the role's own caller, beside `persona_id` (the role's mind) and never beside `room_id` or
+    /// `external`. Never read from a wire, so no remote body can claim to read a mind. The engine keeps such a turn
+    /// on the role's private stream for that source (`mind_room::Stream::reading`).
+    #[serde(skip)]
+    #[ts(skip)]
+    #[schemars(skip)]
+    pub reads: Option<uuid::Uuid>,
     /// The bound this turn is owed on the wire, sized from the MEASURED work: the mind's
     /// expected occupancy (the uncached prompt at the box's measured prefill rate plus
     /// her last output at its decode rate) with headroom — `inference::turn_bound`.
@@ -461,6 +469,7 @@ impl TextGenerationRequest {
             purpose: None,
             persona_id: None,
             external: None,
+            reads: None,
             turn_bound: None,
         }
     }

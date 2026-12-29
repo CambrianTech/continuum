@@ -154,7 +154,6 @@ mod lesson_stream;
 mod walk;
 mod in_work;
 mod basis;
-mod divergence;
 use basis::Basis;
 mod on_board;
 mod prefill_rate;

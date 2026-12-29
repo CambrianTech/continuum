@@ -397,6 +397,26 @@ mod tests {
         assert_eq!(unserved(BENCHY_HERE), Some(Measured::Unmeasured));
     }
 
+    // what this catches: a role's last hold dropped while its admitted turn still drains (a pass cancelled at an
+    // await): the turn's late end taken for the next hosting's, or an entry left behind that a later hosting inherits.
+    #[test]
+    fn a_turn_still_draining_when_her_hosting_ends_finishes_as_its_own_and_the_next_hosting_starts_clean() {
+        let registry = leaked(Registry::default());
+        let (mut hosted, hosted_at) = host(registry, Urgency::Content);
+        let a = AnswerSeq(1);
+        assert_eq!(admit(&mut hosted, AIKO, turn(a, AIKO_HERE, hosted_at)), Some(Eligible { since: hosted_at, need: Urgency::Content }));
+        registry.say(AIKO.0, Hosting::Unhosted);
+        assert_eq!(hosted.fold(hosted_at, &Unstepped), Vec::new(), "the draining turn keeps the need it was admitted at");
+        assert_eq!(hosted.on(AIKO), None, "her hosting ended: she is on no stream here");
+
+        registry.say(AIKO.0, Hosting::Hosted { need: Urgency::Content });
+        let rehosted_at = hosted_at + Duration::from_millis(5);
+        hosted.fold(rehosted_at, &Unstepped);
+        hosted.ended(AIKO, a, rehosted_at + Duration::from_millis(3), &Unstepped);
+        let b = AnswerSeq(2);
+        assert_eq!(admit(&mut hosted, AIKO, turn(b, AIKO_HERE, rehosted_at)), Some(Eligible { since: rehosted_at, need: Urgency::Content }), "the old turn's end is not the new hosting's");
+    }
+
     #[test]
     fn her_turn_inherits_her_eligibility_and_a_rehost_before_one_drain_starts_her_afresh() {
         let registry = leaked(Registry::default());
