@@ -95,6 +95,7 @@ mod tests {
             status: ModelStatus {
                 availability: Availability::Ready,
                 verified: None,
+                projector: None,
             },
         }
     }

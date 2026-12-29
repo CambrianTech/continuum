@@ -43,6 +43,7 @@ use crate::inference::llama_server::ServingSnapshot;
 use crate::provisioning::model_catalog::{CatalogError, ModelFamily, PowerMode, ProvisionModelError};
 use continuum_fetch::rate_limit::RateLimitTracker;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
+use crate::model_registry::live::{ModelCatalog, ProjectorOwed};
 use crate::system_resources::SystemResourceMonitor;
 
 /// How often the module checks whether the node has a serveable model.
@@ -79,29 +80,29 @@ enum Missing {
     Projector(Blind),
 }
 
-/// A model that serves here with no projector beside its weights.
+/// A model that serves here in an engine that has opened no projector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Blind {
     model: String,
     /// Where its weights were published.
     repo: String,
     weights: std::path::PathBuf,
+    /// Its projector, when it is on this node already (a pull, or a hand-over that failed): only to be handed over.
+    here: Option<std::path::PathBuf>,
 }
 
-/// The model `snap` serves, when its weights are here and no projector is.
-fn blind(snap: &ServingSnapshot, models: &crate::model_registry::live::ModelCatalog) -> Option<Blind> {
+/// The model `snap` serves, when its engine here sees nothing and a projector may still come to it.
+fn blind(snap: &ServingSnapshot, models: &ModelCatalog) -> Option<Blind> {
     use crate::model_registry::artifacts::{resolve_gguf_for_model, resolve_mmproj_for_model};
-    let id = snap.active_model.as_deref().filter(|_| snap.ready)?;
+    let id = snap.active_model.as_deref().filter(|id| snap.ready && crate::inference::in_process_engine::without_sight(id))?;
     let snapshot = models.snapshot();
-    let live = snapshot.get(id)?;
-    match resolve_mmproj_for_model(&live.model) {
-        Some(_) => None,
-        None => Some(Blind {
-            model: id.to_owned(),
-            repo: live.model.gguf_hint.clone().unwrap_or_else(|| id.to_owned()), // unwrap_or_else: a row with no hint is published under its own id
-            weights: resolve_gguf_for_model(&live.model)?,
-        }),
-    }
+    let live = snapshot.get(id).filter(|live| live.status.projector != Some(ProjectorOwed::Unpublished))?;
+    Some(Blind {
+        model: id.to_owned(),
+        repo: live.model.gguf_hint.clone().unwrap_or_else(|| id.to_owned()), // unwrap_or_else: a row with no hint is published under its own id
+        weights: resolve_gguf_for_model(&live.model)?,
+        here: resolve_mmproj_for_model(&live.model),
+    })
 }
 
 /// What to fetch first: a mind, then her sight, then what she remembers with.
@@ -127,16 +128,14 @@ pub struct FloorFetchModule {
     in_flight: Arc<AtomicBool>,
     last_attempt_ms: Arc<AtomicU64>,
     streak: AtomicU32,
-    models: Arc<crate::model_registry::live::ModelCatalog>,
-    /// Models no projector is published for, as the host answered: not asked again while this core runs.
-    sightless: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
+    models: Arc<ModelCatalog>,
 }
 
 impl FloorFetchModule {
     pub fn new(
         serving_rx: watch::Receiver<ServingSnapshot>,
         system: Arc<SystemResourceMonitor>,
-        models: Arc<crate::model_registry::live::ModelCatalog>,
+        models: Arc<ModelCatalog>,
     ) -> Self {
         Self {
             serving_rx,
@@ -147,7 +146,6 @@ impl FloorFetchModule {
             last_attempt_ms: Arc::new(AtomicU64::new(0)),
             streak: AtomicU32::new(0),
             models,
-            sightless: Arc::default(),
         }
     }
 
@@ -173,8 +171,7 @@ impl ServiceModule for FloorFetchModule {
 
     async fn tick(&self) -> Result<(), String> {
         let snap = self.serving_rx.borrow().clone();
-        let blind = blind(&snap, &self.models).filter(|blind| !self.sightless.lock().contains(&blind.model));
-        let lacking = missing(snapshot_has_no_candidate(&snap), blind, crate::ai::embedding::embedder_to_fetch());
+        let lacking = missing(snapshot_has_no_candidate(&snap), blind(&snap, &self.models), crate::ai::embedding::embedder_to_fetch());
         let Some(lacking) = lacking else {
             self.streak.store(0, Ordering::Relaxed);
             return Ok(());
@@ -209,7 +206,7 @@ impl ServiceModule for FloorFetchModule {
         let client = self.client.clone();
         let tracker = self.tracker.clone();
         let in_flight = self.in_flight.clone();
-        let (models, sightless) = (Arc::clone(&self.models), Arc::clone(&self.sightless));
+        let models = Arc::clone(&self.models);
 
         tokio::spawn(async move {
             struct Clear(Arc<AtomicBool>);
@@ -223,11 +220,7 @@ impl ServiceModule for FloorFetchModule {
             match lacking {
                 Missing::Floor => fetch_floor(&from).await,
                 Missing::Embedder(repo) => fetch_embedder(&from, repo).await,
-                Missing::Projector(blind) => {
-                    if fetch_projector(&from, &blind, &models).await == Sight::Unpublished {
-                        sightless.lock().insert(blind.model);
-                    }
-                }
+                Missing::Projector(blind) => fetch_projector(&from, &blind, &models).await,
             }
         });
         Ok(())
@@ -250,11 +243,23 @@ struct Source {
     tracker: Arc<parking_lot::Mutex<RateLimitTracker>>,
 }
 
+impl Source {
+    /// A fetch's answer, with the host's word on when to ask again kept.
+    fn heard<T>(&self, fetched: Result<T, ProvisionModelError>) -> Result<T, String> {
+        fetched.map_err(|error| {
+            if let ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. }) = &error {
+                self.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
+            }
+            error.to_string()
+        })
+    }
+}
+
 /// Bring the embedding model from `repo` into its own directory, where its row is looked for. It is used from the next
 /// time an embedder is resolved: a mind already awake keeps the space her vectors are in until this node restarts.
 async fn fetch_embedder(from: &Source, repo: &str) {
     let fetched = match crate::paths::ContinuumLayout::home() {
-        Ok(layout) => {
+        Ok(layout) => from.heard(
             crate::provisioning::model_catalog::provision_model(
                 &from.client,
                 &from.downloader,
@@ -264,64 +269,47 @@ async fn fetch_embedder(from: &Source, repo: &str) {
                 &layout.genome_models().join(crate::ai::embedding::CANONICAL_EMBED_MODEL),
                 &continuum_fetch::NoopProgress,
             )
-            .await
-            .map_err(|error| {
-                if let ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. }) = &error {
-                    from.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
-                }
-                error.to_string()
-            })
-        }
+            .await,
+        ),
         Err(no_home) => Err(no_home.to_string()),
     };
-    continuum_base::probe!(
-        class = "provisioning.embedder_fetch",
-        repo = repo,
-        placed = ?fetched.as_ref().ok(),
-        error = ?fetched.as_ref().err(),
-        "the embedding model was missing: fetched, or why not"
-    );
-}
-
-/// How a projector's fetch ended, as the next tick needs it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Sight {
-    Placed,
-    /// The host answered that none is published: asking again changes nothing.
-    Unpublished,
-    /// Not this time: asked again after the cooldown.
-    Failed,
+    said(repo, &fetched);
 }
 
 /// Bring the projector of the model that serves, beside its weights under their name, and hand it to the engine, which
-/// opens it between two steps. The lane serves all the while.
-async fn fetch_projector(from: &Source, blind: &Blind, models: &crate::model_registry::live::ModelCatalog) -> Sight {
+/// opens it between two steps. The lane serves all the while, and the model's row says what is owed.
+async fn fetch_projector(from: &Source, blind: &Blind, models: &ModelCatalog) {
     use crate::provisioning::model_catalog::{provision_projector, Placed};
-    let Some(dest) = crate::model_registry::artifacts::projector_of(&blind.weights) else { return Sight::Failed };
-    let fetched = provision_projector(&from.client, &from.downloader, Placed { repo: &blind.repo, dest }, &continuum_fetch::NoopProgress).await;
-    let ended = match &fetched {
+    let fetched = match (&blind.here, crate::model_registry::artifacts::projector_of(&blind.weights)) {
+        (Some(here), _) => Ok(here.clone()),
+        (None, Some(dest)) => {
+            models.projector_owed(&blind.model, Some(ProjectorOwed::Fetching));
+            provision_projector(&from.client, &from.downloader, Placed { repo: &blind.repo, dest }, &continuum_fetch::NoopProgress).await
+        }
+        (None, None) => return, // weights with no name of their own: nothing can be named after them
+    };
+    let owed = matches!(&fetched, Err(ProvisionModelError::Catalog(CatalogError::NoProjector { .. }))).then_some(ProjectorOwed::Unpublished);
+    models.projector_owed(&blind.model, owed);
+    let handed = match from.heard(fetched) {
         Ok(path) => {
             // charged to its lane first (the row's bytes), then opened by the engine that serves it
             models.attach_local_artifact(&blind.model, blind.weights.clone(), Some(path.clone()));
-            crate::inference::in_process_engine::projector_came(&blind.model, path.clone()).await;
-            Sight::Placed
+            tokio::task::block_in_place(|| crate::inference::in_process_engine::projector_came(&blind.model, &path)).map(|()| path)
         }
-        Err(ProvisionModelError::Catalog(CatalogError::NoProjector { .. })) => Sight::Unpublished,
-        Err(ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. })) => {
-            from.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
-            Sight::Failed
-        }
-        Err(_) => Sight::Failed,
+        Err(why) => Err(why),
     };
+    said(&blind.repo, &handed);
+}
+
+/// A model file was missing: whether it is here now, or why not.
+fn said(repo: &str, fetched: &Result<std::path::PathBuf, String>) {
     continuum_base::probe!(
-        class = "provisioning.projector_fetch",
-        model = blind.model.as_str(),
-        ended = ?ended,
+        class = "provisioning.fetched",
+        repo = repo,
         placed = ?fetched.as_ref().ok(),
-        error = ?fetched.as_ref().err().map(ToString::to_string),
-        "the model that serves had no projector: her sight was fetched, or why not"
+        error = ?fetched.as_ref().err(),
+        "a model file was missing: fetched, or why not"
     );
-    ended
 }
 
 /// Climb the coder ladder top-down, downloading the largest rung that fits (the 1.5B floor
@@ -432,7 +420,7 @@ mod tests {
     // what this catches (card 7e2fdf7e): a node serving a model and lacking the embedder fetched nothing, ever.
     #[test]
     fn a_node_that_serves_a_model_still_lacks_its_embedder() {
-        let blind = || Some(Blind { model: "m".into(), repo: "org/m".into(), weights: "/m/m.gguf".into() });
+        let blind = || Some(Blind { model: "m".into(), repo: "org/m".into(), weights: "/m/m.gguf".into(), here: None });
         assert_eq!(missing(false, None, Some("org/embedder")), Some(Missing::Embedder("org/embedder")));
         assert_eq!(missing(true, blind(), Some("org/embedder")), Some(Missing::Floor), "a mind first");
         assert_eq!(missing(false, blind(), Some("org/embedder")), blind().map(Missing::Projector), "then her sight");

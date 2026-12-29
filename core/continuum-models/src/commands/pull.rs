@@ -527,16 +527,12 @@ impl ModelsPull {
         // was fine. Acquired-but-not-servable is the honest state, and the detail line below
         // says so rather than leaving the caller to discover it at serve time.
         if format == PullFormat::Gguf
-            && !catalog.attach_local_artifact(&p.model_id, gguf_path.clone(), mmproj_path.clone())
+            && !catalog.attach_local_artifact(&p.model_id, gguf_path.clone(), mmproj_path)
         {
             return Err(CommandError::Internal(format!(
                 "model '{}' vanished from the live catalog during pull",
                 p.model_id
             )));
-        }
-
-        if let Some(projector) = mmproj_path {
-            crate::inference::in_process_engine::projector_came(&p.model_id, projector).await;
         }
 
         let shards_note = if shard_count > 1 {

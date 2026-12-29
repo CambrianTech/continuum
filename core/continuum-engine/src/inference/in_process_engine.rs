@@ -196,20 +196,18 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
     NODE_ENGINE.get().cloned()
 }
 
-/// `projector` came to this node for `model`: hand it to the engine serving that model now. Any other engine reads the
-/// disk as it starts.
-pub async fn projector_came(model: &str, projector: std::path::PathBuf) {
-    let Some(engine) = node_engine() else { return };
+/// `projector` is on this node for `model`: hand it to the engine serving that model now, blocking while it loads. Any
+/// other engine reads the disk as it starts.
+pub fn projector_came(model: &str, projector: &std::path::Path) -> Result<(), String> {
+    let Some(engine) = node_engine() else { return Ok(()) };
     // the adapter first: an engine that replaces it after this has read the disk, and this one's queue is then closed
-    let Some(adapter) = engine.published.read().clone().filter(|_| engine.serves(model)) else { return };
-    let Some(backend) = adapter.loaded_backend() else { return };
-    let handed = tokio::task::spawn_blocking(move || backend.see(&projector).map_err(|why| why.to_string())).await;
-    let why = match handed {
-        Ok(Ok(())) => None,
-        Ok(Err(why)) => Some(why),
-        Err(panicked) => Some(panicked.to_string()),
-    };
-    continuum_base::probe!(class = "serving.projector.came", model = model, why = ?why, "a projector was handed to the engine that serves its model");
+    let serving = engine.published.read().clone().filter(|_| engine.serves(model)).and_then(|adapter| adapter.loaded_backend());
+    serving.map_or(Ok(()), |backend| backend.see(projector).map_err(|why| why.to_string()))
+}
+
+/// Whether the engine serving `model` here has opened no projector.
+pub fn without_sight(model: &str) -> bool {
+    node_engine().is_some_and(|engine| engine.serves(model) && engine.native_projection().is_none())
 }
 
 impl InProcessEngine {
