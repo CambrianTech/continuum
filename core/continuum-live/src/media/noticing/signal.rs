@@ -105,90 +105,20 @@ mod tests {
     // attachment up to dispatch. It does not invoke a projector or score a model.
     #[tokio::test]
     async fn two_native_notices_reach_the_same_resident_stream_without_changing_text() {
-        use crate::media::{perception_registry, CameraMoment, ChosenView, VideoSource};
-        let viewer = Uuid::new_v4();
-        let call = Uuid::new_v4();
-        let room = Uuid::new_v4();
-        let track = VideoSource {
-            room,
-            call,
-            participant: "fixture".into(),
-            track: "door".into(),
-        };
-        let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
-        let mut cam = camera(SourceId(1), size, 3).unwrap();
-        let channel = Offered {
-            of: Publication {
-                activity: call,
-                channel: track.track.clone(),
-            },
-            opening: cam.opening(),
-            kind: ChannelKind::Camera,
-            newest: None,
-        };
-        let mut wants = Wants::of_mind("viewer".into());
-        wants.members(&[room]);
-        // Live attendance opens the camera without a tool call.
-        let (mut owner, reader) = state(OPENED);
-        let incarnation = StageIncarnation {
-            stage: StageId::named("openings"),
-            owner: OwnerId(viewer),
-            epoch: 1,
-        };
-        audience::enters_call(call, viewer, room);
-        assert!(wants.of(crate::media::openings::Attendance::room_only, [&channel]).0.is_empty(), "a call id cannot stand for her room");
-        use crate::media::{luma_ring, rings::OpenedRing, frame_block::open_luma};
-        use continuum_frame::LumaGeometry;
-        use continuum_frame_block::luma::{AnnouncedLuma, LumaWriter, NewLumaRing};
-        let pages = continuum_blocks::fixtures::Pages(continuum_blocks::TierKind::Ram);
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("luma");
-        let geometry = LumaGeometry {
-            width: 4.try_into().unwrap(),
-            height: 2.try_into().unwrap(),
-            slots: 2.try_into().unwrap(),
-        };
-        let (source, generation) = (SourceId(1), Generation(1));
-        let mut writer = LumaWriter::create(NewLumaRing { path: path.clone(), source, generation, geometry }).unwrap();
-        let luma = open_luma(&pages, &AnnouncedLuma { path, source, generation, geometry }).unwrap();
-        let rings = luma_ring::rings();
-        rings.open(channel.of.clone(), OpenedRing { reader: luma, per_second: 5, opened_by: cam.opening(), clock: () });
-        let channels = crate::media::channels::node();
-        let asked = crate::media::channels::Asked::default();
-        asked.says(viewer, &wants);
-        assert!(asked.wanted(&channel.of, ChannelKind::Camera, Uuid::new_v4()));
-        let opened = channels.opened(viewer, &mut wants);
-        assert_eq!(opened.0.len(), 1);
-        assert_eq!(opened.0[0].grant.room(), room);
-        assert_eq!(opened.0[0].of.activity, call);
-        owner.publish(
-            opened,
-            Provenance {
-                by: RunId {
-                    incarnation: incarnation.clone(),
-                    seq: 1,
-                },
-                from: Vec::new(),
-            },
-        );
-
+        use crate::media::{perception_registry, CameraMoment, ChosenView};
+        let (viewer, room) = (Uuid::new_v4(), Uuid::new_v4());
+        let mut camera = crate::media::noticing::fixture::CameraCall::open(viewer, room, 1, "door");
+        let (call, size, track, channel) = (camera.call, camera.size, camera.track.clone(), camera.channel.clone());
+        let (rings, channels) = (crate::media::luma_ring::rings(), crate::media::channels::node());
+        let reader = camera.opened.clone();
         let registry = perception_registry();
-        let mut watch = crate::media::noticing::Watch::default();
         let mut previous: Option<CameraSignal> = None;
-        for (seq, luma) in [(1, 16), (2, 220)] {
-            let lease = cam.shoot(seq, luma).unwrap();
-            let surface = lease.frame().desc;
-            let original = lease.plane(0).unwrap().as_ptr();
+        for luma in [16, 220] {
             // The reduced luminance intentionally never changes. The full surfaces do.
             // Only a real publication, independent of the change detector, can wake this look.
-            let entry = continuum_frame::LumaEntry {
-                seq: surface.id.seq, captured_at: surface.captured_at, full_frame: true,
-            };
-            let note = writer.push(entry, |plane| plane.fill(80)).unwrap();
-            assert!(rings.note(&channel.of, cam.opening(), note));
-            let mut events = watch.look(rings).into_iter().filter(|e| e.sample.of == channel.of);
-            let event = Arc::new(events.next().unwrap());
-            assert!(events.next().is_none());
+            let crate::media::noticing::fixture::Shot { notice: event, lease } = camera.shoot(luma);
+            let surface = lease.frame().desc;
+            let original = lease.plane(0).unwrap().as_ptr(); // a shot frame has its luma plane
             assert_eq!(event.change, Change::Frame);
             assert_eq!(event.sample.seq, surface.id.seq);
             let signal = CameraSignal::receive(viewer, event.clone(), &reader).unwrap();
@@ -238,10 +168,10 @@ mod tests {
         audience::enters_call(call, viewer, room);
         let old = previous.unwrap();
         assert!(old.current().is_none(), "leaving and rejoining before a chooser tick still ends the grant");
-        let next = channels.opened(viewer, &mut wants);
+        let next = channels.opened(viewer, &mut camera.wants);
         assert_ne!(next.0[0].grant, old.channel_grant());
-        owner.publish(next, Provenance {
-            by: RunId { incarnation, seq: 2 },
+        camera.owner.publish(next, Provenance {
+            by: RunId { incarnation: camera.incarnation.clone(), seq: 2 },
             from: Vec::new(),
         });
         registry.remove(&viewer);
@@ -252,7 +182,7 @@ mod tests {
         let signal = CameraSignal::receive(viewer, Arc::new(fresh), &reader).unwrap();
         let mut waiting = std::pin::pin!(signal.live_view());
         assert!(futures::poll!(waiting.as_mut()).is_pending());
-        rings.close(&channel.of, cam.opening());
+        rings.close(&channel.of, camera.cam.opening());
         assert!(matches!(futures::poll!(waiting.as_mut()), std::task::Poll::Ready(None)));
         audience::leaves(call, viewer);
     }

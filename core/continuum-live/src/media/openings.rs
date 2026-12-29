@@ -63,7 +63,7 @@ impl Attendance {
         Self { room, visit: Some(Stay::begins()) }
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-fixtures"))]
     pub(crate) fn room_only(room: Uuid) -> Option<Self> {
         Some(Self::native(room))
     }

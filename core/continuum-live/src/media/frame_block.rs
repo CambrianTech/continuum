@@ -7,7 +7,7 @@
 //! claim is `continuum_kernel`'s `Topology`; this names the pair once so every holder of a frame says one type.
 
 use continuum_blocks::{Region, RegionRefusal, Regions, TierKind};
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 use continuum_frame_block::luma::AnnouncedLuma;
 use continuum_frame_block::voice::VoiceRing;
 use continuum_frame_block::RingError;
@@ -54,7 +54,7 @@ pub enum Unheld {
 }
 
 /// A test's luma ring, mapped as a consumer of an announced file maps one.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-fixtures"))]
 pub fn open_luma(regions: &dyn Regions, announced: &AnnouncedLuma) -> Result<LumaReader, Unheld> {
     Ok(LumaReader::over(regions.opened(announced.map()?)?, announced)?)
 }
