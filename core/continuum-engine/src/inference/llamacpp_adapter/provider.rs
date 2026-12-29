@@ -130,6 +130,7 @@ impl AIProviderAdapter for LlamaCppAdapter {
             purpose: Some("warmup".to_string()),
             persona_id: None,
             external: None,
+            reads: None,
             turn_bound: None,
         };
         // A warm-up decode states no think term: the model's own default, as it always ran.

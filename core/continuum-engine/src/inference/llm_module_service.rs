@@ -411,6 +411,7 @@ pub(super) async fn run_adapter_inference(
         tool_choice: None,
         response_format: None,
         external: None,
+        reads: None,
         active_adapters: None,
         request_id: request.request_id,
         user_id: None,
