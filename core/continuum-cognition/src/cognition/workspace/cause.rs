@@ -599,6 +599,40 @@ mod stimulus_tests {
         assert!(!burst.place_notice(uuid::Uuid::new_v4()));
     }
 
+    #[tokio::test]
+    async fn a_consumed_camera_can_refresh_the_same_attributed_line() {
+        use continuum_live::media::{noticing::fixture::CameraCall, CameraMoment};
+        let mut burst = Burst::from("original question");
+        let room = burst.room.as_uuid();
+        let viewer = Uuid::new_v4();
+        let source = TurnSource { room, event: Uuid::new_v4(), lamport: 1 };
+        let line = BurstTurn::attributed(false, "first", "what changed?", None).from_event(source);
+        burst.turns.push(line);
+        let count = burst.turns.len();
+        let mut camera = CameraCall::open(viewer, room, 6752, "refresh");
+        let mut look = |luma| {
+            let shot = camera.shoot(luma);
+            let signal = camera.signal(shot.notice).expect("fixture grants this viewer"); // JUSTIFIED: CameraCall opens the track
+            camera.show(shot.lease);
+            let head = signal.observation_for(CameraMoment::Latest).expect("published frame"); // JUSTIFIED: just shown
+            signal.glance(head).expect("authorized camera") // JUSTIFIED: same viewer and room
+        };
+        let first = look(16);
+        let (_, receipt) = first.consumption();
+        assert!(burst.attach_view(source, first).is_ok());
+        let early = look(90);
+        assert!(burst.attach_view(source, early).is_err(), "a pending selection owns its slot");
+        let held = burst.camera.as_ref().expect("attached camera"); // JUSTIFIED: attachment succeeded
+        let views = held.selection.camera();
+        let frame = views.views()[0].acquire(viewer, room).expect("live frame"); // JUSTIFIED: published above
+        frame.permit.consumed();
+        assert!(receipt.observed());
+        let fresh = look(220);
+        assert!(burst.attach_view(source, fresh).is_ok());
+        assert!(!burst.can_refresh_view(), "the replacement has its own receipt");
+        assert_eq!(burst.turns.len(), count);
+    }
+
     #[test]
     fn a_visual_refresh_tracks_new_same_room_input_even_when_words_repeat() {
         let mut burst = Burst::from("original question");
@@ -619,7 +653,8 @@ mod stimulus_tests {
         assert!(burst.place_view_source(source, Uuid::new_v4()));
         assert_eq!(burst.turns.len(), count + 1);
         assert!(!burst.place_view_source(TurnSource { room: Uuid::new_v4(), ..source }, Uuid::new_v4()));
-        burst.turns.push(burst.turns[count].clone());
+        let again = burst.turns[count].clone();
+        burst.turns.push(again);
         assert!(!burst.place_view_source(source, Uuid::new_v4()));
     }
 
