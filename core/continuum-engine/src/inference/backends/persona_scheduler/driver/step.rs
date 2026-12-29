@@ -101,6 +101,9 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
+        if let (Some(_), Phase::Decoding { .. }) = (prefill_from, &turn.phase) {
+            self.say_read_cost(); // her prefill landed: what it measured is readable before her answer ends
+        }
         self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, frame: self.lane.frame() });
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };

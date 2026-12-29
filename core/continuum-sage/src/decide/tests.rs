@@ -322,8 +322,9 @@ fn a_read_cost_by_depth_is_this_incarnations_unswitched_prefill_steps() {
     use super::cases::lane_history::{LaneHistory, Observation, Views};
     let step = |at: u64, prefill: bool, switched: bool| Observation::Stepped { mind: 1u8, took: Duration::from_millis(512), tokens: 512, at, prefill, switched };
     let mut history = LaneHistory::new(Views::default());
-    assert_eq!(history.depth_cost(), None);
+    assert_eq!((history.depth_cost(), history.write_cost()), (None, Measured::Unmeasured));
     history.observe(step(0, false, false));
+    assert_eq!(history.write_cost(), Measured::Value(0.001), "512 tokens written in 512 ms");
     history.observe(step(0, true, true));
     assert_eq!(history.depth_cost(), None, "a decode step and a switched step are not a read's cost");
     for at in [1_024, 1_536, 70_000] {
