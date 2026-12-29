@@ -251,8 +251,8 @@ struct Driver<'c, 'm> {
     live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
-    /// Where the lane's measured read and write cost is said, and the model it is said for (inference/read_cost.rs).
-    read_cost: (crate::inference::read_cost::Said, Arc<str>),
+    /// Where the lane's measured read and write cost is said (inference/read_cost.rs).
+    read_cost: crate::inference::read_cost::Said,
     /// What its streams cost, said to the record the next launch prices from (`stream_cost`).
     cost: crate::inference::stream_cost::Engine,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
@@ -475,7 +475,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         store: Some(store),
         live,
         model_id: config.model.clone(),
-        read_cost: (read_cost, Arc::from(config.model.as_str())), // cold: once, when the engine thread starts
+        read_cost,
         cost,
         stopping: false,
         learning: learning::Learning::default(),
