@@ -213,7 +213,7 @@ impl Perception {
             );
 
             publish_planes(
-                crate::media::VideoSource {
+                &crate::media::VideoSource {
                     room: audience.room,
                     call: audience.call,
                     participant: frame.speaker_id,

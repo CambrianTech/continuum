@@ -249,7 +249,7 @@ mod tests {
         let mut binding = Binding::new(1);
         let receipt = Consumption::default();
         let plan = VisualPlan {
-            permits: vec![binding.permit(&1).unwrap().tracked(receipt.clone())],
+            permits: vec![binding.permit(&1).unwrap().tracked(&receipt)],
             segments: Vec::new(),
             text: Vec::new(),
         };
@@ -287,7 +287,7 @@ mod tests {
         use continuum_frame_block::delivery::{Binding, Consumption};
         let binding = Binding::new(1);
         let receipt = Consumption::default();
-        cursor.plan.permits.push(binding.permit(&1).unwrap().tracked(receipt.clone()));
+        cursor.plan.permits.push(binding.permit(&1).unwrap().tracked(&receipt));
         let first = span(0, 0..2, None, 40..42);
         let frame = span(1, 2..170, Some(0..168), 42..56);
         let last = span(2, 170..173, None, 56..59);

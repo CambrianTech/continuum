@@ -21,6 +21,12 @@ pub(super) static HOLD_MUSIC_SAMPLES: Lazy<Vec<i16>> = Lazy::new(|| {
     match hound::WavReader::new(cursor) {
         Ok(mut reader) => {
             let samples: Vec<i16> = reader.samples::<i16>().filter_map(|s| s.ok()).collect();
+            clog_info!(
+                "Loaded hold music: {} samples ({:.1}s at {}Hz)",
+                samples.len(),
+                samples.len() as f32 / AUDIO_SAMPLE_RATE as f32,
+                AUDIO_SAMPLE_RATE
+            );
             samples
         }
         Err(e) => {

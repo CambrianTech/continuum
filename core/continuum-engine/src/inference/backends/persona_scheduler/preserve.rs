@@ -471,8 +471,9 @@ mod tests {
         let manifest = next_manifest(&older, &older, &written);
         let mut tried = Vec::new();
         let parked = resume_published(manifest, |_, entry| {
-            tried.push(entry.record.clone());
-            (entry.record != "other-refused.cpb").then_some(entry.record)
+            let restored = entry.record != "other-refused.cpb";
+            tried.push(entry.record);
+            restored.then_some(())
         });
         assert_eq!(tried, ["compact.cpb", "other-refused.cpb", "other-old.cpb"]);
         assert_eq!(parked.len(), 2);

@@ -50,6 +50,6 @@ impl FrameSource for CameraView {
         };
         // The producer hands over the held range and says nothing of a projector. Boxed once, here.
         let (hold, framed) = lease.for_fit(view.region).map_err(|_| Unacquired::Unfit)?;
-        Ok(Acquired { view, framed, hold: Box::new(hold), permit: permit.tracked(self.receipt.clone()) })
+        Ok(Acquired { view, framed, hold: Box::new(hold), permit: permit.tracked(&self.receipt) })
     }
 }

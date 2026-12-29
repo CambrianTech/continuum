@@ -13,8 +13,8 @@ fn viewers_of<'a>(source: &VideoSource, viewers: &'a [Uuid]) -> impl Iterator<It
 
 /// A viewer receives the original lease, never a rasterized or encoded copy.
 /// A publication with no other viewer need not even construct a frame key.
-pub fn publish_planes(source: VideoSource, viewers: &[Uuid], lease: Lease) {
-    let mut recipients = viewers_of(&source, viewers).peekable();
+pub fn publish_planes(source: &VideoSource, viewers: &[Uuid], lease: Lease) {
+    let mut recipients = viewers_of(source, viewers).peekable();
     if recipients.peek().is_none() {
         return;
     }
@@ -24,7 +24,7 @@ pub fn publish_planes(source: VideoSource, viewers: &[Uuid], lease: Lease) {
     for viewer in recipients {
         registry.handle(viewer).retain_frame(source.clone(), frame.clone());
     }
-    super::luma_ring::rings().delivered(&super::rings::Publication { activity: source.call, channel: source.track }, opening, id);
+    super::luma_ring::rings().delivered(&super::rings::Publication { activity: source.call, channel: Arc::clone(&source.track) }, opening, id);
 }
 
 /// An update crossing from the bridge reader to the SAGE perception worker.
@@ -140,17 +140,25 @@ mod tests {
 
     use super::super::frame::FrameDescriber;
 
-    // Still-image fixtures exercise the separate encoded image consumer.
-    fn encoded(describe: bool, source: VideoSource, viewers: &[Uuid], frame: MediaFrame, mime: &str, now_ms: u64) {
-        for viewer in viewers_of(&source, viewers) {
-            perception_registry().handle(viewer).observe(
-                source.clone(),
-                frame.clone(),
-                crate::runtime::shared_compute::global(),
-                describe.then(|| Arc::new(StubDescriber) as Arc<dyn FrameDescriber>),
-                mime,
-                now_ms,
-            );
+    /// Still-image fixtures exercise the separate encoded image consumer.
+    struct Still {
+        source: VideoSource,
+        jpeg: MediaFrame,
+        describer: Option<Arc<dyn FrameDescriber>>,
+    }
+
+    impl Still {
+        fn of(source: VideoSource, jpeg: Vec<u8>) -> Self {
+            Self { source, jpeg: MediaFrame::from_bytes(jpeg), describer: Some(Arc::new(StubDescriber)) }
+        }
+
+        fn shown_to(&self, viewers: &[Uuid]) {
+            for viewer in viewers_of(&self.source, viewers) {
+                let Self { source, jpeg, describer } = self;
+                let compute = crate::runtime::shared_compute::global();
+                let (source, jpeg) = (VideoSource::clone(source), MediaFrame::clone(jpeg));
+                perception_registry().handle(viewer).observe(source, jpeg, compute, describer.as_ref().map(Arc::clone), "image/jpeg", 0);
+            }
         }
     }
 
@@ -170,7 +178,7 @@ mod tests {
         for viewer in [a, b] {
             audience::enters(track.call, viewer);
         }
-        publish_planes(track.clone(), &[speaker, a, b], lease);
+        publish_planes(&track, &[speaker, a, b], lease);
         let registry = perception_registry();
         assert!(registry.get(&speaker).is_none());
         let read = |viewer| {
@@ -196,7 +204,7 @@ mod tests {
         let viewer = Uuid::new_v4();
         let pixels = jpeg(80, 60);
         let expected = MediaFrame::from_bytes(pixels.clone());
-        encoded(false, source("camera"), &[viewer], MediaFrame::from_bytes(pixels), "image/jpeg", 0);
+        Still { describer: None, ..Still::of(source("camera"), pixels) }.shown_to(&[viewer]);
         let buffer = perception_registry().get(&viewer).expect("camera delivered");
         let views = buffer.current_percepts(Uuid::from_u128(11), &crate::runtime::shared_compute::global());
         assert_eq!(views.len(), 1);
@@ -214,7 +222,7 @@ mod tests {
         let b = Uuid::new_v4();
         let human = "human-speaker-not-a-persona";
 
-        encoded(true, source(human), &[a, b], MediaFrame::from_bytes(jpeg(80, 60)), "image/jpeg", 0);
+        Still::of(source(human), jpeg(80, 60)).shown_to(&[a, b]);
 
         let compute = crate::runtime::shared_compute::global();
         let mut hashes = Vec::new();
@@ -247,13 +255,7 @@ mod tests {
         let other = Uuid::new_v4();
 
         // The speaker is one of the viewers (it's a persona in the call).
-        encoded(true,
-            source(&speaker.to_string()),
-            &[speaker, other],
-            MediaFrame::from_bytes(jpeg(50, 40)),
-            "image/jpeg",
-            0,
-        );
+        Still::of(source(&speaker.to_string()), jpeg(50, 40)).shown_to(&[speaker, other]);
 
         assert!(
             perception_registry().get(&speaker).is_none(),
@@ -285,7 +287,7 @@ mod tests {
     // panic) — a frame arriving before any persona has joined simply goes nowhere.
     #[tokio::test]
     async fn fan_out_to_no_viewers_is_a_noop() {
-        encoded(true, source("someone"), &[], MediaFrame::from_bytes(jpeg(20, 20)), "image/jpeg", 0);
+        Still::of(source("someone"), jpeg(20, 20)).shown_to(&[]);
         // Nothing to assert beyond "did not panic / created nothing" — a fresh id has no buffer.
         assert!(perception_registry().get(&Uuid::new_v4()).is_none());
     }

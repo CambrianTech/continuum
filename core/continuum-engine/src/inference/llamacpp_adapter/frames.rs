@@ -350,6 +350,7 @@ mod wire_tests {
         let viewer = uuid::Uuid::from_u128(5);
         let room = uuid::Uuid::from_u128(8);
         let views: Arc<[Box<dyn FrameSource>]> = vec![Box::new(Pending) as Box<dyn FrameSource>].into();
+        let camera = |viewer, room| CameraViews::new(viewer, room, Arc::clone(&views));
         let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "same")]);
         request.persona_id = Some(viewer.to_string());
         request.room_id = Some(room.to_string());
@@ -364,19 +365,19 @@ mod wire_tests {
             vec![reply.clone(), ContentPart::Text { text: " ".into() }],
         ] {
             request.messages[0].content = MessageContent::Parts(parts);
-            assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, room, views.clone()), 0).is_err());
+            assert!(FrameInputs::attach_camera(&mut request, &camera(viewer, room), 0).is_err());
         }
         let mut bare = request.clone();
         bare.messages[0].content = MessageContent::Parts(vec![reply.clone()]);
-        let placed = FrameInputs::attach_camera(&mut bare, &CameraViews::new(viewer, room, views.clone()), 0).unwrap();
+        let placed = FrameInputs::attach_camera(&mut bare, &camera(viewer, room), 0).unwrap();
         assert!(placed.blank);
         assert!(FrameInputs::can_place(&bare, 0));
         request.messages[0].content = MessageContent::Parts(vec![reply, observation]);
         let other = uuid::Uuid::from_u128(9);
         assert_ne!(Stream::of(viewer, room), Stream::of(viewer, other));
-        assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, other, views.clone()), 0).is_err());
-        assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(other, room, views.clone()), 0).is_err());
-        let placed = FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, room, views), 0).unwrap();
+        assert!(FrameInputs::attach_camera(&mut request, &camera(viewer, other), 0).is_err());
+        assert!(FrameInputs::attach_camera(&mut request, &camera(other, room), 0).is_err());
+        let placed = FrameInputs::attach_camera(&mut request, &camera(viewer, room), 0).unwrap();
         assert_eq!(placed.request, request.request_id);
     }
 
