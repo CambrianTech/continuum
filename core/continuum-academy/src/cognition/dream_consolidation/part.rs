@@ -124,7 +124,7 @@ pub(super) mod tests {
             bands.observe(Chunk { tokens: size, at, took: Duration::from_micros((size as f64 * us(at + size / 2)) as u64) });
         }
         let Some(read) = bands.measured() else { panic!("chunks were kept") };
-        Parts::Measured(Some(Arc::new(ReadCost { model: "m".into(), read, write: Some(Duration::from_millis(write_ms)) })))
+        Parts::Measured(Some(Arc::new(ReadCost { read, write: Some(Duration::from_millis(write_ms)) })))
     }
 
     /// The Intel Mac as measured on 2026-12-29: 25.2 ms a token and 9.0e-4 ms more per token of depth, read to 61k.
@@ -169,7 +169,7 @@ pub(super) mod tests {
         // what this catches: an answer taken as free, which makes many tiny parts look cheapest, or a review of her
         // beliefs cut to a part of observations it does not have
         let Parts::Measured(Some(cost)) = intel_mac() else { panic!("measured") };
-        let silent = Parts::Measured(Some(Arc::new(ReadCost { write: None, ..ReadCost::clone(&cost) })));
+        let silent = Parts::Measured(Some(Arc::new(ReadCost { write: None, read: cost.read.clone() })));
         assert_eq!(part(&silent, 50_000).1, By::Smallest);
         assert_eq!(next_part(&intel_mac(), HEAD, 0, 9_000), Part { bytes: 9_000, by: By::Window });
         assert_eq!(next_part(&Parts::Window, HEAD, 50_000, 9_000), Part { bytes: 9_000, by: By::Window });
