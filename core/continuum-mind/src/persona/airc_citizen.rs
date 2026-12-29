@@ -376,6 +376,7 @@ impl StubAircCitizen {
     /// Fail the first `errors.len()` `subscribed_rooms` calls with these errors, in order —
     /// then answer normally (card 55b808b7): a daemon that is starting times out RPCs before
     /// it answers them. Tests inject `DaemonClient(ClientError::Timeout)` for the wait path.
+    #[cfg(test)] // a test-only fixture knob (contract_shape counts an owned-Vec pub fn in production code; this one exists solely for tests)
     pub fn with_subscribed_rooms_errors(mut self, errors: Vec<AircError>) -> Self {
         self.subscribed_rooms_errors = std::sync::Mutex::new(errors);
         self

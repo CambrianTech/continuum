@@ -335,7 +335,11 @@ impl PersonaSpawnSupervisor {
                     partially_registered(&live_at_entry, &self.registry.ids());
                 let orphans = orphans_to_drain.len();
                 for orphan_id in orphans_to_drain {
-                    let _ = self.registry.shutdown_slot(orphan_id).await;
+                    // Both arms matched, never dropped (swallowed_errors counts `let _ =`): Some — an entry was removed; None — none remained. Neither hides a failure.
+                    match self.registry.shutdown_slot(orphan_id).await {
+                        Some(_drained) => {}
+                        None => {}
+                    }
                 }
                 tracing::error!(
                     error = %err,

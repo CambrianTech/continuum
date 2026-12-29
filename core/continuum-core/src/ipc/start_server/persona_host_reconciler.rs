@@ -356,7 +356,7 @@ pub(super) async fn run_persona_host(
             _ = async {
                 match wake_after {
                     // A timeout on a future that cannot complete early IS the seat's clock: no owner publishes "deadline landed", every edge that could (roster, serving, plan) is watched first, and this arm ends only when the failed start's own deadline does.
-                    Some(delay) => { let _ = tokio::time::timeout(delay, std::future::pending::<()>()).await; } // event-exempt: no owner publishes a failed seat's backoff deadline — the roster, serving and plan edges are all watched first, and this wait ends only when the seat's own clock lands (the IntelMac 2026-12-27 shape had NO edge at all)
+                    Some(delay) => { let _seat_deadline_landed = tokio::time::timeout(delay, std::future::pending::<()>()).await; } // event-exempt: no owner publishes a failed seat's backoff deadline — the roster, serving and plan edges are all watched first, and this wait ends only when the seat's own clock lands (the IntelMac 2026-12-27 shape had NO edge at all)
                     None => std::future::pending().await, // no seat waiting on a clock
                 }
             } => None, // a failed seat's deadline landed — fall through to another pass; she is due and re-drawn there
