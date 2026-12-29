@@ -33,11 +33,17 @@ impl BufferType {
         (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_str())
     }
 
-    /// Whether the CPU is the device that computes on these bytes.
+    /// Whether the CPU is the device that computes on these bytes. ggml's plain CPU memory names no device
+    /// (`ggml_backend_cpu_buffer_type`): host memory no device claims is the CPU's.
     pub fn is_cpu(&self) -> bool {
         // SAFETY: a buffer type is a process-lifetime singleton; its device, when it has one, is too.
         let device = unsafe { sys::ggml_backend_buft_get_device(self.0.as_ptr()) };
-        !device.is_null() && unsafe { sys::ggml_backend_dev_type(device) } == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU
+        if device.is_null() {
+            return self.is_host();
+        }
+        // SAFETY: the device just read, not null.
+        let kind = unsafe { sys::ggml_backend_dev_type(device) };
+        kind == sys::ggml_backend_dev_type_GGML_BACKEND_DEVICE_TYPE_CPU
     }
 
     /// Whether these bytes are host memory (RAM), not device memory.
@@ -128,5 +134,21 @@ impl Context<'_> {
             }
             return Ok(());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // what this catches (card c156da58): ggml's plain CPU memory taken for a GPU's because it names no device, so a
+    // model on the CPU kept the library's 4 threads on a 6-core machine (IntelMac at 87025f99c).
+    #[test]
+    fn plain_cpu_memory_is_the_cpus() {
+        // SAFETY: returns a process-lifetime singleton.
+        let plain = unsafe { sys::ggml_backend_cpu_buffer_type() };
+        let plain = BufferType(NonNull::new(plain).expect("ggml always has its CPU buffer type"));
+        assert!(plain.device().is_none(), "ggml names a device now: this case has gone");
+        assert!(plain.is_cpu());
     }
 }
