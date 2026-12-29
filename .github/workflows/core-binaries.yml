@@ -85,6 +85,7 @@ permissions:
 jobs:
   publication-scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
@@ -151,7 +152,9 @@ jobs:
     # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
     # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
     # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 150 }}
+    # A Mac leg took 54 min at most (9 legs, 2026-12-28). One whose downloads had stalled built for 100 min and held back
+    # its platform's next build, so a Mac's limit is twice the longest seen.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 110 }}
     permissions:
       contents: write
       actions: read
@@ -296,13 +299,10 @@ jobs:
               --bin continuum-core-server --bin continuum-mcp --bin forge-custodian \
               $CONTINUUM_FEATURES
           fi
-          if [ "$RUNNER_OS" = Windows ]; then
-            # The Windows handoff stages the voice sidecar beside the core and refuses a core
-            # without it (continuum.rs, PreparedCoreService::stage), as start-server.sh's warm
-            # build provides it.
-            cargo build --locked --manifest-path core/livekit-bridge/Cargo.toml --bin livekit-bridge --release
-            cargo test --locked --release -p livekit-bridge --bin livekit-bridge
-          fi
+          # The media bridge a core starts beside itself: a node without it has no sound and no picture in a call. Every
+          # package carries its own build's (continuum-host/src/media_bridge.rs); Windows refuses a core without one.
+          cargo build --locked --manifest-path core/livekit-bridge/Cargo.toml --bin livekit-bridge --release
+          cargo test --locked --release -p livekit-bridge --bin livekit-bridge
 
       # Saved when this build made it: nothing was restored, or what was is not what this build would make.
       - name: Save the compiled engine
@@ -460,10 +460,11 @@ jobs:
             [ "$RUNNER_OS" = Windows ] && [ "$bin" = continuum ] && from="$RUNNER_TEMP/cli"
             cp "$from/$bin$exe" "$stage/"
           done
+          cp "$target_dir/release/livekit-bridge$exe" "$stage/"
           runtime_libs=""
           if [ "$RUNNER_OS" = Windows ]; then
             set +u; source tools/scripts/lib/windows-build-env.sh; set -u   # dumpbin and CUDA_PATH (no nounset, as in the Build step)
-            cp "$target_dir/release/livekit-bridge.exe" tools/scripts/start-livekit-windows.ps1 "$stage/"
+            cp tools/scripts/start-livekit-windows.ps1 "$stage/"
             cp -R "$RUNNER_TEMP/published-engine" "$stage/engine"
             # The same dependency owner used by the engine captures every bin,
             # including the first CLI and its non-OS VC/OpenMP redistributables.
@@ -477,7 +478,7 @@ jobs:
             # A downloaded binary must launch on a Mac that has nothing but macOS: every linked
             # library is the system's. Homebrew openssl (/usr/local or /opt/homebrew) was linked
             # until the cloud TTS crate left (card ab567967); this keeps anything like it out.
-            for bin in continuum-core-server continuum continuum-mcp forge-custodian; do
+            for bin in continuum-core-server continuum continuum-mcp forge-custodian livekit-bridge; do
               foreign="$(otool -L "$stage/$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)"
               if [ -n "$foreign" ]; then
                 echo "::error::$bin links libraries a plain Mac does not have:"; echo "$foreign"; exit 1
@@ -646,6 +647,7 @@ jobs:
   publish-script-test:
     name: publish script failure paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -659,6 +661,7 @@ jobs:
     # published (715874db2 still shipped arm64). Only legs that were built have an artifact.
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # 28 s when nothing is owed; a leg it republishes uploads up to a package
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -681,6 +684,7 @@ jobs:
     # One platform's run prunes for all: two at once would each delete what the other just did.
     if: ${{ !cancelled() && github.event_name != 'pull_request' && inputs.platform == 'macos-arm64' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -715,6 +719,7 @@ jobs:
       success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/canary' &&
       vars.CORE_BINARIES_HOURLY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # it holds the one admission: hung, no platform builds again
     permissions:
       contents: read
       actions: write
