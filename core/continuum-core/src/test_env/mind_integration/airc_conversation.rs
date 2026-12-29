@@ -67,10 +67,10 @@ async fn membership_commands_refresh_the_callers_runtime_without_moving_focus() 
             use continuum_live::media::openings::{ChannelKind, Wanted};
             use crate::persona::senses::{Act, Choice};
             let mut moved = continuum_live::media::channels::node().asked.moved();
-            let choice = Choice { activity, act: Act::Open, wanted: Wanted::Every(ChannelKind::Camera) };
+            let choice = || Choice { activity, act: Act::Open, wanted: Wanted::Every(ChannelKind::Camera) };
             tokio::time::timeout(std::time::Duration::from_secs(5), async {
                 loop {
-                    if channels.choose(choice.clone()).await.expect("chooser running").is_ok() == present {
+                    if channels.choose(choice()).await.expect("chooser running").is_ok() == present {
                         break;
                     }
                     moved.changed().await.expect("demand still published");

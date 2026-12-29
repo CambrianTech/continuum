@@ -114,6 +114,6 @@ impl CameraCall {
 
     /// Her copy of the frame's planes arrives: the surface a waiting look becomes ready on.
     pub fn show(&self, lease: Lease) {
-        perception_ingest::publish_planes(self.track.clone(), &[self.viewer], lease);
+        perception_ingest::publish_planes(&self.track, &[self.viewer], lease);
     }
 }

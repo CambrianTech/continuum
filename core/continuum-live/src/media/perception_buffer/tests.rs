@@ -751,14 +751,15 @@
         use crate::media::CameraMoment::Latest;
         let buffer = PerceptionBuffer::new(AMBIENT);
         let track = source("alice");
+        let seed = |frame| buffer.seed_frame_for_test(VideoSource::clone(&track), frame);
         let mut cam = camera(3);
         let delayed = shot(&mut cam, 3, 16);
-        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 4, 80));
+        seed(shot(&mut cam, 4, 80));
         let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
         assert!(buffer.head_planes(&view, Latest).is_some());
-        buffer.seed_frame_for_test(track.clone(), delayed);
+        seed(delayed);
         assert!(buffer.head_planes(&view, Latest).is_none());
-        buffer.seed_frame_for_test(track, shot(&mut cam, 5, 99));
+        seed(shot(&mut cam, 5, 99));
         assert!(buffer.head_planes(&view, Latest).is_some());
     }
 
@@ -767,8 +768,9 @@
         use crate::media::{CameraMoment::{Exact, Latest}, rings::Publication, noticing::SampleRef};
         let buffer = PerceptionBuffer::new(AMBIENT);
         let track = source("alice");
+        let seed = |frame| buffer.seed_frame_for_test(VideoSource::clone(&track), frame);
         let mut cam = camera(2);
-        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 3, 16));
+        seed(shot(&mut cam, 3, 16));
         let view = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
         let id = view.surface.id;
         let mut sample = SampleRef {
@@ -782,7 +784,7 @@
         sample.full_frame = false;
         assert!(!view.matches_sample(&sample, Exact));
         sample.full_frame = true;
-        buffer.seed_frame_for_test(track.clone(), shot(&mut cam, 4, 80));
+        seed(shot(&mut cam, 4, 80));
         let next = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
         assert!(next.matches_sample(&sample, Latest));
         assert!(buffer.matching_head(&sample, Exact).is_none());
@@ -792,7 +794,7 @@
         assert!(!next.matches_sample(&sample, Latest));
         sample.seq = id.seq;
         let mut replacement = camera(2);
-        buffer.seed_frame_for_test(track.clone(), shot(&mut replacement, 5, 99));
+        seed(shot(&mut replacement, 5, 99));
         let after = buffer.observations(track.room, &LookScope::Everyone).pop().unwrap();
         assert!(!after.matches_sample(&sample, Latest));
         assert!(buffer.matching_head(&sample, Latest).is_none());

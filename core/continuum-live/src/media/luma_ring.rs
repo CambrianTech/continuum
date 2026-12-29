@@ -349,8 +349,7 @@ mod tests {
             spacing: std::time::Duration::from_millis(300),
             most: 2,
         };
-        let history = VecDeque::from(notes.clone());
-        let picked = window.pick(&history);
+        let picked = window.pick(&notes);
         assert_eq!(picked.iter().map(|note| note.entry.seq.0).collect::<Vec<_>>(), [3, 1]);
         let mut glance = Glance {
             ask: Ask { reader: uuid::Uuid::from_u128(2), of: camera() },

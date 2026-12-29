@@ -381,7 +381,7 @@
             let focus = airc.join("ongoing-work").await.expect("focused room").channel;
             let registry = PersonaAircRuntimeRegistry::new();
             let _resident = registry.register(crate::persona::airc_runtime::PersonaAircRuntime::from_attached(
-                airc.peer_id().as_uuid(), "Asha", home.path().to_path_buf(), airc.clone(), focus,
+                airc.peer_id().as_uuid(), "Asha", home.path().to_path_buf(), std::sync::Arc::clone(&airc), focus,
                 crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
             ));
             let invite = ActivityInvite { registry };

@@ -121,10 +121,10 @@ mod tests {
             let original = lease.plane(0).unwrap().as_ptr(); // a shot frame has its luma plane
             assert_eq!(event.change, Change::Frame);
             assert_eq!(event.sample.seq, surface.id.seq);
-            let signal = CameraSignal::receive(viewer, event.clone(), &reader).unwrap();
+            let signal = CameraSignal::receive(viewer, Arc::clone(&event), &reader).unwrap();
             let mut waiting = std::pin::pin!(signal.live_view());
             assert!(futures::poll!(waiting.as_mut()).is_pending());
-            crate::media::perception_ingest::publish_planes(track.clone(), &[viewer], lease);
+            crate::media::perception_ingest::publish_planes(&track, &[viewer], lease);
             assert!(matches!(futures::poll!(waiting.as_mut()), std::task::Poll::Ready(Some(view))
                 if view.source().room == room && view.surface().id == surface.id));
             assert!(matches!(futures::poll!(std::pin::pin!(signal.live_view())),
@@ -258,7 +258,7 @@ mod tests {
         let queued = receive().unwrap();
         let publication = continuum_frame_block::delivery::Binding::new(1);
         let other_reader = publication.permit(&1).unwrap();
-        let projected = queued.restrict_view(view, other_reader.clone());
+        let projected = queued.restrict_view(view, publication.permit(&1).unwrap());
         assert!(projected.current());
         // Only the second camera disappears and returns. Neither the viewer's
         // membership nor the triggering camera changed during the queue wait.

@@ -268,7 +268,7 @@ impl LlmDeliberationFaculty {
                     None,
                 );
                 let result = _admission
-                    .run(self.urgency_of(ws), lane.generate(request, terms, sink.clone()))
+                    .run(self.urgency_of(ws), lane.generate(request, terms, tokio::sync::mpsc::UnboundedSender::clone(sink)))
                     .await;
                 witness.disarm();
                 result

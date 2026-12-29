@@ -57,6 +57,7 @@ impl<K> Drop for Binding<K> {
 }
 
 impl Delivery {
+    /// `observed` is told when this permit's frame is consumed; its owner keeps reading it.
     pub fn tracked(mut self, observed: &Consumption) -> Self {
         self.2 = Some(Consumption(Arc::clone(&observed.0)));
         self
@@ -95,7 +96,9 @@ mod tests {
         let first = permit.clone().tracked(&seen);
         let _newer = permit.clone().tracked(&later);
         let _peer = permit.tracked(&other);
-        drop(first.clone());
+        {
+            let _copy = first.clone();
+        }
         assert!(!seen.observed());
         first.clone().consumed();
         first.consumed();

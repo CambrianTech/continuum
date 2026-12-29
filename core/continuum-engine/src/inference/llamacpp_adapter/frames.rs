@@ -351,6 +351,7 @@ mod wire_tests {
         let viewer = uuid::Uuid::from_u128(5);
         let room = uuid::Uuid::from_u128(8);
         let views: Arc<[Box<dyn FrameSource>]> = vec![Box::new(Pending) as Box<dyn FrameSource>].into();
+        let camera = |viewer, room| CameraViews::new(viewer, room, Arc::clone(&views));
         let mut request = TextGenerationRequest::mint(vec![ChatMessage::text("user", "same")]);
         request.persona_id = Some(viewer.to_string()); // cold: a test builds its own request
         request.room_id = Some(room.to_string()); // cold: a test builds its own request
@@ -365,19 +366,19 @@ mod wire_tests {
             vec![reply.clone(), ContentPart::Text { text: " ".into() }], // cold: a test builds its own request
         ] {
             request.messages[0].content = MessageContent::Parts(parts);
-            assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, room, Arc::clone(&views)), 0).is_err());
+            assert!(FrameInputs::attach_camera(&mut request, &camera(viewer, room), 0).is_err());
         }
         let mut bare = request.clone(); // cold: a test builds its own request
         bare.messages[0].content = MessageContent::Parts(vec![reply.clone()]); // cold: a test builds its own request
-        let placed = FrameInputs::attach_camera(&mut bare, &CameraViews::new(viewer, room, Arc::clone(&views)), 0).unwrap();
+        let placed = FrameInputs::attach_camera(&mut bare, &camera(viewer, room), 0).unwrap();
         assert!(placed.blank);
         assert!(FrameInputs::can_place(&bare, 0));
         request.messages[0].content = MessageContent::Parts(vec![reply, observation]);
         let other = uuid::Uuid::from_u128(9);
         assert_ne!(Stream::of(viewer, room), Stream::of(viewer, other));
-        assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, other, Arc::clone(&views)), 0).is_err());
-        assert!(FrameInputs::attach_camera(&mut request, &CameraViews::new(other, room, Arc::clone(&views)), 0).is_err());
-        let placed = FrameInputs::attach_camera(&mut request, &CameraViews::new(viewer, room, views), 0).unwrap();
+        assert!(FrameInputs::attach_camera(&mut request, &camera(viewer, other), 0).is_err());
+        assert!(FrameInputs::attach_camera(&mut request, &camera(other, room), 0).is_err());
+        let placed = FrameInputs::attach_camera(&mut request, &camera(viewer, room), 0).unwrap();
         assert_eq!(placed.request, request.request_id);
     }
 
@@ -417,7 +418,7 @@ mod wire_tests {
         for invalid in [1, 3] {
             assert!(FrameInputs::attach_camera(&mut request, &camera, invalid).is_err());
         }
-        let mut retry = request.clone(); // cold: the test is a second attempt of the same request
+        let mut retry = request.clone(); // cold: a test builds its own request
         retry.request_id = RequestId::mint();
         retry.messages.drain(0..2);
         let first = FrameInputs::attach_camera(&mut request, &camera, 2).unwrap();
@@ -435,7 +436,7 @@ mod wire_tests {
 
     #[test]
     fn a_refit_borrows_the_same_attachment_and_only_wire_serialization_encodes_it() {
-        let bytes = Arc::new(b"abc".to_vec()); // cold: a test image
+        let bytes = Arc::new(b"abc".to_vec()); // cold: a test builds its own request
         let image = ImageInput {
             url: None,
             data: Some(crate::ai::types::ImageData::Bytes(Arc::clone(&bytes))),
@@ -444,7 +445,7 @@ mod wire_tests {
         let mut message = ChatMessage::text("user", "");
         message.content = MessageContent::Parts(vec![ContentPart::Image { image }]);
         let request = TextGenerationRequest::mint(vec![message]);
-        for mut attempt in [request.clone(), request] { // cold: the test is a second attempt of the same request
+        for mut attempt in [request.clone(), request] { // cold: a test builds its own request
             let input = FrameInputs::from_messages(&mut attempt, TurnStream::OneOff).expect("test: attachment").expect("test: frame input");
             let Inputs::Attachments { images, .. } = input.inputs else { panic!("test: expected attachment") };
             assert_eq!(images.len(), 1);
