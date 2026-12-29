@@ -84,7 +84,9 @@ impl CaptureLease {
         // A turn in her mind room is hers (PRIVACY-OF-THOUGHT.md §4, sink 2): the lease is
         // inert, so neither `finish` nor `Drop` writes, and every dataset built from
         // captures (sink 3) has nothing to read.
-        let token = if continuum_rooms::mind_room::is_private_room(call.persona_id, call.room_id) {
+        // A role's reading of a mind is her private material too (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM §12 rule 2):
+        // withheld by the same gate, whichever room the call names.
+        let token = if request.reads.is_some() || continuum_rooms::mind_room::is_private_room(call.persona_id, call.room_id) {
             continuum_rooms::mind_room::note_withheld(call.persona_id, "prompt_capture");
             None
         } else {

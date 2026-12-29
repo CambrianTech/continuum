@@ -63,6 +63,7 @@ pub mod lane_registry;
 pub mod weights_stamp;
 pub mod applied_basis;
 pub mod resident_need;
+pub mod role_seat;
 pub mod engine_swap;
 pub mod engine_time;
 pub mod engine_turn;

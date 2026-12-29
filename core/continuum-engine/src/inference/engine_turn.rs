@@ -255,8 +255,13 @@ pub fn say_unanswered(ended: EngineBegan) {
     emit(&NODE, ENGINE_TURN_UNANSWERED, Stamped::now(EngineUnanswered(ended)));
 }
 
-/// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only.
-pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
+/// Say a divergence on the node's bus, in counts only. A context is a FIFO (CONTINUUM-ENGINE.md, "the governing
+/// law"): when a prompt diverges inside what she holds, everything after that point is prefilled again (the M5,
+/// 2026-11-25 22:00 to 22:10Z: 137k of 493k resident prompt tokens rewritten 3 to 12k tokens before the previous
+/// act's end). The probe never carries the text on either side: a prompt holds material from every activity of
+/// hers, so no room can say whose words they are (Codex and Cormac, 2026-12-29; the M5 held 15 rows of two minds'
+/// mind rooms with up to 96 tokens a side). What changed is named by the codec's items, never by her words.
+pub fn say_diverged(diverged: EngineDiverged) {
     static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineDiverged>>>, Taken>> = OnceLock::new();
     continuum_base::probe!(
         class = "persona.engine.diverged",
@@ -265,19 +270,9 @@ pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
         prompt_tokens = diverged.prompt_tokens,
         shared_tokens = diverged.shared_tokens,
         rewritten_tokens = diverged.rewritten_tokens(),
-        before = ?around.before,
-        held_after = ?around.held_after,
-        prompt_after = ?around.prompt_after,
         "her prompt diverged inside what she holds: everything after this point is prefilled again"
     );
     emit(&NODE, ENGINE_DIVERGED, Stamped::now(diverged));
-}
-
-/// The words on each side of a divergence, for a person reading the probe.
-pub struct Around<'w> {
-    pub before: &'w str,
-    pub held_after: &'w str,
-    pub prompt_after: &'w str,
 }
 
 #[cfg(test)]
