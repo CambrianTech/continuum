@@ -52,7 +52,7 @@ impl Sight<'_> {
                 _ => false,
             });
         }
-        continuum_base::probe!(class = "persona.visual.seated", incarnation = ?self.incarnation, ok = opened.is_ok(), why = ?opened.err().map(|why| why.to_string()),
+        continuum_base::probe!(class = "persona.visual.seated", incarnation = ?self.incarnation, ok = opened.is_ok(), why = ?opened.err(),
             "a projector came to an engine that serves");
     }
 }

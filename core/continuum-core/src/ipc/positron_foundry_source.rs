@@ -27,9 +27,7 @@ fn forge_model_view(live: &LiveModel) -> ForgeModelView {
     let m = &live.model;
     ForgeModelView {
         model_id: m.id.clone(),
-        // Name is optional on the row; fall back to the id so a row always labels
-        // itself, never blank.
-        display_name: m.name.clone().unwrap_or_else(|| m.id.clone()),
+        display_name: m.name.clone().unwrap_or_else(|| m.id.clone()), // unwrap_or_else: a row with no name is labelled by its id
         source: m.provider.clone(),
         // The "0 means unknown → None" contract lives once, on the Model helper —
         // read it, don't restate the sentinel here ([[fallbacks-are-illegal-fail-loud]],

@@ -355,16 +355,11 @@ fn seed_availability(model: &Model, reg: &Registry) -> Availability {
     let kind = reg
         .provider(&model.provider)
         .map(|p| p.kind)
-        .unwrap_or_default();
+        .unwrap_or_default(); // unwrap_or_default: a row whose provider is not declared is judged as the default kind
     match kind {
         ProviderKind::Cloud => Availability::Ready,
         ProviderKind::Local => {
-            let on_disk = model
-                .gguf_local_path
-                .as_ref()
-                .map(|p| p.exists())
-                .unwrap_or(false);
-            if on_disk {
+            if model.gguf_local_path.as_ref().is_some_and(|path| path.exists()) {
                 Availability::Ready
             } else {
                 Availability::NotDownloaded
