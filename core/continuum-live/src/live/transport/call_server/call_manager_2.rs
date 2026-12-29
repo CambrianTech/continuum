@@ -269,13 +269,6 @@ impl CallManager {
             participant_calls.insert(handle, call_id.to_string());
         }
 
-        clog_info!(
-            "🔊 Added ambient source '{}' ({}) to call {}",
-            source_name,
-            handle.short(),
-            call_id
-        );
-
         Ok(handle)
     }
 
@@ -298,12 +291,6 @@ impl CallManager {
             let mut participant_calls = self.participant_calls.write().await;
             participant_calls.remove(&handle);
         }
-
-        clog_info!(
-            "🔊 Removed ambient source ({}) from call {}",
-            handle.short(),
-            call_id
-        );
 
         Ok(())
     }
@@ -330,8 +317,6 @@ impl CallManager {
 
         let source_handle = Handle::new();
         let source = Box::new(TestPatternSource::default_test());
-
-        clog_info!("Starting {} for call {}", source.name(), call_id);
 
         Some(source.start(video_tx, source_handle))
     }
