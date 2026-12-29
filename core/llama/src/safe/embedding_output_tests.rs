@@ -69,6 +69,17 @@ fn pooled_quote_matches_allocated_buffers() -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
+// what this catches (card c156da58): a context with no layer on a GPU not known to run on the CPU, so its steps keep
+// the library's 4 threads. Read from a real context, the way the lane asks.
+#[test]
+fn a_context_with_no_gpu_layer_runs_on_the_cpu() -> Result<(), Box<dyn std::error::Error>> {
+    let path = std::env::var_os("CONTINUUM_TEST_EMBED_MODEL").ok_or("fixture model")?;
+    let model = Model::load(path, ModelParams { n_gpu_layers: 0, load: WeightLoad::ByDevice, purpose: Purpose::Serves })?;
+    let ctx = model.new_context(ContextParams { n_ctx: 256, n_batch: 256, n_ubatch: 256, ..Default::default() })?;
+    assert!(ctx.runs_on_cpu()?);
+    Ok(())
+}
+
 // what this catches (UNIFIED-PAGING.md, slice 3b): the Core's residency on the board read per allocator
 // disagreeing with llama's own accounting, or a re-read growing its buffer. Every byte the context
 // reports (KV, compute, output) and the model's weights appear once, in the pool they live in.
