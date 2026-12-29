@@ -152,9 +152,9 @@ jobs:
     # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
     # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
     # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
-    # A Mac leg took 54 min at most (9 legs, 2026-12-28). One whose downloads had stalled built for 100 min and held back
-    # its platform's next build, so a Mac's limit is twice the longest seen.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 110 }}
+    # A Mac leg ends in 54 min on a warm cargo cache and took 107 on an empty one (x86_64, 2026-12-29). The cache is saved
+    # as a job ends, so a limit a cold leg cannot meet would stop that platform for good: 200, and a hung one still ends.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 200 }}
     permissions:
       contents: write
       actions: read
