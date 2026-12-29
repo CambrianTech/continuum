@@ -167,24 +167,11 @@ impl ServingDaemonModule {
         }))
     }
 
-    pub(super) fn spawn_health_heartbeat_if_due(&self) -> Option<JoinHandle<()>> {
-        // Slow-cadence gate: only every Nth tick runs a probe.
-        if self.health_ticks.fetch_add(1, Ordering::Relaxed) % HEALTH_PROBE_EVERY_TICKS != 0 {
-            return None;
-        }
-        // Only meaningful when we BELIEVE we have a ready live lane to verify. Not-ready
-        // (booting / mid-relaunch) → nothing to probe; reset the streak so a fresh lane
-        // that becomes ready starts clean.
-        let believe_ready = {
-            let s = self.serving_tx.borrow();
-            s.ready && s.active_model.is_some()
-        };
-        if !believe_ready {
-            *self.frozen_slots.lock() = None;
-            self.health_fails.store(0, Ordering::Relaxed);
-            return None;
-        }
-        let _ = self.spawn_prefill_knee_read();
+    /// Whether the process lane has rejected enough consecutive real turns to be declared wedged, declaring it when
+    /// so. The streak is counted and cleared only by the HTTP adapters of the served address, so it is evidence about
+    /// a process lane alone: an in-process engine publishes its own (recovery in place, then its wedge flag, read by
+    /// [`Self::take_reported_wedge`]) and is never judged by this number (Cormac and Codex on #6731).
+    fn process_lane_rejects_real_turns(&self) -> bool {
         // #363: SUSTAINED REAL-TURN FAILURE OUTRANKS EVERY TRUST PATH BELOW. The
         // 2026-08-07 blackout (25 min, every citizen turn dead, serving/status
         // ready:true throughout) was a wedge class neither trust path can see:
@@ -213,13 +200,39 @@ impl ServingDaemonModule {
                 self.bus.get(),
                 "sustained real-turn failures (smoke probe may still pass)",
             );
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn spawn_health_heartbeat_if_due(&self) -> Option<JoinHandle<()>> {
+        // Slow-cadence gate: only every Nth tick runs a probe.
+        if self.health_ticks.fetch_add(1, Ordering::Relaxed) % HEALTH_PROBE_EVERY_TICKS != 0 {
             return None;
         }
+        // Only meaningful when we BELIEVE we have a ready live lane to verify. Not-ready
+        // (booting / mid-relaunch) → nothing to probe; reset the streak so a fresh lane
+        // that becomes ready starts clean.
+        let believe_ready = {
+            let s = self.serving_tx.borrow();
+            s.ready && s.active_model.is_some()
+        };
+        if !believe_ready {
+            *self.frozen_slots.lock() = None;
+            self.health_fails.store(0, Ordering::Relaxed);
+            return None;
+        }
+        let _ = self.spawn_prefill_knee_read();
         // The driver publishes each step and the work it is currently doing. Overrun owns
         // long steps, wedge_flag owns device faults. Observing neither submits nor seats a turn.
         use crate::inference::engine_control::Heartbeat;
         match self.server.heartbeat() {
-            Heartbeat::External => {}
+            // A process serves: its HTTP lane's real-turn failures are its evidence, read here and nowhere else.
+            Heartbeat::External => {
+                if self.process_lane_rejects_real_turns() {
+                    return None;
+                }
+            }
             Heartbeat::Unpublished => return None,
             Heartbeat::Published { incarnation, work, progress } => {
                 let now = std::time::Instant::now();
