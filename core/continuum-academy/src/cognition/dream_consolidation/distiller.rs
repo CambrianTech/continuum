@@ -311,7 +311,7 @@ impl SemanticDistiller {
         let unread = Unread::of(sources.iter().map(|episode| episode.content.trim()));
         let part = next_part(&self.parts, overhead, unread, window);
         let observation_budget = part.bytes;
-        let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
+        let (mut block, kept_n) = Self::observations_block(sources, observation_budget, window);
         let observations = &sources[..kept_n];
         // How many prior beliefs the block actually lists (whole beliefs up to the budget): the only
         // ones a `supersedes` number may name.
@@ -523,13 +523,18 @@ impl SemanticDistiller {
     /// single large memory still distills (the adapter's overflow backstop is the
     /// last-resort net for that degenerate case). Returns the block AND how many
     /// engrams it kept, so the caller's provenance reflects only what was distilled.
-    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize) -> (String, usize) {
+    ///
+    /// One episode is no pattern: a part takes its second, and the one that would be left behind it, past its own
+    /// budget while `window_chars` holds them (IntelMac, 2026-12-29: four of the first six reviews after a boot read
+    /// one observation of clusters of 3, 4 and 32).
+    pub(super) fn observations_block(sources: &[Engram], budget_chars: usize, window_chars: usize) -> (String, usize) {
         let mut block = String::new();
         let mut kept = 0usize;
         for (i, e) in sources.iter().enumerate() {
             let line = format!("{}. {}\n", i + 1, e.content.trim());
+            let room = if kept < 2 || kept + 1 == sources.len() { window_chars } else { budget_chars };
             // First engram always goes in; after that, stop before overflowing.
-            if kept > 0 && block.len() + line.len() > budget_chars {
+            if kept > 0 && block.len() + line.len() > room {
                 break;
             }
             block.push_str(&line);
