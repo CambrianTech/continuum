@@ -197,6 +197,12 @@ pub trait AircCitizen:
         Ok(Vec::new())
     }
 
+    /// One membership snapshot for attention and channel grants. Citizens
+    /// without room names identify their activities by the durable id.
+    async fn subscribed_activities(&self) -> Result<Vec<(Uuid, String)>, AircError> {
+        Ok(self.subscribed_rooms().await?.into_iter().map(|id| (id, id.to_string())).collect())
+    }
+
     /// The newest lamport across her subscribed rooms, from the transcript's tip index (O(1) per
     /// room on the daemon), `None` when they hold no events. No default: a stand-in states what
     /// its rooms hold, so a conversation's attach cutoff is never invented.
