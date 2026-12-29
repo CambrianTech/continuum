@@ -238,6 +238,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.history.depth_cost()
     }
 
+    /// Seconds this Core takes to write a token (`LaneHistory::write_cost`).
+    pub fn write_cost(&self) -> Measured<f64> {
+        self.history.write_cost()
+    }
+
     /// Frames since `mind` last stepped (`LaneHistory::unserved`).
     pub fn unserved(&self, mind: &K) -> Measured<u64> {
         self.history.unserved(mind)
