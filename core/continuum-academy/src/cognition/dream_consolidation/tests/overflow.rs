@@ -87,6 +87,23 @@ async fn a_cluster_is_read_to_its_end_in_the_parts_the_engine_measured() {
     assert!((3..=8).contains(&asked.load(Ordering::SeqCst)), "40k tokens in parts of 8k to 16k, and the historian's look: {asked:?}");
 }
 
+// what this catches: a mind on the node's own engine given the whole window. Her adapter runs in process, so it is no
+// shared pool, and her parts were asked for on that branch only (the M5 at decb5d9f6b, 2026-12-29: 7 of 7 by Window).
+#[test]
+fn the_nodes_own_engine_is_asked_for_her_parts() {
+    let adapter: Arc<dyn AIProviderAdapter> = Arc::new(HeuristicInferenceAdapter::new());
+    assert!(!adapter.serves_on_shared_pool());
+    let reflector = |model: Option<&str>| PersonaReflector { admission: seeded_admission(&[]), adapter: Arc::clone(&adapter), model: model.map(str::to_owned), window: std::num::NonZeroU32::new(8192).expect("test: nonzero fixture") };
+    let asked = std::cell::RefCell::new(Vec::new());
+    let served = |model: &str| {
+        asked.borrow_mut().push(model.to_owned());
+        super::super::part::tests::intel_mac()
+    };
+    assert!(distiller_by(&reflector(Some("a/served-model")), served).is_some());
+    assert!(distiller_by(&reflector(None), served).is_some());
+    assert_eq!(*asked.borrow(), ["a/served-model"], "her model, and nothing for an adapter that names none");
+}
+
 // what this catches: a small cluster whose part is its own bytes, so the numbers listed beside the episodes push the last
 // one out into a generation of its own.
 #[tokio::test]

@@ -44,9 +44,9 @@ impl Reads {
 }
 
 impl Parts {
-    /// For `model` as this node serves it: measured where its own engine runs the reads.
+    /// For `model` as this node serves it: measured where its own engine runs the reads, the window where another does.
     pub(super) fn served(model: &str) -> Self {
-        if crate::inference::in_process_engine::node_engine().is_none() {
+        if !crate::inference::read_cost::serves(model) {
             return Self::Window;
         }
         let model = model.to_owned(); // cold: once a pass

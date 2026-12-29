@@ -257,15 +257,20 @@ pub(super) async fn dream_pass(dream: Dream, clusters: Vec<Vec<Engram>>, settlem
 
 /// Use this mind's granted budget. Only a shared lane can override its binding with a genome alias.
 pub(super) fn distiller_for(reflector: &PersonaReflector) -> Option<SemanticDistiller> {
-    let (model, parts) = if reflector.adapter.serves_on_shared_pool() {
+    distiller_by(reflector, Parts::served)
+}
+
+/// [`distiller_for`], its parts chosen by `served` for the model the pass resolved, however it was resolved: the
+/// node's own engine is reached in process, never as a shared pool (`serves_on_shared_pool`).
+pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&str) -> Parts) -> Option<SemanticDistiller> {
+    let model = if reflector.adapter.serves_on_shared_pool() {
         let live = crate::inference::llama_server::current_serving();
         if !live.ready { return None; }
-        let model = live.active_model?;
-        let parts = Parts::served(&model);
-        (Some(model), parts)
+        Some(live.active_model?)
     } else {
-        (reflector.model.clone(), Parts::Window) // cold: once a pass
+        reflector.model.clone() // cold: once a pass
     };
+    let parts = model.as_deref().map_or(Parts::Window, served); // map_or: an adapter with one implicit model names none to measure
     Some(SemanticDistiller::new(Arc::clone(&reflector.adapter), reflector.observation_bytes()).with_model(model).in_parts(parts))
 }
 
