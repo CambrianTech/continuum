@@ -225,6 +225,27 @@ jobs:
           key: core-binaries-${{ matrix.platform }}
           cache-on-failure: true
 
+      # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
+      # 2026-12-28), again on every run: the cargo cache keeps no output of a workspace crate. core/llama/native_output.rs
+      # decides whether what is restored is what this build would make; the key only finds it.
+      - name: Restore the compiled engine
+        id: native
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NATIVE_KEY: native-${{ matrix.platform }}-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'core/llama/build.rs', 'core/llama/cpu_target.rs', 'core/llama/msvc_cache.rs', 'core/llama/native_output.rs', 'tools/scripts/lib/cuda-targets.sh', 'tools/scripts/lib/core-features.sh', 'tools/scripts/lib/windows-build-env.sh', 'tools/scripts/generated/manifest.windows.ps1') }}
+        run: |
+          set -uo pipefail
+          source tools/scripts/lib/published-archive.sh
+          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+          tag="native-llama-${{ matrix.platform }}-$(printf '%s' "$NATIVE_KEY-image${ImageVersion:-none}" | sha256sum | cut -c1-16)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          dir="$RUNNER_TEMP/native-llama"
+          echo "CONTINUUM_NATIVE_LLAMA=$dir" >> "$GITHUB_ENV"
+          published_archive_restore "$tag" native-llama "$dir" || true # a miss is said, and built below
+          if [ -f "$dir/msvc-toolchain.identity" ]; then echo "restored=$(cd "$dir" && sha256sum msvc-toolchain.identity | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+
       - name: Build
         shell: bash
         env:
@@ -283,6 +304,29 @@ jobs:
             cargo test --locked --release -p livekit-bridge --bin livekit-bridge
           fi
 
+      # Saved when this build made it: nothing was restored, or what was is not what this build would make.
+      - name: Save the compiled engine
+        if: github.event_name != 'pull_request'
+        continue-on-error: true # it only speeds the next build; the binaries are the product
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source tools/scripts/lib/published-archive.sh
+          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+          cd "$CONTINUUM_NATIVE_LLAMA"
+          [ -f msvc-toolchain.identity ] || { echo "nothing was kept"; exit 0; }
+          [ "$(sha256sum msvc-toolchain.identity | cut -d' ' -f1)" != "${{ steps.native.outputs.restored }}" ] || { echo "already published"; exit 0; }
+          # what a build links: the installed libraries, and those cmake leaves in its tree
+          kept="$RUNNER_TEMP/native-llama-kept"; mkdir -p "$kept"
+          { echo msvc-toolchain.identity; find lib build/common build/vendor/hash build/tools/mtmd -maxdepth 2 \( -name '*.lib' -o -name '*.a' \); } \
+            | tar -cf - -T - | (cd "$kept" && tar -xf -)
+          du -sh "$kept"
+          published_archive_save "${{ steps.native.outputs.tag }}" native-llama "$kept" \
+            "The fork compiled for this platform's core, built by core-binaries.yml. Its tag is the hash of every input the key names; core/llama/native_output.rs checks the rest."
+
       # The published engine is a pure function of the pinned llama.cpp (core/vendor/LLAMA_CPP_PIN),
       # the scripts that build it, and the CUDA contract the Build step records. Rebuilding it on
       # every canary merge cost 26.7 min of a ~80 min Windows run (2026-10-11, run 38115399314)
@@ -322,34 +366,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ENGINE_KEY: published-engine-windows-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'tools/scripts/lib/win-engine.ps1', 'tools/scripts/lib/cuda-targets.ps1', 'tools/scripts/lib/install-common.ps1', 'tools/scripts/lib/cuda-targets.sh', 'core/llama/cpu_target_cli.rs') }}-cuda${{ env.CUDA_VERSION }}-sm${{ env.CUDA_COMPUTE_CAP }}-image${{ steps.runner-image.outputs.version }}-cmake${{ steps.runner-image.outputs.cmake }}
-        # The completion contract: `published-engine.ready` is uploaded LAST and names the archive
-        # by its sha256; a reader trusts nothing else. Any failure here (no release, no marker yet,
-        # a partial download, a checksum mismatch, a release pruned mid-download) is a MISS and the
-        # engine is built below, never a failed job (Astra on #4974).
         run: |
           set -uo pipefail
+          source tools/scripts/lib/published-archive.sh
           tag="engine-windows-$(printf '%s' "$ENGINE_KEY" | sha256sum | cut -c1-16)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "engine key $ENGINE_KEY -> $tag"
-          miss() { echo "engine not restored: $1"; echo "cache-hit=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          dl="$RUNNER_TEMP/engine-download"
-          mkdir -p "$dl"
-          gh release download "$tag" -D "$dl" -p published-engine.ready || miss "no complete publication for $tag"
-          read -r want archive < "$dl/published-engine.ready" || miss "unreadable marker"
-          gh release download "$tag" -D "$dl" -p "$archive" || miss "archive $archive unavailable"
-          # Relative name from inside the directory: GNU sha256sum (Git for Windows) prefixes
-          # its line with a backslash when the path holds one (D:\a\_temp), which read back as
-          # a "\<hex>" digest in run 38238808902.
-          got="$(cd "$dl" && sha256sum "$archive" | cut -d' ' -f1)"
-          [ "$got" = "$want" ] || miss "checksum mismatch on $archive"
-          mkdir -p "$RUNNER_TEMP/published-engine"
-          # Relative names from inside the directory, as Package does below: GNU tar (Git for
-          # Windows) reads `D:\...` as host:path (canary run 38223974097 failed on exactly that).
-          (cd "$RUNNER_TEMP/published-engine" && tar -xzf "../engine-download/$archive") \
-            || { rm -rf "$RUNNER_TEMP/published-engine"; miss "archive did not unpack"; }
-          echo "restored $archive from $tag"
-          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          if published_archive_restore "$tag" published-engine "$RUNNER_TEMP/published-engine"; then hit=true; else hit=false; fi
+          echo "cache-hit=$hit" >> "$GITHUB_OUTPUT"
 
       - name: Build the receipted inference engine (Windows NVIDIA)
         if: runner.os == 'Windows'
@@ -384,31 +410,12 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        # Archive first, under its own sha256, then the marker that names it: a concurrent publisher
-        # uploads its own archive before replacing the marker, so the marker always names a
-        # complete archive. Any key that did not restore (no marker, or a marker naming a missing
-        # or mismatched archive) is repaired here, never left permanently broken.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ steps.engine-cache.outputs.tag }}"
-          # Relative names from inside the directory: GNU tar (Git for Windows) reads `D:\...` as
-          # host:path, which failed canary run 38223974097 at exactly this line.
-          (cd "$RUNNER_TEMP/published-engine" && tar -czf ../published-engine.tar.gz .)
-          # Relative name, for the same backslash-escape reason as the restore's check above.
-          sum="$(cd "$RUNNER_TEMP" && sha256sum published-engine.tar.gz | cut -d' ' -f1)"
-          archive="published-engine-${sum:0:16}.tar.gz"
-          mv "$RUNNER_TEMP/published-engine.tar.gz" "$RUNNER_TEMP/$archive"
-          printf '%s %s\n' "$sum" "$archive" > "$RUNNER_TEMP/published-engine.ready"
-          # This step runs only when the restore MISSED, so whatever is published for this key did
-          # not restore (absent, partial, or a marker naming a missing or mismatched archive).
-          # Republish rather than trust the marker's existence: archive first, then the marker
-          # that names it (Astra on #4974).
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --prerelease --target "$BUILD_SHA" --title "$tag" \
-                 --notes "Published Windows NVIDIA engine, built by core-binaries.yml. Its tag is the hash of every input that decides its bytes; published-engine.ready names the complete archive." \
-            || gh release view "$tag" >/dev/null
-          gh release upload "$tag" --clobber "$RUNNER_TEMP/$archive"
-          gh release upload "$tag" --clobber "$RUNNER_TEMP/published-engine.ready"
+          source tools/scripts/lib/published-archive.sh
+          published_archive_save "${{ steps.engine-cache.outputs.tag }}" published-engine "$RUNNER_TEMP/published-engine" \
+            "Published Windows NVIDIA engine, built by core-binaries.yml. Its tag is the hash of every input that decides its bytes; published-engine.ready names the complete archive."
 
       # The GPU-free CLI comes from the parallel windows-cli job (Build above). It finishes in
       # ~35 min, long before this leg's ~90 min core build, so this normally finds it at once.
@@ -690,12 +697,13 @@ jobs:
       # The engine's drain. A pruned engine is never a failure: a reader that loses it (even
       # mid-download) reads a miss and builds. Keeping the newest 3 keys means the current key
       # and the two before it (a pin bump or a runner-image change) still restore.
-      - name: Keep the newest 3 published engines
+      - name: Keep the newest 3 published engines, and of each platform's compiled ones
         run: |
           set -euo pipefail
-          gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | startswith("engine-windows-"))] | sort_by(.createdAt) | reverse | .[3:][] | .tagName' \
-          | while read -r tag; do
+          for kind in engine-windows- native-llama-windows-x86_64- native-llama-macos-arm64- native-llama-macos-x86_64-; do
+            gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
+              -q "[.[] | select(.tagName | startswith(\"$kind\"))] | sort_by(.createdAt) | reverse | .[3:][] | .tagName"
+          done | while read -r tag; do
               echo "pruning $tag"
               gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag
             done

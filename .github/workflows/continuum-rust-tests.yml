@@ -123,6 +123,7 @@ jobs:
           # card 760d8496: a red cargo build must render its compile errors — the wrapper's
           # failure path is pinned by this test (jsonl with one error record in, rendered text out).
           bash tools/scripts/tests/ci-cargo-build.test.sh
+          bash tools/scripts/tests/published-archive.test.sh
           # `json` (not `json-render-diagnostics`): the warning ratchet below reads the
           # compiler-message records, which the render-diagnostics form sends to stderr
           # as text instead. The artifact script reads compiler-artifact records, present
@@ -591,15 +592,10 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         shell: powershell
         run: |
-          $helperTest = Join-Path $env:RUNNER_TEMP 'continuum-msvc-cache-test.exe'
-          rustc --edition 2021 --test core/llama/msvc_cache.rs -o $helperTest
+          $nativeTest = Join-Path $env:RUNNER_TEMP 'continuum-native-tests.exe'
+          rustc --edition 2021 --test core/llama/native_tests.rs -o $nativeTest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $helperTest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $cpuTest = Join-Path $env:RUNNER_TEMP 'continuum-cpu-target-test.exe'
-          rustc --edition 2021 --test core/llama/cpu_target.rs -o $cpuTest
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & $cpuTest
+          & $nativeTest
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       # The engine-ownership test used to be compiled here by hand:
       #   rustc --edition 2021 --test .../bin/continuum/owned_engines.rs
