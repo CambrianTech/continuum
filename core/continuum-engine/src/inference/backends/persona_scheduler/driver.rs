@@ -91,6 +91,8 @@ enum PreserveError {
 enum StartError {
     #[error("visual projection: {0}")]
     Projection(super::projection::Unprojected),
+    #[error("the projector has no way in for a camera frame: {0}")]
+    Frames(llama::MediaError),
     #[error("the persona scheduler's context was refused: {0}")]
     Context(String),
     #[error("the persona scheduler's batch size is zero")]
@@ -404,14 +406,17 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
-    // Asked once, as the engine starts: a projector whose device cannot fit a camera frame still reads images.
+    // Asked once, as the engine starts: every projector has a way in for a camera frame (in place on its device,
+    // or fitted on the host and uploaded), so one that cannot build its route is a fault of this start, by name.
     let sees = match &projector {
         None => super::geometry::Eye::Absent,
         Some(eye) => match eye.preparer().fits_frames(crate::inference::llamacpp_adapter::frames::tiers) {
             Ok(()) => super::geometry::Eye::Frames,
             Err(unfit) => {
-                continuum_base::probe!(class = "persona.engine.frames_unfit", reason = %unfit, "this engine's projector cannot fit camera frames: its lane carries no camera view");
-                super::geometry::Eye::Images
+                let refused = StartError::Frames(unfit);
+                refuse(&refused);
+                refuse_all(refused.to_string()); // cold: a refused engine start
+                return;
             }
         },
     };

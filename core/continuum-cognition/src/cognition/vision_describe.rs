@@ -180,6 +180,11 @@ fn llama_server_row_ready(
     // A row is servable iff it IS that endpoint's model — the snapshot's
     // vision fields are projected from a single verified value, so this check
     // covers both shapes without caring which lane answers.
+    // The residents' own engine holds its projector and reads a picture in process: the row it serves sees, with
+    // no endpoint published for it.
+    if snap.native_projection_incarnation.is_some() && snap.active_model.as_deref() == Some(model_id) {
+        return Ok(());
+    }
     if !snap.vision_ready {
         return Err(
             "no verified vision endpoint on this node (main lane is text-only and no \
@@ -637,6 +642,13 @@ mod tests {
         let err = llama_server_row_ready("vl-model", &snap).unwrap_err();
         assert!(err.contains("no verified vision endpoint"), "{err}");
         assert!(err.contains("sidecar"), "teaches the sidecar path: {err}");
+
+        // NATIVE shape: the residents' engine holds its own projector and no endpoint is published; the row it
+        // serves is servable, another row is not (the M5, 2026-12-29: vision/look refused on a seeing node).
+        snap.native_projection_incarnation = Some(1);
+        assert!(llama_server_row_ready("coder-14b", &snap).is_ok());
+        assert!(llama_server_row_ready("vl-model", &snap).is_err());
+        snap.native_projection_incarnation = None;
 
         // SIDECAR shape: text mind stays active, the verified endpoint is the
         // sidecar's model → the VL row is servable, the mind's row is not.

@@ -138,7 +138,10 @@ impl Component for Chooser {
             Choosing::Joined(membership, activities) => {
                 let (stop, stopped) = oneshot::channel();
                 self.watching = Some(stop);
-                if !matches!(membership.epoch.has_changed(), Ok(true)) {
+                let superseded = matches!(membership.epoch.has_changed(), Ok(true));
+                continuum_base::probe!(class="mind.channels.joined", persona=%self.persona, activities=activities.len() as u64, superseded,
+                    "her memberships reached her chooser");
+                if !superseded {
                     self.wants.members(&activities);
                 }
                 ctx.run(membership.next(stopped), |result| match result {

@@ -52,12 +52,10 @@ pub struct Requested {
 /// What an engine's context can be shown, said once as the engine starts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Eye {
-    /// No projector: words only.
+    /// The model has no projector.
     Absent,
-    /// A projection worker is installed, its row layout verified, and it reads images; its device cannot fit a
-    /// camera frame (a discrete Metal GPU, a build with no device adapter).
-    Images,
-    /// As `Images`, and the projector's device frame adapter was built: camera views are carried here.
+    /// A projection worker is installed, its row layout verified, and its frame route built: pictures and camera
+    /// views are carried here.
     Frames,
 }
 
@@ -136,15 +134,9 @@ impl EngineState {
     pub(crate) fn native_projection(&self) -> Option<Incarnation> {
         let geometry = self.ready()?;
         match geometry.projection {
-            Eye::Images | Eye::Frames => Some(geometry.incarnation),
+            Eye::Frames => Some(geometry.incarnation),
             Eye::Absent => None,
         }
-    }
-
-    /// Whether a camera view can be carried to this engine: it serves, and its projector's device frame adapter
-    /// was built when it started. The one answer to "does this lane take pictures of a camera".
-    pub(crate) fn takes_frames(&self) -> bool {
-        self.ready().is_some_and(|geometry| matches!(geometry.projection, Eye::Frames))
     }
 
     pub fn incarnation(&self) -> Incarnation {
@@ -258,15 +250,9 @@ fn only_a_serving_engine_can_reuse_its_own_answer_for_warmup() {
         blocks_mapped: false,
     });
     assert_eq!(serving.native_projection(), Some(incarnation));
-    assert!(serving.takes_frames());
     if let EngineState::Ready(mut text) = serving.clone() { // cold: a test
-        // A projector whose device cannot fit frames (a discrete Metal GPU) reads images and takes no camera view.
-        text.projection = Eye::Images;
-        let images = EngineState::Ready(text.clone()); // cold: a test
-        assert_eq!((images.native_projection(), images.takes_frames()), (Some(incarnation), false));
         text.projection = Eye::Absent;
-        let words = EngineState::Ready(text);
-        assert_eq!((words.native_projection(), words.takes_frames()), (None, false));
+        assert_eq!(EngineState::Ready(text).native_projection(), None);
     }
     let mut answer = super::record::Record::empty(incarnation.get());
     assert!(!serving.has_answered(&answer));
@@ -279,7 +265,6 @@ fn only_a_serving_engine_can_reuse_its_own_answer_for_warmup() {
         EngineState::Faulted { incarnation, reason: "faulted".into() },
     ] {
         assert_eq!(state.native_projection(), None);
-        assert!(!state.takes_frames(), "an engine that does not serve takes no camera view");
         assert!(!state.has_answered(&answer));
     }
     answer.incarnation += 1;

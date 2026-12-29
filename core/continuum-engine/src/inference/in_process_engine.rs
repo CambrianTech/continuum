@@ -234,7 +234,7 @@ impl InProcessEngine {
     /// binds a view, so a lane that cannot show her a picture never ends her turn over one.
     pub fn seeing(&self, lane: &Arc<dyn AIProviderAdapter>) -> Option<Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>> {
         let own = self.published.read().clone()?;
-        let takes = std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)) && self.serving.read().as_ref()?.0.state.now().takes_frames();
+        let takes = std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)) && self.serving.read().as_ref()?.0.state.now().native_projection().is_some();
         takes.then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
     }
 
