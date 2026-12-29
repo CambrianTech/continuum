@@ -60,8 +60,8 @@ impl<'a> View<'a> {
         (self.base, self.mapped_len, self.start)
     }
 
-    /// Its bytes, for a device that reads host memory itself.
-    pub(crate) fn bytes(&self) -> &'a [u8] {
+    /// Its bytes, for whoever reads host memory itself: a device, or a message to another node.
+    pub fn bytes(&self) -> &'a [u8] {
         // SAFETY: `start..start + len` is inside the mapping (`View::new`), which stays mapped for `'a`, and nobody
         // writes that range during `'a` (the maker's promise). No reference is formed over the rest of the mapping.
         unsafe { std::slice::from_raw_parts(self.base.as_ptr().add(self.start), self.len) }

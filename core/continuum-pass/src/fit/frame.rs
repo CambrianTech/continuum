@@ -58,6 +58,14 @@ impl Framed {
         Ok(Self { size: surface.size, rotation: surface.rotation, part, layout })
     }
 
+    /// Where its planes lie, in the layout's own order.
+    pub fn planes(&self) -> [Option<Plane>; 3] {
+        match self.layout {
+            Layout::Packed { plane, .. } => [Some(plane), None, None],
+            Layout::Planar { luma, u, v, .. } => [Some(luma), Some(u), v],
+        }
+    }
+
     /// The stored pixels the part covers. Each edge is taken at its nearest pixel boundary of the upright
     /// surface, never less than one pixel, so a part made from pixel counts over the upright size is exactly
     /// those pixels; they are then found where the turn stores them.
