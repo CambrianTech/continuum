@@ -52,6 +52,7 @@ pub mod engine_slots;
 pub mod lane_footprint;
 pub mod prefill_knee;
 pub mod prefill_rate;
+pub mod read_cost;
 pub mod prefill_spike;
 pub mod served_window_store;
 pub mod serving_rates;

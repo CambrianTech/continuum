@@ -364,6 +364,8 @@ pub struct Suspended {
 #[derive(Clone)]
 pub struct Started {
     pub(crate) progress: tokio::sync::watch::Receiver<Option<Progress>>,
+    /// What its lane measured a read and a write to cost (inference/read_cost.rs).
+    pub(crate) read_cost: crate::inference::read_cost::Heard,
     /// Latest answered turn window, published by the engine's record owner.
     pub(crate) answers: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
     /// Its lifecycle: `Ready` holds the geometry its context measured.
@@ -380,6 +382,7 @@ pub struct Scheduler {
     work: continuum_sage::component::StateReader<Work>,
     snapshot: tokio::sync::watch::Receiver<continuum_persona_engine::protocol::EngineSnapshot>,
     progress: tokio::sync::watch::Receiver<Option<record::Progress>>,
+    read_cost: crate::inference::read_cost::Heard,
 }
 
 /// The engines of this process in order (handoff.rs): the one a stop suspends, and the last one's thread.
@@ -474,6 +477,7 @@ impl Scheduler {
         let (emit, emit_worker) = continuum_flow::spawn_stage(emit::Emit::new(Arc::clone(&model)), capacity);
         let (snapshot_tx, snapshot) = tokio::sync::watch::channel(record::Record::empty(incarnation.get()));
         let (progress_tx, progress) = tokio::sync::watch::channel(None);
+        let (read_cost_tx, read_cost) = tokio::sync::watch::channel(None);
         let (record, record_worker) = continuum_flow::spawn_stage(record::Record::new(incarnation.get(), snapshot_tx, progress_tx), capacity);
         let (request_tx, request_rx) = tokio::sync::mpsc::unbounded_channel();
         // the residents' need wake holds the queue weakly: it never keeps the engine alive past its last handle
@@ -501,7 +505,7 @@ impl Scheduler {
                     Ok(()) => continuum_base::probe!(class = "persona.engine.thread_class", raised = true, "the engine thread feeds the device above ordinary work"),
                     Err(refusal) => continuum_base::probe!(class = "persona.engine.thread_class", raised = false, why = %refusal, "the engine thread runs at the ordinary class; the core's children run below it"),
                 }
-                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, stop_target, emit, record, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
+                driver::run(&model, &config, driver::Start { incarnation, state: state_tx, busy, requests: request_rx, wake, stop_target, emit, record, read_cost: read_cost_tx, stages_on: runtime.clone() }); // cold: once, when the engine thread starts
                 drop(overrun);
                 // No stop: the stages end once their last producer is gone and they have drained, so
                 // answer ends a closing driver handed to its drain owner still reach their callers.
@@ -513,7 +517,7 @@ impl Scheduler {
             .map_err(|spawn| SchedulerError::Spawn(Arc::new(spawn)))?;
         starting.spawned(alive, thread);
         crate::runtime::extensions::install_settle_before_stop(Arc::new(EngineSettle));
-        Ok(Self { request_tx, state, work, snapshot, progress })
+        Ok(Self { request_tx, state, work, snapshot, progress, read_cost: Arc::new(read_cost) })
     }
 
     /// Queue what the trainer told beside her turns. An engine whose thread is gone says the job
@@ -539,7 +543,7 @@ impl Scheduler {
     /// The engine as it is: starting, the geometry its context applied, or why it was refused. The
     /// one place serving reads the window, the batch and the KV layout from.
     pub fn started(&self) -> Started {
-        Started { state: self.state.clone(), work: self.work.clone(), answers: self.snapshot(), progress: self.progress() }
+        Started { state: self.state.clone(), work: self.work.clone(), answers: self.snapshot(), progress: self.progress(), read_cost: Arc::clone(&self.read_cost) }
     }
 
     /// Enqueue a turn. Refused once the driver thread has exited.
