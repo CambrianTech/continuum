@@ -650,8 +650,11 @@ mod tests {
     use std::io::Write;
     use std::process::Command;
 
+    /// Every git call this family makes carries `protocol.file.allow=always` per command — the fixtures clone from local paths, and a submodule's child clone does not read its superproject's config (measured on git 2.54 windows: an allow set locally was refused by the nested `submodule add`, while this flag carried it through; submodules.rs's runner passes the same per command). Harmless for calls that never touch file transport.
     fn run_git(cwd: &std::path::Path, args: &[&str]) -> String {
-        let out = Command::new("git").current_dir(cwd).args(args).output().expect("git runs");
+        let mut all = vec!["-c", "protocol.file.allow=always"];
+        all.extend_from_slice(args);
+        let out = Command::new("git").current_dir(cwd).args(&all).output().expect("git runs");
         assert!(out.status.success(), "git {args:?} in {} failed: {}", cwd.display(), String::from_utf8_lossy(&out.stderr));
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
@@ -766,4 +769,100 @@ mod tests {
             "the deploy leaves the operator's edit exactly as it found it"
         );
     }
+
+    /// Identity for every fixture repo this test family creates — commits need an author.
+    /// (File-transport permission lives in `run_git` itself as a per-command flag: an allow set
+    /// locally does not reach a submodule's child clone, measured on git 2.54 windows.)
+    fn prepare_repo(dir: &std::path::Path) {
+        run_git(dir, &["config", "user.email", "test@test.com"]);
+        run_git(dir, &["config", "user.name", "Test User"]);
+    }
+
+    /// The fixture's submodule remotes are local paths. Git ≥2.38 refuses them unless the
+    /// transport is allowed, and `ensure_deploy_worktree_at`'s internal spawn runs through
+    /// production code that takes no test-only flags — so the allowance rides on an env var,
+    /// scoped to exactly that call (a real deploy never sets it; 9bb24964). RAII restore: a
+    /// failing assert must not leak it into neighbouring tests.
+    struct AllowFileTransport;
+    impl AllowFileTransport {
+        fn new() -> Self {
+            std::env::set_var("GIT_ALLOW_PROTOCOL", "file");
+            std::env::set_var("GIT_PROTOCOL_FROM_USER", "1"); // the var is honoured only when set by a user
+            Self
+        }
+    }
+    impl Drop for AllowFileTransport {
+        fn drop(&mut self) {
+            std::env::remove_var("GIT_ALLOW_PROTOCOL");
+            std::env::remove_var("GIT_PROTOCOL_FROM_USER");
+        }
+    }
+
+    // what this catches (card e2944d68, M5 2026-12-27/28): a deploy worktree made for a tip that
+    // MOVED the engine pin must come up with its fork checked out at THAT pin — initialised by
+    // reference from the main checkout's copy (CLAUDE.md phase 2), no hand step. On M5 the same
+    // situation read "not initialized" in ~/.continuum/worktrees/g2-external; only a manual
+    // `git -C core/vendor/llama.cpp checkout --detach <pin>` unblocked it, and skipping that step
+    // compiled the previous fork under the new pin and reported success. The guard that now refuses
+    // a mismatched checkout lives in install-llama-server.sh; this test pins its other half — that
+    // the supported path never needs the hand move at all.
+    #[test]
+    fn a_deploy_worktree_initializes_its_fork_at_the_tips_pin() {
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // The engine remote: two published pins, old then new (both pushed — this is the normal case;
+        // an unpublished pin has no deploy path and install-llama-server.sh refuses it by name).
+        let engine_dir = dir.path().join("engine-remote");
+        fs::create_dir_all(&engine_dir).expect("engine remote dir");
+        run_git(&engine_dir, &["init", "-q"]);
+        prepare_repo(&engine_dir);
+        fs::write(engine_dir.join("a"), "one").expect("write engine file");
+        run_git(&engine_dir, &["add", "a"]);
+        run_git(&engine_dir, &["commit", "-qm", "old pin"]);
+        let old_pin = run_git(&engine_dir, &["rev-parse", "HEAD"]);
+        fs::write(engine_dir.join("a"), "two").expect("rewrite engine file");
+        run_git(&engine_dir, &["commit", "-qam", "new pin"]);
+        let new_pin = run_git(&engine_dir, &["rev-parse", "HEAD"]);
+
+        // The superproject origin: pins the engine at tip1, moves it to a different commit at tip2.
+        let origin = dir.path().join("origin");
+        fs::create_dir_all(&origin).expect("origin dir");
+        run_git(&origin, &["init", "-q"]);
+        prepare_repo(&origin);
+        run_git(&origin, &["submodule", "add", "-q", engine_dir.to_string_lossy().as_ref(), "core/vendor/llama.cpp"]);
+        run_git(&origin.join("core/vendor/llama.cpp"), &["checkout", "-q", &old_pin]); // pin the OLD one first
+        run_git(&origin, &["add", "core/vendor/llama.cpp"]);
+        run_git(&origin, &["commit", "-qm", "tip on the old pin"]);
+        let tip1 = run_git(&origin, &["rev-parse", "HEAD"]);
+        run_git(&origin.join("core/vendor/llama.cpp"), &["checkout", "-q", &new_pin]);
+        run_git(&origin, &["add", "core/vendor/llama.cpp"]);
+        run_git(&origin, &["commit", "-qm", "tip on the new pin"]);
+        let tip2 = run_git(&origin, &["rev-parse", "HEAD"]);
+
+        // The node's main checkout at tip1 with its fork initialised — as nodes have it.
+        let repo_dir = dir.path().join("main");
+        run_git(dir.path(), &["clone", "-q", origin.to_string_lossy().as_ref(), "main"]);
+        prepare_repo(&repo_dir); // no commits here; the file-transport flag covers its submodule clones
+        run_git(&repo_dir, &["checkout", "-q", "--detach", &tip1]);
+        run_git(&repo_dir, &["submodule", "update", "-q", "--init"]);
+
+        // The deploy worktree for tip2: created by the supported path alone — no hand step.
+        let worktree = dir.path().join("checkout");
+        // The fixture's submodule remotes are local paths; only this call needs the transport allowed.
+        let _allow_file_transport = AllowFileTransport::new();
+        ensure_deploy_worktree_at(&repo_dir, &tip2, &worktree)
+            .expect("a pin change must deploy from a fresh worktree without moving the fork by hand");
+        assert_eq!(run_git(&worktree, &["rev-parse", "HEAD"]), tip2, "the worktree stands at the requested tip");
+        let engine_head = run_git(&worktree.join("core/vendor/llama.cpp"), &["rev-parse", "HEAD"]);
+        assert_eq!(engine_head, new_pin, "the worktree's fork is checked out at the TIP'S pin, not the main checkout's old one");
+
+        // The operator's own tree is untouched by its deploy: still tip1 with the old fork.
+        assert_eq!(run_git(&repo_dir, &["rev-parse", "HEAD"]), tip1);
+        assert_eq!(
+            run_git(&repo_dir.join("core/vendor/llama.cpp"), &["rev-parse", "HEAD"]),
+            old_pin,
+            "deploying from the main checkout leaves its fork exactly where it stood"
+        );
+    }
 }
+

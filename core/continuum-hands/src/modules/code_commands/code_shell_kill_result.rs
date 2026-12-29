@@ -320,7 +320,7 @@ impl ActionCommand for CodeReleaseHands {
         let still_there = tokio::task::spawn_blocking(move || {
             reaped
                 .into_iter()
-                .filter(|pid| !matches!(crate::inference::engine_residency::probe_process(*pid), crate::inference::engine_residency::ProcessProbe::Absent))
+                .filter(|pid| !matches!(continuum_host::process_life::probe_process(*pid), continuum_host::process_life::ProcessProbe::Absent))
                 .collect::<Vec<u32>>()
         })
         .await

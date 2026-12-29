@@ -8,8 +8,8 @@ use std::sync::Arc;
 
 use continuum_flow::dataflow::{Publisher, Snapshot};
 use continuum_flow::Qos;
-use continuum_live::media::channels::Channels;
-use continuum_live::media::openings::{NotAMember, Openings, Wanted, Wants, OPENED};
+use continuum_live::media::channels::{Channels, Speaks};
+use continuum_live::media::openings::{NotTaken, Openings, Wanted, Wants, OPENED};
 use continuum_live::media::rings::Mark;
 use continuum_sage::component::{Bus, Component, Ctx, Key, Taken, Wiring};
 use continuum_sage::mind::{Family, MindPart, Says};
@@ -34,7 +34,7 @@ pub struct Choice {
 pub(super) enum Choosing {
     /// The activities she is in, all of them.
     Joined(Vec<Uuid>),
-    Chose(Choice, oneshot::Sender<Result<Arc<Openings>, NotAMember>>),
+    Chose(Choice, oneshot::Sender<Result<Arc<Openings>, NotTaken>>),
     /// An activity offers another channel, or one ended.
     Offered,
 }
@@ -51,16 +51,20 @@ pub(super) struct Chooser {
     wants: Wants,
     open: Arc<Openings>,
     said: Publisher<Openings>,
+    /// She can be heard while she is here.
+    _speaks: Speaks,
 }
 
 impl Chooser {
-    pub(super) fn new(persona: Uuid, bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
-        let mut wants = Wants::default();
+    /// `name` is what her voice goes by.
+    pub(super) fn new((persona, name): (Uuid, &str), bus: &Bus, channels: Channels, activities: &[Uuid]) -> Result<Self, Taken> {
+        let mut wants = Wants::of_mind(name.into());
         wants.members(activities);
-        Ok(Self { persona, channels, wants, open: Arc::default(), said: bus.publisher::<Openings>(OPENED, Key::ONE)? })
+        let said = bus.publisher::<Openings>(OPENED, Key::ONE)?;
+        Ok(Self { persona, channels, wants, open: Arc::default(), said, _speaks: channels.speakers.here(persona, name.into()) })
     }
 
-    fn choose(&mut self, choice: Choice) -> Result<(), NotAMember> {
+    fn choose(&mut self, choice: Choice) -> Result<(), NotTaken> {
         match choice.act {
             Act::Open => self.wants.open(choice.activity, choice.wanted),
             Act::Close => self.wants.close(choice.activity, &choice.wanted),

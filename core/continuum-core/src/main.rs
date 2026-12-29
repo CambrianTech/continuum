@@ -402,7 +402,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     // now holds the LAZY recall embedder: still constructed with ZERO boot-path
     // cost (no GPU/gateway probe), but on the FIRST real recall it resolves the
     // dedicated in-process NEURAL embedder (Qwen3-Embedding-0.6B GGUF) via
-    // `resolve_recall_embedder_local` — probe-gated, process-stable, LOUD if it
+    // `resolve_recall_embedder` — probe-gated, process-stable, LOUD if it
     // has to fall to the lexical floor. This is non-negotiable per the
     // concurrency guide: NOTHING may gate the IPC socket bind on a gateway probe
     // (a hanging `/v1/models` call here previously wedged boot before the socket
@@ -700,7 +700,7 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(
-                        "⚠️  TTS adapter not available: {}. TTS will use fallback (silence).",
+                        "⚠️  No voice here: {}. What is said stays text.",
                         e
                     );
                     tracing::warn!(

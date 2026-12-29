@@ -361,6 +361,36 @@
       }
     }
 
+    // what this catches (the M5, 2026-12-28): a worktree's target seeded as a clone, which cargo builds into
+    // and never tags, so the pool listed no tree and gave 0 of the 38 GB it held. Under a holder tagged as
+    // cache, cargo's own `.rustc_info.json` makes the tree; without the holder's tag, or without cargo's file,
+    // a directory is never taken for one.
+    #[test]
+    fn a_tree_cargo_built_into_but_did_not_create_is_cut_under_a_tagged_holder() {
+        const TAG: &str = "Signature: 8a477f597d28d172789f06886806bc55\n";
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let holder = tmp.path().canonicalize().expect("root");
+        let seeded = holder.join("deploy-worktree");
+        seeded_target(&seeded);
+        std::fs::write(seeded.join(".rustc_info.json"), "{}").expect("rustc info");
+        let plain = holder.join("someones-notes");
+        std::fs::create_dir_all(plain.join("debug")).expect("plain");
+        std::fs::write(plain.join("debug/keep.txt"), vec![0u8; 500]).expect("write");
+
+        assert!(CargoTargetPool::trees_longest_unbuilt_first(&holder).is_empty(), "an untagged holder declares nothing under it");
+        std::fs::write(holder.join("CACHEDIR.TAG"), TAG).expect("the holder's tag");
+        assert_eq!(CargoTargetPool::trees_longest_unbuilt_first(&holder).as_slice(), std::slice::from_ref(&seeded), "cargo's file under a tagged holder, and only that");
+
+        let held = dir_size_bytes(&holder);
+        let tracked = TrackedDir::new("cargo-target-wt", holder);
+        tracked.set_bytes(held);
+        let pool = fixture_pool(tracked, 1);
+        let freed = past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(u64::MAX));
+        assert_eq!(freed, 4000 + 2000 + 3000, "incremental state, loose tests and the debug profile; release keeps its inputs");
+        assert!(seeded.join("release/keep.bin").exists() && seeded.join(".rustc_info.json").exists());
+        assert!(plain.join("debug/keep.txt").exists(), "a directory cargo did not write is untouched");
+    }
+
     // what this catches: the IntelMac, 2026-11-24: relief asked `cargo-target-wt` for 74 GB on
     // every pass and it gave 0, because the pass laddered the class root, which no build writes,
     // while 60 GB of per-card trees (`cargo-target-wt/<card>`) sat below it. A root cargo did

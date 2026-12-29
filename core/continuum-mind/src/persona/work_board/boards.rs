@@ -35,6 +35,17 @@ use standing::{Heard, Landed, Standing, Why};
 /// Each followed room's newest board, keyed by the room.
 pub const ROOM_BOARD: TopicName = TopicName("node/room-board");
 
+/// The node's accepted board writes, said each time one is read back into the board its writer reads: a claim, a
+/// release, a lease taken again. What a mind on this node holds moves only when this does, so a turn reads her
+/// holds again at a new revision of it and never between two.
+pub const WRITE_READ_BACK: TopicName = TopicName("node/board-write-read-back");
+
+/// The room whose board last took a write from this node.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WriteReadBack {
+    pub room: RoomId,
+}
+
 /// The read this part makes of airc's log: one room's whole board.
 #[async_trait]
 pub trait BoardLog: Send + Sync {
@@ -62,7 +73,8 @@ static NODE: OnceLock<Teller<Boards>> = OnceLock::new();
 
 /// Start the node's boards as one of its parts, at boot.
 pub fn start_on(parts: &mut Owner) {
-    if NODE.set(parts.start(Boards::on(node()))).is_err() {
+    let started = Boards::on(node()).map(|boards| NODE.set(parts.start(boards)));
+    if !matches!(started, Some(Ok(()))) {
         continuum_base::probe!(class = "boards.started_twice", "the node's boards already run: readers keep the first");
     }
 }
@@ -107,11 +119,15 @@ pub struct Boards {
     bus: &'static Bus,
     rooms: HashMap<RoomId, Followed>,
     slack: Slack,
+    /// Where this part says a write was read back.
+    wrote: Publisher<WriteReadBack>,
 }
 
 impl Boards {
-    pub fn on(bus: &'static Bus) -> Self {
-        Boards { bus, rooms: HashMap::new(), slack: Slack::default() }
+    /// The boards of `bus`. `None` when boards already run on it: one part says its writes.
+    pub fn on(bus: &'static Bus) -> Option<Self> {
+        let wrote = bus.publisher(WRITE_READ_BACK, Key::ONE).ok()?; // a taken topic is the one refusal: boards already run here
+        Some(Boards { bus, rooms: HashMap::new(), slack: Slack::default(), wrote })
     }
 
     fn follow(&mut self, room: Room, log: Arc<dyn BoardLog>, ctx: &Ctx<Self>) {
@@ -155,7 +171,9 @@ impl Followed {
         }
     }
 
-    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) {
+    /// The writers this read answers: their writes are now in the board they read. They are answered by
+    /// [`Followed::answer`], after the node has said so.
+    fn landed(&mut self, ended: Result<Result<WorkBoardProjection, AircError>, Panicked>, ctx: &Ctx<Boards>) -> Vec<oneshot::Sender<()>> {
         let (board, unread) = match ended {
             Ok(Ok(board)) => (Some(board), None),
             Ok(Err(error)) => (None, Some(error.to_string())),
@@ -169,15 +187,24 @@ impl Followed {
         if let Some(says) = says {
             ctx.publish(&mut self.said, says);
         }
+        let mut answers = std::mem::take(&mut self.answers);
         // A read that failed answers no writer: her write was not read back, and she is dropped unanswered.
-        for seen in self.answers.drain(..) {
-            if read && seen.send(()).is_err() {
-                continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
-            }
+        if !read {
+            answers.clear();
         }
         // The log may or may not have held what came while it was read.
         if let Some(why) = again {
             self.read(why, ctx);
+        }
+        answers
+    }
+
+    /// Tell each writer her write was read back.
+    fn answer(&self, answers: Vec<oneshot::Sender<()>>) {
+        for seen in answers {
+            if seen.send(()).is_err() {
+                continuum_base::probe!(class = "boards.writer_gone", room = %self.room.channel, "a writer left before her write was read back");
+            }
         }
     }
 
@@ -221,7 +248,13 @@ impl Component for Boards {
             }
             BoardsIn::Read { room, ended } => {
                 if let Some(followed) = self.rooms.get_mut(&room) {
-                    followed.landed(ended, ctx);
+                    let answers = followed.landed(ended, ctx);
+                    if !answers.is_empty() {
+                        // Said before any writer is answered: a writer resumes on another thread and reads what
+                        // she holds at once, and must find this write unread (Codex's review of #6722).
+                        ctx.publish(&mut self.wrote, WriteReadBack { room });
+                    }
+                    followed.answer(answers);
                 }
             }
         }

@@ -1,36 +1,9 @@
 use super::*;
 use continuum_kernel::system_resources::memory_pressure::{ByteSized, ShedLru};
-
-/// Why a provider gave no vector for a text. Its relevance is UNKNOWN, never zero: a consumer that
-/// scores it as a cosine of 0 calls a memory irrelevant because the embedder had no room (the M5,
-/// 2026-12-22: 2,205 recall embeds refused at 0 governed bytes in 110 minutes, each recall read as
-/// "nothing relevant"), and one that keeps it keeps that verdict after the embedder recovers.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum EmbedUnavailable {
-    /// The resource owner declined this batch. A consumer can wait on the same pool.
-    #[error("embedding {pool:?} lease refused: {requested} bytes requested, {available} available")]
-    Refused { pool: crate::resources::ResourceKind, requested: u64, available: u64 },
-    /// The backend refused or failed this text: no room for its context, a degenerate vector, a
-    /// lane that is gone. The backend's own words.
-    #[error("the embedder gave no vector: {0}")]
-    Failed(String),
-    /// A batch answered with a different number of vectors than texts.
-    #[error("asked for {asked} embeddings, got {got}")]
-    Miscounted { asked: usize, got: usize },
-    /// The backend answered a vector with no signal in it: empty, all zero, or not finite. Never
-    /// cached and never scored, where it would read as a cosine of 0.
-    #[error("the embedder answered an empty, zero or non-finite vector")]
-    Degenerate,
-}
+pub use continuum_types::ai::embed_unavailable::EmbedUnavailable;
 
 /// One text's embedding, or why there is none.
 pub type Embedded = Result<Vec<f32>, EmbedUnavailable>;
-
-impl From<String> for EmbedUnavailable {
-    fn from(error: String) -> Self {
-        Self::Failed(error)
-    }
-}
 
 /// A backend that turns text into a dense vector. **Async** because real backends
 /// do IO: a neural embedder runs a model forward pass, a grid embedder makes a
@@ -292,6 +265,11 @@ impl Default for EmbeddingCache {
     }
 }
 
+/// How a snapshot begins. Before it (to 2026-12-28) a file held a chat model's vectors under the embedder's name on every
+/// node without the embedder, and nothing in it told them apart, so those files are not read: a text is embedded again
+/// when it is next asked for.
+const SNAPSHOT_FORMAT: [u8; 8] = *b"CEMBED02";
+
 impl EmbeddingCache {
     pub fn new() -> Self {
         Self::default()
@@ -343,14 +321,15 @@ impl EmbeddingCache {
     /// it, synced, renamed: a reader sees the old snapshot or the new one, never a torn write).
     /// This is what lets a content's vector survive a core restart: each unique content embeds
     /// once, not again (and against the lane for VRAM) on every boot. Format, all little-endian:
-    /// `[u64 count]` then per entry `[u64 key][u32 dim][dim × f32]`.
+    /// [`SNAPSHOT_FORMAT`], `[u64 count]`, then per entry `[u64 key][u32 dim][dim × f32]`.
     pub fn snapshot_to(&self, path: &std::path::Path) -> std::io::Result<usize> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let entries = self.vectors.entries();
         let width: usize = entries.iter().map(|(_, cached)| 12 + cached.0.len() * 4).sum();
-        let mut bytes = Vec::with_capacity(8 + width);
+        let mut bytes = Vec::with_capacity(SNAPSHOT_FORMAT.len() + 8 + width);
+        bytes.extend_from_slice(&SNAPSHOT_FORMAT);
         bytes.extend_from_slice(&(entries.len() as u64).to_le_bytes());
         for (key, cached) in &entries {
             bytes.extend_from_slice(&key.to_le_bytes());
@@ -365,14 +344,15 @@ impl EmbeddingCache {
 
     /// Load a snapshot written by [`snapshot_to`] (additive). A missing file is `Ok(0)`: first boot,
     /// nothing to warm from. The snapshot is written whole or not at all, so a short one is a damaged
-    /// file: the entries before the damage load and the rest re-embed on use. Returns the count loaded.
+    /// file: the entries before the damage load and the rest re-embed on use. A file of another format is not read: its
+    /// vectors do not say which model made them. Returns the count loaded.
     pub fn load_from(&self, path: &std::path::Path) -> std::io::Result<usize> {
         let bytes = match std::fs::read(path) {
             Ok(b) => b,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
             Err(e) => return Err(e),
         };
-        let Some((count, mut rest)) = bytes.split_first_chunk::<8>() else {
+        let Some((count, mut rest)) = bytes.strip_prefix(&SNAPSHOT_FORMAT).and_then(|body| body.split_first_chunk::<8>()) else {
             return Ok(0);
         };
         let mut loaded = 0usize;
@@ -587,6 +567,17 @@ impl NeuralEmbeddingProvider {
         Ok(*self.null.get_or_init(|| measured))
     }
 
+    /// `vector` as one of this space: it carries signal and has the space's length, or it is refused.
+    fn of_this_space(&self, vector: Vec<f32>) -> Embedded {
+        if !probe_indicates_usable(&vector) {
+            return Err(self.unavailable(EmbedUnavailable::Degenerate, 1));
+        }
+        if vector.len() != self.dim {
+            return Err(self.unavailable(EmbedUnavailable::OtherSpace { declared: self.dim, got: vector.len() }, 1));
+        }
+        Ok(vector)
+    }
+
     /// One failed request, said where it happened: the texts it covered have no vector, and their
     /// relevance is unknown.
     fn unavailable(&self, failed: EmbedUnavailable, texts: usize) -> EmbedUnavailable {
@@ -626,8 +617,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
             Ok(resp) => {
                 let got = resp.embeddings.len();
                 match resp.embeddings.into_iter().next() {
-                    Some(vector) if probe_indicates_usable(&vector) => Ok(vector),
-                    Some(_) => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
+                    Some(vector) => self.of_this_space(vector),
                     None => Err(self.unavailable(EmbedUnavailable::Miscounted { asked: 1, got }, 1)),
                 }
             }
@@ -645,10 +635,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
             };
             let failed = match self.adapter.create_embedding(request).await {
                 Ok(resp) if resp.embeddings.len() == chunk.len() => {
-                    out.extend(resp.embeddings.into_iter().map(|vector| match probe_indicates_usable(&vector) {
-                        true => Ok(vector),
-                        false => Err(self.unavailable(EmbedUnavailable::Degenerate, 1)),
-                    }));
+                    out.extend(resp.embeddings.into_iter().map(|vector| self.of_this_space(vector)));
                     continue;
                 }
                 Ok(resp) => EmbedUnavailable::Miscounted { asked: chunk.len(), got: resp.embeddings.len() },
@@ -674,8 +661,7 @@ impl EmbeddingProvider for NeuralEmbeddingProvider {
 /// ([[embeddings-are-per-content-computed-once-shared]]).
 pub const CANONICAL_EMBED_MODEL: &str = "qwen3-embedding-0.6b";
 
-/// Qwen3-Embedding-0.6B vector dimensionality (advisory metadata; the real
-/// length comes from the response).
+/// The length of every Qwen3-Embedding-0.6B vector: an answer of another length is refused.
 pub const CANONICAL_EMBED_DIM: usize = 1024;
 
 /// Does a vector carry signal? Usable = non-empty, at least one non-zero component, and
@@ -686,35 +672,28 @@ pub(super) fn probe_indicates_usable(probe: &[f32]) -> bool {
     !probe.is_empty() && probe.iter().any(|x| *x != 0.0) && probe.iter().all(|x| x.is_finite())
 }
 
-/// Build the dedicated **in-process** embedding adapter: a `LlamaCppAdapter`
-/// bound to the registry's `llamacpp-local` embedding model (the canonical
-/// Qwen3-Embedding-0.6B) whose GGUF is already pulled to disk.
-///
-/// This is the PREFERRED recall embedder and the reason recall doesn't flake
-/// when the operator picks a different chat model: embeddings are pinned to this
-/// dedicated embed model regardless of what Asha's brain is. It's a GPU forward
-/// pass with NO HTTP hop — the chat adapter may be a remote gateway that doesn't
-/// serve `/v1/embeddings` at all. `None` when no embedding GGUF is on disk (→ the
-/// caller tries the chat adapter's embeddings, then the lexical floor).
-///
-/// Uses `try_global()`, never the panicking `global()`: the resolver's contract is
-/// "always returns a usable embedder, never panics" (faculties degrade, never panic
-/// — "solve for public users"). A box where the registry isn't up yet (early boot,
-/// a focused test) is just another flavor of "no in-process embed model available
-/// right now" → fall through to the chat adapter then the lexical floor. The
-/// resolution is still observable via the `recall.embedder.resolved` probe, so this
-/// is the resolver's explicit ladder, not a silent fallback.
-pub(super) fn local_embed_adapter() -> Option<(Arc<dyn AIProviderAdapter>, String)> {
-    let reg = crate::model_registry::try_global()?;
-    let model = reg
+/// The registry's row of the embedding model this process loads itself.
+fn embed_row() -> Option<&'static crate::model_registry::Model> {
+    crate::model_registry::try_global()?
         .models_for_provider(crate::inference::llamacpp_adapter::LLAMACPP_PROVIDER_ID)
-        .find(|m| {
-            m.capabilities
-                .contains(&crate::model_registry::Capability::Embedding)
-                && m.gguf_local_path.as_ref().is_some_and(|p| p.exists())
-        })?;
-    let path = model.gguf_local_path.clone()?;
-    let adapter =
-        crate::inference::llamacpp_adapter::LlamaCppAdapter::with_model_id(path, model.id.clone());
-    Some((Arc::new(adapter), model.id.clone()))
+        .find(|model| model.capabilities.contains(&crate::model_registry::Capability::Embedding))
+}
+
+/// The repository the embedding model is fetched from, when this node has a row for it and no file. Read from the disk
+/// each time, so a file that has arrived since boot counts.
+pub fn embedder_to_fetch() -> Option<&'static str> {
+    let row = embed_row()?;
+    if crate::model_registry::artifacts::resolve_gguf_for_model(row).is_some() {
+        return None;
+    }
+    row.gguf_hint.as_deref()
+}
+
+/// The embedding model from its own file, whatever model serves chat. `None` before the registry is up and while the file
+/// is not here: [`shared_in_process_embedder`] asks again.
+pub(super) fn local_embed_adapter() -> Option<(Arc<dyn AIProviderAdapter>, String)> {
+    let row = embed_row()?;
+    let path = crate::model_registry::artifacts::resolve_gguf_for_model(row)?;
+    let adapter = crate::inference::llamacpp_adapter::LlamaCppAdapter::with_model_id(path, row.id.clone());
+    Some((Arc::new(adapter), row.id.clone()))
 }

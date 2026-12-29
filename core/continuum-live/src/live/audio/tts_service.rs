@@ -50,18 +50,17 @@ async fn synthesize_speech_impl(
     adapter: Option<&str>,
     gender_hint: Option<&str>,
 ) -> Result<SynthesisResult, TTSError> {
-    // Initialize TTS system if needed
-    if !tts::is_initialized() {
-        tts::init_registry();
-        tts::initialize().await?;
-    }
+    let voice_id = voice.unwrap_or("default"); // none asked for: the adapter's own
 
-    let voice_id = voice.unwrap_or("default");
-
-    // Use specific adapter if requested, otherwise use active adapter
+    // The adapter asked for wakes itself; otherwise the active one, chosen now if none is yet.
     match adapter {
         Some(name) => tts::synthesize_with(text, voice_id, name, gender_hint).await,
-        None => tts::synthesize(text, voice_id, gender_hint).await,
+        None => {
+            if !tts::is_initialized() {
+                tts::initialize().await?;
+            }
+            tts::synthesize(text, voice_id, gender_hint).await
+        }
     }
 }
 

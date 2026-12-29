@@ -265,6 +265,8 @@ pub fn restore_previous_in(slot: &Path) -> Result<PathBuf, String> {
             slot.display()
         )
     })?;
+    // the previous core speaks its own build's protocol: its bridge comes back with it
+    crate::media_bridge::restore_previous(slot)?;
     Ok(kept)
 }
 
@@ -568,7 +570,7 @@ pub mod live {
     }
 
     /// Stage a verified artifact INTO the job's slot: move the old aside (a running
-    /// binary may be renamed, never overwritten), copy the new one in, and return the
+    /// binary may be renamed, never overwritten), copy the new one in with its bridge, and return the
     /// staged path for the caller to re-read its sha. The Windows twin is
     /// `PreparedCoreService::stage`; the slot is the plist's, never a guess.
     pub fn stage(job: &Job, artifact: &Path) -> Result<PathBuf, String> {
@@ -578,6 +580,9 @@ pub mod live {
         }
         let same = std::fs::canonicalize(artifact).ok() == std::fs::canonicalize(&job.slot).ok();
         if !same {
+            // the bridge the build made beside the core travels with it (media_bridge): its copy, the
+            // step a full disk refuses, comes before anything in the slot moves
+            let bridge = crate::media_bridge::arrive(artifact, &job.slot)?;
             if job.slot.exists() {
                 let prev = job.slot.with_extension("prev");
                 let _ = std::fs::remove_file(&prev);
@@ -591,6 +596,7 @@ pub mod live {
                     job.slot.display()
                 )
             })?;
+            bridge.place()?;
         }
         Ok(job.slot.clone())
     }

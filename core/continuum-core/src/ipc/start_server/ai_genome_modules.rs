@@ -47,7 +47,7 @@ pub(super) fn register_ai_provider_and_genome_modules(
         // acceptance test (unseen related tasks, unrelated retention, with vs without the gene
         // on her live lane) and its verdict promotes or retires the gene; the first pass of
         // each core process is the retention re-run after a restart.
-        runtime.register(Arc::new(crate::modules::gene_examiner::GeneExaminerModule));
+        runtime.register(Arc::new(crate::modules::gene_examiner::GeneExaminerModule::default()));
 
         // GenomeFitnessSentinel: the self-evolving genome's fitness daemon. On a slow
         // (5-min) Background tick it measures each resident layer's value-density

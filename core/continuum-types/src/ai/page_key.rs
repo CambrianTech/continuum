@@ -114,6 +114,6 @@ pub fn page_filename(key: &PageKey) -> String {
 
 /// The page a persona's activity in one room had before one page per mind
 /// (`a-<persona>-<room>.bin`): read only by the ledger fold that migrates it.
-pub(super) fn activity_page_filename(persona: Uuid, room: Uuid) -> String {
+pub fn activity_page_filename(persona: Uuid, room: Uuid) -> String {
     format!("a-{}-{}.bin", persona.simple(), room.simple())
 }

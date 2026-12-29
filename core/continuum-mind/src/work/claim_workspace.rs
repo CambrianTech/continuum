@@ -1,7 +1,7 @@
 //! Claim-time provisioning receipts and recovery for an already-held claim.
 
 use super::*;
-use crate::work::card_staging::Staging;
+use crate::persona::card_checkout::Staging;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Serialize, TS, PartialEq, Eq)]
@@ -33,7 +33,7 @@ impl From<Staging> for ClaimWorkspace {
             Staging::Ordinary => Self::NotRequired,
             Staging::Failed { stage, error } => Self::Failed {
                 stage: stage.to_owned(), error,
-                recovery: "Your claim is held, but its workspace is unavailable. Report this substrate fault; after it is repaired, call work/claim on this card again to retry provisioning. Do not use code/shell to create or bind the missing workspace.".to_owned(),
+                recovery: Staging::recovery().to_owned(), // cold: one claim receipt
             },
         }
     }

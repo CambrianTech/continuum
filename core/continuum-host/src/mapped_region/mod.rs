@@ -83,9 +83,15 @@ impl MappedRegion {
     /// left as it was, so the region returned has no other holder and no earlier byte. For a file only its maker
     /// knows the use of (which slots of a frame block a reader still holds is a table in the producer): a file an
     /// earlier maker left under the name may still be mapped by readers the new maker knows nothing of.
+    /// One that was made and then could not be mapped is removed: its caller was given nothing to remove it by.
     pub fn create_new(path: &Path, len: usize) -> io::Result<Self> {
         let len = sized(len)?;
-        Self::over(OpenOptions::new().read(true).write(true).create_new(true).open(path)?, len)
+        let made = OpenOptions::new().read(true).write(true).create_new(true).open(path)?;
+        let mapped = Self::over(made, len);
+        if mapped.is_err() {
+            std::fs::remove_file(path)?;
+        }
+        mapped
     }
 
     /// Map `len` bytes of the file another holder made at `path`. Nothing is created and nothing is extended: a
@@ -96,7 +102,18 @@ impl MappedRegion {
         if file.metadata()?.len() < len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, "the file is shorter than the region asked of it"));
         }
-        Self::over(file, len)
+        Self::map_existing(file, len)
+    }
+
+    /// Restore a whole persisted block. Validate the handle that will be mapped, even if a
+    /// takeover changed the path after inspecting the manifest. Never create or extend it.
+    pub fn open_exact(path: &Path, len: usize) -> io::Result<Self> {
+        let len = sized(len)?;
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        if file.metadata()?.len() != len as u64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "persisted block length differs from its manifest"));
+        }
+        Self::map_existing(file, len)
     }
 
     /// Map `len` bytes of a new file in `dir` that has no name: the OS pages it to `dir`'s drive like any mapping,
@@ -111,6 +128,10 @@ impl MappedRegion {
         if file.metadata()?.len() < len as u64 {
             os::extend(&file, len as u64)?;
         }
+        Self::map_existing(file, len)
+    }
+
+    fn map_existing(file: File, len: usize) -> io::Result<Self> {
         let held = os::written(&file, len)?;
         let (map, base) = os::map(&file, len)?;
         Ok(Self { base, len, map, file, held: Mutex::new(held) })
@@ -258,6 +279,25 @@ mod tests {
         let none = dir.path().join("none");
         assert_eq!(MappedRegion::create_new(&none, 0).err().map(|error| error.kind()), Some(io::ErrorKind::InvalidInput));
         assert!(!none.exists(), "zero bytes made no file");
+        // no address space is this large, so the file is made and its mapping refused
+        assert!(MappedRegion::create_new(&none, 1 << 62).is_err());
+        assert!(!none.exists(), "a file that could not be mapped keeps no name");
+    }
+
+    #[test]
+    fn restore_cannot_create_extend_or_accept_a_different_size() -> io::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("kept");
+        let len = 65536;
+        assert!(matches!(MappedRegion::open_exact(&path, len), Err(e) if e.kind() == io::ErrorKind::NotFound));
+        assert!(!path.exists());
+        std::fs::write(&path, vec![0xA5; len])?;
+        for wrong in [len / 2, len * 2] {
+            assert!(matches!(MappedRegion::open_exact(&path, wrong), Err(e) if e.kind() == io::ErrorKind::InvalidData));
+            assert_eq!(std::fs::metadata(&path)?.len(), len as u64);
+        }
+        assert_eq!(MappedRegion::open_exact(&path, len)?.as_slice(), vec![0xA5; len]);
+        Ok(())
     }
 
     // what this catches (Codex, 2026-12-07, NTFS: an untouched 64 MiB region, named or scratch, had 64 MiB

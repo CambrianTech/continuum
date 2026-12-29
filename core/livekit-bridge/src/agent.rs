@@ -213,6 +213,7 @@ type AgentKey = (String, String);
 /// Manages all LiveKit agents and STT listeners.
 pub struct AgentManager {
     pub(crate) cameras: crate::camera::Cameras,
+    pub(crate) voices: crate::voice_in::Voices,
     agents: RwLock<HashMap<AgentKey, Arc<Agent>>>,
     /// Each call's listener room. A room's own loop lets go of it when the room ends (`start_listener`).
     listeners: Arc<crate::listeners::Listeners<Room>>,
@@ -236,6 +237,7 @@ impl AgentManager {
     ) -> Self {
         Self {
             cameras,
+            voices: Default::default(),
             agents: RwLock::new(HashMap::new()),
             listeners: Arc::default(),
             livekit_url,
@@ -391,6 +393,7 @@ impl AgentManager {
             call_id: call_id.to_string(),
             media: self.media_tx.clone(),
             cameras: self.cameras.clone(),
+            voices: self.voices.clone(),
             running: Default::default(),
         };
 
@@ -501,12 +504,14 @@ struct Forwarders {
     call_id: String,
     media: mpsc::UnboundedSender<crate::publication::Outbound>,
     cameras: crate::camera::Cameras,
+    voices: crate::voice_in::Voices,
     running: crate::publication::Subscriptions<TrackSid>,
 }
 
 impl Forwarders {
-    /// Start the forwarder of a subscribed track, in place of any it has: a person's audio, a person's or a
-    /// persona's video. A participant whose metadata names no role is a person in a browser.
+    /// Start the forwarder of a subscribed track, in place of any it has: a person's audio to the core's speech
+    /// recognizer, a persona's voice into the ring the core makes for it, a person's or a persona's video. A participant
+    /// whose metadata names no role is a person in a browser.
     fn start(
         &mut self,
         track: RemoteTrack,
@@ -522,6 +527,10 @@ impl Forwarders {
             speaker_id: participant.identity().to_string(),
             speaker_name: speaker_name.clone(),
             track_sid: sid.to_string(),
+            offered: {
+                let livekit::track::TrackDimension(width, height) = publication.dimension();
+                (width, height)
+            },
         };
         // The channel a forwarded track's frames and its close travel under: an id only a forwarder takes.
         let media = self.media.clone();
@@ -530,9 +539,11 @@ impl Forwarders {
             crate::publication::Channel::new(id, media)
         };
         match track {
-            RemoteTrack::Audio(_) if !person => {
-                info!("🎤 Skipping non-human audio from '{}'", about.speaker_id);
+            RemoteTrack::Audio(audio) if role == Some(ParticipantRole::AiPersona) => {
+                let voices = self.voices.clone();
+                self.running.start(sid, crate::voice_in::forward(voices, channel(), audio, about));
             }
+            RemoteTrack::Audio(_) if !person => {} // an agent that is no mind: nobody here listens to it
             RemoteTrack::Audio(audio) => {
                 info!("🎤 Subscribed to audio from '{speaker_name}'");
                 // reads LiveKit audio and sends raw PCM to core for VAD/STT processing
@@ -580,11 +591,11 @@ async fn forward_audio_to_core(
         speaker_id,
         speaker_name,
         track_sid,
+        offered: _, // a voice has no picture
     } = track;
     let open = continuum_bridge_protocol::BridgeEvent::MediaChannelOpened {
         channel,
         kind: continuum_bridge_protocol::MediaKind::AudioPcm,
-        block: None,
         call_id,
         speaker_id,
         speaker_name: speaker_name.clone(),

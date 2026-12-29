@@ -4,6 +4,7 @@
 //! on the socket ([`LumaNote`]); a consumer ([`LumaReader`]) reads it where it was written, under a hold. Layout:
 //! `continuum_frame::LumaLayout`; the slots, and who may touch one when: [`crate::slots`].
 
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use continuum_frame::{Generation, LumaEntry, LumaGeometry, LumaLayout, SourceId};
@@ -11,8 +12,15 @@ use continuum_host::mapped_region::{MappedRegion, Mapping};
 
 use crate::slots::{Held, Record, RingError, SlotBinding, SlotHeld, SlotOpen, SlotReader, SlotWriter};
 
-fn record(entry: LumaEntry) -> Record {
-    [entry.seq.0, entry.captured_at.0, u64::from(entry.full_frame)]
+type Size = (NonZeroU16, NonZeroU16);
+
+/// Every fact a note states, so a hold matches all of them. The entry's size shares the flag's word.
+fn record(entry: LumaEntry, (width, height): Size) -> Record {
+    [entry.seq.0, entry.captured_at.0, u64::from(entry.full_frame) | u64::from(width.get()) << 16 | u64::from(height.get()) << 32]
+}
+
+fn bytes((width, height): Size) -> usize {
+    usize::from(width.get()) * usize::from(height.get())
 }
 
 /// A new ring: where its file goes, whose it is, and its shape.
@@ -29,6 +37,8 @@ pub struct LumaNote {
     pub source: SourceId,
     pub generation: Generation,
     pub slot: u16,
+    /// The entry's own width and height: at most what the ring's geometry holds.
+    pub size: (NonZeroU16, NonZeroU16),
     pub entry: LumaEntry,
 }
 
@@ -49,6 +59,13 @@ impl LumaWriter {
         Ok(Self { slots, layout, path: new.path, source: new.source, generation: new.generation })
     }
 
+    /// Fill the ring its owner made for this producer alone and `announced` to it. Nothing is created or extended.
+    pub fn fill(announced: AnnouncedLuma) -> Result<Self, RingError> {
+        let layout = LumaLayout::new(announced.geometry, continuum_host::page::size()?)?;
+        let slots = SlotWriter::over(announced.map()?, *layout.slots())?;
+        Ok(Self { slots, layout, path: announced.path, source: announced.source, generation: announced.generation })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -64,7 +81,7 @@ impl LumaWriter {
 
     /// Open the oldest slot no reader holds, to write the next entry where it will be kept.
     pub fn open(&mut self) -> Result<LumaOpen<'_>, Held> {
-        Ok(LumaOpen { source: self.source, generation: self.generation, open: self.slots.open()? })
+        Ok(LumaOpen { source: self.source, generation: self.generation, geometry: self.layout.geometry(), size: None, open: self.slots.open()? })
     }
 
     /// Write one entry from a function handed its Y plane: for a producer that reduces on the CPU.
@@ -79,14 +96,35 @@ impl LumaWriter {
 /// empty and is the next one opened.
 pub struct LumaOpen<'a> {
     open: SlotOpen<'a>,
+    geometry: LumaGeometry,
+    size: Option<Size>,
     source: SourceId,
     generation: Generation,
 }
 
 impl LumaOpen<'_> {
+    /// Write an entry of `size` instead of the ring's whole width and height. `false`, and unchanged, when it does not fit.
+    #[must_use]
+    pub fn sized(&mut self, size: (NonZeroU16, NonZeroU16)) -> bool {
+        let fits = self.geometry.holds(size);
+        if fits {
+            self.size = Some(size);
+        }
+        fits
+    }
+
+    /// The entry's size: the ring's whole width and height unless it was [`sized`](Self::sized).
+    fn size(&self) -> Size {
+        match self.size {
+            Some(size) => size,
+            None => (self.geometry.width, self.geometry.height),
+        }
+    }
+
     /// The entry's Y plane to write in place: width x height bytes, tight rows.
     pub fn luma(&mut self) -> &mut [u8] {
-        self.open.bytes()
+        let len = bytes(self.size());
+        &mut self.open.bytes()[..len] // a slot is the whole geometry's bytes, and `sized` admits no more
     }
 
     /// The same plane for a device that writes it in place. Commit only after the device's work has completed.
@@ -96,11 +134,13 @@ impl LumaOpen<'_> {
 
     /// The plane is written: name the entry and let readers in.
     pub fn commit(self, entry: LumaEntry) -> LumaNote {
-        LumaNote { source: self.source, generation: self.generation, slot: self.open.commit(record(entry)), entry }
+        let size = self.size();
+        LumaNote { source: self.source, generation: self.generation, slot: self.open.commit(record(entry, size)), size, entry }
     }
 }
 
 /// Where a consumer finds a ring: what the producer announced.
+#[derive(Debug)]
 pub struct AnnouncedLuma {
     pub path: PathBuf,
     pub source: SourceId,
@@ -126,8 +166,12 @@ impl AnnouncedLuma {
     /// Map the announced file, for a consumer that wraps the mapping in its own owner before reading
     /// ([`LumaReader::over`]). Its length is this host's layout of the announced shape.
     pub fn map(&self) -> Result<MappedRegion, RingError> {
-        let layout = LumaLayout::new(self.geometry, continuum_host::page::size()?)?;
-        Ok(MappedRegion::open(&self.path, layout.slots().len())?)
+        Ok(MappedRegion::open(&self.path, self.len()?)?)
+    }
+
+    /// How long its file is: this host's layout of the announced shape.
+    pub fn len(&self) -> Result<usize, RingError> {
+        Ok(LumaLayout::new(self.geometry, continuum_host::page::size()?)?.slots().len())
     }
 }
 
@@ -159,11 +203,14 @@ impl<M: Mapping> LumaReader<M> {
     /// Hold the entry a note names and read it where it lies. `None` when the note is another ring's, or the
     /// slot is being written, or it holds a newer entry by now: the entry is gone, and the next note is newer.
     pub fn hold(&self, note: LumaNote) -> Option<LumaHeld<M>> {
-        if (note.source, note.generation) != (self.source, self.generation) {
+        let ring = self.layout.geometry();
+        // the size arrives from another process: one the slot does not hold is refused before any byte is reached
+        if (note.source, note.generation) != (self.source, self.generation) || !ring.holds(note.size) {
             return None;
         }
-        let held = self.slots.hold(note.slot, record(note.entry))?;
-        Some(LumaHeld { held, geometry: self.layout.geometry(), entry: note.entry })
+        let held = self.slots.hold(note.slot, record(note.entry, note.size))?;
+        let (width, height) = note.size;
+        Some(LumaHeld { held, geometry: LumaGeometry { width, height, slots: ring.slots }, entry: note.entry })
     }
 }
 
@@ -179,13 +226,14 @@ impl<M: Mapping> LumaHeld<M> {
         self.entry
     }
 
+    /// This entry's own width and height, in a ring of so many slots.
     pub fn geometry(&self) -> LumaGeometry {
         self.geometry
     }
 
     /// The entry's Y plane: width x height bytes, tight rows, upright, full range.
     pub fn luma(&self) -> &[u8] {
-        self.held.bytes()
+        &self.held.bytes()[..bytes((self.geometry.width, self.geometry.height))] // `hold` admitted no more than a slot
     }
 }
 
@@ -315,5 +363,25 @@ mod tests {
         assert_eq!(held.luma(), [1u8; 15]);
         drop(held);
         assert_eq!(reader.hold(first).map(|held| held.entry()), Some(entry(1)), "its count was left where it was");
+    }
+
+    // what this catches (eac427a2): a ring its owner made read by the producer as anything but empty, or filled where its
+    // owner does not read.
+    #[test]
+    fn a_producer_fills_the_ring_its_owner_made() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let side = |n: u16| NonZeroU16::new(n).ok_or("a size");
+        let geometry = LumaGeometry { width: side(5)?, height: side(3)?, slots: side(2)? };
+        let granted = || AnnouncedLuma { path: dir.path().join("granted"), source: SourceId(7), generation: Generation(2), geometry };
+        assert!(LumaWriter::fill(granted()).is_err(), "its owner makes it first");
+        let layout = LumaLayout::new(geometry, continuum_host::page::size()?)?;
+        let reader = LumaReader::over(MappedRegion::create_new(&granted().path, layout.slots().len())?, &granted())?;
+        let mut producer = LumaWriter::fill(granted())?;
+        let (first, second) = (push(&mut producer, 1)?, push(&mut producer, 2)?);
+        assert_ne!(first.slot, second.slot, "both slots were free");
+        for (note, seq) in [(first, 1), (second, 2)] {
+            assert_eq!(reader.hold(note).ok_or("held")?.luma(), [seq; 15]);
+        }
+        Ok(())
     }
 }

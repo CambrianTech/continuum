@@ -26,7 +26,7 @@ use std::sync::{Arc, LazyLock};
 
 use continuum_base::time::EpochMs;
 use continuum_flow::dataflow::{OwnerId, Reader, TopicName};
-use continuum_live::media::openings::{NotAMember, Openings};
+use continuum_live::media::openings::{NotTaken, Openings};
 use continuum_live::media::hearing::Hearing;
 use continuum_sage::component::{Bus, Key, Need, StateReader, Taken, Teller};
 use continuum_sage::mind::{AlreadyRunning, Mind, ReachConflict};
@@ -124,7 +124,7 @@ impl Handle {
     }
 
     /// Her act on what an activity offers, and everything open to her after it. `None` when she has stopped.
-    pub async fn choose(&self, choice: Choice) -> Option<Result<Arc<Openings>, NotAMember>> {
+    pub async fn choose(&self, choice: Choice) -> Option<Result<Arc<Openings>, NotTaken>> {
         let (answer, chose) = tokio::sync::oneshot::channel();
         if !self.chooser.tell(chooser::Choosing::Chose(choice, answer)).await {
             return None;
@@ -248,7 +248,7 @@ pub fn start(
     // feed before she threads it.
     let activities = region.activities();
     let thread = crate::cognition::room::thread::Thread::new(Arc::clone(&bus), reader, &activities)?;
-    let chooser = chooser::Chooser::new(persona, &bus, continuum_live::media::channels::node(), &activities)?;
+    let chooser = chooser::Chooser::new((persona, agent_name), &bus, continuum_live::media::channels::node(), &activities)?;
     let senses = Senses {
         persona,
         peer: airc_core::PeerId::from_uuid(persona),

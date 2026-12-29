@@ -12,19 +12,10 @@
 use std::sync::{Arc, OnceLock};
 
 use continuum_base::mind_room::Stream;
+pub use continuum_types::ai::refusals::Privacy;
 
 use super::lived::Lived;
 use crate::ai::RequestId;
-
-/// Whether a prompt carried what only she may keep. Said by the owner of the prompt (cognition, on its dispatch
-/// terms); a turn whose owner did not say is private, and so is every turn of her mind room's stream.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Privacy {
-    /// Its owner said nothing private is in it.
-    Open,
-    /// It carries a thought of hers, or nobody said.
-    Private,
-}
 
 /// One turn of a resident stream, as it ended. `lived.sent` is `Whole` or `After`, never `Withheld`.
 #[derive(Debug, Clone)]

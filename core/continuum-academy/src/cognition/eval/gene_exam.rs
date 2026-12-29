@@ -16,7 +16,7 @@
 use super::*;
 use crate::cognition::eval::EvalTask;
 use crate::genome::examiner::{
-    ArmTally, ArmsEvidence, CorrectionSummary, ExamHost, ExamRefusal, ExamSitting, GeneExam, NllEvidence,
+    set::SetExam, ArmTally, ArmsEvidence, CorrectionSummary, ExamHost, ExamRefusal, ExamSitting, GeneExam, NllEvidence, SetHears,
 };
 use crate::genome::fine_tuning::types::TrainingExample;
 
@@ -26,13 +26,6 @@ const UNRELATED_SET: &str = "lc-unrelated";
 /// Why the continuous reading is not taken yet. Named on every receipt until it is.
 const NLL_UNMEASURED: &str = "the engine has no forward-only route that scores a supplied completion (POST /learn \
      trains a shadow adapter and refuses lr 0), and the acceptance sets carry no reference solutions";
-
-/// The gene exam's declared policy: the bounds its earlier runs were measured under (32 steps
-/// per task, 3 test-output retries), kept so its scores stay comparable across runs.
-const GENE_EXAM_POLICY: ExamPolicy = ExamPolicy {
-    budget: crate::cognition::act_observe::TurnBudget::Steps(32),
-    max_retries: 3,
-};
 
 pub struct MindExamHost;
 
@@ -57,16 +50,6 @@ impl ExamHost for MindExamHost {
         let retention_set = load_set(UNRELATED_SET)?;
         let (unrelated, unrelated_excluded) = retention(&retention_set, &trained).map_err(ExamRefusal::Unexaminable)?;
 
-        // Her live lane, serving the gene's base.
-        let serving = crate::inference::llama_server::await_ready_serving(crate::inference::llama_server::DEFAULT_SERVING_WAIT)
-            .await
-            .ok_or_else(|| not_now("no serving lane became ready".into()))?;
-        if serving.active_model.as_deref() != Some(exam.base_model_id.as_str()) {
-            return Err(not_now(format!(
-                "the gene's base {} is not the model serving ({:?})",
-                exam.base_model_id, serving.active_model
-            )));
-        }
         // Her genome for the sitting: every gene she may run, at its trained scale (the
         // composer weighs them per turn by distance; the exam holds them fixed so the only
         // difference between the arms is the gene).
@@ -80,50 +63,16 @@ impl ExamHost for MindExamHost {
             })?;
         let (without, with) = two_genomes(&her_genome, &exam.gene);
 
-        let tag = format!("gene-exam-{}", Uuid::new_v4());
-        let root = provision_ephemeral_eval_root(&tag).map_err(|e| not_now(format!("exam workspace: {e}")))?;
-        let root_str = root.display().to_string();
-        let mut world = EvalWorld::new(Some(EphemeralEvalRoot::new(root)));
-        let persona = exam.persona;
-        let cycle = fork_eval_cycle_waiting(&persona, || {
-            crate::cognition::persona_workspace::global().fork_eval_cycle(&persona, true, Some(root_str.as_str()), false)
-        })
-        .await
-        .ok_or_else(|| not_now(format!("persona {persona} is not online: no mind to fork")))?;
-        // Her live lane is held steady for the sitting (no re-home relaunches it mid-task).
-        let _steady = acquire_exam_serving_context().await;
-        if !warm_gate(&cycle).await {
-            world.finish().await;
-            return Err(not_now("her lane did not answer a warm probe".into()));
-        }
-        world.hold(crate::cognition::persona_workspace::ActingHands::of(&cycle));
-        if let Err(e) = crate::cognition::persona_workspace::root_acting_workspace(&cycle, &root_str, &[], true).await {
-            world.finish().await;
-            return Err(not_now(format!("her hands did not root in the exam workspace: {e}")));
-        }
-        let isolation = cycle.isolate_for_eval_at(None);
-        let room = crate::identity::ActivityRoom::mint();
-        let sit = |genome: Vec<crate::ai::types::ActiveAdapterRequest>, tasks: Vec<EvalTask>| {
-            cycle.page_in(genome);
-            let (cycle, isolation, root) = (&cycle, &isolation, root_str.as_str());
-            async move {
-                let out = run_pass(cycle, isolation, &tasks, room, GENE_EXAM_POLICY.budget, GENE_EXAM_POLICY.max_retries, Some(root), None).await;
-                match out.infra_reason {
-                    Some(why) => Err(why),
-                    None => Ok(ArmTally { settled: tasks.len() as u32, passed: out.pass }),
-                }
-            }
-        };
+        let seat = ExamSeat::take(exam.persona, &exam.base_model_id).await?;
         let arms = async {
-            let unseen_without = sit(without.clone(), unseen.clone()).await?;
-            let unseen_with = sit(with.clone(), unseen.clone()).await?;
-            let unrelated_without = sit(without.clone(), unrelated.clone()).await?;
-            let unrelated_with = sit(with.clone(), unrelated.clone()).await?;
-            Ok::<_, String>((unseen_with, unseen_without, unrelated_with, unrelated_without))
+            let unseen_without = tally(&seat, &without, &unseen).await?;
+            let unseen_with = tally(&seat, &with, &unseen).await?;
+            let unrelated_without = tally(&seat, &without, &unrelated).await?;
+            let unrelated_with = tally(&seat, &with, &unrelated).await?;
+            Ok::<_, LaneFaulted>((unseen_with, unseen_without, unrelated_with, unrelated_without))
         }
         .await;
-        drop(isolation);
-        world.finish().await;
+        seat.leave().await;
         let (unseen_with, unseen_without, unrelated_with, unrelated_without) =
             arms.map_err(|why| not_now(format!("the engine faulted mid-sitting, so the arms are void: {why}")))?;
         let ids = |tasks: &[EvalTask]| tasks.iter().map(|t| t.id.clone()).collect::<Vec<_>>();
@@ -134,10 +83,20 @@ impl ExamHost for MindExamHost {
             nll: NllEvidence::Unmeasured { why: NLL_UNMEASURED.into() },
         })
     }
+
+    async fn sit_set(&self, exam: &SetExam, said: &dyn SetHears) -> Result<(), ExamRefusal> {
+        set_exam::sit(exam, said).await
+    }
+}
+
+/// How many of `tasks` she passes wearing `genome`.
+async fn tally(seat: &ExamSeat, genome: &[crate::ai::types::ActiveAdapterRequest], tasks: &[EvalTask]) -> Result<ArmTally, LaneFaulted> {
+    let out = seat.sit(genome, tasks).await?;
+    Ok(ArmTally { settled: tasks.len() as u32, passed: out.pass })
 }
 
 /// A grader-backed set by name, through the one set resolver, every code task graded by her hands.
-fn load_set(set: &str) -> Result<Vec<EvalTask>, ExamRefusal> {
+pub(super) fn load_set(set: &str) -> Result<Vec<EvalTask>, ExamRefusal> {
     let reference = crate::cognition::eval_set::eval_set_reference(set)
         .ok_or_else(|| ExamRefusal::Unexaminable(format!("the set {set} is not one this node can resolve")))?;
     let (origin, text) = crate::cognition::gym::resolve_gym(&reference).map_err(ExamRefusal::Unexaminable)?;

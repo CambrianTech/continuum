@@ -39,17 +39,17 @@ pub struct DispatchTerms {
     /// kept it). An
     /// adapter that holds no stream of hers refuses it (`InferenceError::ContinuationLost`); so does the engine
     /// when her stream no longer ends with it. `None`: the request is her whole prompt.
-    pub after: Option<crate::ai::RequestId>,
+    pub after: Option<crate::ai::types::RequestId>,
     /// Whether its prompt carries what only she may keep, as the owner of the prompt says it; a caller that does not
     /// know says `Private` (`inference::kept_turns`).
-    pub privacy: crate::inference::kept_turns::Privacy,
+    pub privacy: super::refusals::Privacy,
 }
 
 impl DispatchTerms {
     /// Terms that state only a think: no admission beyond the lane's own window, her whole prompt, and nothing said of
     /// what it carries (so it is hers alone).
     pub fn thinking(think: Think) -> Self {
-        Self { admission: None, think, after: None, privacy: crate::inference::kept_turns::Privacy::Private }
+        Self { admission: None, think, after: None, privacy: super::refusals::Privacy::Private }
     }
 }
 

@@ -20,6 +20,7 @@ mod phonemizer;
 mod piper;
 #[cfg(feature = "pocket-tts")]
 mod pocket;
+#[cfg(any(test, feature = "test-fixtures"))]
 mod silence;
 
 pub use kokoro::KokoroTTS;
@@ -28,6 +29,7 @@ pub(crate) use phonemizer::Phonemizer;
 pub use piper::PiperTTS;
 #[cfg(feature = "pocket-tts")]
 pub use pocket::PocketTTS;
+#[cfg(any(test, feature = "test-fixtures"))]
 pub use silence::SilenceTTS;
 
 use crate::gpu::memory_manager::GpuMemoryManager;
@@ -288,7 +290,7 @@ impl TTSRegistry {
     pub fn is_initialized(&self) -> bool {
         self.get_active()
             .map(|a| a.is_initialized())
-            .unwrap_or(false)
+            .unwrap_or(false) // no adapter is active: no voice
     }
 }
 
@@ -323,7 +325,8 @@ pub fn init_registry() -> Arc<RwLock<TTSRegistry>> {
         // Register Piper (local, ONNX) - fallback
         reg.register(Arc::new(PiperTTS::new()));
 
-        // Register Silence adapter - testing fallback
+        // Zeros in place of speech, for tests alone.
+        #[cfg(any(test, feature = "test-fixtures"))]
         reg.register(Arc::new(SilenceTTS::new()));
 
         Arc::new(RwLock::new(reg))
@@ -414,7 +417,7 @@ pub async fn synthesize(
         "TTS: voice '{}' → '{}' (gender={}) for '{}'",
         voice,
         resolved,
-        gender_hint.unwrap_or("any"),
+        gender_hint.unwrap_or("any"), // a log line: none asked for
         adapter.name()
     );
     match adapter.synthesize(text, &resolved).await {
@@ -474,14 +477,15 @@ pub async fn synthesize(
 pub async fn initialize_with_preference(preferred: Option<&str>) -> Result<(), TTSError> {
     let registry = get_registry();
 
-    // Priority: kokoro → pocket → orpheus → piper → silence. All local.
+    // Priority: kokoro → pocket → orpheus → piper. All local. With none of them there is no voice, and that is the answer:
+    // `silence` says zeros and calls them speech, so a listener was told she heard every word of it.
     // Kokoro: 82M ONNX, ~97ms — the backwards-compatibility floor, first because it is fast
     // Pocket: 117M Candle, voice cloning, 8 preset voices — but 23x slower than realtime on CPU, single Mutex
     // Orpheus: 3B GGUF, emotion tags, LoRA-trainable — CUSTOM VOICES
     // The LoRA-learned voice adapter takes the top seat when `voice/selftest` proves it
     // (docs/planning/VOICE-ENGINE-PLAN.md).
     let default_priority: Vec<&str> =
-        vec!["kokoro", "pocket", "orpheus", "piper", "silence"];
+        vec!["kokoro", "pocket", "orpheus", "piper"];
 
     // Build final order: preferred first (if specified and exists), then remaining in priority
     let mut order: Vec<&str> = Vec::new();
@@ -504,7 +508,8 @@ pub async fn initialize_with_preference(preferred: Option<&str>) -> Result<(), T
                     // Use adapter.name() which returns &'static str
                     let static_name = adapter.name();
                     clog_info!("TTS: '{}' initialized successfully", static_name);
-                    let _ = registry.write().set_active(static_name);
+                    registry.write().set_active(static_name)?;
+                    crate::media::channels::node().speakers.have_a_voice();
                     return Ok(());
                 }
                 Err(e) => {
@@ -523,7 +528,7 @@ pub async fn initialize_with_preference(preferred: Option<&str>) -> Result<(), T
     ))
 }
 
-/// Initialize the active adapter with default priority (kokoro → pocket → orpheus → piper → silence)
+/// Initialize the active adapter with default priority (kokoro → pocket → orpheus → piper)
 pub async fn initialize() -> Result<(), TTSError> {
     initialize_with_preference(None).await
 }
@@ -551,7 +556,7 @@ pub async fn synthesize_with(
         "TTS: voice '{}' → '{}' (gender={}) for '{}'",
         voice,
         resolved,
-        gender_hint.unwrap_or("any"),
+        gender_hint.unwrap_or("any"), // a log line: none asked for
         adapter_name
     );
     let mut result = adapter.synthesize(text, &resolved).await?;
@@ -565,7 +570,7 @@ pub fn available_voices() -> Vec<VoiceInfo> {
         .read()
         .get_active()
         .map(|a| a.available_voices())
-        .unwrap_or_default()
+        .unwrap_or_default() // no adapter is active: no voices
 }
 
 #[cfg(test)]

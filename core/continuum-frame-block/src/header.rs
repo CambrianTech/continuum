@@ -9,11 +9,12 @@
 
 use continuum_frame::{
     CaptureSeq, CaptureTime, Device, FrameId, Generation, LumaEntry, Matrix, Pixels, PlaneSpan, Range, Rotation,
-    Siting, SourceId, Stated, SurfaceDesc, Yuv,
+    Siting, SourceId, Span, Stated, SurfaceDesc, Yuv,
 };
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::luma::LumaNote;
+use crate::voice::VoiceNote;
 
 /// Which of a block's frame slots holds the planes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -71,10 +72,10 @@ pub enum BlockError {
     Rotation(u8),
     #[error("a frame has no zero dimension")]
     Empty,
-    #[error("mapped answer {0} is neither yes nor no")]
-    Mapped(u8),
     #[error("luma note flags {0} are not ones this build reads")]
     LumaFlags(u8),
+    #[error("a span has no sample frames")]
+    NoSamples,
 }
 
 const FRAME_HEAD: usize = 4 + 8 + 8 + 4 + 4 + 7;
@@ -232,41 +233,15 @@ pub fn parse_release(channel: u16, payload: &[u8]) -> Result<Release, BlockError
     })
 }
 
-/// The consumer's answer to a block's announcement: whether it mapped binding `generation` of the channel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct Mapped {
-    pub source: SourceId,
-    pub generation: Generation,
-    /// False: the consumer could not map the file, and will read no frame of this binding.
-    pub mapped: bool,
-}
-
-/// The payload of a mapped message. The producer keeps the block's file name until it has one.
-pub fn encode_mapped_into(buf: &mut Vec<u8>, mapped: Mapped) {
-    buf.clear();
-    buf.extend_from_slice(&mapped.generation.0.to_le_bytes());
-    buf.push(u8::from(mapped.mapped));
-}
-
-/// The answer a mapped payload on `channel` carries.
-pub fn parse_mapped(channel: u16, payload: &[u8]) -> Result<Mapped, BlockError> {
-    let mut rest = Fields { rest: payload, read: 0 };
-    let generation = Generation(u32::from_le_bytes(rest.take()?));
-    let mapped = match rest.take()? {
-        [0] => false,
-        [1] => true,
-        [other] => return Err(BlockError::Mapped(other)),
-    };
-    rest.end()?;
-    Ok(Mapped { source: SourceId(u32::from(channel)), generation, mapped })
-}
-
-/// The payload of a luma note: generation, slot, flags, then the capture's sequence and time. 24 bytes.
+/// The payload of a luma note: generation, slot, flags, the entry's width and height, then the capture's sequence and
+/// time. 28 bytes.
 pub fn encode_luma_note_into(buf: &mut Vec<u8>, note: LumaNote) {
     buf.clear();
     buf.extend_from_slice(&note.generation.0.to_le_bytes());
     buf.extend_from_slice(&note.slot.to_le_bytes());
     buf.extend_from_slice(&[u8::from(note.entry.full_frame), 0]);
+    buf.extend_from_slice(&note.size.0.get().to_le_bytes());
+    buf.extend_from_slice(&note.size.1.get().to_le_bytes());
     buf.extend_from_slice(&note.entry.seq.0.to_le_bytes());
     buf.extend_from_slice(&note.entry.captured_at.0.to_le_bytes());
 }
@@ -281,10 +256,35 @@ pub fn parse_luma_note(channel: u16, payload: &[u8]) -> Result<LumaNote, BlockEr
         [1, 0] => true,
         [flags, _] => return Err(BlockError::LumaFlags(flags)),
     };
+    let mut edge = || NonZeroU16::new(u16::from_le_bytes(rest.take()?)).ok_or(BlockError::Empty);
+    let size = (edge()?, edge()?);
     let seq = CaptureSeq(u64::from_le_bytes(rest.take()?));
     let captured_at = CaptureTime(u64::from_le_bytes(rest.take()?));
     rest.end()?;
-    Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, entry: LumaEntry { seq, captured_at, full_frame } })
+    Ok(LumaNote { source: SourceId(u32::from(channel)), generation, slot, size, entry: LumaEntry { seq, captured_at, full_frame } })
+}
+
+/// The payload of a voice note: generation, slot, how many sample frames the span has, then its first one's number and
+/// capture time. 24 bytes, and no sample.
+pub fn encode_voice_note_into(buf: &mut Vec<u8>, note: VoiceNote) {
+    buf.clear();
+    buf.extend_from_slice(&note.generation.0.to_le_bytes());
+    buf.extend_from_slice(&note.slot.to_le_bytes());
+    buf.extend_from_slice(&note.span.frames.get().to_le_bytes());
+    buf.extend_from_slice(&note.span.first.to_le_bytes());
+    buf.extend_from_slice(&note.span.captured_at.0.to_le_bytes());
+}
+
+/// The span a voice note on `channel` names. The slot is checked against the ring where the note is used.
+pub fn parse_voice_note(channel: u16, payload: &[u8]) -> Result<VoiceNote, BlockError> {
+    let mut rest = Fields { rest: payload, read: 0 };
+    let generation = Generation(u32::from_le_bytes(rest.take()?));
+    let slot = u16::from_le_bytes(rest.take()?);
+    let frames = NonZeroU16::new(u16::from_le_bytes(rest.take()?)).ok_or(BlockError::NoSamples)?;
+    let first = u64::from_le_bytes(rest.take()?);
+    let captured_at = CaptureTime(u64::from_le_bytes(rest.take()?));
+    rest.end()?;
+    Ok(VoiceNote { source: SourceId(u32::from(channel)), generation, slot, span: Span { first, frames, captured_at } })
 }
 
 /// The header's remaining bytes, read a field at a time.
@@ -315,6 +315,20 @@ impl Fields<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: a voice note read back as another span, and one cut short or with no samples taken for a span.
+    #[test]
+    fn a_voice_note_names_its_span_and_a_short_or_empty_one_is_refused() {
+        let Some(frames) = NonZeroU16::new(160) else { panic!("test: a span") };
+        let span = Span { first: 48_000, frames, captured_at: CaptureTime(3_000_000) };
+        let note = VoiceNote { source: SourceId(7), generation: Generation(2), slot: 5, span };
+        let mut payload = Vec::new();
+        encode_voice_note_into(&mut payload, note);
+        assert_eq!((payload.len(), parse_voice_note(7, &payload)), (24, Ok(note)));
+        assert_eq!(parse_voice_note(7, &payload[..23]), Err(BlockError::Short(23)));
+        payload[6..8].fill(0);
+        assert_eq!(parse_voice_note(7, &payload), Err(BlockError::NoSamples));
+    }
 
     fn frame(pixels: Pixels, planes: &[PlaneSpan]) -> BlockFrame {
         let size = NonZeroU32::new(1280).zip(NonZeroU32::new(720)).expect("non-zero literals");
@@ -405,27 +419,14 @@ mod tests {
             source: SourceId(9),
             generation: Generation(4),
             slot: 31,
+            size: (NonZeroU16::MAX, NonZeroU16::MIN),
             entry: LumaEntry { seq: CaptureSeq(u64::MAX - 1), captured_at: CaptureTime(1 << 40), full_frame: true },
         };
         let mut buf = Vec::new();
         encode_luma_note_into(&mut buf, note);
-        assert_eq!((buf.len(), parse_luma_note(9, &buf)), (24, Ok(note)));
+        assert_eq!((buf.len(), parse_luma_note(9, &buf)), (28, Ok(note)));
         assert!(matches!(parse_luma_note(9, &buf[..23]), Err(BlockError::Short(_))));
         buf[6] = 2;
         assert_eq!(parse_luma_note(9, &buf), Err(BlockError::LumaFlags(2)));
-    }
-
-    // what this catches: the producer unlinking a block the consumer has not mapped, or keeping one it never
-    // will: the answer names the binding it is for and is exactly yes or no.
-    #[test]
-    fn a_mapped_answer_names_its_binding_and_is_yes_or_no() {
-        let mut buf = Vec::new();
-        for mapped in [true, false] {
-            let answer = Mapped { source: SourceId(9), generation: Generation(4), mapped };
-            encode_mapped_into(&mut buf, answer);
-            assert_eq!(parse_mapped(9, &buf), Ok(answer));
-        }
-        buf[4] = 2;
-        assert_eq!(parse_mapped(9, &buf), Err(BlockError::Mapped(2)));
     }
 }

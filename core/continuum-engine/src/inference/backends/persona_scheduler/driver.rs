@@ -682,7 +682,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
 fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Context<'m>, StartError> {
     let streams = config.streams.get();
     let n_ctx = config.n_ctx.checked_mul(streams).ok_or(StartError::WindowTimesStreams { window: config.n_ctx, streams })?;
-    let context = model
+    let mut context = model
         .new_context(ContextParams {
             n_ctx,
             n_batch: config.n_batch,
@@ -708,6 +708,12 @@ fn context<'m>(model: &'m Model, config: &SchedulerConfig) -> Result<llama::Cont
             expert_observer: None,
         })
         .map_err(StartError::Context)?;
+    // A model on the CPU is computed on every physical core. Qwen3.5-4B on 6 cores (IntelMac, 2026-12-28): 58.6 tokens a
+    // second read at 6 threads and 51.9 at the library's 4, and at 8,192 deep 35.9 and 32.6; a thread for each logical
+    // core read no faster and wrote slower. Where a GPU holds the memory the CPU's share is not measured: left as it is.
+    if context.runs_on_cpu().map_err(|unread| StartError::Context(unread.to_string()))? { // cold: a refused engine start
+        context.set_n_threads(crate::capacity::system_profile::physical_cores());
+    }
     Ok(context)
 }
 

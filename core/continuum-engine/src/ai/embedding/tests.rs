@@ -39,6 +39,13 @@
         assert_eq!(dst.get(ka), Some(va));
         assert_eq!(dst.get(kb), Some(vb));
 
+        // A file from before the format said so is not read: nothing in it tells whose its vectors are.
+        let bytes = std::fs::read(&path).expect("test: the snapshot reads");
+        std::fs::write(&path, &bytes[8..]).expect("test: the old format writes");
+        let old = EmbeddingCache::new();
+        assert_eq!(old.load_from(&path).expect("test: an old file is no error"), 0);
+        assert!(old.is_empty());
+
         // Missing file (first boot) → Ok(0), not an error.
         let _ = std::fs::remove_file(&path);
         assert_eq!(
@@ -242,9 +249,8 @@
 
     /// Minimal adapter whose embeddings are configurable, to drive the resolver
     /// without a network. `embeds` = the vector create_embedding returns (empty
-    /// simulates "model not loaded"); `supports` = the capability flag.
+    /// simulates "model not loaded").
     struct FakeEmbedAdapter {
-        supports: bool,
         embeds: Vec<f32>,
     }
     crate::dispatch_without_thinking!(FakeEmbedAdapter);
@@ -260,12 +266,8 @@
             "fake-model"
         }
         fn capabilities(&self) -> crate::ai::adapter::AdapterCapabilities {
-            let mut capabilities = std::collections::BTreeSet::new();
-            if self.supports {
-                capabilities.insert(crate::model_registry::Capability::Embedding);
-            }
             crate::ai::adapter::AdapterCapabilities {
-                capabilities,
+                capabilities: [crate::model_registry::Capability::Embedding].into(),
                 ..Default::default()
             }
         }
@@ -294,46 +296,21 @@
         }
     }
 
-    // what this catches: when the adapter serves real embeddings, the live path
-    // resolves to the NEURAL embedder (semantic recall), not lexical. id() of a
-    // neural-backed provider is the model slug.
+    // what this catches (card 7e2fdf7e, the IntelMac 2026-12-28): a chat model's vectors kept under the embedder's name:
+    // 4,207 of 2,560 numbers and 365 of 1,536 in a space of 1,024. Refused one by one and in a batch, and never cached.
     #[tokio::test]
-    async fn resolver_picks_neural_when_embed_model_serves() {
-        let adapter = Arc::new(FakeEmbedAdapter {
-            supports: true,
-            embeds: vec![0.1, 0.2, 0.3],
-        });
-        let embedder = resolve_recall_embedder(adapter).await;
-        assert_eq!(
-            embedder.id(),
-            CANONICAL_EMBED_MODEL,
-            "neural embedder's id is the model slug"
-        );
-    }
-
-    // what this catches: THE NO-SIGNAL GUARD — an adapter that claims embedding
-    // support but returns an empty vector (model not loaded) must fall back to
-    // lexical, NOT embed everything into nothing.
-    #[tokio::test]
-    async fn resolver_falls_back_to_lexical_when_probe_empty() {
-        let adapter = Arc::new(FakeEmbedAdapter {
-            supports: true,
-            embeds: vec![],
-        });
-        let embedder = resolve_recall_embedder(adapter).await;
-        assert_eq!(embedder.id(), "lexical-fnv-tf", "must fall back to lexical");
-    }
-
-    // what this catches: an adapter with no embedding capability skips the probe
-    // entirely and uses lexical — no wasted round-trip, always a working embedder.
-    #[tokio::test]
-    async fn resolver_uses_lexical_when_adapter_lacks_embeddings() {
-        let adapter = Arc::new(FakeEmbedAdapter {
-            supports: false,
-            embeds: vec![0.1],
-        });
-        let embedder = resolve_recall_embedder(adapter).await;
-        assert_eq!(embedder.id(), "lexical-fnv-tf");
+    async fn a_vector_of_another_length_is_another_models_and_is_refused() {
+        let from = |length: usize| {
+            let adapter = Arc::new(FakeEmbedAdapter { embeds: vec![0.5; length] });
+            NeuralEmbeddingProvider::new(adapter, CANONICAL_EMBED_MODEL, CANONICAL_EMBED_DIM)
+        };
+        let chat = CachingEmbeddingProvider::with_cache(Arc::new(from(2_560)), Arc::new(EmbeddingCache::new()));
+        let refused = EmbedUnavailable::OtherSpace { declared: CANONICAL_EMBED_DIM, got: 2_560 };
+        assert_eq!(chat.embed("hello").await, Err(refused.clone()));
+        assert_eq!(chat.embed_many(&["hello".to_owned()]).await, vec![Err(refused)]);
+        assert!(chat.cache.is_empty(), "nothing of another space is kept");
+        assert_eq!(from(CANONICAL_EMBED_DIM).embed("hello").await.map(|v| v.len()), Ok(CANONICAL_EMBED_DIM));
+        assert_eq!(from(0).embed("hello").await, Err(EmbedUnavailable::Degenerate));
     }
 
     // what this catches: vectors from DIFFERENT embedding spaces (provider ids)
