@@ -46,7 +46,7 @@ impl FrameDevice for Adapter {
     type Workspace = Workspace;
 
     fn workspace(&self, plan: &Plan) -> Result<Workspace, Refused> {
-        match self.regions.region(plan.working_bytes()) {
+        match self.regions.working(plan.working_bytes()) {
             Ok(rows) => Ok(Workspace(Addressed::new(rows))),
             Err(_) => Err(Refused::Failed),
         }

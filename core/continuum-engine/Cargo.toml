@@ -79,6 +79,7 @@ windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Secu
 [dev-dependencies]
 continuum-embedding = { workspace = true, features = ["test-fixtures"] }
 continuum-types = { workspace = true, features = ["test-fixtures"] }
+continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # fixture::Camera: a frame as a camera's producer leaves it
 continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::Pages: host memory for a test's blocks
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }
