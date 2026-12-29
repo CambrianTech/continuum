@@ -425,7 +425,6 @@ impl LlamaCppBackend {
             (
                 allocation,
                 self.config.mmproj_path.as_ref().map(|path| {
-                    continuum_base::probe!(class = "engine.projector.begin", model = %self.config.model_path.display(), "loading the visual projector before starting the scheduler");
                     let start = Instant::now();
                     let loaded = llama::VisualProjector::load(path, Arc::clone(&self.model));
                     continuum_base::probe!(class = "engine.projector.done", model = %self.config.model_path.display(), elapsed_ms = start.elapsed().as_millis() as u64, ok = loaded.is_ok(), "the visual projector loader returned");

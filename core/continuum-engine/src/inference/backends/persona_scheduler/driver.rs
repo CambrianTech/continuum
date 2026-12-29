@@ -410,7 +410,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         Some(eye) => match eye.preparer().fits_frames(crate::inference::llamacpp_adapter::frames::tiers) {
             Ok(()) => super::geometry::Eye::Frames,
             Err(unfit) => {
-                continuum_base::probe!(class = "persona.engine.frames_unfit", reason = unfit.to_string(), "this engine's projector cannot fit camera frames: its lane carries no camera view");
+                continuum_base::probe!(class = "persona.engine.frames_unfit", reason = %unfit, "this engine's projector cannot fit camera frames: its lane carries no camera view");
                 super::geometry::Eye::Images
             }
         },

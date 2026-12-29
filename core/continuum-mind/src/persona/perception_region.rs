@@ -343,8 +343,6 @@ impl PerceptionRegion {
                 self.attention = self.attention.heard();
                 view.last_activity_ms = Some(now);
                 view.camera_available = true;
-                continuum_base::probe!(class="mind.camera.available", persona=%self.me.as_uuid(), %room,
-                    "an available camera reached the activity strip");
             } else if !next.available(room) {
                 view.camera_available = false;
             }
