@@ -15,7 +15,7 @@ repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
 continuum-kernel = { workspace = true }
-continuum-embedding = { workspace = true }
+continuum-engine = { workspace = true } # the recall embedder, until the store is handed one (cut 5, f6fda277)
 continuum-base = { workspace = true }
 tokio.workspace = true
 serde.workspace = true

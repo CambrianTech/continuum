@@ -9,7 +9,7 @@ description = "A mind's engrams: the engram entity and graph, recall metadata an
 thiserror.workspace = true
 continuum-base = { workspace = true }
 continuum-kernel = { workspace = true }
-continuum-engine = { workspace = true }
+continuum-embedding = { workspace = true }
 async-trait.workspace = true
 dashmap = { workspace = true }
 serde.workspace = true
