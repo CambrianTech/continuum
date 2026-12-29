@@ -1,0 +1,137 @@
+use super::*;
+use continuum_frame::{
+    CaptureSeq, CaptureTime, Device, Edges, FrameId, Generation, Matrix, Range, Rotation, Siting,
+    SourceId, Stated, Yuv,
+};
+use std::num::NonZeroU32;
+
+fn camera() -> SurfaceDesc {
+    let yuv = Yuv {
+        matrix: Matrix::Bt709,
+        range: Range::Limited,
+        siting: Siting::Left,
+        stated: Stated::Reported,
+    };
+    SurfaceDesc {
+        id: FrameId {
+            source: SourceId(11),
+            generation: Generation(2),
+            seq: CaptureSeq(7),
+        },
+        captured_at: CaptureTime(55),
+        size: (
+            NonZeroU32::MIN.saturating_add(1919),
+            NonZeroU32::MIN.saturating_add(1079),
+        ),
+        rotation: Rotation::R0,
+        device: Device(0),
+        pixels: Pixels::I420(yuv),
+    }
+}
+
+fn preview() -> Request<u8> {
+    Request {
+        region: Region::WHOLE,
+        scale: Scale::Within(Preview::default()),
+        channels: Channels::Luma,
+        output: 1,
+    }
+}
+
+// what this catches: four watchers reserving four complete color frames.
+#[test]
+fn preview_only_shares_one_small_plane() {
+    let mut planner = Planner::default();
+    let mut slots = [usize::MAX; 4];
+    let views = planner.plan(camera(), (0..4).map(|i| (i, preview())), |i, slot| {
+        slots[i] = slot
+    });
+    assert_eq!(slots, [0; 4]);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].area(), 256 * 144);
+    assert_eq!(views[0].planes(), 1);
+}
+
+// what this catches: an inspection changing the whole feed, or scaling before an upright crop.
+#[test]
+fn detail_is_transient_and_rotation_precedes_crop() -> Result<(), continuum_frame::RegionError> {
+    let mut planner = Planner::default();
+    let mut source = camera();
+    source.rotation = Rotation::R90;
+    let region = Region::new(Edges {
+        left: 0.5,
+        top: 0.0,
+        right: 1.0,
+        bottom: 0.25,
+    })?;
+    let detail = Request {
+        region,
+        scale: Scale::Native,
+        channels: Channels::Color,
+        output: 2,
+    };
+    let smaller = Request {
+        region,
+        channels: Channels::Color,
+        ..preview()
+    };
+    let views = planner.plan(
+        source,
+        [(0, preview()), (1, detail), (2, smaller)],
+        |_, _| {},
+    );
+    assert_eq!(views.len(), 3);
+    assert_eq!(views[0].input.size.0.get(), 144);
+    assert_eq!(views[1].crop().left, 540);
+    assert_eq!(views[1].area(), 540 * 480);
+    assert_eq!(views[1].planes(), 3);
+    assert_eq!(views[2].area(), 256 * 228);
+    source.id.seq = CaptureSeq(8);
+    let views = planner.plan(source, [(0, preview())], |_, _| {});
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].input.surface.id, source.id);
+    assert!(planner.plan(source, [], |_: usize, _| {}).is_empty());
+    Ok(())
+}
+
+// what this catches: a renderer using a camera's stale dimensions, upscaling,
+// or merging consumers that need different output or color contracts.
+#[test]
+fn renderer_respects_output_identity_and_small_sources() {
+    let mut source = camera();
+    source.pixels = Pixels::Rgba8;
+    source.size = (
+        NonZeroU32::MIN.saturating_add(231),
+        NonZeroU32::MIN.saturating_add(183),
+    );
+    let mut planner = Planner::default();
+    let requests = [
+        (0, preview()),
+        (
+            1,
+            Request {
+                output: 2,
+                ..preview()
+            },
+        ),
+        (
+            2,
+            Request {
+                channels: Channels::Color,
+                ..preview()
+            },
+        ),
+        (
+            3,
+            Request {
+                scale: Scale::Native,
+                ..preview()
+            },
+        ),
+    ];
+    let mut slots = [usize::MAX; 4];
+    let views = planner.plan(source, requests, |i, slot| slots[i] = slot);
+    assert_eq!(slots, [0, 1, 2, 0]);
+    assert_eq!(views.len(), 3);
+    assert!(views.iter().all(|v| v.input.size == source.size));
+}

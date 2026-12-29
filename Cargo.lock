@@ -3328,6 +3328,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-frame-plan"
+version = "0.1.0"
+dependencies = [
+ "continuum-frame",
+]
+
+[[package]]
 name = "continuum-gateway"
 version = "0.1.0"
 dependencies = [

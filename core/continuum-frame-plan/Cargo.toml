@@ -1,0 +1,8 @@
+[package]
+name = "continuum-frame-plan"
+version.workspace = true
+edition.workspace = true
+description = "Resolve authorized per-capture requests into shared camera and renderer views before allocation."
+
+[dependencies]
+continuum-frame.workspace = true
