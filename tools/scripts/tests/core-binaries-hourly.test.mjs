@@ -181,3 +181,14 @@ test('a handoff refuses partial publication, another platform\'s run, a stale at
     assert.equal(invalid.calls.length, 0);
   }
 });
+
+// what this catches: a job with no limit of its own in the publication path. GitHub's is six hours, and one hung checkout
+// held the single admission, and every platform's next build, for three (2026-12-28, run 52404521627).
+test('every job that publishes or admits a core ends by its own limit', async () => {
+  for (const file of ['core-binaries', 'core-binaries-hourly']) {
+    const text = await readFile(new URL(`../../../.github/workflows/${file}.yml`, import.meta.url), 'utf8');
+    const jobs = text.slice(text.indexOf('\njobs:\n')).split(/\n(?=  [a-z][a-z-]*:\n)/).slice(1);
+    assert.ok(jobs.length >= 2, `${file}: ${jobs.length} jobs read`);
+    for (const job of jobs) assert.match(job, /\n    timeout-minutes: /, `${file}: ${job.split('\n')[0].trim()} has no limit`);
+  }
+});
