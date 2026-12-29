@@ -100,12 +100,38 @@ pub(super) fn choose_with_boundary<'a, B: PartialEq + 'a>(
     })
 }
 
+/// Keep the last interior text boundary. For a camera the final text token
+/// may be a model wrapper that moves on the next act. For an external call
+/// the sampler needs the final token. Neither changes the actual input.
+/// This only prices a checkpoint: reuse still requires exact tokens and basis.
+pub(super) fn interior_end(tokens: usize) -> Option<usize> {
+    tokens.checked_sub(1).filter(|end| *end > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn h<'a, B>(tokens: &'a [i32], basis: &'a B) -> History<'a, B> {
         History { basis, tokens }
+    }
+
+    // what this catches: the 5090 held a checkpoint at 18,264, but the
+    // next camera act shared 18,263 tokens and rewound to 2,048.
+    #[test]
+    fn a_moving_visual_trailer_keeps_the_last_shared_text_checkpoint() {
+        assert_eq!(interior_end(0), None);
+        assert_eq!(interior_end(1), None);
+        let genes = "resident";
+        let held = [1, 2, 3, 4, 5, 6];
+        let head = 5;
+        let kept = [Kept { end: 1, basis: &genes }, Kept { end: interior_end(head).unwrap(), basis: &genes }];
+        let decide = |next: &[i32], basis| choose_with_boundary(
+            Some(head), true, h(&held, &genes), kept, h(next, basis),
+        ).action;
+        assert_eq!(decide(&[1, 2, 3, 4, 7], &genes), Reuse::Rewind { from: 4 });
+        assert_eq!(decide(&[1, 2, 9, 4, 7], &genes), Reuse::Rewind { from: 1 });
+        assert_eq!(decide(&[1, 2, 3, 4, 7], &"other"), Reuse::Restart(Miss::Basis));
     }
 
     // what this catches (the M5, 2026-11-18, b762170061): every act re-prefilling her whole prompt

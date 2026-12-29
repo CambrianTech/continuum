@@ -212,7 +212,7 @@ impl Driver<'_, '_> {
         let mut visual = None;
         let (prompt, seams, seam) = match prompt {
             Prompt::Visual { head, seams, input } => {
-                let view = Some(head.len()).filter(|n| *n > 0);
+                let view = reuse::interior_end(head.len());
                 visual = Some(input);
                 (head, super::super::Seams { view, ..seams }, None)
             }
@@ -221,7 +221,7 @@ impl Driver<'_, '_> {
             // (`chunk_landed`), and that checkpoint is what the next call resumes from (a recurrent state cannot be cut
             // back to a place nothing was kept at)
             Prompt::Whole { tokens, seams } if tenure == Tenure::External => {
-                let view = tokens.len().checked_sub(1).filter(|end| *end > 0);
+                let view = reuse::interior_end(tokens.len());
                 (tokens, super::super::Seams { view, ..seams }, None)
             }
             Prompt::Whole { tokens, seams } => (tokens, seams, None),
