@@ -178,6 +178,15 @@ fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
     let mut s = lane::Situation { running: Some(running), ready: vec![call], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let protected = |s: &lane::Situation<u8>| matches!(envelope::<Lane<u8>>(s).0, Gate::Forced(lane::Action::Continue));
     assert!(protected(&s), "the same request was already waiting at admission");
+    // Replayed 5090 case. An additional costly peer takes the projected
+    // circuit over one second while the actual call still has room.
+    s.ready.push(Mind { switch_in: hers(ms(760)), ..mind(3, 0) });
+    assert!(protected(&s), "a projected overload did not create a new call");
+    s.ready[0].waited = ms(10);
+    assert!(!protected(&s), "a new call interrupts even under overload");
+    s.ready[0].waited = ms(840);
+    assert!(!protected(&s), "a call at risk still goes first");
+    s.ready.pop();
     s.ready[0].waited = ms(10);
     assert!(!protected(&s), "a new call can interrupt");
     s.ready[0].waited = ms(840);

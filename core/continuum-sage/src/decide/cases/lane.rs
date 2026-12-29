@@ -502,7 +502,11 @@ fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
     // Never renew this protection past a peer's deadline plus a full
     // circuit. A single cold restore can otherwise keep resetting it.
     held < round.bound / round.count && !s.ready.iter().any(|m| {
-        urgent(m) || m.deadline.is_some_and(|limit| m.waited >= limit.saturating_add(round.cost))
+        // A projected overload is not an arrival. Preserve the same
+        // interrupt semantics on either side of the round boundary,
+        // but never delay an urgent peer when its return is at risk.
+        (urgent(m) && (crowded || m.waited <= held))
+            || m.deadline.is_some_and(|limit| m.waited >= limit.saturating_add(round.cost))
     })
 }
 
