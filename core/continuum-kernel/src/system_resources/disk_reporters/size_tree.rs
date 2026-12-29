@@ -369,20 +369,28 @@ impl SizeTree {
 
 impl Node {
     /// Hold each direct subdirectory's walk apart, as a candidate node: its share leaves this node's own count
-    /// until the split folds the small ones back.
+    /// until the split folds the small ones back. Siblings stay disjoint — no child's path lies under another's:
+    /// nodes already standing under a candidate were skipped by this walk (their bytes are not in `below`), so they
+    /// move into it instead of lying beside it. Two nodes covering one directory lost or doubled its bytes when the
+    /// split folded the nested one away while the parent's next walk skipped the whole directory (Fable's review at
+    /// 19c7d189d3).
     fn subdirs_measured(&mut self, subdirs: Vec<(PathBuf, TreeWalk)>) {
         for (path, below) in subdirs {
             self.own = sub(self.own, below);
-            self.children.push(Node { path, own: below, children: Vec::new(), dirty: false, cold: Coverage::Unknown });
+            let (beside, under): (Vec<Node>, Vec<Node>) =
+                std::mem::take(&mut self.children).into_iter().partition(|child| !child.path.starts_with(&path));
+            self.children = beside;
+            self.children.push(Node { path, own: below, children: under, dirty: false, cold: Coverage::Unknown });
         }
     }
 
     /// Keep as nodes the children that hold more than `bar` entries; fold the rest back into this node's own count
     /// (a child is never inside its parent's own, so folding adds it exactly once).
     fn split(&mut self, bar: u64) {
-        // a dirty child is never folded away: its pending walk — or a mark that landed while it was being walked —
-        // would be lost with the node
-        let (keep, fold): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.children).into_iter().partition(|child| child.dirty || child.total().entries > bar);
+        // a child whose descent waits is never folded away — dirty itself or holding a dirty descendant: its pending
+        // walk, or a mark that landed while it was being walked, would be lost with the node (Fable's review at
+        // 19c7d189d3)
+        let (keep, fold): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.children).into_iter().partition(|child| child.any_dirty() || child.total().entries > bar);
         for small in fold {
             self.own = add(self.own, small.total());
         }
@@ -543,5 +551,34 @@ mod tests {
         std::fs::write(&changed, [0u8; 7]).unwrap();
         tree.mark(&changed);
         assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "a marked leaf re-walks exactly once more");
+    }
+
+    // what this catches (Fable's review at 19c7d189d3): a placeholder kept at a nested path (`x/y1`) and the grown
+    // directory that later became its own node (`x`) covered one directory twice; when `y1` shrank and was folded
+    // into the parent's own, the parent's next walk skipped all of `x`, and the bytes under `y1` were lost with
+    // coverage Complete — until something under `x` changed and counted them again.
+    #[test]
+    fn a_folded_nested_node_is_not_lost_when_its_parent_directory_became_a_node() {
+        let root = tempfile::tempdir().unwrap();
+        let y1 = root.path().join("x/y1");
+        std::fs::create_dir_all(&y1).unwrap();
+        for i in 0..400 { std::fs::write(y1.join(i.to_string()), [0u8; 5]).unwrap(); }
+        let tree = SizeTree::new(root.path().to_path_buf());
+        let mut passes = 0;
+        while tree.coverage() != Coverage::Complete {
+            tree.refresh(None, Some(1));
+            passes += 1;
+            assert!(passes < 50);
+        }
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()));
+        for i in 0..100 { std::fs::write(root.path().join("x").join(format!("n{i}")), [0u8; 3]).unwrap(); }
+        tree.mark(&root.path().join("x/n0"));
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()));
+        for i in 2..400 { std::fs::remove_file(y1.join(i.to_string())).unwrap(); }
+        tree.mark(&y1.join("5"));
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()));
+        std::fs::write(root.path().join("loose"), [0u8; 9]).unwrap();
+        tree.mark(&root.path().join("loose"));
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "a change beside x");
     }
 }
