@@ -79,6 +79,23 @@ impl DepthCost {
         }
         Some(Duration::from_micros(micros))
     }
+
+    /// An estimate of the time to read from the start of a context to depth `to`: what a reader that begins cold
+    /// asks. The depths shallower than the shallowest one measured are priced at the shallowest band's median. They
+    /// are almost never measured: the lane keeps unswitched steps only, and the step at depth 0 of a mind that was
+    /// just brought in is a switched one (the M5, 2026-12-29: 9 steps kept, the shallowest at depth 140). On both
+    /// nodes measured a token costs no less the deeper it lands, so this prices the shallow ones at most high.
+    /// `None` when `to` is 0, when nothing was measured, or when the read past the shallowest measured depth is
+    /// refused ([`Self::read`]).
+    pub fn read_to(&self, to: u64) -> Option<Duration> {
+        let first = self.bands.first()?;
+        let shallowest = first.spans.first()?.0;
+        let unmeasured = Duration::from_micros(to.min(shallowest).checked_mul(first.median_us_per_token)?);
+        match to.checked_sub(shallowest).filter(|past| *past > 0) {
+            Some(_) => self.read(shallowest, to)?.checked_add(unmeasured),
+            None => (to > 0).then_some(unmeasured),
+        }
+    }
 }
 
 /// The deepest depth a chunk may end at: half the depths a `u64` counts, so no band's bound overflows. No
@@ -303,6 +320,22 @@ mod tests {
             let Some(read) = cost.read(0, 16 * size) else { panic!("every depth of it was read, at {size}") };
             assert!(near(read.as_micros() as u64, 16 * size * 2_500), "{read:?} at {size}");
         }
+    }
+
+    #[test]
+    fn a_read_from_the_start_prices_the_unmeasured_shallow_depths_at_the_shallowest_measured() {
+        // what this catches: a cold reader (a dream's part) never priced on a live node, where the step at depth 0 is
+        // a switched one and is not kept, so every read from 0 answered None (Cormac's #6739 sized every part Smallest)
+        let mut bands = DepthBands::default();
+        bands.observe(step(140, (116, 232))); // 2 us a token, depths 140..256
+        bands.observe(step(256, (256, 768))); // 3 us a token, depths 256..512
+        let Some(cost) = bands.measured() else { panic!("two chunks were kept") };
+        assert_eq!(cost.read(0, 512), None, "depth 0 was never read");
+        assert_eq!(cost.read_to(512), Some(Duration::from_micros(140 * 2 + 232 + 768)), "the first 140 at the shallowest band's 2 us");
+        assert_eq!(cost.read_to(100), Some(Duration::from_micros(200)), "wholly shallower than anything measured");
+        assert_eq!(cost.read_to(0), None, "nothing to read");
+        assert_eq!(cost.read_to(513), None, "past the deepest measured: still refused");
+        assert_eq!(DepthBands::default().measured().and_then(|none| none.read_to(512)), None, "nothing measured");
     }
 
     #[test]
