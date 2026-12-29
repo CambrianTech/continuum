@@ -226,6 +226,11 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         self.bands.measured()
     }
 
+    /// Seconds this Core takes to write (decode) a token, over every mind's decode steps: unmeasured before one.
+    pub fn write_cost(&self) -> Measured<f64> {
+        self.core[1].mean()
+    }
+
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {

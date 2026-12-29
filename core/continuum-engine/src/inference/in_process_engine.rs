@@ -213,6 +213,11 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
 }
 
 impl InProcessEngine {
+    /// What the engine serving now measured a read and a write to cost: `None` when none serves or none was measured.
+    pub fn read_cost(&self) -> Option<Arc<crate::inference::read_cost::ReadCost>> {
+        self.serving.read().as_ref()?.read_cost.borrow().as_ref().map(Arc::clone)
+    }
+
     /// What the engine serving now is doing, and since when: answered while its thread is stuck.
     pub fn work(&self) -> Option<Work> {
         self.serving.read().as_ref().map(|started| *started.work.now())
