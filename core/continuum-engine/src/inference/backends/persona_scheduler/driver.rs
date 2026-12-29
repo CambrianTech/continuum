@@ -171,6 +171,7 @@ mod batch_step;
 mod facts;
 mod switch;
 mod turn;
+mod sight;
 mod vision;
 mod residents;
 mod residency;
@@ -275,6 +276,8 @@ struct Driver<'c, 'm> {
     on_board: on_board::CoreHeld,
     /// The stop has suspended every mind: no new turn is taken.
     stopping: bool,
+    /// What this engine can be shown (driver/sight.rs).
+    sight: sight::Sight<'c>,
     /// Every resident hosted here, between her turns too (driver/residents.rs).
     hosted: residents::Hosted,
     /// The Core recovered from a failed step and no step has landed since (driver/recover.rs).
@@ -377,6 +380,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 }
                 Submission::Learning(job) => job.refuse(&why),
                 Submission::RoomChanged => {} // no engine reads the room
+                Submission::Eye(_) => {} // the next start reads its projector from the disk
                 Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
                 Submission::Suspend(reply) => {
                     report(reply, Suspended::default());
@@ -406,33 +410,16 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         refuse_all(StartError::ZeroBatch.to_string()); // cold: a refused engine start
         return;
     };
-    // Asked once, as the engine starts: every projector has a way in for a camera frame (in place on its device,
-    // or fitted on the host and uploaded), so one that cannot build its route is a fault of this start, by name.
-    let sees = match &projector {
-        None => super::geometry::Eye::Absent,
-        Some(eye) => match eye.preparer().fits_frames(crate::inference::llamacpp_adapter::frames::tiers) {
-            Ok(()) => super::geometry::Eye::Frames,
-            Err(unfit) => {
-                let refused = StartError::Frames(unfit);
-                refuse(&refused);
-                refuse_all(refused.to_string()); // cold: a refused engine start
-                return;
-            }
-        },
-    };
-    let projection_worker = if let Some(eye) = projector {
-        let _runtime = stages_on.enter();
-        match super::projection::start(eye, &mut ctx, super::projection::Binding { port: &projection, lane: &wake, epoch: incarnation.get() }) {
-            Ok(part) => Some(part),
-            Err(why) => {
-                let error = StartError::Projection(why);
-                refuse(&error);
-                refuse_all(error.to_string()); // cold: a refused engine start
-                return;
-            }
+    let mut sight = sight::Sight { port: projection, lane: wake.clone(), stages_on: stages_on.clone(), state: &state, incarnation, worker: None }; // cold: once, when the engine thread starts
+    if let Some(eye) = projector {
+        let layout = eye.row_layout(&ctx);
+        if let Err(refused) = sight.open(eye, layout) {
+            refuse(&refused);
+            refuse_all(refused.to_string()); // cold: a refused engine start
+            return;
         }
-    } else { None };
-    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, sees);
+    }
+    let geometry = EngineGeometry::applied(incarnation, &mut ctx, config, sight.eye());
     let capacity = admission::Capacity::new(geometry.n_ctx_seq as usize);
     // The root resume (CONTINUUM-ENGINE 4.16): the minds the last stop preserved come back Warm, in
     // RAM, and bind when they are next scheduled. A mind that does not verify stays on disk, named.
@@ -520,6 +507,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             &lane,
         ),
         lane,
+        sight,
         recovering: false,
     };
     driver.on_board.read(driver.engine.tier());
@@ -573,6 +561,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(Some(Submission::Learning(_))) => "learning",
                     Some(Some(Submission::NeedsChanged)) => "needs",
                     Some(Some(Submission::RoomChanged)) => "room",
+                    Some(Some(Submission::Eye(_))) => "eye",
                     Some(None) => "closed",
                     None => "stage_space",
                 };

@@ -69,20 +69,48 @@ pub fn should_fetch_floor(
 }
 
 /// What this node lacks and this module fetches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum Missing {
     /// A model that can serve her mind.
     Floor,
     /// The embedding model, from this repository.
     Embedder(&'static str),
+    /// The sight of the model that serves: its projector is not on this node.
+    Projector(Blind),
 }
 
-/// What to fetch first: a mind before what it remembers with.
-fn missing(no_candidate: bool, embedder: Option<&'static str>) -> Option<Missing> {
-    match (no_candidate, embedder) {
-        (true, _) => Some(Missing::Floor),
-        (false, Some(repo)) => Some(Missing::Embedder(repo)),
-        (false, None) => None,
+/// A model that serves here with no projector beside its weights.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Blind {
+    model: String,
+    /// Where its weights were published.
+    repo: String,
+    weights: std::path::PathBuf,
+}
+
+/// The model `snap` serves, when its weights are here and no projector is.
+fn blind(snap: &ServingSnapshot, models: &crate::model_registry::live::ModelCatalog) -> Option<Blind> {
+    use crate::model_registry::artifacts::{resolve_gguf_for_model, resolve_mmproj_for_model};
+    let id = snap.active_model.as_deref().filter(|_| snap.ready)?;
+    let snapshot = models.snapshot();
+    let live = snapshot.get(id)?;
+    match resolve_mmproj_for_model(&live.model) {
+        Some(_) => None,
+        None => Some(Blind {
+            model: id.to_owned(),
+            repo: live.model.gguf_hint.clone().unwrap_or_else(|| id.to_owned()), // unwrap_or_else: a row with no hint is published under its own id
+            weights: resolve_gguf_for_model(&live.model)?,
+        }),
+    }
+}
+
+/// What to fetch first: a mind, then her sight, then what she remembers with.
+fn missing(no_candidate: bool, blind: Option<Blind>, embedder: Option<&'static str>) -> Option<Missing> {
+    match (no_candidate, blind, embedder) {
+        (true, _, _) => Some(Missing::Floor),
+        (false, Some(blind), _) => Some(Missing::Projector(blind)),
+        (false, None, Some(repo)) => Some(Missing::Embedder(repo)),
+        (false, None, None) => None,
     }
 }
 
@@ -99,12 +127,16 @@ pub struct FloorFetchModule {
     in_flight: Arc<AtomicBool>,
     last_attempt_ms: Arc<AtomicU64>,
     streak: AtomicU32,
+    models: Arc<crate::model_registry::live::ModelCatalog>,
+    /// Models no projector is published for, as the host answered: not asked again while this core runs.
+    sightless: Arc<parking_lot::Mutex<std::collections::HashSet<String>>>,
 }
 
 impl FloorFetchModule {
     pub fn new(
         serving_rx: watch::Receiver<ServingSnapshot>,
         system: Arc<SystemResourceMonitor>,
+        models: Arc<crate::model_registry::live::ModelCatalog>,
     ) -> Self {
         Self {
             serving_rx,
@@ -114,6 +146,8 @@ impl FloorFetchModule {
             in_flight: Arc::new(AtomicBool::new(false)),
             last_attempt_ms: Arc::new(AtomicU64::new(0)),
             streak: AtomicU32::new(0),
+            models,
+            sightless: Arc::default(),
         }
     }
 
@@ -139,7 +173,8 @@ impl ServiceModule for FloorFetchModule {
 
     async fn tick(&self) -> Result<(), String> {
         let snap = self.serving_rx.borrow().clone();
-        let lacking = missing(snapshot_has_no_candidate(&snap), crate::ai::embedding::embedder_to_fetch());
+        let blind = blind(&snap, &self.models).filter(|blind| !self.sightless.lock().contains(&blind.model));
+        let lacking = missing(snapshot_has_no_candidate(&snap), blind, crate::ai::embedding::embedder_to_fetch());
         let Some(lacking) = lacking else {
             self.streak.store(0, Ordering::Relaxed);
             return Ok(());
@@ -174,6 +209,7 @@ impl ServiceModule for FloorFetchModule {
         let client = self.client.clone();
         let tracker = self.tracker.clone();
         let in_flight = self.in_flight.clone();
+        let (models, sightless) = (Arc::clone(&self.models), Arc::clone(&self.sightless));
 
         tokio::spawn(async move {
             struct Clear(Arc<AtomicBool>);
@@ -187,6 +223,11 @@ impl ServiceModule for FloorFetchModule {
             match lacking {
                 Missing::Floor => fetch_floor(&from).await,
                 Missing::Embedder(repo) => fetch_embedder(&from, repo).await,
+                Missing::Projector(blind) => {
+                    if fetch_projector(&from, &blind, &models).await == Sight::Unpublished {
+                        sightless.lock().insert(blind.model);
+                    }
+                }
             }
         });
         Ok(())
@@ -240,6 +281,47 @@ async fn fetch_embedder(from: &Source, repo: &str) {
         error = ?fetched.as_ref().err(),
         "the embedding model was missing: fetched, or why not"
     );
+}
+
+/// How a projector's fetch ended, as the next tick needs it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sight {
+    Placed,
+    /// The host answered that none is published: asking again changes nothing.
+    Unpublished,
+    /// Not this time: asked again after the cooldown.
+    Failed,
+}
+
+/// Bring the projector of the model that serves, beside its weights under their name, and hand it to the engine, which
+/// opens it between two steps. The lane serves all the while.
+async fn fetch_projector(from: &Source, blind: &Blind, models: &crate::model_registry::live::ModelCatalog) -> Sight {
+    use crate::provisioning::model_catalog::{provision_projector, Placed};
+    let Some(dest) = crate::model_registry::artifacts::projector_of(&blind.weights) else { return Sight::Failed };
+    let fetched = provision_projector(&from.client, &from.downloader, Placed { repo: &blind.repo, dest }, &continuum_fetch::NoopProgress).await;
+    let ended = match &fetched {
+        Ok(path) => {
+            // charged to its lane first (the row's bytes), then opened by the engine that serves it
+            models.attach_local_artifact(&blind.model, blind.weights.clone(), Some(path.clone()));
+            crate::inference::in_process_engine::projector_came(&blind.model, path.clone()).await;
+            Sight::Placed
+        }
+        Err(ProvisionModelError::Catalog(CatalogError::NoProjector { .. })) => Sight::Unpublished,
+        Err(ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. })) => {
+            from.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
+            Sight::Failed
+        }
+        Err(_) => Sight::Failed,
+    };
+    continuum_base::probe!(
+        class = "provisioning.projector_fetch",
+        model = blind.model.as_str(),
+        ended = ?ended,
+        placed = ?fetched.as_ref().ok(),
+        error = ?fetched.as_ref().err().map(ToString::to_string),
+        "the model that serves had no projector: her sight was fetched, or why not"
+    );
+    ended
 }
 
 /// Climb the coder ladder top-down, downloading the largest rung that fits (the 1.5B floor
@@ -350,9 +432,11 @@ mod tests {
     // what this catches (card 7e2fdf7e): a node serving a model and lacking the embedder fetched nothing, ever.
     #[test]
     fn a_node_that_serves_a_model_still_lacks_its_embedder() {
-        assert_eq!(missing(false, Some("org/embedder")), Some(Missing::Embedder("org/embedder")));
-        assert_eq!(missing(true, Some("org/embedder")), Some(Missing::Floor), "a mind first");
-        assert_eq!(missing(false, None), None);
+        let blind = || Some(Blind { model: "m".into(), repo: "org/m".into(), weights: "/m/m.gguf".into() });
+        assert_eq!(missing(false, None, Some("org/embedder")), Some(Missing::Embedder("org/embedder")));
+        assert_eq!(missing(true, blind(), Some("org/embedder")), Some(Missing::Floor), "a mind first");
+        assert_eq!(missing(false, blind(), Some("org/embedder")), blind().map(Missing::Projector), "then her sight");
+        assert_eq!(missing(false, None, None), None);
     }
 
     // what this catches: the fetch trigger reading a sentence again, or firing on a degrade

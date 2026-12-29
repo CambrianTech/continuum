@@ -310,11 +310,13 @@ impl WorkspaceCycle {
         };
         let by_need = need.is_some();
         let agent_name = &body.persona_name;
-        let composed = match crate::genome::composer::compose(blocks, need.as_deref().unwrap_or("") /* unwrap_or: no need is an empty perception, which keeps what her blocks hold */).await {
+        let perceived = need.as_deref().unwrap_or(""); // unwrap_or: no need is an empty perception, which keeps what her blocks hold
+        let composed = match crate::genome::composer::compose(blocks, perceived).await {
             Ok(composed) => composed,
             Err(why) => return self.genome.unread(why),
         };
         let proposed_genes = composed.proposed.genes.len() as u64;
+        let runnable = composed.runnable.len() as u64;
         let phenotype = crate::genome::composer::render(&composed.proposed);
         let outcome = match by_need {
             true => self.genome.propose(composed),
@@ -324,6 +326,8 @@ impl WorkspaceCycle {
             class = "persona.genome.turn_genes",
             persona = %agent_name,
             genes = proposed_genes,
+            runnable,
+            asked_with_need = by_need,
             applied = self.genome.applied().len() as u64,
             phenotype = %phenotype,
             outcome = ?outcome,
