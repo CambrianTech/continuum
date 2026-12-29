@@ -184,11 +184,18 @@ test('a handoff refuses partial publication, another platform\'s run, a stale at
 
 // what this catches: a job with no limit of its own in the publication path. GitHub's is six hours, and one hung checkout
 // held the single admission, and every platform's next build, for three (2026-12-28, run 52404521627).
+const unlimited = workflow => {
+  const text = workflow.replace(/\r\n/g, '\n');
+  const jobs = text.slice(text.search(/^jobs:/m)).split(/\n(?= {2}[A-Za-z_][\w-]*:[ \t]*(?:#.*)?\n)/).slice(1);
+  assert.ok(jobs.length >= 2, `${jobs.length} jobs read`);
+  return jobs.filter(job => !/\n {4}timeout-minutes: *\S/.test(job)).map(job => job.trim().split(':')[0]);
+};
 test('every job that publishes or admits a core ends by its own limit', async () => {
   for (const file of ['core-binaries', 'core-binaries-hourly']) {
-    const text = await readFile(new URL(`../../../.github/workflows/${file}.yml`, import.meta.url), 'utf8');
-    const jobs = text.slice(text.indexOf('\njobs:\n')).split(/\n(?=  [a-z][a-z-]*:\n)/).slice(1);
-    assert.ok(jobs.length >= 2, `${file}: ${jobs.length} jobs read`);
-    for (const job of jobs) assert.match(job, /\n    timeout-minutes: /, `${file}: ${job.split('\n')[0].trim()} has no limit`);
+    const text = (await readFile(new URL(`../../../.github/workflows/${file}.yml`, import.meta.url), 'utf8')).trimEnd() + '\n';
+    assert.deepEqual(unlimited(text), [], file);
+    assert.deepEqual(unlimited(text.replace(/\r?\n/g, '\r\n')), [], `${file}, a Windows checkout`);
+    const added = `${text}  test_2: # no limit\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n`;
+    assert.deepEqual(unlimited(added), ['test_2'], file);
   }
 });
