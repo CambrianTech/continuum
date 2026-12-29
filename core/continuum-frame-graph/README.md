@@ -1,4 +1,6 @@
-# continuum-frame-graph
+# Frame Graph
+
+Workspace consumers use `frame-graph.workspace = true` and import `frame_graph`. The package name is `continuum-frame-graph`. The short dependency name is a local Cargo alias.
 
 Build filter chains when a subscription changes. Plan only the chains due for the current capture. Two readers can share a small luminance preview and a blur, then branch into different filters. A third can ask for a color crop without making the preview more expensive.
 
