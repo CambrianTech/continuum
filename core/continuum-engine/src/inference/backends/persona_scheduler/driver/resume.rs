@@ -2,7 +2,7 @@
 //! checkpoint when it keeps her view and changes what follows, else zero for her probe row's reason. Its own file:
 //! driver.rs was at the 1,000-line limit (CLAUDE.md rule 1), so a change here moves it out rather than growing it.
 
-use super::{basis, divergence, reuse, reuse_for, Driver, Tenure, Turn, TurnError};
+use super::{basis, reuse, reuse_for, Driver, Tenure, Turn, TurnError};
 
 impl Driver<'_, '_> {
     /// Where her prefill starts once bound (`reuse::choose`): what she holds when the prompt extends it, her
@@ -33,9 +33,15 @@ impl Driver<'_, '_> {
                 held_basis = ?her.parts().genome, turn_basis = ?basis, "her context matched under other genes: what matched is prefilled again");
         }
         turn.spent.shared_prefix_tokens = shared;
-        // a private stream's divergence is counted and never worded: without the model there is nothing to word it with
-        let wording = divergence::worded(turn.req.stream).then_some(self.model);
-        divergence::probe(wording, turn.id, her.parts().tokens.tokens(), &turn.prompt, shared);
+        // a prompt that extends all she holds (an append) is silent; one that leaves it inside is said, in counts
+        if shared < held {
+            crate::inference::engine_turn::say_diverged(crate::inference::engine_turn::EngineDiverged {
+                persona: turn.id.0,
+                held_tokens: held as u64,
+                prompt_tokens: turn.prompt.len() as u64,
+                shared_tokens: shared as u64,
+            });
+        }
         // Prefill crosses this matching prefix again: checkpoint there, for the next turn's use.
         let can_learn = match decided {
             reuse::Reuse::Rewind { from } => shared > from,
