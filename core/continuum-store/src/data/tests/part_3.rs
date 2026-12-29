@@ -37,7 +37,7 @@
             suffix: &str,
             rows: usize,
         ) -> (Arc<DataModule>, tempfile::TempDir, String) {
-            let module = Arc::new(DataModule::new(no_substrate_entities));
+            let module = Arc::new(test_module());
             let (tmp, db_path) = test_db_path(suffix);
             let schema = CollectionSchema {
                 collection: "test_handle_cursor".to_string(),

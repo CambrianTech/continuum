@@ -9,7 +9,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use serde_json::Value;
 
-use crate::data::DataState;
+use crate::data::{DataState, RecallEmbedder};
 use crate::log_info;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 
@@ -27,19 +27,19 @@ pub struct DataModule {
 /// supplies this (core's `modules::data_wiring`; card 2709ec6d). A conflict is a boot failure.
 pub type SubstrateEntities = fn() -> Result<usize, String>;
 
-/// The store's own tests exercise the store, not the persona substrate: they register no entities.
-#[cfg(test)]
-pub(crate) fn no_substrate_entities() -> Result<usize, String> {
-    Ok(0)
+/// What the layers above the store supply at boot. The store names none of them.
+pub struct Supplied {
+    pub substrate_entities: SubstrateEntities,
+    pub recall_embedder: RecallEmbedder,
 }
 
 impl DataModule {
-    /// The data module, registering `substrate_entities` when it initializes. A required argument,
-    /// so no caller can silently boot without the substrate's collections.
-    pub fn new(substrate_entities: SubstrateEntities) -> Self {
+    /// The data module, registering the substrate's entities when it initializes. Both are required, so no caller can
+    /// silently boot without the substrate's collections.
+    pub fn new(supplied: Supplied) -> Self {
         Self {
-            state: Arc::new(DataState::new()),
-            substrate_entities,
+            state: Arc::new(DataState::new(supplied.recall_embedder)),
+            substrate_entities: supplied.substrate_entities,
         }
     }
 }
@@ -81,11 +81,7 @@ impl ServiceModule for DataModule {
             ctx.compute.clone(),
             ctx.runtime.clone(),
         ));
-        *self
-            .state
-            .context
-            .write()
-            .unwrap_or_else(|e| e.into_inner()) = Some(ctx_arc);
+        *self.state.context.write().unwrap_or_else(|e| e.into_inner()) = Some(ctx_arc); // unwrap_or_else: a poisoned lock still guards the whole slot this replaces
         log_info!("data", "init", "DataModule initialized with event bus");
         Ok(())
     }

@@ -1,11 +1,40 @@
 #![cfg(test)]
 
     use super::*;
-    pub(crate) use crate::module::{no_substrate_entities, DataModule};
+    pub(crate) use crate::module::{DataModule, Supplied};
+    use continuum_embedding::{DeterministicEmbeddingProvider, Embedded, EmbeddingProvider};
+    use futures::future::BoxFuture;
     pub(crate) use crate::runtime::ServiceModule;
     use crate::orm::types::{BatchOperation, RecordMetadata};
 use crate::orm::types::CollectionSchema;
     mod vector;
+
+    /// A test's recall embedder: word overlap that says it stands for meaning, with no model and no network.
+    struct WordsForMeaning;
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for WordsForMeaning {
+        fn id(&self) -> &str { "test-words-for-meaning" }
+        fn dim(&self) -> usize { DeterministicEmbeddingProvider.dim() }
+        async fn embed(&self, text: &str) -> Embedded { DeterministicEmbeddingProvider.embed(text).await }
+        async fn batch_width(&self) -> std::num::NonZeroUsize { DeterministicEmbeddingProvider.batch_width().await }
+        fn is_semantic(&self) -> bool { true }
+    }
+
+    pub(super) fn words_for_meaning() -> BoxFuture<'static, Arc<dyn EmbeddingProvider>> {
+        Box::pin(async { Arc::new(WordsForMeaning) as Arc<dyn EmbeddingProvider> })
+    }
+
+    /// The store alone: no entities of the layers above it.
+    pub(super) fn test_module() -> DataModule {
+        DataModule::new(Supplied { substrate_entities: || Ok(0), recall_embedder: words_for_meaning })
+    }
+
+    /// A collection only its own command may reach, as a layer above declares one.
+    const PRIVATE: &str = "store_test_private_records";
+    inventory::submit! {
+        crate::orm::entity::ProtectedCollection { collection: PRIVATE, owning_command: "test/private" }
+    }
 
     // what this catches: a stale postgres:// DATABASE_URL must fail loudly, never fall back to SQLite.
     #[test]
@@ -33,7 +62,7 @@ use crate::orm::types::CollectionSchema;
         // Broker initialization may precede DataModule::initialize. The actual
         // adapter owner must open independently and reuse its resolved backend.
         // The held home guard supplies isolation through both adapter awaits.
-        let state = DataState::new();
+        let state = DataState::new(words_for_meaning);
         assert_eq!(state.resolve_handle("@node").unwrap(),
             node.path().join(".continuum/database/node.db").to_str().unwrap());
         assert!(state.context.read().unwrap().is_none());
@@ -51,7 +80,7 @@ use crate::orm::types::CollectionSchema;
         fn conflicting() -> Result<usize, String> {
             Err("staged_credit registered twice with two shapes".to_string())
         }
-        let module = Arc::new(DataModule::new(conflicting));
+        let module = Arc::new(DataModule::new(Supplied { substrate_entities: conflicting, recall_embedder: words_for_meaning }));
         let runtime = crate::runtime::runtime::Runtime::new();
         runtime.register(module.clone());
 
@@ -67,9 +96,8 @@ use crate::orm::types::CollectionSchema;
     // recall command's authorization or mutate its retained decisions.
     #[tokio::test]
     pub(super) async fn recall_capture_rejects_generic_access_paths() {
-        use crate::orm::OrmEntity;
-        let module = DataModule::new(no_substrate_entities);
-        let private = continuum_genome::genome::recall_impl::RecallDecision::COLLECTION;
+        let module = test_module();
+        let private = PRIVATE;
         let aliases = [private.to_string(), crate::orm::adapter::naming::to_collection_name(private)];
         let commands = module.commands();
         for collection in aliases {
@@ -113,10 +141,9 @@ use crate::orm::types::CollectionSchema;
     // ordinary queries and explicitly owner-gated clearing retain their behavior.
     #[tokio::test]
     pub(super) async fn recall_capture_blocks_query_escapes_without_breaking_owner_clear() {
-        use crate::orm::OrmEntity;
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, path) = test_db_path("protected-recall");
-        let private = continuum_genome::genome::recall_impl::RecallDecision::COLLECTION;
+        let private = PRIVATE;
         let adapter = module.state.get_adapter(&path).await.unwrap();
         let stored = adapter.create(DataRecord {
             id: "private-record".into(), collection: private.into(),
@@ -439,7 +466,7 @@ use crate::orm::types::CollectionSchema;
 
     #[tokio::test]
     pub(super) async fn test_data_module_create_and_read() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("create_and_read");
 
         // Create table first
@@ -505,7 +532,7 @@ use crate::orm::types::CollectionSchema;
 
     #[tokio::test]
     pub(super) async fn test_paginated_query() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("paginated");
 
         // Create schema
@@ -627,7 +654,7 @@ use crate::orm::types::CollectionSchema;
     /// COUNT(*) at open time, totalCount populated in the response.
     #[tokio::test]
     pub(super) async fn test_paginated_query_count_exact() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("count_exact");
 
         let schema = CollectionSchema {
@@ -695,7 +722,7 @@ mod part_3;
 async fn a_handle_keeps_the_file_it_first_resolved() {
     use continuum_kernel::paths::test_home::HomeGuard;
 
-    let state = DataState::new();
+    let state = DataState::new(words_for_meaning);
     let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
     let guard_a = HomeGuard::set(home_a.path()).await;
     let first = state
@@ -729,7 +756,7 @@ async fn a_handle_keeps_the_file_it_first_resolved() {
 async fn vector_sites_keep_the_file_the_handle_first_resolved() {
     use continuum_kernel::paths::test_home::HomeGuard;
 
-    let state = DataState::new();
+    let state = DataState::new(words_for_meaning);
     let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
     let guard_a = HomeGuard::set(home_a.path()).await;
     let scope_a = state.resolve_handle("main").expect("the handle resolves under the pinned home");
