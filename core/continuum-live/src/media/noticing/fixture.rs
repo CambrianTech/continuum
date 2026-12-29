@@ -48,7 +48,7 @@ pub struct CameraCall {
 
 impl CameraCall {
     /// `source` and `track` name this camera apart from any other a test opens in the same process.
-    pub fn open(viewer: Uuid, room: Uuid, source: u64, track: &str) -> Self {
+    pub fn open(viewer: Uuid, room: Uuid, source: u32, track: &str) -> Self {
         let call = Uuid::new_v4();
         let track = VideoSource { room, call, participant: "fixture".into(), track: track.into() };
         let size = std::num::NonZeroU32::new(8).zip(std::num::NonZeroU32::new(6)).expect("fixture: 8x6 is a size"); // literals, never zero

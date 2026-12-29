@@ -398,7 +398,7 @@ impl Watching {
         if matches!((notice.change, view.seen), (Change::Frame, Seen::Scene)) && view.channel.offer().is_some() {
             return;
         }
-        view.change.publish_shared(signal.clone(), ctx.provenance());
+        view.change.publish_shared(Arc::clone(&signal), ctx.provenance());
         let mut changes = view.channel.changes.clone();
         // Wait off this component. A newer change or a retired directory
         // entry cancels this waiter without a timer or a poll.

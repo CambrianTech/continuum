@@ -183,36 +183,36 @@ pub fn registry() -> Arc<PerceptionRegistry> {
         .clone()
 }
 
-#[cfg(test)]
-pub(crate) use tests::audience;
+/// A test node has one audience too. Fresh activity ids isolate parallel subscriptions.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub(crate) mod audience {
+    use super::{install_audience, Attendance, Uuid};
+    use parking_lot::RwLock;
+    use std::{collections::HashMap, sync::LazyLock};
+
+    static PRESENT: LazyLock<RwLock<HashMap<(Uuid, Uuid), Attendance>>> = LazyLock::new(|| {
+        assert!(install_audience(|activity, viewer| PRESENT.read().get(&(activity, viewer)).copied()));
+        RwLock::default()
+    });
+
+    #[cfg(test)]
+    pub(crate) fn enters(activity: Uuid, viewer: Uuid) {
+        PRESENT.write().insert((activity, viewer), Attendance::native(activity));
+    }
+
+    pub(crate) fn enters_call(call: Uuid, viewer: Uuid, room: Uuid) {
+        PRESENT.write().insert((call, viewer), Attendance::joined(room));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn leaves(activity: Uuid, viewer: Uuid) {
+        PRESENT.write().remove(&(activity, viewer));
+    }
+}
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A test node has one audience too. Fresh activity ids isolate parallel subscriptions.
-    pub(crate) mod audience {
-        use super::{install_audience, Attendance, Uuid};
-        use parking_lot::RwLock;
-        use std::{collections::HashMap, sync::LazyLock};
-
-        static PRESENT: LazyLock<RwLock<HashMap<(Uuid, Uuid), Attendance>>> = LazyLock::new(|| {
-            assert!(install_audience(|activity, viewer| PRESENT.read().get(&(activity, viewer)).copied()));
-            RwLock::default()
-        });
-
-        pub(crate) fn enters(activity: Uuid, viewer: Uuid) {
-            PRESENT.write().insert((activity, viewer), Attendance::native(activity));
-        }
-
-        pub(crate) fn enters_call(call: Uuid, viewer: Uuid, room: Uuid) {
-            PRESENT.write().insert((call, viewer), Attendance::joined(room));
-        }
-
-        pub(crate) fn leaves(activity: Uuid, viewer: Uuid) {
-            PRESENT.write().remove(&(activity, viewer));
-        }
-    }
 
     // what this catches: get-or-create is idempotent — the SAME persona resolves to
     // the SAME buffer Arc from both reachers (ingest warms exactly what the source
