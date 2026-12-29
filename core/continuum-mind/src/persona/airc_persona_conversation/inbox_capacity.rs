@@ -1,13 +1,4 @@
 use super::*;
-
-/// How `prime` meets an airc daemon that is not answering YET (card 55b808b7). The IntelMac
-/// incident: Delia's prime failed with 'subscribed rooms' tip failed: daemon RPC timed out, two
-/// minutes after the daemon restarted — and nothing tried again until a core reboot. Prime now
-/// fails THAT attempt at once (no clock inside this call; its errors stay typed through
-/// `prime_once`), and the retry is the seat's backoff in the supervisor: a NAMED deadline that
-/// wakes the hosting reconciler as an edge of its own loop and re-draws her when it lands — one
-/// retry mechanism, no timer of its own.
-
 impl AircPersonaConversation {
     pub(super) async fn next_message_inner(
         &mut self,
@@ -144,11 +135,7 @@ impl AircPersonaConversation {
                 }
             }
             {
-                if !self
-                    .refresh_membership()
-                    .await
-                    .map_err(|e| format!("subscription set read failed: {e}"))?
-                {
+                if !self.refresh_membership().await? {
                     self.refresh_pending = false;
                     continue;
                 }
@@ -200,44 +187,6 @@ impl AircPersonaConversation {
             };
         }
     }
-
-    /// One full attempt at priming, with errors kept TYPED to the caller: a daemon that is not
-    /// answering yet (`AircError::daemon_reach`) fails THIS attempt and the supervisor's seat
-    /// backoff retries her; an error about the request itself fails loud. Membership first, then
-    /// the attach cutoff — and an unreadable cutoff
-    /// still tears the stream down rather than leaving a pump behind.
-    pub(super) async fn prime_once(&mut self) -> Result<(), airc_lib::AircError> {
-        let active = self.refresh_membership().await?;
-        // Resolve readiness once, before the host reports an attached mind.
-        // Never replace an unreadable cutoff with zero or leave a pump behind.
-        let cutoff = match self.high_water_mark_typed().await {
-            Ok(cutoff) => cutoff,
-            Err(error) => {
-                self.stop_stream();
-                self.rooms = None;
-                return Err(error);
-            }
-        };
-        self.last_lamport = cutoff;
-        self.initial_watermark = Some(cutoff);
-        continuum_base::probe!(
-            class = "persona.inbound.primed",
-            persona = %self.own_peer_id,
-            subscribed = active,
-            watermark = cutoff,
-            "persona conversation primed with a verified attach cutoff"
-        );
-        Ok(())
-    }
-
-    /// The typed half of the `PersonaConversation::high_water_mark` trait method: the same
-    /// single tip read (O(1) per room on the daemon — paging 64 events took ~4-5 s per mind at
-    /// boot and timed out the RPC for Atlas and Benchy, the M5 2026-12-13), with airc's reach
-    /// verdict intact so prime's failure names the daemon for the seat backoff (card 55b808b7).
-    pub(super) async fn high_water_mark_typed(&self) -> Result<u64, airc_lib::AircError> {
-        let tip = self.runtime.subscribed_tip().await?;
-        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
-    }
 }
 
 #[async_trait]
@@ -257,20 +206,27 @@ impl PersonaConversation for AircPersonaConversation {
         if self.initial_watermark.is_some() {
             return Ok(());
         }
-        // "prime waits for a daemon that is starting" (card 55b808b7) is kept by the SEAT's
-        // backoff, not by a timer inside this call (Cormac on #6690): the round-trips in
-        // `prime_once` are daemon RPCs, and a daemon that restarted answers with airc's typed
-        // verdict — `AircError::daemon_reach`: Absent (between processes) or Slow (busy
-        // starting). Such a failure surfaces from here at once; the supervisor records it as a
-        // NAMED backoff on her seat, and the reconciler's wake — an edge of its own loop —
-        // re-draws the seat when the deadline lands. The wait doubles per failed attempt
-        // (2 s, 4 s, …) instead of napping inside one prime: ONE retry mechanism, and the
-        // clock is its edge. A timeout around a future that cannot complete early would be a
-        // sleep under another name — nothing here waits on a clock at all.
-        match self.prime_once().await {
-            Ok(()) => Ok(()),
-            Err(error) => Err(format!("conversation.prime() failed: {error}")),
-        }
+        let active = self.refresh_membership().await?;
+        // Resolve readiness once, before the host reports an attached mind.
+        // Never replace an unreadable cutoff with zero or leave a pump behind.
+        let cutoff = match self.high_water_mark().await {
+            Ok(cutoff) => cutoff,
+            Err(error) => {
+                self.stop_stream();
+                self.rooms = None;
+                return Err(error);
+            }
+        };
+        self.last_lamport = cutoff;
+        self.initial_watermark = Some(cutoff);
+        continuum_base::probe!(
+            class = "persona.inbound.primed",
+            persona = %self.own_peer_id,
+            subscribed = active,
+            watermark = cutoff,
+            "persona conversation primed with a verified attach cutoff"
+        );
+        Ok(())
     }
 
     async fn initial_water_mark(&self) -> Result<u64, String> {
@@ -283,9 +239,8 @@ impl PersonaConversation for AircPersonaConversation {
         // per room for the same number took ~4-5 s per mind at boot and timed out the daemon RPC
         // for Atlas and Benchy, leaving them unhosted (the M5, 2026-12-13 23:17Z, and at every
         // restart that day).
-        self.high_water_mark_typed()
-            .await
-            .map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))
+        let tip = self.runtime.subscribed_tip().await.map_err(|e| format!("conversation watermark: subscribed rooms' tip failed: {e}"))?;
+        Ok(tip.unwrap_or(0)) // unwrap_or: rooms with no events have no tip; 0 = nothing before her attach
     }
 
     async fn next_message(&mut self) -> Result<Option<IncomingMessage>, String> {
