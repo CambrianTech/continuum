@@ -100,7 +100,22 @@ impl Node {
         if self.children.iter().any(|child| child.path == path) {
             return;
         }
-        self.children.push(Node { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown });
+        self.insert_child(Node { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown });
+    }
+
+    /// Insert a node among this holder's children, adopting any existing child that lies under it: siblings stay
+    /// disjoint — no child's path lies under another's. Two writers make nodes (`subdirs_measured` for measured
+    /// candidates, `note_unwalked` for deferred descents); this is the one place the invariant is kept, stated once
+    /// where it is kept (Fable's reviews at 19c7d189d3 and fe8e7e54cd — a placeholder pushed beside a nested node
+    /// covered one directory twice). An adopted node was not walked as part of the new node — its walk skipped the
+    /// directory or deferred below it — so its bytes carry over exactly, and its own pending walk now skips through
+    /// this node's take_dirty skip list instead of double-counting.
+    fn insert_child(&mut self, mut node: Node) {
+        let (beside, under): (Vec<Node>, Vec<Node>) =
+            std::mem::take(&mut self.children).into_iter().partition(|child| !child.path.starts_with(&node.path));
+        self.children = beside;
+        node.children.extend(under);
+        self.children.push(node);
     }
 
     /// Whether any node in this subtree already stands at `path` — a deferred descent is attached once, wherever it
@@ -369,18 +384,13 @@ impl SizeTree {
 
 impl Node {
     /// Hold each direct subdirectory's walk apart, as a candidate node: its share leaves this node's own count
-    /// until the split folds the small ones back. Siblings stay disjoint — no child's path lies under another's:
-    /// nodes already standing under a candidate were skipped by this walk (their bytes are not in `below`), so they
-    /// move into it instead of lying beside it. Two nodes covering one directory lost or doubled its bytes when the
-    /// split folded the nested one away while the parent's next walk skipped the whole directory (Fable's review at
-    /// 19c7d189d3).
+    /// until the split folds the small ones back. Siblings stay disjoint through `insert_child` — nodes already
+    /// standing under a candidate were skipped by this walk (their bytes are not in `below`), so they move into it
+    /// instead of lying beside it.
     fn subdirs_measured(&mut self, subdirs: Vec<(PathBuf, TreeWalk)>) {
         for (path, below) in subdirs {
             self.own = sub(self.own, below);
-            let (beside, under): (Vec<Node>, Vec<Node>) =
-                std::mem::take(&mut self.children).into_iter().partition(|child| !child.path.starts_with(&path));
-            self.children = beside;
-            self.children.push(Node { path, own: below, children: under, dirty: false, cold: Coverage::Unknown });
+            self.insert_child(Node { path, own: below, children: Vec::new(), dirty: false, cold: Coverage::Unknown });
         }
     }
 
@@ -580,5 +590,29 @@ mod tests {
         std::fs::write(root.path().join("loose"), [0u8; 9]).unwrap();
         tree.mark(&root.path().join("loose"));
         assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()), "a change beside x");
+    }
+
+    // what this catches (Fable's review at fe8e7e54cd): a descent deferred ABOVE an existing nested node used to be
+    // pushed as a sibling of it — two siblings covering one directory; the placeholder's walk then counted the
+    // nested node's whole subtree again while coverage latched Complete.
+    #[test]
+    fn a_descent_deferred_above_a_nested_node_does_not_count_it_twice() {
+        let root = tempfile::tempdir().unwrap();
+        let z = root.path().join("x/y1/z");
+        std::fs::create_dir_all(&z).unwrap();
+        for i in 0..50 { std::fs::write(z.join(i.to_string()), [0u8; 5]).unwrap(); }
+        let tree = SizeTree::new(root.path().to_path_buf());
+        tree.refresh(None, Some(2)); // x and y1 descended, z deferred: a placeholder under x at x/y1/z
+        std::fs::write(root.path().join("loose"), [0u8; 9]).unwrap();
+        tree.mark(&root.path().join("loose"));
+        tree.mark(&root.path().join("x/q"));
+        tree.refresh(None, Some(1)); // the root's stat spends the credit; x's re-walk defers y1
+        let mut passes = 0;
+        while tree.coverage() != Coverage::Complete {
+            tree.refresh(None, None);
+            passes += 1;
+            assert!(passes < 50);
+        }
+        assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()));
     }
 }
