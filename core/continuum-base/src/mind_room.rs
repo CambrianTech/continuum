@@ -102,6 +102,27 @@ impl Stream {
     }
 }
 
+/// A role a node's own mind plays for the minds it hosts: work that reads them and is scheduled like any mind's
+/// (ONE-RESIDENT-MODEL-PATIENT-DOCTOR-DREAM.md, section 12). The role's mind belongs to the NODE: its id is derived
+/// from the node's durable identity, so two nodes' historians are two minds and one node's is the same after every
+/// restart (the M5, 2026-12-29: nine boots, one node identity). Never from the role's name alone, which would make
+/// every node's historian one mind (Codex, 2026-12-29).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Role {
+    /// Reads a mind's episodes and distils what she keeps.
+    Historian,
+}
+
+impl Role {
+    /// This role's mind on the node whose durable identity is `node`.
+    pub fn mind_on(self, node: Uuid) -> Uuid {
+        let namespace = match self {
+            Self::Historian => Uuid::from_bytes(*b"nodes-historian-"),
+        };
+        Uuid::new_v5(&namespace, node.as_bytes())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -144,6 +165,16 @@ mod tests {
     // mind room is open for anyone but her, so a dream's read would be captured and learned as open material), two
     // source minds sharing one context of the role's, a reading that is the source's own stream (it would replace
     // her private thinking), or an id that moves between boots (what the role read of her starts from nothing).
+    #[test]
+    fn a_roles_mind_is_one_per_node_and_the_same_at_every_start() {
+        // what this catches: a role id derived from its name alone, so every node's historian is one mind and one
+        // node's dream rows could be taken for another's; or an id minted at start, so a restart loses its streams
+        let (m5, intel) = (Uuid::from_u128(0x2f0a), Uuid::from_u128(0x9bb2));
+        assert_eq!(Role::Historian.mind_on(m5), Role::Historian.mind_on(m5));
+        assert_ne!(Role::Historian.mind_on(m5), Role::Historian.mind_on(intel));
+        assert_ne!(Role::Historian.mind_on(m5), m5, "the role is a mind of the node, not the node");
+    }
+
     #[test]
     fn a_roles_reading_of_a_mind_is_private_the_roles_own_and_one_for_each_source() {
         let (historian, kimi, saoirse) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
