@@ -657,6 +657,12 @@ impl Workspace {
         stimulus_position(&self.turns, self.camera.as_ref().map(|camera| camera.source))
     }
 
+    /// Whether her camera view rides beside someone's line (not a picture alone): without the view there is
+    /// still a line to answer.
+    pub(crate) fn camera_beside_a_line(&self) -> bool {
+        matches!(&self.camera, Some(camera) if matches!(camera.source, CameraCause::Room(_)))
+    }
+
     pub(crate) fn stimulus_camera(&self) -> Result<Option<&continuum_live::media::CameraSelection>, continuum_engine::ai::inference_error::InferenceError> {
         let Some(camera) = &self.camera else { return Ok(None) };
         let wrong_room = matches!(camera.source, CameraCause::Room(event) if event.room != self.room_id);

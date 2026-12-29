@@ -163,7 +163,7 @@ impl LlmDeliberationFaculty {
         let capacity_readiness = Arc::new(
             capacity_readiness.as_ref().clone().with_fit_window(fit_window),
         );
-        let camera = match ws.stimulus_camera() {
+        let mut camera = match ws.stimulus_camera() {
             Ok(choice) => choice,
             Err(error) => return Some(Contribution::deliberation_fault(error.to_string())), // cold: a fault ends this deliberation
         };
@@ -543,6 +543,10 @@ impl LlmDeliberationFaculty {
                     request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
+                // Her lane left this engine between her view's bind and this dispatch; the refusal came before a lane was
+                // asked for or a frame acquired (and is accounted as a failed generation). Someone's line is fitted once
+                // more without the view, which stays unread for a lane that can show it. A picture alone ends here.
+                Err(crate::ai::inference_error::InferenceError::SightUncarried) if camera.take().is_some() && ws.camera_beside_a_line() => {}
                 Err(crate::ai::inference_error::InferenceError::ContinuationLost(lost)) if following => {
                     continuum_base::probe!(class = "delib.act.follow_lost", persona = %self.persona_name, lost = %lost, "her stream no longer ends with her last turn: her whole prompt is sent");
                     self.generated_lost(crate::cognition::context_streams::activity::of_step(ws));
