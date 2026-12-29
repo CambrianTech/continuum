@@ -449,3 +449,26 @@ mod sight {
         assert_eq!(kimi.look(ROOM_A).await, Some(seen_first), "and the offer it did not name stands");
     }
 }
+
+#[tokio::test]
+async fn a_room_reaches_attention_while_the_turn_owns_the_inbox() {
+    use crate::persona::airc_citizen::{AircCitizen, StubAircCitizen};
+    let me = Uuid::new_v4();
+    let kimi = Kimi::start(me);
+    let handle = kimi.resident.handle();
+    let room = Uuid::new_v4();
+    let citizen: Arc<dyn AircCitizen> = Arc::new(StubAircCitizen::new(me).with_rooms(vec![ROOM_A, room]));
+    let (advance, epoch) = tokio::sync::watch::channel(0);
+    let mut strip = handle.awareness.clone();
+    assert!(handle.follow_channels(&citizen, epoch, &[ROOM_A]).await);
+    assert!(!handle.is_in(room));
+    advance.send_replace(1);
+    // No next_message or manual Joined act. Only the durable edge can wake her.
+    let joined = async {
+        while !handle.is_in(room) {
+            assert!(strip.changed().await.is_ok());
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), joined).await
+        .expect("membership reached attention independently"); // JUSTIFIED: test hang guard only
+}
