@@ -274,7 +274,8 @@ pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unrea
     let pending = all.iter().filter(|(_, standing)| *standing == Standing::Pending).count();
     let genes: Vec<ActiveAdapterRequest> = runnable(&all).cloned().collect();
     if genes.is_empty() {
-        return Ok(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new() });
+        // none to weigh: asked again once she has one
+        return Ok(Composed { blocks, proposed: Phenotype::default(), held: holds, runnable: Vec::new(), matched: Matched::Undecided });
     }
     let signatures = match crate::genome::signature::signature_store_path().and_then(|p| SignatureStore::load_at(&p)) {
         Ok(store) => store,
@@ -308,7 +309,11 @@ pub async fn compose(blocks: Stream, perception: &str) -> Result<Composed, Unrea
     let selection = select(need.as_ref(), &candidates, candidates.len(), &held);
     probe_selection(persona, &selection, pending);
     let runnable = candidates.into_iter().map(|candidate| candidate.gene.path).collect();
-    Ok(Composed { blocks, proposed: selection.phenotype, held: holds, runnable })
+    let matched = match need {
+        Some(_) => Matched::Weighed,
+        None => Matched::Undecided,
+    };
+    Ok(Composed { blocks, proposed: selection.phenotype, held: holds, runnable, matched })
 }
 
 /// Why her genes could not be read. Never that she has none: that is a composition, of nothing.
@@ -360,6 +365,17 @@ pub struct Composed {
     /// Her engine basis as requests: `None` when she holds no blocks here, or a held gene is no
     /// longer in her pool, so its request cannot be rebuilt and the proposal applies.
     pub held: Option<Phenotype>,
+    /// What her genes were matched against, when they were: a need that did not embed matched nothing, and is asked again.
+    pub matched: Matched,
+}
+
+/// Whether a turn's need reached her genes' signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Matched {
+    /// Every gene she may run was weighed for it; that none fits is an answer.
+    Weighed,
+    /// No need was given, or it could not be embedded: nothing was decided.
+    Undecided,
 }
 
 /// What the blocks of `blocks` hold, as requests rebuilt from her gene `pool` at the scales the engine

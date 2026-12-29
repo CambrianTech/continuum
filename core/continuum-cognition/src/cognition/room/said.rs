@@ -48,6 +48,17 @@ impl Said {
     pub fn room(&self) -> Vec<&str> {
         self.lines().iter().map(|item| item.text.as_str()).collect()
     }
+
+    /// What `activity` is about when a turn there has no line of its own: its `purpose`, and the newest line said in it.
+    /// A line of another room says nothing of it. `None` where neither says anything.
+    pub fn about(&self, activity: uuid::Uuid, purpose: Option<&str>) -> Option<String> {
+        let newest = match self.thread.room == activity {
+            true => self.lines().last().map(|item| item.text.trim()),
+            false => None,
+        };
+        let parts: Vec<&str> = [purpose, newest].into_iter().flatten().filter(|part| !part.is_empty()).collect();
+        (!parts.is_empty()).then(|| parts.join("\n"))
+    }
 }
 
 #[cfg(test)]
@@ -67,5 +78,18 @@ mod tests {
         let said = Said::of(Arc::new(thread.unwrap_or_default()), me);
         assert_eq!(said.room(), ["are the wordstats tests green yet", "the wordstats tests are green", "thanks, merging"]);
         assert_eq!(said.own(), ["the wordstats tests are green"]);
+    }
+
+    // what this catches (Codex): a silent view's genes chosen by what was said in another room, or by nothing at all as
+    // though the activity had said something.
+    #[test]
+    fn an_activity_is_about_its_purpose_and_its_own_newest_line() {
+        let (me, peer, call, elsewhere) = (uuid::Uuid::from_u128(1), uuid::Uuid::from_u128(2), uuid::Uuid::from_u128(9), uuid::Uuid::from_u128(8));
+        let thread = RoomThread::new(call).with([continuum_grounding::room_thread::said(call, 11, 1, peer, "watch the kiln door")], 32);
+        let said = Said::of(Arc::new(thread.unwrap_or_default()), me);
+        assert_eq!(said.about(call, Some("video-chat")).as_deref(), Some("video-chat\nwatch the kiln door"));
+        assert_eq!(said.about(elsewhere, Some("video-chat")).as_deref(), Some("video-chat"), "another room's line is not of it");
+        assert_eq!(said.about(elsewhere, None), None);
+        assert_eq!(Said::default().about(call, Some("")), None);
     }
 }

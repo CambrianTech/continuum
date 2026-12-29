@@ -1,5 +1,5 @@
 use super::*;
-use crate::genome::composer::Phenotype;
+use crate::genome::composer::{Matched, Phenotype};
 
 fn gene(path: &str, scale: f64) -> ActiveAdapterRequest {
     ActiveAdapterRequest { name: path.to_owned(), path: path.to_owned(), domain: String::new(), scale }
@@ -9,7 +9,7 @@ fn gene(path: &str, scale: f64) -> ActiveAdapterRequest {
 fn composed_in(activity: u128, runnable: &[&str], proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
     let blocks = Stream::of(uuid::Uuid::from_u128(7), uuid::Uuid::from_u128(activity));
     let runnable = runnable.iter().map(|path| (*path).to_owned()).collect();
-    Composed { blocks, runnable, proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }) }
+    Composed { blocks, runnable, proposed: Phenotype { genes: proposed.to_vec() }, held: held.map(|genes| Phenotype { genes: genes.to_vec() }), matched: Matched::Weighed }
 }
 
 fn composed(proposed: &[ActiveAdapterRequest], held: Option<&[ActiveAdapterRequest]>) -> Composed {
@@ -128,6 +128,26 @@ fn an_ask_is_answered_once_and_is_her_own_cycles() {
     live.ask(Asked::Kept);
     live.ask(Asked::By("a later line".into()));
     assert_eq!(live.asked(), Some(Asked::By("a later line".into())), "the newest ask is the turn's");
+}
+
+// what this catches (Codex): a scene that changes every second weighing her genes at each view of a call where none fits,
+// or a need that never embedded counted as an answer, so she watches with nothing she learned until someone speaks.
+#[test]
+fn a_stream_is_chosen_for_once_none_included_and_never_by_a_need_that_was_not_weighed() {
+    let slot = GenomeSlot::default();
+    let (call, desk) = (composed_in(1, &["speech"], &[], None), composed_in(2, &["speech"], &[gene("speech", 1.0)], None));
+    let (in_call, at_desk) = (call.blocks, desk.blocks);
+    assert!(!slot.chosen(in_call));
+    slot.propose(Composed { matched: Matched::Undecided, ..call.clone() });
+    slot.keep(call.clone());
+    assert!(!slot.chosen(in_call), "nothing was weighed for it");
+    slot.propose(call);
+    assert!(slot.chosen(in_call), "that none fits is an answer");
+    assert!(!slot.chosen(at_desk), "and only of this activity");
+    slot.propose(desk);
+    let mind = GenomeSlot::default();
+    mind.mirror(&slot);
+    assert!(mind.chosen(at_desk));
 }
 
 #[cfg(feature = "stress-tests")]
