@@ -143,6 +143,18 @@ pub enum Refused {
     EmptyGrid,
     #[error("the device failed the submission")]
     Failed,
+    /// The node's one grant owner had no room for a submission's own memory: what was asked, and where.
+    #[error("no room for {bytes} bytes of a submission's memory on {tier:?}")]
+    NoRoom { bytes: usize, tier: continuum_blocks::TierKind },
+}
+
+impl From<continuum_blocks::RegionRefusal> for Refused {
+    fn from(refused: continuum_blocks::RegionRefusal) -> Self {
+        match refused {
+            continuum_blocks::RegionRefusal::NoRoom { bytes, tier } => Self::NoRoom { bytes, tier },
+            _ => Self::Failed,
+        }
+    }
 }
 
 /// Why a device cannot view a region where it lies.

@@ -171,3 +171,48 @@ async fn named_backing_uses_its_parent_volume_and_unwinds_every_refusal() {
     drop(reader);
     assert_eq!((granted(&board, disk), granted(&board, ResourceKind::Ram)), (0, 0));
 }
+
+// what this catches (IntelMac, 2026-12-29): a camera's frame refused for "no room for 35376 bytes on Flash", its working
+// rows asking the drive for a backing nothing would read again, so a full drive took a mind's sight; tight memory taking
+// it instead; the charge going before the last reader; and host bytes charged to a device's own memory.
+#[tokio::test]
+async fn working_memory_needs_a_drive_only_when_memory_has_no_room() {
+    let Ok(page) = continuum_host::page::size() else { panic!("test: a page size") };
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let Ok(dir) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let on = |daemon: &Arc<ResourceDaemon>, tier| Topology::new(Arc::clone(daemon), tier, &[Scratch::of_test_dir(dir.path())]);
+
+    let full = daemon(8 * page as u64, 1); // a byte: the axis is on the board, with no room
+    let Ok(rows) = on(&full, TierKind::Ram).working(1) else { panic!("a full drive refused working memory") };
+    assert_eq!((rows.tier(), rows.len()), (TierKind::Ram, page), "whole pages, in memory");
+    let first = Arc::new(rows);
+    let reader = Arc::clone(&first);
+    drop(first);
+    assert_eq!((granted(&full, ResourceKind::Ram), granted(&full, disk)), (page as u64, 0), "charged while a reader holds it");
+    drop(reader);
+    assert_eq!(granted(&full, ResourceKind::Ram), 0);
+
+    let tight = daemon(1, 8 * page as u64);
+    let Ok(rows) = on(&tight, TierKind::Ram).working(page) else { panic!("tight memory refused working memory with a drive free") };
+    assert_eq!(rows.tier(), TierKind::Flash);
+
+    let neither = daemon(1, 1);
+    assert!(matches!(on(&neither, TierKind::Ram).working(page), Err(RegionRefusal::NoRoom { bytes, .. }) if bytes == page));
+    let device = board(ResourceKind::Vram, 8 * page as u64, 1);
+    assert!(matches!(on(&device, TierKind::Vram).working(page), Err(RegionRefusal::NotHost { tier: TierKind::Vram })));
+    assert_eq!(granted(&device, ResourceKind::Vram), 0, "refused with nothing held");
+}
+
+// what this catches: a pager moving bytes whose hold was taken on one tier, so the charge stays where the bytes left.
+#[tokio::test]
+async fn a_hold_refuses_to_move_its_bytes_to_another_tier() {
+    use continuum_blocks::{Claim, ClaimRefused, Placement};
+    let daemon = daemon(1 << 20, 0);
+    let topology = Topology::new(Arc::clone(&daemon), TierKind::Ram, &[]);
+    let Ok(mut hold) = topology.held(4096) else { panic!("test: memory has room") };
+    assert_eq!(hold.reserve(Placement::Resident(TierKind::Ram)), Ok(()));
+    for elsewhere in [Placement::Paged, Placement::Resident(TierKind::Flash), Placement::Resident(TierKind::Vram)] {
+        assert_eq!(hold.reserve(elsewhere), Err(ClaimRefused { to: elsewhere }));
+    }
+    assert_eq!(granted(&daemon, ResourceKind::Ram), 4096);
+}

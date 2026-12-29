@@ -22,6 +22,8 @@ pub enum RegionRefusal {
     /// The node's one grant owner has no room for `bytes` on `tier` now: a claim it refused, never an allocator's.
     #[error("the board has no room for {bytes} bytes on {tier:?}")]
     NoRoom { bytes: usize, tier: TierKind },
+    #[error("{tier:?} is a device's own memory: no host bytes are charged to it")]
+    NotHost { tier: TierKind },
     #[error("the mapping was refused: {0}")]
     Mapping(#[from] std::io::Error),
 }
@@ -87,6 +89,8 @@ pub trait Regions: Send + Sync {
         let page = continuum_host::page::size()?;
         let bytes = bytes.checked_next_multiple_of(page).ok_or(RegionRefusal::Layout { bytes, align: page })?;
         match self.held(bytes) {
+            // host bytes are charged where they lie, never to a device's own memory
+            Ok(hold) if hold.tier() == TierKind::Vram => Err(RegionRefusal::NotHost { tier: hold.tier() }),
             Ok(hold) => Ok(Region::host(hold.tier(), bytes, page)?.claimed(Box::new(hold))),
             Err(RegionRefusal::NoRoom { .. }) => self.region(bytes),
             Err(refused) => Err(refused),
