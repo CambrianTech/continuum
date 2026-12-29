@@ -347,7 +347,7 @@ impl ServingDaemonModule {
                 self.system.gpu_memory_mode()
             ),
             (
-                crate::inference::llama_server::LanePlacement::Gpu,
+                crate::inference::engine_control::LanePlacement::Gpu,
                 Some(crate::gpu::monitor::MemoryMode::Discrete)
             )
         );

@@ -69,9 +69,22 @@
     fn batch_allocated_push_clear() {
         let mut b = Batch::allocated(8, 1);
         assert_eq!(b.n_tokens(), 0);
-        b.push(42, 0, &[0], true);
-        b.push(43, 1, &[0], true);
+        b.push(42, Pos::at(0), &[0], true);
+        b.push(43, Pos::at(1), &[0], true);
         assert_eq!(b.n_tokens(), 2);
         b.clear();
         assert_eq!(b.n_tokens(), 0);
+    }
+
+    // what this catches (Codex on #6279): an answer's bytes turned into text with replacement
+    // characters (a fallback that hides a bad decode), or a character the answer was cut inside
+    // kept as garbage. Valid bytes are the text; a character cut at the end is left out and counted;
+    // bytes invalid anywhere else are refused.
+    #[test]
+    fn pieces_decode_once_cut_characters_are_counted_and_bad_bytes_refused() {
+        assert_eq!(PiecesText::try_from(" é字 !".as_bytes().to_vec()), Ok(PiecesText { text: " é字 !".into(), cut_bytes: 0 }));
+        let mut cut = "ok 字".as_bytes().to_vec();
+        cut.truncate(cut.len() - 1); // the answer's budget ended inside 字
+        assert_eq!(PiecesText::try_from(cut), Ok(PiecesText { text: "ok ".into(), cut_bytes: 2 }));
+        assert_eq!(PiecesText::try_from(vec![b'a', 0xFF, b'b']), Err(TextRefused::NotUtf8 { at: 1 }));
     }

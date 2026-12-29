@@ -14,6 +14,7 @@ crate::action_command! {
     pub struct SystemCpu { service: Arc<SystemResourceService> }
     name: "system/cpu",
     access: AiSafe,
+    effect: Observes,
     params: SystemQuery,
     output: CpuStats,
     run(this, _ctx, _p) => {

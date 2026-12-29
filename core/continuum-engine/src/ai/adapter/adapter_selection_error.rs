@@ -1,55 +1,5 @@
 use super::*;
 
-impl std::fmt::Display for AdapterSelectionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::NoEligibleProductionAdapter {
-                requested_model,
-                requested_device,
-                preferred_provider,
-                registered_providers,
-                non_production_adapters_present,
-            } => {
-                write!(f, "no production-capable adapter found for ")?;
-                if let Some(p) = preferred_provider {
-                    write!(f, "preferred_provider='{}' ", p)?;
-                }
-                if let Some(m) = requested_model {
-                    write!(f, "model='{}' ", m)?;
-                }
-                write!(f, "device={:?}. ", requested_device)?;
-                if registered_providers.is_empty() {
-                    write!(f, "No adapters are registered. ")?;
-                } else {
-                    write!(
-                        f,
-                        "Registered production adapters: {:?}. ",
-                        registered_providers
-                    )?;
-                }
-                if *non_production_adapters_present {
-                    write!(
-                        f,
-                        "A non-production adapter (heuristic / canned) IS registered \
-                         but the substrate refuses to substitute it for a real model \
-                         (per no-fallbacks doctrine). "
-                    )?;
-                }
-                write!(
-                    f,
-                    "Remediation: install/configure a real-model adapter that supports \
-                     this model+device, or route this request through `select()` if \
-                     it's a CI/debug context that legitimately wants a non-production \
-                     adapter."
-                )?;
-                Ok(())
-            }
-        }
-    }
-}
-
-impl std::error::Error for AdapterSelectionError {}
-
 /// Registry of AI provider adapters.
 ///
 /// Stores `Arc<dyn AIProviderAdapter>` so the substrate's shared
@@ -166,6 +116,24 @@ impl AdapterRegistry {
                 self.adapters.get(key).filter(|adapter| adapter.provider_id() == provider_id)
             })
         })
+    }
+
+    /// Query the providers present at entry. Each probe owns its handle so registration
+    /// can change during I/O. Results retain the registry's priority order.
+    pub async fn query_available<T, F>(
+        registry: &tokio::sync::RwLock<Self>,
+        query: impl Fn(String, Arc<dyn AIProviderAdapter>) -> F,
+    ) -> Vec<T>
+    where
+        F: std::future::Future<Output = T>,
+    {
+        let providers: Vec<_> = {
+            let registry = registry.read().await;
+            registry.priority_order.iter().filter_map(|id| {
+                registry.adapters.get(id).map(|adapter| (id.clone(), Arc::clone(adapter)))
+            }).collect()
+        };
+        futures::future::join_all(providers.into_iter().map(|(id, adapter)| query(id, adapter))).await
     }
 
     /// Get available adapters (those that initialized successfully)

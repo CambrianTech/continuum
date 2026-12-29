@@ -449,6 +449,19 @@ impl CommandExecutor {
         // `Some(CallerIdentity::airc(verified_sender))` through
         // `execute_with_caller` so the gate sees the real remote
         // caller.
+        // An assessment inherits the mind, never its live integrations. Check the
+        // actual destination before any interceptor, module or transport runs.
+        if let Some(actor) = caller.filter(|id| id.hands.is_some_and(|h| h.is_exam())) {
+            use crate::sdk_codegen::{command_descriptor, ExamAccess};
+            let allowed = decision.is_local() && command_descriptor(decision.path()).is_some_and(|d| {
+                d.exam.offered(actor.hands)
+                    || (d.exam == ExamAccess::Root && actor.roots_hands())
+                    || (d.exam == ExamAccess::Release && actor.releases_hands())
+            });
+            if !allowed {
+                return Err(DispatchFailure::not_committed("exam held this operation outside its workspace. No operation ran.".into()));
+            }
+        }
         let verdict = self.policy.gate(&decision, caller);
         let span = tracing::info_span!(
             "cmd",

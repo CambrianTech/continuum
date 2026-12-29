@@ -105,15 +105,7 @@
         // The floor is ONE conversation, DERIVED — never a model-specific
         // constant. Below it every switch is a guaranteed full re-prefill.
         let floor_only = super::host_prompt_cache_mib(&[63_000], kv, 1);
-        assert_eq!(
-            floor_only,
-            super::CACHE_RAM_HARD_FLOOR_MIB,
-            "fully starved we still pass a real number, never a zero"
-        );
-        assert!(
-            super::host_prompt_cache_mib(&[], kv, plenty) >= super::CACHE_RAM_HARD_FLOOR_MIB,
-            "no citizens yet is a cold start, not a zero-size cache"
-        );
+        assert_eq!(floor_only, 0, "fully starved: no cache (--cache-ram 0), never memory the lease says is not there");
     }
 
 
@@ -128,40 +120,21 @@
             58057,
             lanes,
             total_ctx,
-            CACHE_RAM_MIB, // the cold-start prior — these tests pin arg shape, not sizing
+            4096, // these tests pin arg shape, not sizing
             &PathBuf::from("/tmp/kv-pages/test"),
         )
     }
 
-    // what this catches: the KV disk-paging tier silently amputated. Slot
-    // save/restore (`/slots/{id}?action=…`) only exists when the server was
-    // LAUNCHED with `--slot-save-path`; a lane missing it turns every rotation
-    // on an oversubscribed server into a full re-prefill (hit_rate 0.0 across
-    // all acts, 2026-09-01) while the code above it believes paging works.
-    // what this catches: a lane launched without context checkpoints dense enough
-    // for a hybrid-cache model — the 2026-09-13 KV reuse 0.0 on every pinned turn.
+    // regression for the 5090, 2026-10-05 (cached 15064 or 0 on Kimi's 55k turns): checkpoints
+    // spaced by a slot-window ruler stopped short of a long prompt, the oldest (the stable head's)
+    // was erased, and the next turn re-prefilled from 0.
+    // what this catches: a lane spacing checkpoints by anything but each sequence's own prompt
+    // (2026-09-13: spaced 8,192 apart, KV reuse was 0.0 on every pinned turn of a hybrid model).
     #[test]
-    fn context_checkpoints_are_dense_enough_for_a_hybrid_cache() {
-        let i = inv(5, 5 * 138_240);
-        assert_eq!(i.value_of("--ctx-checkpoints"), Some("32"));
-        assert_eq!(i.value_of("--checkpoint-min-step"), Some("4320"));
-    }
-
-    // regression for the 5090, 2026-10-05 (cached 15064 or 0 on Kimi's 55k turns):
-    // 32 checkpoints at a fixed 1024 covered 32k, so a longer prompt erased the
-    // oldest one, the stable head's, and the next turn re-prefilled from 0.
-    // what this catches: a slot whose checkpoints stop short of its window, and a
-    // short window losing the 1024 granularity.
-    #[test]
-    fn checkpoints_cover_the_whole_slot_window_at_the_finest_spacing_that_does() {
-        for per_slot in [8_192u32, 32_768, 73_216, 138_240, 262_144] {
-            let step = checkpoint_min_step(per_slot);
-            assert!(step * CTX_CHECKPOINTS >= per_slot, "{per_slot}: {step} x {CTX_CHECKPOINTS} stops short");
-            assert!(step >= MIN_CHECKPOINT_STEP);
-        }
-        assert_eq!(checkpoint_min_step(8_192), MIN_CHECKPOINT_STEP, "a short window keeps the kilotoken spacing");
-        assert_eq!(checkpoint_min_step(73_216), 2_288);
-        assert_eq!(inv(2, 2 * 73_216).value_of("--checkpoint-min-step"), Some("2288"));
+    fn checkpoints_are_spaced_by_each_prompt_the_engine_serves() {
+        let lane = inv(2, 2 * 73_216);
+        assert_eq!(lane.value_of("--checkpoint-min-step"), Some("auto"));
+        assert_eq!(lane.value_of("--ctx-checkpoints"), None, "the count is the engine's own");
     }
 
     // what this catches (card 912e606d, the MacBookPro 2026-10-21): a lane launched without

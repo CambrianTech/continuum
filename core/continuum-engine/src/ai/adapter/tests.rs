@@ -5,6 +5,8 @@
     //! is exactly the bug a DMR watchdog needs to NOT have.
     use super::*;
     use crate::ai::types::{TextGenerationRequest, TextGenerationResponse};
+    use crate::model_registry::{Capability, ToolProtocol};
+    use async_trait::async_trait;
 
     /// Minimal adapter for registry-shape tests. Doubles as the live
     /// proof of the trait's default impls: it implements ONLY the four
@@ -236,8 +238,8 @@
                 StructuredOutputProtocol::JsonSchema,
             ),
             (
-                NativeProtocols::GrammarConstrained,
-                ToolProtocol::JsonInPrompt,
+                NativeProtocols::ModelTemplate,
+                ToolProtocol::NativeFunctionCalling,
                 StructuredOutputProtocol::GrammarConstrained,
             ),
         ] {

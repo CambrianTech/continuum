@@ -21,7 +21,6 @@
 //! contracts inference leases against these snapshots. That layer is deferred
 //! (single-machine first), but the snapshot is the rail it slots onto.
 
-use crate::model_registry::Model;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -47,11 +46,13 @@ mod liveness;
 mod readiness;
 pub use liveness::{
     classify_never_started_timeout, classify_real_decode, consecutive_real_decode_failures,
-    judge_smoke_miss, ms_since_real_decode, ms_since_real_work, note_real_decode,
+    judge_smoke_miss, ms_since_real_decode, ms_since_real_work, ms_since_served_work, note_real_decode,
     note_real_decode_failure, note_real_prefill_progress, reset_real_decode_failures,
     slots_activity_fingerprint_of, slots_max_inflight_prompt_tokens_of, wedge_miss_threshold,
     NeverStartedClass, RealDecodeOutcome, SmokeMissVerdict,
 };
+#[cfg(test)]
+use liveness::served_work_age_ms;
 
 mod convergence_attempt;
 mod reconcile;
@@ -66,10 +67,10 @@ use smoke::{
     scratch_slot_for, smoke_answer_tokens, smoke_attempt, smoke_attempt_verdict, smoke_seat,
     smoke_verdict, SmokeCap, SmokeSeat, SmokeVerdict,
 };
-mod target;
-pub use target::{
-    cold_expert_offload_ot, main_lane_placement, placement_from_config, serving_pool_kind, AdapterEntry,
-    LanePlacement, ServingTarget,
+mod placement_config;
+pub use placement_config::{main_lane_placement, placement_from_config, serving_pool_kind};
+use crate::inference::engine_control::{
+    LanePlacement, LeaseKind, PromptCacheLimit, ServingTarget,
 };
 mod kv_support;
 use kv_support::ensure_engine_kv_support_recorded;
@@ -83,13 +84,9 @@ use pages::{
 mod genome;
 pub mod genome_catalog;
 mod learn_ledger;
-pub use learn_ledger::{GrantId, GrantShare, LearningEngine, GrantRefusal, GrantTerms, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
+pub use learn_ledger::{LearningEngine, GrantRefusal, LedgerAnswer, LedgerEngine, LedgerMemory, LedgerSnapshot, Registered, RegisteredGrant};
 mod learn_residency;
-mod learn_step;
-pub use learn_step::{LearnExample, LearnOutcome, RestoreCheckpoint, RestoreOutcome};
-pub use learn_residency::{Checkpoint, CheckpointAnswer, CoveringLease, FreshShadow, LeaseKind, LearningPlan, LoadedAdapter, MeasuredRow, PlannedRow, Preflight, PreflightRefusal, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
-mod gene_pages;
-pub use gene_pages::{gene_seats, page_gene, GeneMove, GenePageError, GeneSeat};
+pub use learn_residency::{CoveringLease, LoadedAdapter, MeasuredRow, RegisteredResidency, ResidencyId, ResidencyRefusal, ResidencyRow, ResidencySubject, ResidencyTerms, RowKind, WeightsPlan};
 pub(crate) use genome::gene_stage_name;
 #[cfg(test)]
 use genome::genome_paths_of;
@@ -111,11 +108,13 @@ use engine_install::{
     ENGINE_STALE,
 };
 mod snapshot;
+mod serving_state;
+pub use serving_state::ServingState;
 pub mod serving_hold;
-pub use snapshot::{
+pub use snapshot::{NoModel, Unserved, 
     await_ready_serving, await_snapshot_resettle, current_serving, has_reconciled,
     install_serving_state, mark_first_reconcile, serving_state_receiver, MultimodalSupport,
-    ServingSnapshot, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
+    ServingSnapshot, SERVING_TOPIC, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
 };
 mod vision;
 pub use vision::vision_lane_ready;
@@ -124,6 +123,10 @@ mod external;
 pub use external::{external_serving_pin, probe_external_serving};
 
 mod progress;
+pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
+#[cfg(test)]
+pub(crate) use progress::Condemnations;
+pub(crate) use progress::until_condemned_on;
 pub(crate) use progress::{
     engine_probe, engine_props, restore_probe, slots_probe, unmoved_window, wait_while_engine_progresses, EngineProbe,
     EngineProgress, WaitBounds, UNMOVED_CEILING,
@@ -131,25 +134,19 @@ pub(crate) use progress::{
 #[cfg(test)]
 pub(crate) use progress::{engine_probe_within, slots_progress, window_at_rate, window_rate};
 
-mod slot_work;
-pub use progress::{condemn, condemnations, engine_condemned, note_serving_ready, until_condemned};
-#[cfg(test)]
-pub(crate) use progress::Condemnations;
-pub(crate) use progress::until_condemned_on;
-pub use slot_work::{in_flight_slot, slot_advanced, slot_work, InFlightSlot, SlotWork};
-pub(crate) use slot_work::InFlightSlotGuard;
-#[cfg(test)]
-pub(crate) use slot_work::slot_work_of;
 
-mod control;
 mod retirement_refusal;
 pub use retirement_refusal::RetirementRefusal;
 mod prompt_cache_limit;
-pub use prompt_cache_limit::{PromptCacheLimit, PromptCacheRefusal};
-pub use control::{
-    EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, EnsureOutcome,
-    AdapterChangeRefusal, LlamaServerControl, LlamaServerError, OwnedEngineIdentity, OwnedRestoreSession,
-    ObservedGeometry, OwnedServingTarget, Reconciling, ServingLifecycleCheck,
+mod process_owner;
+pub use process_owner::{
+    EngineRetirementError, EngineRetirementReceipt, EngineRetirementStatus, ObservedGeometry, OwnedEngineIdentity,
+    OwnedRestoreSession, OwnedServingTarget, ProcessOwner, Served, Serving,
+};
+mod reconciling;
+pub use reconciling::{EnsureOutcome, Reconciling};
+use crate::inference::engine_control::{
+    AdapterChangeRefusal, Heartbeat, LlamaServerControl, LlamaServerError, ServingLifecycleCheck,
 };
 mod prepared_launch;
 use prepared_launch::{unsupported_launch_environment, PreparedLocalLaunch};

@@ -37,6 +37,7 @@ crate::action_command! {
     pub struct ResourcesBoard { daemon: Arc<ResourceDaemon> }
     name: "resources/board",
     access: AiSafe,
+    effect: Observes,
     params: ResourcesQuery,
     output: LeaseBoard,
     run(this, _ctx, _p) => {

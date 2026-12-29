@@ -140,6 +140,7 @@ impl ServingDaemonModule {
                 live.vision_ready = false;
                 live.vision_base_url = None;
                 live.vision_model = None;
+                live.vision_sidecar_window = None;
                 live.degraded_reason =
                     Some("KV paging completion unverified; replacing owned engine".into());
                 Self::emit_serving(self.bus.get(), &live);
@@ -219,7 +220,7 @@ impl ServingDaemonModule {
                 let live = self.serving_tx.borrow();
                 if live.active_model.is_none()
                     && live.loading_model.is_none()
-                    && self.server.owned_engine().is_none()
+                    && self.owned_engine().is_none()
                 {
                     return None;
                 }
@@ -229,7 +230,7 @@ impl ServingDaemonModule {
                 let verified_target = self.verified_target.clone();
                 let intent_owner = self.intent.clone();
                 let revision = planned.intent_revision;
-                let reason = self.no_candidate_reason();
+                let unserved = self.unserved();
                 let bus = self.bus.get().cloned();
                 return Some(tokio::spawn(async move {
                     let operation = operation;
@@ -258,11 +259,11 @@ impl ServingDaemonModule {
                             // An admitted retirement request is not a capacity receipt.
                             // Publish physical unavailability even if newer intent arrived;
                             // the next normal owner pass reconciles that newer intent.
-                            let snapshot = ServingSnapshot::degraded(reason);
+                            let snapshot = ServingSnapshot::unserved(unserved);
                             Self::emit_serving(bus.as_ref(), &snapshot);
                             let _ = serving_tx.send_replace(snapshot);
                         }
-                        Err(crate::inference::llama_server::LlamaServerError::Superseded) => {}
+                        Err(crate::inference::engine_control::LlamaServerError::Superseded) => {}
                         Err(e) => {
                             tracing::warn!(target: "continuum_core::modules::serving_daemon", error = %e, "empty-plan retirement failed")
                         }
@@ -376,18 +377,7 @@ impl ServingDaemonModule {
                 MODEL_CHANGE_SUSTAINED_TICKS,
             );
             match verdict {
-                ModelChangeGate::Defer { streak } => {
-                    continuum_base::probe!(
-                        target: "continuum_core::modules::serving_daemon", class = "serving.reconcile.model",
-                        decision = "deferred",
-                        live_model = live.active_model.as_deref().unwrap_or("<none>"), // probe field: no live model
-                        plan_model = desired.as_str(),
-                        streak = streak as u64,
-                        needs_streak = MODEL_CHANGE_SUSTAINED_TICKS as u64,
-                        "plan wants a DIFFERENT model on a ready lane — the swap must \
-                         persist across ticks before it re-homes minds (#438: a one-tick \
-                         bogus-sample fallback once served citizens a 0.5B)",
-                    );
+                ModelChangeGate::Defer { .. } => {
                     return None;
                 }
                 ModelChangeGate::Commit { streak } => {

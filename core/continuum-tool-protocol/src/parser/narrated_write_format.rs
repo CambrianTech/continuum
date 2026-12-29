@@ -4,7 +4,7 @@ impl ToolCallFormat for NarratedWriteFormat {
     fn id(&self) -> &'static str {
         "narrated-write"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         if !text.contains("code/write") {
             return Vec::new();
         }
@@ -24,11 +24,7 @@ impl ToolCallFormat for NarratedWriteFormat {
         let Some(path) = extract_file_path(text) else {
             return Vec::new();
         };
-        vec![ToolCall {
-            id: format!("jip-{}", Uuid::new_v4()),
-            name: "code/write".to_string(),
-            input: serde_json::json!({ "file_path": path, "content": content }),
-        }]
+        vec![Spelled::new("code/write", Spelling::Text(TextArguments::from([("file_path".to_owned(), path), ("content".to_owned(), content)])))]
     }
 }
 
@@ -70,7 +66,7 @@ impl ToolCallFormat for NarratedScriptFormat {
     fn id(&self) -> &'static str {
         "narrated-script"
     }
-    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<ToolCall> {
+    fn parse(&self, text: &str, resolve_name: ResolveName) -> Vec<Spelled> {
         let mut out = Vec::new();
         for fence in fenced_blocks(text) {
             let narration = trailing_narration(&text[..fence.open]);
@@ -94,11 +90,7 @@ impl ToolCallFormat for NarratedScriptFormat {
             }
             if let Some(path) = extract_created_file_name(&narration) {
                 if !fence.body.trim().is_empty() {
-                    out.push(ToolCall {
-                        id: format!("jip-{}", Uuid::new_v4()),
-                        name: "code/write".to_string(),
-                        input: serde_json::json!({ "file_path": path, "content": fence.body }),
-                    });
+                    out.push(Spelled::new("code/write", Spelling::Text(TextArguments::from([("file_path".to_owned(), path), ("content".to_owned(), fence.body)]))));
                 }
                 continue;
             }
@@ -110,11 +102,7 @@ impl ToolCallFormat for NarratedScriptFormat {
                 && fence_is_shell(&fence)
                 && !fence.body.trim().is_empty()
             {
-                out.push(ToolCall {
-                    id: format!("jip-{}", Uuid::new_v4()),
-                    name: "code/shell".to_string(),
-                    input: serde_json::json!({ "cmd": fence.body.trim() }),
-                });
+                out.push(Spelled::new("code/shell", Spelling::Text(TextArguments::from([("cmd".to_owned(), fence.body.trim().to_owned())]))));
                 continue;
             }
             // A rust-tagged fence with the same explicit first-person RUN intent and
@@ -139,11 +127,7 @@ impl ToolCallFormat for NarratedScriptFormat {
                 && matches!(fence.lang.as_str(), "rust" | "rs")
                 && !fence.body.trim().is_empty()
             {
-                out.push(ToolCall {
-                    id: format!("jip-{}", Uuid::new_v4()),
-                    name: "code/run".to_string(),
-                    input: serde_json::json!({ "lang": "rust", "code": fence.body }),
-                });
+                out.push(Spelled::new("code/run", Spelling::Text(TextArguments::from([("lang".to_owned(), "rust".to_owned()), ("code".to_owned(), fence.body)]))));
             }
         }
         out
@@ -154,7 +138,7 @@ impl ToolCallFormat for NarratedScriptFormat {
 /// call inside a fence). Recover the actual call via the precise formats + the
 /// `code/write("json")` prose call-form. Returns `None` for ordinary code/text — so
 /// a fence of real source is never mistaken for a call.
-pub(super) fn recover_call_from_fence_body(body: &str, resolve_name: ResolveName) -> Option<ToolCall> {
+pub(super) fn recover_call_from_fence_body(body: &str, resolve_name: ResolveName) -> Option<Spelled> {
     // Precise object formats first (envelope / tagged / bare) — the machine-readable
     // shapes; ordinary code lacks the `{"tool_call"…}` / `{"name","arguments"}` shape.
     if let Some(c) = EnvelopeFormat
@@ -185,11 +169,7 @@ pub(super) fn recover_call_from_fence_body(body: &str, resolve_name: ResolveName
             let obj_end = after.rfind(')').unwrap_or(after.len());
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(after[..obj_end].trim()) {
                 if v.is_object() {
-                    return Some(ToolCall {
-                        id: format!("jip-{}", Uuid::new_v4()),
-                        name: name.to_string(),
-                        input: v,
-                    });
+                    return Some(Spelled::new(name, Spelling::Json(v)));
                 }
             }
         }
@@ -599,9 +579,9 @@ pub(super) fn extract_first_code_fence(text: &str) -> Option<String> {
 /// applying `f` to each; collect the `Some` results, skipping past a matched object
 /// so its insides aren't re-scanned. A malformed (unbalanced) object is skipped and
 /// scanning resumes after it. Shared by the object-based formats.
-pub(super) fn scan_objects<F>(text: &str, f: F) -> Vec<ToolCall>
+pub(super) fn scan_objects<F>(text: &str, f: F) -> Vec<Spelled>
 where
-    F: Fn(&str) -> Option<ToolCall>,
+    F: Fn(&str) -> Option<Spelled>,
 {
     let bytes = text.as_bytes();
     let mut out = Vec::new();

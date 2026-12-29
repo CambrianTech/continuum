@@ -73,7 +73,7 @@ impl TrainingTriggerState {
             };
             let reason = reason.clone();
             let part = self
-                .run_owned(key, move |state, key| async move {
+                .run_owned(key, super::super::OwnedKind::Retire, move |state, key| async move {
                     state.retire_in_bucket(&key, card, ids, reason, retired_by).await
                 })
                 .await
@@ -90,7 +90,7 @@ impl TrainingTriggerState {
     /// the rows afterwards. A crash after the receipt and before the last flip
     /// leaves rows a rerun of the same selection finishes under a second receipt,
     /// reporting the first's rows as `already_retired`.
-    pub(super) async fn retire_in_bucket(
+    pub(in crate::modules::training_trigger) async fn retire_in_bucket(
         self: Arc<Self>,
         key: &BucketKey,
         card: Option<Uuid>,
@@ -100,7 +100,9 @@ impl TrainingTriggerState {
     ) -> Result<RetireReport, String> {
         let store = self.durable.require()?;
         let mut report = RetireReport::default();
-        let mut eligible = Vec::new();
+        // what each row is withdrawn by, never the row: a batch is read, described and dropped, and read again alone when
+        // it flips. Kimi's bucket on the 5090 is 4.67 GB of batches (Codex on #6623)
+        let mut eligible: Vec<Withdrawn> = Vec::new();
         for id in ids {
             match store.submissions.find_by_id(id).await.map_err(|e| e.to_string())? {
                 None => report
@@ -117,17 +119,18 @@ impl TrainingTriggerState {
                     row.dispatch_id,
                     "already learned in place (or carried into a job before in-place learning): nothing pending to withdraw".into(),
                 )),
-                Some(row) => eligible.push((id, row)),
+                Some(row) => eligible.push(Withdrawn {
+                    id,
+                    examples: row.batch.examples.len() as u32,
+                    owed: row.batch.examples.iter().map(crate::genome::fine_tuning::training_demand::TrainingDemand::key_of).collect(),
+                }),
             }
         }
         if eligible.is_empty() {
             return Ok(report);
         }
         let retirement_id = Uuid::new_v4();
-        let examples: u32 = eligible
-            .iter()
-            .map(|(_, row)| row.batch.examples.len() as u32)
-            .sum();
+        let examples: u32 = eligible.iter().map(|row| row.examples).sum();
         let mut base = BaseEntity::for_new_record();
         base.id = retirement_id.to_string();
         let receipt = Retirement {
@@ -136,7 +139,7 @@ impl TrainingTriggerState {
             persona_id: key.persona_id,
             trait_kind: key.trait_kind.clone(),
             base_model: key.base_model.clone(),
-            submission_ids: eligible.iter().map(|(id, _)| *id).collect(),
+            submission_ids: eligible.iter().map(|row| row.id).collect(),
             examples,
             reason: reason.clone(),
             retired_by,
@@ -151,15 +154,13 @@ impl TrainingTriggerState {
         // bucket keeps it) is cleared before the rows flip, or it would reserve a window for
         // examples that will never train (card 4545eafd; FOCUS-CONTRACT: no stale demand). A
         // failure here leaves the rows pending under this receipt; rerunning finishes it.
-        let withdrawn: Vec<String> = eligible
-            .iter()
-            .flat_map(|(_, row)| row.batch.examples.iter().map(crate::genome::fine_tuning::training_demand::TrainingDemand::key_of))
-            .collect();
+        let withdrawn: Vec<String> = eligible.iter_mut().flat_map(|row| std::mem::take(&mut row.owed)).collect();
         crate::genome::fine_tuning::training_demand::TrainingDemand::for_persona(key.persona_id)
             .clear(&withdrawn)
             .map_err(|e| format!("retirement {retirement_id}: the withdrawn examples' demand could not be cleared ({e}); rerun the same retirement to finish"))?;
-        for (id, mut row) in eligible {
-            let count = row.batch.examples.len() as u32;
+        for Withdrawn { id, examples: count, .. } in eligible {
+            // the bucket's gate is held since it was described: the row is as it was
+            let mut row = store.submission(id).await?;
             row.is_pending = false;
             row.retirement_id = Some(retirement_id);
             store
@@ -193,6 +194,14 @@ impl TrainingTriggerState {
 
 
 
+
+/// A pending row about to be withdrawn, as its receipt and its demand need it.
+struct Withdrawn {
+    id: Uuid,
+    examples: u32,
+    /// Its examples' keys in the demand they are owed.
+    owed: Vec<String>,
+}
 
 /// What [`TrainingTriggerState::retire`] withdraws.
 #[derive(Debug, Clone)]
@@ -230,8 +239,6 @@ impl RetireReport {
 pub(in crate::modules::training_trigger) enum OperationPoint {
     BeforeSchemaSetup,
     AcceptanceCommitted,
-    /// A learner's pass, just seated, before her slot is asked for.
-    SeatedBeforeSlot,
 }
 
 /// Pause the actual owner at a persistence boundary; no replacement storage or

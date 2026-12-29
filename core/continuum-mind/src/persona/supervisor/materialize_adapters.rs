@@ -1,4 +1,5 @@
 use super::*;
+use continuum_sage::component::Urgency;
 
 pub async fn materialize_adapters(
     plans: Vec<MaterializedPersonaPlan>,
@@ -81,7 +82,10 @@ pub async fn materialize_adapters(
         // message. Per [[no-fallbacks-ever]] warmup failure surfaces
         // as a typed slot failure — the persona doesn't reach
         // "hosted" state if her adapter refuses to warm.
-        if let Err(message) = adapter.warmup().await {
+        // She waits on this answer to be hosted, so it says so: unsaid, it is served as a dream, after every mind that
+        // wants the engine, and the one hosting pass waits behind it (the M5, 2026-12-17 15:04Z: Atlas and Benchy
+        // unhosted for over 18 minutes behind one 23-token warmup).
+        if let Err(message) = crate::inference::need::with_urgency(Urgency::Want, adapter.warmup()).await {
             out.push(Err(SupervisorError::AdapterWarmup {
                 slot_index,
                 role: plan.role,
@@ -124,15 +128,6 @@ pub async fn materialize_adapters(
         if let Some(remote) = remote_window {
             match remote {
                 Some(window) => {
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = window,
-                        source = "remote_override",
-                        "pinning persona context window to the RESPONDER's slot (her brain runs off-box)",
-                    );
                     profile.context_length = window;
                 }
                 None => {
@@ -143,16 +138,6 @@ pub async fn materialize_adapters(
                     // minimum every other bound derives from; never a number of our own.
                     let floor = crate::inference::planning::serving_plan::BOOTSTRAP_WORKING_SET
                         .min(profile.context_length);
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = floor,
-                        source = "remote_floor",
-                        "off-box brain with no recorded responder window — sized to the floor; \
-                         pass --context_window to persona/reassign-model for her real slot",
-                    );
                     profile.context_length = floor;
                 }
             }
@@ -164,17 +149,6 @@ pub async fn materialize_adapters(
             // seat measured) keeps her provisional window; the re-home reconciler binds her to her
             // grant once she has one.
             if let Some(grant) = crate::capacity::window_grant::current_grant(profile.persona_id) {
-                if grant != profile.context_length {
-                    continuum_base::probe!(
-                        class = "persona.upstart.window",
-                        persona = %profile.persona_name,
-                        persona_id = %profile.persona_id,
-                        planned = profile.context_length,
-                        served = grant,
-                        source = "grant",
-                        "binding persona context window to her grant on the engine's pool",
-                    );
-                }
                 profile.context_length = grant;
             }
         }
@@ -464,9 +438,7 @@ pub async fn materialize_adapters(
             // — decided once here (process-stable; query + stored vectors
             // must share one embedding space). Already cached by the
             // resolver (embed-once-per-content, shared across personas).
-            embedder: Some(
-                crate::ai::embedding::resolve_recall_embedder(adapter.clone()).await,
-            ),
+            embedder: Some(crate::ai::embedding::resolve_recall_embedder().await),
             // Roster + doctrine bridged into the brain as STANDING-FRAMING
             // grounding faculties (high salience floor). Without these the
             // gating cutover routes decisions through the Workspace and the
@@ -584,6 +556,8 @@ pub async fn materialize_adapters(
         // until the existing snapshot has loaded successfully.
         #[cfg(test)]
         let fixture_home = crate::paths::home_dir();
+        // Her seal first: her checkpoint's private part opens only under it (CONTINUUM-ENGINE 5.1).
+        crate::persona::mind_store::seat_seal(identity.peer_id.as_uuid());
         let registration = tokio::task::spawn_blocking(move || {
             #[cfg(test)]
             let _fixture_home = fixture_home
@@ -592,20 +566,23 @@ pub async fn materialize_adapters(
             crate::cognition::persona_workspace::global().register_from_cfg(brain_cfg)
         })
         .await;
-        let failure = match registration {
-            Ok(Ok(_)) => None,
-            Ok(Err(error)) => Some(error),
-            Err(error) => Some(std::io::Error::other(error)),
+        let refused = match registration {
+            Ok(Ok(cycles)) => Ok(cycles),
+            Ok(Err(error)) => Err(error),
+            Err(error) => Err(std::io::Error::other(error)),
         };
-        if let Some(source) = failure {
-            out.push(Err(SupervisorError::WorkspaceRegistration {
-                slot_index,
-                role: plan.role,
-                persona_id: identity.peer_id.as_uuid(),
-                source,
-            }));
-            continue;
-        }
+        let cycles = match refused {
+            Ok(cycles) => cycles,
+            Err(source) => {
+                out.push(Err(SupervisorError::WorkspaceRegistration {
+                    slot_index,
+                    role: plan.role,
+                    persona_id: identity.peer_id.as_uuid(),
+                    source,
+                }));
+                continue;
+            }
+        };
 
         out.push(Ok(PersonaContext {
             role: plan.role,
@@ -615,6 +592,7 @@ pub async fn materialize_adapters(
             runtime,
             cognition: Arc::new(cognition),
             system_prompt,
+            cycles,
         }));
     }
     out

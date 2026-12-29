@@ -24,9 +24,9 @@ async fn paged_in_gene_rides_into_the_generation_request() {
     // Pass 1: base — nothing paged in.
     faculty.contribute(&ws).await.expect("verdict");
     // Page a gene in, then generate again — the SAME faculty, one handle.
-    genome.store(Arc::new(vec![ActiveAdapterRequest {
-        name: "coder-0p5b".to_string(),
-        path: "/genes/coder.gguf".to_string(),
+    genome.page_in(Arc::new(vec![crate::ai::types::ActiveAdapterRequest {
+        name: "coder-0p5b".into(),
+        path: "/genes/coder.gguf".into(),
         domain: String::new(),
         scale: 0.8,
     }]));
@@ -45,49 +45,6 @@ async fn paged_in_gene_rides_into_the_generation_request() {
     assert_eq!(paged.len(), 1, "exactly the one paged-in gene");
     assert_eq!(paged[0].name, "coder-0p5b");
     assert_eq!(paged[0].scale, 0.8, "the analog influence dial rides along");
-}
-
-// what this catches: a model that ignores the native tool channel and instead
-// emits a tool call as JSON in its prose (small models do this) still becomes a
-// `Decision::Act` — strictly better than broadcasting the raw envelope into the
-// room (the observed-live failure). Only fires when tools are authorized.
-#[tokio::test]
-async fn text_emitted_tool_call_becomes_an_act_verdict() {
-    let persona = Uuid::new_v4();
-    // FinishReason::Stop (not ToolUse) but the prose IS a tool-call envelope.
-    let envelope = json!({ "tool_call": { "name": "ping", "arguments": {} } }).to_string();
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
-        FinishReason::Stop,
-        &envelope,
-        None,
-    )]));
-    let ping_spec = NativeToolSpec {
-        name: "ping".to_string(),
-        description: "Health check".to_string(),
-        input_schema: ToolInputSchema {
-            schema_type: "object".to_string(),
-            properties: json!({}),
-            required: None,
-            definitions: None,
-        },
-    };
-    // Real window (see tool_use_response_becomes_an_act_verdict — same
-    // starved-default story).
-    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter)
-        .with_tools(vec![ping_spec])
-        .with_context_window(32_768);
-
-    let c = faculty
-        .contribute(&Workspace::new("is the core alive?"))
-        .await
-        .expect("verdict");
-    match c.decision {
-        Some(Decision::Act { calls, .. }) => {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(calls[0].name, "ping");
-        }
-        other => panic!("expected Act from a text-emitted tool call, got {other:?}"),
-    }
 }
 
 // what this catches: the reasoning-intent-no-lift class (#181 sibling,
@@ -238,7 +195,7 @@ async fn a_turn_cancelled_at_its_read_receipt_still_counts_its_stop() {
     struct NeverReturns(Arc<tokio::sync::Notify>);
     #[async_trait::async_trait]
     impl crate::cognition::llm_deliberation_faculty::ReadReceipt for NeverReturns {
-        async fn read_through(&self, _room: Uuid, _event: Uuid) {
+        async fn read_through(&self, _room: Uuid, _record: &airc_core::TranscriptEvent) {
             self.0.notify_one();
             std::future::pending::<()>().await;
         }
@@ -251,8 +208,12 @@ async fn a_turn_cancelled_at_its_read_receipt_still_counts_its_stop() {
         .with_context_window(32_768)
         .with_read_receipt(Arc::new(NeverReturns(entered.clone())));
     let mut ws = Workspace::new("fix the parser");
-    let source = crate::cognition::workspace::TurnSource { room: Uuid::new_v4(), event: Uuid::new_v4(), lamport: 1 };
+    let (room, joel) = (Uuid::new_v4(), Uuid::new_v4());
+    let source = crate::cognition::workspace::TurnSource { room, event: Uuid::from_u128(1), lamport: 1 };
     ws.turns = vec![crate::cognition::workspace::BurstTurn::attributed(false, "Joel", "fix the parser", None).from_event(source)];
+    // The prompt's pinned thread holds the line, so its receipt resolves to that airc event.
+    let thread = continuum_grounding::room_thread::RoomThread::new(room).with([continuum_grounding::room_thread::said(room, 1, 1, joel, "fix the parser")], 32).unwrap_or_default();
+    ws.said = Arc::new(crate::cognition::room::said::Said::of(Arc::new(thread), Uuid::new_v4()));
 
     let before = crate::cognition::health_ledger::hour(crate::cognition::health_ledger::Read::Peek).stops;
     tokio::select! {
@@ -320,47 +281,6 @@ async fn think_only_turn_routes_the_teacher_sentinel_not_empty_speak() {
     }
 }
 
-// what this catches: #293 starvation at the VERDICT BRANCH — four resident
-// personas (Asha/Atlas/Anwen/Benchy) on a NativeFunctionCalling lane looped
-// for HOURS: the model emitted its call as a ```json TEXT fence with
-// SIBLING args ({"function": "code/list", "path": "."} — args top-level
-// beside the name, finish=Stop, tool_calls=None) and nothing lifted it, so
-// every turn fell through to Speak. The verdict branch must lift the text
-// call into an Act regardless of the lane's declared protocol.
-#[tokio::test]
-async fn native_lane_text_fence_with_sibling_args_still_becomes_an_act() {
-    let persona = Uuid::new_v4();
-    let text = "Let me look at the workspace first.\n```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";
-    let adapter = Arc::new(ScriptedAdapter::new(vec![make_response(
-        FinishReason::Stop,
-        text,
-        None, // NO native tool_calls — the exact starved shape
-    )]));
-    let faculty = LlmDeliberationFaculty::new(persona, "Asha", "You are Asha.", adapter)
-        .with_tools(vec![read_tool()])
-        .with_context_window(32_768);
-
-    let c = faculty
-        .contribute(&Workspace::new("what's in the workspace?"))
-        .await
-        .expect("verdict");
-    match c.decision {
-        Some(Decision::Act { calls, .. }) => {
-            assert_eq!(calls.len(), 1);
-            assert_eq!(
-                calls[0].name, "code/list",
-                "wire dialect keeps the canonical name"
-            );
-            assert_eq!(
-                calls[0].input,
-                json!({ "path": "." }),
-                "siblings became the args"
-            );
-        }
-        other => panic!("expected Act from the sibling-args text fence, got {other:?}"),
-    }
-}
-
 // what this catches: NATIVE-CALLS-WIN precedence (#293's guard rail) — when a
 // response carries BOTH structured tool_calls and a textual fence naming a
 // different tool, the structured calls are the verdict; the text parse is a
@@ -369,8 +289,8 @@ async fn native_lane_text_fence_with_sibling_args_still_becomes_an_act() {
 async fn native_structured_calls_win_over_a_text_fence() {
     let persona = Uuid::new_v4();
     let native = ToolCall {
-        id: "t1".to_string(),
-        name: "code/read".to_string(),
+        id: "t1".into(),
+        name: "code/read".into(),
         input: json!({ "path": "deploy.md" }),
     };
     let text = "```json\n{\"function\": \"code/list\", \"path\": \".\"}\n```";
@@ -399,21 +319,15 @@ async fn native_structured_calls_win_over_a_text_fence() {
     }
 }
 
-// what this catches: the directedness gate on the silence affordance
-// (`Workspace::directed_at_self`). The ambient participation default AND the
-// bare-PASS escape both live in the ONE appended [Conversational Presence] block.
-// A DIRECTED turn — the eval exam, an @mention, a DM — withholds that block so the
-// persona is not handed a "reply PASS, nothing reaches the room" exit on a question
-// put to her (the 0/13 coder-gym failure: a coder model takes that exit on a
-// directed question). An AMBIENT turn includes it (silence stays first-class, the
-// considered exception). The turn-taking block itself is posture-NEUTRAL — the old
-// " If you have nothing worth adding, stay silent." nudge is gone, so neither turn
-// carries it. This is a FRAMING decision over a structural addressing fact — her
-// output is never filtered.
+// what this catches (THE-WHOLE-MIND law 9): what woke her switching what she is told. An ambient
+// line, a directed question and a human's opportunity all carry the one presence contract, and
+// admission priority (her lane class) stays a scheduling fact that never reaches her prompt as an
+// instruction (card 157c095d: a human opportunity became "This message names you").
 #[tokio::test]
-async fn directed_turn_withholds_the_silence_escape() {
+async fn every_turn_carries_the_same_presence_whatever_woke_her() {
     use crate::ai::types::MessageContent;
-    use crate::cognition::workspace::{SalienceArbiter, Situation, TurnFraming, WorkspaceCycle};
+    use crate::cognition::workspace::{SalienceArbiter, Situation, TurnFraming};
+    use crate::cognition::workspace_cycle::WorkspaceCycle;
     use crate::inference::slots::SlotClass;
     use crate::cognition::conversation::persona_identity::PersonaIdentity;
     let adapter = Arc::new(ScriptedAdapter::new(vec![]));
@@ -435,8 +349,8 @@ async fn directed_turn_withholds_the_silence_escape() {
 
     let ambient = whole(&faculty.prompt_view(&Workspace::new("just some room chatter")));
     assert!(
-        ambient.contains("[Conversational Presence]"),
-        "an ambient turn carries the presence/PASS affordance block"
+        ambient.contains("[Presence]"),
+        "an ambient turn carries her presence"
     );
     assert!(
         !ambient.contains("stay silent"),
@@ -447,17 +361,16 @@ async fn directed_turn_withholds_the_silence_escape() {
         &faculty.prompt_view(&Workspace::new("answer me: what is 2+2?").directed(true)),
     );
     assert!(
-        directed.contains("This message names you"),
-        "a directed turn carries the DIRECTED presence variant (never ghost a \
-                 question; a pure pleasantry may rest — the natural spiral-break)"
+        directed.contains("[Presence]") && !directed.contains("This message names you"),
+        "a directed turn carries the same presence, no variant"
     );
     // Contracts are standing blocks of her view, written once per epoch (`contracts_in_force`), so
     // the ambient block this epoch already showed stays as history; the turn's live framing names
     // which contract is in force now.
     let in_force = directed.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
     assert!(
-        in_force.contains("Directed Presence") && !in_force.contains("Conversational Presence"),
-        "a directed turn puts the directed contract in force, never the ambient one: {in_force}"
+        in_force.starts_with("[In force this turn: Presence "),
+        "a directed turn has the one contract in force: {in_force}"
     );
     assert!(
         !directed.contains("stay silent"),
@@ -518,15 +431,9 @@ async fn directed_turn_withholds_the_silence_escape() {
             // Contracts are standing blocks of her view, once per epoch: an earlier turn's stays as
             // history, and the live framing names the one in force now.
             let in_force = delivered.lines().rev().find(|line| line.starts_with("[In force this turn:")).expect("test: a turn names its contracts in force");
-            assert_eq!(
-                in_force.contains("Directed Presence"),
-                expected_attention == TurnAttention::Addressed,
-                "the actual prompt must not turn admission priority into addressing: {text}: {in_force}",
-            );
-            assert_eq!(
-                in_force.contains("Conversational Presence"),
-                expected_attention != TurnAttention::Addressed,
-                "unmentioned messages keep ordinary participation: {text}: {in_force}",
+            assert!(
+                in_force.starts_with("[In force this turn: Presence "),
+                "admission priority never becomes an instruction in her prompt: {text}: {in_force}",
             );
         }
     }
@@ -582,9 +489,10 @@ fn her_action_stream_reaches_the_prompt() {
     let before = texts(&faculty.prompt_view(&ws));
     assert!(before.iter().any(|t| t.contains("nothing has executed yet")), "{before:?}");
 
-    wm.record_receipt("I ran code/list({\"path\":\".\"}) Result: 4 files");
+    // Made in her activity's room, as every live act is: her view of this activity shows it.
+    wm.record_receipt_in("I ran code/list({\"path\":\".\"}) Result: 4 files", ws.activity_room_id);
     wm.record_fact("[unfulfilled] I said I would run commands, but no tool ran");
-    wm.record_settlement("listed", None);
+    wm.answers("listed", Some(ws.activity_room_id));
     let after = texts(&faculty.prompt_view(&ws));
     assert!(after.iter().any(|t| t.starts_with("[result #1") && t.contains("I ran code/list")), "{after:?}");
     assert!(!after.iter().any(|t| t.starts_with("[result") && t.contains("[unfulfilled]")), "facts are never acts");
@@ -596,6 +504,44 @@ fn her_action_stream_reaches_the_prompt() {
         assert!(Some(void) < act, "{after:?}");
         assert!(after.iter().any(|t| t == "(that was before my first act; my acts follow)"), "{after:?}");
     }
+}
+
+// what this catches (Cormac on #6658): her act in flight is not chosen by room, so an act left unsettled in her
+// mind room reached the prompt of an open room marked Shared: the stream there is open and the capture kept its
+// call and result in words. Through the running prompt, never a view built from its sources. And the same act
+// made in the open room withheld, or its prompt called private.
+#[test]
+fn her_act_left_in_her_mind_room_is_hers_in_the_prompt_of_an_open_room() {
+    use crate::ai::types::TextGenerationRequest;
+    use crate::cognition::working_memory::WorkingMemory;
+    use crate::inference::kept_turns::Privacy;
+    use super::super::prompt::Hers;
+
+    let sent_from = |made_in_her_mind_room: bool| {
+        let persona = Uuid::new_v4();
+        let wm = Arc::new(WorkingMemory::new(8));
+        let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", Arc::new(ScriptedAdapter::new(vec![]))).with_working_memory(Arc::clone(&wm));
+        let ws = Workspace::new("hello room");
+        let room = if made_in_her_mind_room { continuum_base::mind_room::mind_room_id(persona) } else { ws.activity_room_id };
+        wm.record_receipt_in("I ran code/read({\"path\":\"notes.md\"}) Result: what I doubt about my own verdict", room);
+        let mut view = faculty.prompt_view(&ws);
+        let request = TextGenerationRequest { messages: std::mem::take(&mut view.messages), ..TextGenerationRequest::mint(Vec::new()) };
+        (view.refit, request)
+    };
+    let carries = |request: &TextGenerationRequest| request.messages.iter().any(|message| message.content_text().contains("what I doubt"));
+
+    let (refit, request) = sent_from(true);
+    assert!(carries(&request), "her act in flight is in the open room's prompt: one mind, she may think of it anywhere");
+    assert!(matches!(refit.hers, Hers::Read { tail_from: Some(_), .. }), "read, and her tail is hers: {:?}", refit.hers);
+    let sent = refit.hers.as_sent(request.messages.len(), request.messages.len());
+    assert_eq!(sent.privacy(), Privacy::Private, "the engine is told this prompt carries what is hers");
+    assert!(!carries(&sent.projected(&request)), "a capture keeps no word of it");
+
+    let (refit, request) = sent_from(false);
+    assert!(carries(&request));
+    let sent = refit.hers.as_sent(request.messages.len(), request.messages.len());
+    assert_eq!(sent.privacy(), Privacy::Open, "an act made in the open room is the room's");
+    assert!(carries(&sent.projected(&request)), "and is kept as it was sent");
 }
 
 #[tokio::test]

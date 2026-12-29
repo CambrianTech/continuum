@@ -11,7 +11,7 @@ use crate::cognition::workspace::SalienceArbiter;
 use crate::cognition::workspace::Situation;
 use crate::cognition::workspace::TurnFraming;
 use crate::cognition::workspace::Workspace;
-use crate::cognition::workspace::WorkspaceCycle;
+use crate::cognition::workspace_cycle::WorkspaceCycle;
 use async_trait::async_trait;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -63,7 +63,7 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
         ],
         Arc::new(SalienceArbiter),
     )
-    .with_acting(body_with_wm(exec.clone(), adm.clone(), Arc::clone(&wm)));
+    .with_acting(body_with_wm(Arc::clone(&exec) as Arc<dyn ToolExecutor>, Arc::clone(&adm), Arc::clone(&wm)));
 
     let outcome = drive_to_settle(
         &cycle,
@@ -76,6 +76,41 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
     assert_eq!(outcome.acts, 1, "acted exactly once before settling");
     assert_eq!(outcome.spoken.as_deref(), Some("the answer is 4"));
     assert!(matches!(outcome.decision, Decision::Speak { .. }));
+}
+
+// what this catches (card 982806d3, the 5090 2026-12-28): a turn's hands read once, when it began. Kimi's turn
+// began holding nothing, her claim came back 39 s later, and every later step still acted at home. The settle
+// asks its owner before EACH step: here an act and then the step that speaks, so two asks.
+#[tokio::test]
+async fn a_turns_hands_are_asked_before_every_step() {
+    use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
+    use crate::cognition::conversation::PersonaConversation;
+    struct Asked(usize);
+    #[async_trait]
+    impl crate::cognition::act_observe::TurnHands for Asked {
+        async fn for_step(&mut self) -> Option<crate::identity::hands_context::HandsContext> {
+            self.0 += 1;
+            None
+        }
+    }
+    let exec = Arc::new(RecordingExecutor { seen_context: Arc::new(Mutex::new(None)), result_content: "4".into() });
+    let wm = Arc::new(WorkingMemory::new(3));
+    let cycle = WorkspaceCycle::new(vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))], Arc::new(SalienceArbiter))
+        .with_acting(body_with_wm(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission(), Arc::clone(&wm)));
+    let mut conversation = ScriptedConversation::new();
+    conversation.prime().await.expect("test: a scripted conversation primes");
+    let mut asked = Asked(0);
+    let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
+        &cycle,
+        "[eval]\npeer: what is 2+2?".into(),
+        crate::cognition::act_observe::TurnBudget::Steps(8),
+        TurnFraming::ambient(),
+        &mut conversation,
+        crate::cognition::act_observe::TurnOwner { credit: None, hands: Some(&mut asked) },
+    )
+    .await;
+    assert_eq!(outcome.acts, 1, "one act, then she spoke");
+    assert_eq!(asked.0, 2, "asked before the act's step and again before the step that spoke");
 }
 
 // Refusal after a real act retains its observed work and cannot replay input.
@@ -326,7 +361,7 @@ async fn drive_to_settle_gates_discovery_at_half_budget_on_workspace_deliverable
         })],
         Arc::new(SalienceArbiter),
     )
-    .with_acting(body(exec.clone(), adm.clone()));
+    .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, Arc::clone(&adm)));
 
     let outcome = drive_to_settle(
         &cycle,
@@ -382,7 +417,7 @@ async fn act_budget_facts_reach_working_memory_on_workspace_turns_only() {
         result_content: "file contents...".into(),
     });
     let adm = admission();
-    let the_body = body(exec.clone(), adm.clone());
+    let the_body = body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, Arc::clone(&adm));
     let wm = the_body.working_memory.clone();
     let cycle = WorkspaceCycle::new(
         vec![Arc::new(VaryingAct {
@@ -452,7 +487,7 @@ async fn drive_to_settle_returns_unsettled_act_when_budget_exhausted() {
     });
     let adm = admission();
     let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysAct)], Arc::new(SalienceArbiter))
-        .with_acting(body(exec.clone(), adm.clone()));
+        .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, Arc::clone(&adm)));
 
     let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(2), TurnFraming::ambient()).await;
 
@@ -467,9 +502,10 @@ async fn drive_to_settle_returns_unsettled_act_when_budget_exhausted() {
     );
 }
 
-// what this catches: the substrate ending her turn on identical result TEXT, which does not
-// prove no progress (a mutating command can return the same success text each time it changes
-// state; Codex on #5700): identical and changing results alike spend the caller's whole budget.
+// what this catches: the substrate ending her turn on identical result TEXT from a batch that can
+// change state (a code run here), which does not prove no progress (a mutating command can return
+// the same success text each time it changes state; Codex on #5700): identical and changing
+// results alike spend the caller's whole budget.
 #[tokio::test]
 async fn repeated_calls_respect_the_callers_budget() {
     for (results, expected_acts) in [
@@ -488,13 +524,26 @@ async fn repeated_calls_respect_the_callers_budget() {
     ] {
         let exec = Arc::new(ScriptedExecutor::new(results));
         let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysAct)], Arc::new(SalienceArbiter))
-            .with_acting(body(exec.clone(), admission()));
+            .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission()));
         let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
         assert_eq!(outcome.acts, expected_acts);
         assert_eq!(exec.results.lock().unwrap().len(), 6 - expected_acts);
         assert!(matches!(outcome.decision, Decision::Act { .. }));
         assert!(outcome.spoken.is_none());
     }
+}
+
+// what this catches (the M5, 2026-12-01: Aiko's same work/note 8 times in one turn, 2-3 min each,
+// after reasoning "I'll just pass"): a batch that cannot change state, repeated with the same
+// result, is a fixed point of decoding; the turn ends after the repeat instead of spending the budget.
+#[tokio::test]
+async fn a_stateless_act_repeated_with_the_same_result_ends_the_turn() {
+    let exec = Arc::new(ScriptedExecutor::new(["fn main() {}"; 6]));
+    let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysRead)], Arc::new(SalienceArbiter))
+        .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, admission()));
+    let outcome = drive_to_settle(&cycle, "go", crate::cognition::act_observe::TurnBudget::Steps(6), TurnFraming::ambient()).await;
+    assert_eq!(outcome.acts, 2, "the repeat, then the turn ends");
+    assert!(matches!(outcome.decision, Decision::Pass { reason: None, .. }), "not her pass: no reason");
 }
 
 // what this catches: two turns in one room naming the same turn (Codex on #5700): each burst is
@@ -532,6 +581,19 @@ async fn fixed_point_requires_available_finished_result_evidence() {
         )
         .await,
     );
+    use super::super::perception::chose_to_yield;
+    let saved = acts[0].output.verdict;
+    for (verdict, expected) in [
+        (ToolVerdict::SucceededAndYielded, true),
+        (ToolVerdict::Succeeded, false),
+        (ToolVerdict::Failed, false),
+        (ToolVerdict::Running, false),
+    ] {
+        acts[0].output.verdict = ActVerdict::Declared(verdict);
+        let batch = batch_evidence(&[call.clone()], &acts);
+        assert_eq!(chose_to_yield(batch.as_deref()), expected);
+    }
+    acts[0].output.verdict = saved;
     let original = batch_evidence(&[call.clone()], &acts);
     assert!(original.is_some());
     call.id = "new-attempt".into();
@@ -564,7 +626,7 @@ async fn settle_step_defers_the_act_without_executing_when_may_act_is_false() {
     });
     let adm = admission();
     let cycle = WorkspaceCycle::new(vec![Arc::new(AlwaysAct)], Arc::new(SalienceArbiter))
-        .with_acting(body(exec.clone(), adm.clone()));
+        .with_acting(body(Arc::clone(&exec) as Arc<dyn ToolExecutor>, Arc::clone(&adm)));
 
     let (deferred, _, _) = settle_step(
         &cycle,
@@ -601,4 +663,66 @@ async fn settle_step_defers_the_act_without_executing_when_may_act_is_false() {
         exec.seen_context.lock().unwrap().is_some(),
         "a permitted act DOES reach the executor"
     );
+}
+
+// What this catches: a successful yield driving another generation, or
+// ending before working memory and the learning record receive the act.
+#[tokio::test]
+async fn a_saved_act_yields_only_by_her_choice_and_keeps_its_receipt() {
+    use crate::cognition::tool_executor::CallVerdict;
+    use crate::sdk_codegen::{ActVerdict, ToolVerdict};
+
+    struct Projected(ScriptedExecutor, ToolVerdict);
+    #[async_trait]
+    impl ToolExecutor for Projected {
+        async fn execute_native_batch(
+            &self, batch: &crate::ai::types::CallBatch, ctx: &ToolExecutionContext,
+        ) -> Result<NativeBatchOutcome, ToolError> {
+            let mut outcome = self.0.execute_native_batch(batch, ctx).await?;
+            for result in &outcome.results {
+                outcome.verdicts.push(CallVerdict {
+                    tool_use_id: result.tool_use_id.clone(),
+                    verdict: ActVerdict::Declared(self.1),
+                    image: None,
+                    additional_images: None,
+                    dispatch_handle: None,
+                    next_commands: Vec::new(),
+                    unmet: None,
+                });
+            }
+            Ok(outcome)
+        }
+
+        async fn parse_response(&self, t: &str, f: Option<&str>) -> Result<ParsedToolBatch, ToolError> {
+            self.0.parse_response(t, f).await
+        }
+
+        async fn store_outcome(&self, o: &ToolOutcome, ctx: &ToolExecutionContext) -> Result<Uuid, ToolError> {
+            self.0.store_outcome(o, ctx).await
+        }
+    }
+
+    for verdict in [ToolVerdict::SucceededAndYielded, ToolVerdict::Succeeded] {
+        let exec = Arc::new(Projected(ScriptedExecutor::new(["4"]), verdict));
+        let wm = Arc::new(WorkingMemory::new(3));
+        let cycle = WorkspaceCycle::new(
+            vec![Arc::new(ActThenSpeak::new().with_memory(Arc::clone(&wm)))],
+            Arc::new(SalienceArbiter),
+        ).with_acting(body_with_wm(exec, admission(), Arc::clone(&wm)));
+        let outcome = drive_to_settle(
+            &cycle, "[eval]\npeer: what is 2+2?",
+            crate::cognition::act_observe::TurnBudget::Steps(8), TurnFraming::ambient(),
+        ).await;
+        assert_eq!(outcome.acts, 1);
+        assert_eq!(outcome.turn_acts.len(), 1);
+        let acts = wm.recent_acts();
+        assert_eq!(acts.len(), 1);
+        assert_eq!(acts[0].output.verdict, ActVerdict::Declared(verdict));
+        if verdict == ToolVerdict::SucceededAndYielded {
+            assert!(matches!(outcome.decision, Decision::Pass { .. }));
+            assert!(outcome.spoken.is_none());
+        } else {
+            assert_eq!(outcome.spoken.as_deref(), Some("the answer is 4"));
+        }
+    }
 }

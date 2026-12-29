@@ -20,7 +20,7 @@
 //! The live lane now PINS the canonical port (it never flees). On a clean boot
 //! the port is free and it binds. When a crashed predecessor's orphan holds it,
 //! [`reclaim`] runs on the live lane's first FRESH claim — inside
-//! [`crate::inference::llama_server::LlamaServerControl::serve`], gated on not
+//! [`crate::inference::engine_control::LlamaServerControl::serve`], gated on not
 //! already owning a child — and reaps that orphan so the bind succeeds. It runs
 //! there, not at daemon init, on purpose: a HEALTHY orphan serving the right model
 //! is adopted for free by the reconcile upstream (`AlreadyServing`, zero reload)

@@ -1,11 +1,40 @@
 #![cfg(test)]
 
     use super::*;
-    pub(crate) use crate::module::{no_substrate_entities, DataModule};
+    pub(crate) use crate::module::{DataModule, Supplied};
+    use continuum_embedding::{DeterministicEmbeddingProvider, Embedded, EmbeddingProvider};
+    use futures::future::BoxFuture;
     pub(crate) use crate::runtime::ServiceModule;
     use crate::orm::types::{BatchOperation, RecordMetadata};
 use crate::orm::types::CollectionSchema;
     mod vector;
+
+    /// A test's recall embedder: word overlap that says it stands for meaning, with no model and no network.
+    struct WordsForMeaning;
+
+    #[async_trait::async_trait]
+    impl EmbeddingProvider for WordsForMeaning {
+        fn id(&self) -> &str { "test-words-for-meaning" }
+        fn dim(&self) -> usize { DeterministicEmbeddingProvider.dim() }
+        async fn embed(&self, text: &str) -> Embedded { DeterministicEmbeddingProvider.embed(text).await }
+        async fn batch_width(&self) -> std::num::NonZeroUsize { DeterministicEmbeddingProvider.batch_width().await }
+        fn is_semantic(&self) -> bool { true }
+    }
+
+    pub(super) fn words_for_meaning() -> BoxFuture<'static, Arc<dyn EmbeddingProvider>> {
+        Box::pin(async { Arc::new(WordsForMeaning) as Arc<dyn EmbeddingProvider> })
+    }
+
+    /// The store alone: no entities of the layers above it.
+    pub(super) fn test_module() -> DataModule {
+        DataModule::new(Supplied { substrate_entities: || Ok(0), recall_embedder: words_for_meaning })
+    }
+
+    /// A collection only its own command may reach, as a layer above declares one.
+    const PRIVATE: &str = "store_test_private_records";
+    inventory::submit! {
+        crate::orm::entity::ProtectedCollection { collection: PRIVATE, owning_command: "test/private" }
+    }
 
     // what this catches: a stale postgres:// DATABASE_URL must fail loudly, never fall back to SQLite.
     #[test]
@@ -33,7 +62,7 @@ use crate::orm::types::CollectionSchema;
         // Broker initialization may precede DataModule::initialize. The actual
         // adapter owner must open independently and reuse its resolved backend.
         // The held home guard supplies isolation through both adapter awaits.
-        let state = DataState::new();
+        let state = DataState::new(words_for_meaning);
         assert_eq!(state.resolve_handle("@node").unwrap(),
             node.path().join(".continuum/database/node.db").to_str().unwrap());
         assert!(state.context.read().unwrap().is_none());
@@ -51,7 +80,7 @@ use crate::orm::types::CollectionSchema;
         fn conflicting() -> Result<usize, String> {
             Err("staged_credit registered twice with two shapes".to_string())
         }
-        let module = Arc::new(DataModule::new(conflicting));
+        let module = Arc::new(DataModule::new(Supplied { substrate_entities: conflicting, recall_embedder: words_for_meaning }));
         let runtime = crate::runtime::runtime::Runtime::new();
         runtime.register(module.clone());
 
@@ -67,9 +96,8 @@ use crate::orm::types::CollectionSchema;
     // recall command's authorization or mutate its retained decisions.
     #[tokio::test]
     pub(super) async fn recall_capture_rejects_generic_access_paths() {
-        use crate::orm::OrmEntity;
-        let module = DataModule::new(no_substrate_entities);
-        let private = continuum_genome::genome::recall_impl::RecallDecision::COLLECTION;
+        let module = test_module();
+        let private = PRIVATE;
         let aliases = [private.to_string(), crate::orm::adapter::naming::to_collection_name(private)];
         let commands = module.commands();
         for collection in aliases {
@@ -113,10 +141,9 @@ use crate::orm::types::CollectionSchema;
     // ordinary queries and explicitly owner-gated clearing retain their behavior.
     #[tokio::test]
     pub(super) async fn recall_capture_blocks_query_escapes_without_breaking_owner_clear() {
-        use crate::orm::OrmEntity;
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, path) = test_db_path("protected-recall");
-        let private = continuum_genome::genome::recall_impl::RecallDecision::COLLECTION;
+        let private = PRIVATE;
         let adapter = module.state.get_adapter(&path).await.unwrap();
         let stored = adapter.create(DataRecord {
             id: "private-record".into(), collection: private.into(),
@@ -439,7 +466,7 @@ use crate::orm::types::CollectionSchema;
 
     #[tokio::test]
     pub(super) async fn test_data_module_create_and_read() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("create_and_read");
 
         // Create table first
@@ -505,7 +532,7 @@ use crate::orm::types::CollectionSchema;
 
     #[tokio::test]
     pub(super) async fn test_paginated_query() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("paginated");
 
         // Create schema
@@ -627,7 +654,7 @@ use crate::orm::types::CollectionSchema;
     /// COUNT(*) at open time, totalCount populated in the response.
     #[tokio::test]
     pub(super) async fn test_paginated_query_count_exact() {
-        let module = DataModule::new(no_substrate_entities);
+        let module = test_module();
         let (_tmp, db_path) = test_db_path("count_exact");
 
         let schema = CollectionSchema {
@@ -686,3 +713,90 @@ use crate::orm::types::CollectionSchema;
 
 mod part_2;
 mod part_3;
+
+// what this catches (card e29b2b80): the store re-resolving an already-open handle mid-life — a
+// process-global home pin (a fixture's HomeGuard) moving `main` to another file, so its ensure ran
+// on one database and the next write landed on an empty other ("no such table: chat_arrivals"). The
+// first resolution binds; every later call keeps that file.
+#[tokio::test]
+async fn a_handle_keeps_the_file_it_first_resolved() {
+    use continuum_kernel::paths::test_home::HomeGuard;
+
+    let state = DataState::new(words_for_meaning);
+    let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
+    let guard_a = HomeGuard::set(home_a.path()).await;
+    let first = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle resolves under the pinned home")
+        .0;
+    assert!(
+        first.contains(home_a.path().to_string_lossy().as_ref()),
+        "the pin took effect at first resolution: {first}"
+    );
+    drop(guard_a); // restores the prior process home
+
+    let home_b = tempfile::tempdir().expect("fixture B"); // test: temp dir creation
+    let _guard_b = HomeGuard::set(home_b.path()).await; // a later fixture pins a different home mid-run
+    let second = state
+        .adapter_with_identity("main")
+        .await
+        .expect("the handle still resolves")
+        .0;
+
+    assert_eq!(first, second, "an opened store keeps its file: the pin moved HOME, not this state's binding");
+}
+
+// what this catches (card 20b8245a, follow-up to b52c14ed/#6427): the two vector sites resolving
+// their scope fresh per call — a process-global home pin moving HOME mid-run would point a corpus
+// read or a cache invalidation at another file than the open store's. The pin lives in resolve_handle
+// itself, so both vector sites go through it: the corpus keeps serving the cell of the file the handle
+// first resolved, and invalidation removes that file's cell even under a moved home.
+#[tokio::test]
+async fn vector_sites_keep_the_file_the_handle_first_resolved() {
+    use continuum_kernel::paths::test_home::HomeGuard;
+
+    let state = DataState::new(words_for_meaning);
+    let home_a = tempfile::tempdir().expect("fixture A"); // test: temp dir creation
+    let guard_a = HomeGuard::set(home_a.path()).await;
+    let scope_a = state.resolve_handle("main").expect("the handle resolves under the pinned home");
+    assert!(
+        scope_a.contains(home_a.path().to_string_lossy().as_ref()),
+        "the pin took effect at first resolution: {scope_a}"
+    );
+    // Seed both sites' cells under the bound scope, as a live store would have.
+    state
+        .vector_cache
+        .get_or_compute(
+            &scope_a,
+            "corpus_probe",
+            async { vec![super::vector_corpus::CachedVector { id: "sentinel".to_owned(), embedding: vec![0.5] }] },
+        )
+        .await
+        .expect("seed the corpus cell under the bound scope");
+
+    drop(guard_a); // restores the prior process home
+    let home_b = tempfile::tempdir().expect("fixture B"); // test: temp dir creation
+    let _guard_b = HomeGuard::set(home_b.path()).await; // a later fixture pins a different home mid-run
+
+    // The corpus reads through the binding: a cache hit on home A's cell. A fresh resolve would
+    // miss and query an empty database under B instead — the "no such table" class again.
+    let vectors = state
+        .vector_corpus("main", "corpus_probe")
+        .await
+        .expect("the corpus still reads the file the handle first resolved");
+    assert_eq!(vectors.len(), 1, "the seeded cell is served, not a re-resolved empty database");
+    assert_eq!(vectors[0].id, "sentinel");
+
+    // Invalidation removes the bound scope's cell even under the moved home.
+    state
+        .vector_cache
+        .get_or_compute(&scope_a, "probe_two", async { Vec::<super::vector_corpus::CachedVector>::new() })
+        .await
+        .expect("seed a second cell under the bound scope");
+    let invalidation = state
+        .invalidate_vector_cache("main", "probe_two")
+        .await
+        .expect("invalidation runs under the moved home");
+    assert!(invalidation.cache_invalidated, "the bound file's cell was removed despite HOME pointing at B");
+}

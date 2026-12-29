@@ -3,16 +3,24 @@
 
 use std::path::{Path, PathBuf};
 
-/// The cachedir-spec signature cargo writes as the first line of `CACHEDIR.TAG`. Generic to
-/// the spec, so [`is_cargo_target`] pairs it with a cargo-only file.
-pub(super) const CARGO_CACHEDIR_SIGNATURE: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+/// The cachedir-spec signature cargo writes as the first line of `CACHEDIR.TAG`; one owner, in `build_output`.
+pub(super) use crate::system_resources::build_output::CACHEDIR_SIGNATURE as CARGO_CACHEDIR_SIGNATURE;
 
 /// Is `dir` a tree cargo wrote? The cachedir signature alone is a GENERIC cache marker any
-/// tool may write (Codex on #4528), so it must sit beside `.rustc_info.json`, the file cargo
-/// writes at the root of every target dir it owns.
+/// tool may write (Codex on #4528), so the Cargo adapter of `build_output` pairs it with
+/// `.rustc_info.json`, the file cargo writes at the root of every target dir it owns.
 pub(crate) fn is_cargo_target(dir: &Path) -> bool {
-    std::fs::read_to_string(dir.join("CACHEDIR.TAG")).is_ok_and(|t| t.starts_with(CARGO_CACHEDIR_SIGNATURE))
-        && dir.join(".rustc_info.json").is_file()
+    crate::system_resources::build_output::marked(dir) == Some(crate::system_resources::build_output::Derived::Cargo)
+}
+
+/// Is `dir` a cargo tree directly under `holder`, a directory that holds build trees? Cargo writes its tag only
+/// into a target dir it CREATES. A worktree's target seeded as a clone of the shared one (plan phase 2) is made
+/// by the copy, so cargo builds into it for days and never tags it: on the M5 (2026-12-28) the deploy worktree's
+/// tree was 38 GB of the 50.5 GB `cargo-target-wt` held, relief asked the pool on every pass, and the pool
+/// listed no such tree and gave 0. The pairing still holds (Codex on #4528: a tag beside `.rustc_info.json`):
+/// the tag here is the holder's own, which declares everything under it regenerable.
+pub(crate) fn is_cargo_target_under(holder: &Path, dir: &Path) -> bool {
+    is_cargo_target(dir) || (crate::system_resources::build_output::marked(holder).is_some() && dir.join(".rustc_info.json").is_file())
 }
 
 /// Why a residue tree was kept. Every one of them is a refusal: a tree this pass cannot
@@ -27,8 +35,8 @@ pub(super) enum ResidueKept {
     /// remainder is swept by the next pass. Not a keep: named so a partial is never silent.
     DeleteIncomplete(String),
     /// This platform cannot move a directory while holding a lock inside it, so the
-    /// exclusion cannot span the take; the reclaim is deferred rather than raced.
-    #[cfg(not(unix))]
+    /// exclusion cannot span the take; the reclaim is deferred rather than raced
+    /// (`continuum_host::held_rename`).
     Unsupported,
 }
 
@@ -38,7 +46,6 @@ impl ResidueKept {
             Self::BuildLive(_) => "build_live",
             Self::Unreadable(_) => "unreadable",
             Self::DeleteIncomplete(_) => "delete_incomplete",
-            #[cfg(not(unix))]
             Self::Unsupported => "unsupported_platform",
         }
     }
@@ -46,7 +53,6 @@ impl ResidueKept {
         match self {
             Self::BuildLive(lock) => lock.display().to_string(),
             Self::Unreadable(e) | Self::DeleteIncomplete(e) => e.clone(),
-            #[cfg(not(unix))]
             Self::Unsupported => "no atomic move under a held lock on this platform".into(),
         }
     }
@@ -103,10 +109,8 @@ impl Drop for HeldCargoLocks {
 pub(super) fn hold_cargo_locks(target: &Path) -> Result<HeldCargoLocks, ResidueKept> {
     let mut held = Vec::new();
     for lock in cargo_locks_in(target)? {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&lock)
+        // read access is enough to take cargo's advisory lock; nothing is written
+        let file = std::fs::File::open(&lock)
             .map_err(|e| ResidueKept::Unreadable(format!("{}: {e}", lock.display())))?;
         match file.try_lock() {
             Ok(()) => held.push(file),
@@ -136,16 +140,13 @@ pub(super) const PARKED_PREFIX: &str = ".target-reclaim-";
 /// builds into a fresh `target`, where a second cargo starting at that moment would take a new
 /// lock. Two builds queued inside one rename is the whole exposure, and it costs a rebuild,
 /// never work.
-#[cfg(unix)]
 pub(super) fn take_target(target: &Path, locks: HeldCargoLocks) -> Result<(), ResidueKept> {
     let parked = target.with_file_name(format!("{PARKED_PREFIX}{}", uuid::Uuid::new_v4()));
-    std::fs::rename(target, &parked)
-        .map_err(|e| ResidueKept::Unreadable(format!("park {}: {e}", target.display())))?;
+    continuum_host::held_rename::rename_held(target, &parked).map_err(|refused| match refused {
+        continuum_host::held_rename::NotMoved::Unsupported => ResidueKept::Unsupported,
+        continuum_host::held_rename::NotMoved::Failed(e) => ResidueKept::Unreadable(format!("park {}: {e}", target.display())),
+    })?;
     drop(locks);
     std::fs::remove_dir_all(&parked).map_err(|e| ResidueKept::DeleteIncomplete(format!("{}: {e}", parked.display())))
 }
 
-#[cfg(not(unix))]
-pub(super) fn take_target(_target: &Path, _locks: HeldCargoLocks) -> Result<(), ResidueKept> {
-    Err(ResidueKept::Unsupported)
-}

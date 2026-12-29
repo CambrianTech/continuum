@@ -8,7 +8,7 @@
 > **Status @ 2026-05-16.** The *principle* this document encodes — every model gets every modality through universal sensory adapters, no model is structurally blind/deaf/mute — is still load-bearing and unchanged. The *implementation* (TS-shaped sensory adapter classes, modality routing in PersonaUser) has been superseded by the canonical Rust substrate:
 >
 > - **[CONTINUUM-ENGINE.md](architecture/CONTINUUM-ENGINE.md)** — sensory adapters are `RuntimeModule`s (after Lane D, `RuntimeModule: ServiceModule`). They subscribe to `ArtifactSelector`s for the modalities they translate to/from, declare a `CadencePolicy`, and emit translated artifacts onto the `RuntimeFrame`. The substrate's typed subscriptions replace the TS pattern of registering adapters by string.
-> - **[GENOME-FOUNDRY-SENTINEL.md](architecture/GENOME-FOUNDRY-SENTINEL.md)** — vision encoders, STT models, TTS voices, embedders are all `ImportedArtifact`s the foundry adapts from SOTA. The sensory adapter does not own its model weights; it composes against the genome pool via `DemandAlignedRecall`. A blind 0.8B text model recalls a vision encoder for the modality it needs, not a different *adapter implementation*.
+> - **[GENOME-FOUNDRY-SENTINEL.md](architecture/GENOME-FOUNDRY-SENTINEL.md)** — vision encoders, STT models, TTS voices, embedders are all `ImportedArtifact`s the foundry adapts from SOTA. The sensory adapter does not own its model weights; it composes against the gene pool via `DemandAlignedRecall`. A blind 0.8B text model recalls a vision encoder for the modality it needs, not a different *adapter implementation*.
 >
 > The "modality routing in PersonaUser" pattern is reframed as: the persona's current `CompositionPlan` includes whatever sensory `ImportedArtifact`s its `CapabilityQuery` ranked high for the current `TaskKind`. If a section here implies the persona owns a static set of sensory adapters, defer to the canonical docs — composition is dynamic, demand-aligned, and substrate-owned.
 
@@ -146,30 +146,17 @@ Each adapter produces `RAGArtifact` with type `image`. The tiered perception pip
 processes them identically regardless of source. The recipe declares which adapters
 are active.
 
-### Implemented: LiveKitFeedAdapter (Rust VideoFrameCapture)
+### Implemented: a live call's video
 
-First working adapter. Captures video frames from LiveKit room participants at 1fps.
+A participant's frames reach the core as planes in a mapped block that the bridge writes and the
+core reads by a lease (`architecture/NATIVE-FRAME-TRANSPORT.md`). Each persona in the call has her
+own `PerceptionBuffer` over them, and she looks through `perception/look`: one participant or
+everyone, at thumbnail or full detail.
 
-```
-LiveKit Room
-    │
-    ├─ Human webcam tracks
-    ├─ Human screen share tracks
-    ├─ AI persona avatar renders (Bevy → LiveKit)
-    │
-    ▼
-VideoFrameCapture (Rust singleton)
-    │
-    ├─ I420 → RGB → JPEG conversion
-    ├─ Content-addressed dedup (skip identical frames)
-    ├─ 1fps rate limit
-    ├─ Grid composition (all participants → single image)
-    │
-    ▼
-IPC Commands
-    ├─ voice/snapshot-room        → composite grid JPEG
-    └─ voice/snapshot-participant → individual JPEG
-```
+The first adapter here was a JPEG store (`VideoFrameCapture`, read by `voice/snapshot-room` and
+`voice/snapshot-participant`). Its writer was removed on 2026-10-22 (#5273), so from then on the
+two commands could only fail; the store and both commands were deleted on 2026-12-25 (card
+d61edd6f).
 
 ## Audio Source Adapters
 
@@ -261,8 +248,7 @@ Recipes are the control plane for sensory capabilities:
   },
   "tools": [
     "voice/synthesize",
-    "voice/snapshot-room",
-    "voice/snapshot-participant"
+    "perception/look"
   ]
 }
 ```
@@ -518,7 +504,9 @@ Same infrastructure, infinite applications. The recipe is the skill manifest.
    - `fn capture(&self) -> Option<JpegFrame>`
    - `fn start(&self)`, `fn stop(&self)`
    - `fn supports_continuous(&self) -> bool`
-2. Refactor `VideoFrameCapture` to implement `VisualSourceAdapter`
+2. Refactor `VideoFrameCapture` to implement `VisualSourceAdapter` (the JPEG store this step and the
+   two after it describe was deleted on 2026-12-25; a source now writes planes into a frame block,
+   `architecture/NATIVE-FRAME-TRANSPORT.md`)
 3. Add `store_external_frame(identity, display_name, jpeg_bytes)` to accept frames from any source
 4. Add IPC command `perception/publish-frame` — TS activities push frames into the capture store
 5. Build `ScreenCaptureAdapter` (macOS: CGWindowListCreateImage, Linux: X11/PipeWire)
@@ -601,9 +589,7 @@ Same infrastructure, infinite applications. The recipe is the skill manifest.
 
 | Component | Status | Location |
 |-----------|--------|----------|
-| VideoFrameCapture (LiveKit) | Done | `live/video/capture.rs` |
-| IPC snapshot commands | Done | `modules/live.rs` |
-| TS command layer | Done | `commands/voice/snapshot-*` |
+| A live call's video to a mind | Done | `perception/look` (`continuum-perception`), frames as leased planes |
 | VisionDescriptionService | Done | `system/vision/` |
 | Two-tier vision cache (TS+Rust) | Done | `modules/vision.rs` |
 | STT pipeline (Whisper) | Done | `live/audio/` |

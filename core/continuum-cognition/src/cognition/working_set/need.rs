@@ -67,6 +67,16 @@ impl OutputNeed {
         think.saturating_add(self.answer_room())
     }
 
+    /// What her LANDED turns measured, without her cut bounds: the floor an act is refused below.
+    /// A cut bound is a derived lower bound (its median twice what was written), never a
+    /// measurement, so it raises what her reply wants and never what refuses her: an answer cut
+    /// inside a loop recorded 154k tokens, its median 309k outgrew her 262k window, and every act
+    /// after it was refused before it could land the turns that age the bound out (Benchy on the
+    /// M5, 2026-12-04 01:07Z: `delib.act.output_shortfall needed=326285 window=262144`).
+    pub fn landed(self) -> Self {
+        Self { reasoning_at_least: None, answer_at_least: None, ..self }
+    }
+
     /// Her answer's room: the landed p90, or after a recent cut the median of what the cut answer
     /// needed ([`cut_answer_median`]), whichever is larger.
     pub fn answer_room(self) -> u32 {

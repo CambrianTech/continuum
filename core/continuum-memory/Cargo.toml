@@ -7,11 +7,13 @@ repository = "https://github.com/CambrianTech/continuum"
 
 # A mind's memory (the hippocampus: per-persona corpus, multi-layer recall, consolidation,
 # embeddings), cut out of continuum-mind (card 03e2a1c8). Placement map section 9.2 keeps it
-# a Mind faculty; as a leaf it needs only the engine (embedding provider, PersonaRef). The
+# a Mind faculty; as a leaf it needs only the kernel (PersonaRef) and continuum-embedding. The
 # mind re-exports it under its old path.
 
 [dependencies]
-continuum-engine = { path = "../continuum-engine" }
+continuum-kernel = { workspace = true }
+continuum-embedding = { workspace = true }
+continuum-base = { workspace = true }  # probe!: a corpus shed is a typed event
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -26,5 +28,5 @@ ts-rs.workspace = true  # TypeScript type generation
 inventory = { workspace = true }  # the action_command! macro registers each typed memory command
 
 [dev-dependencies]
-continuum-kernel = { path = "../continuum-kernel", features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
+continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }

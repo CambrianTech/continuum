@@ -68,6 +68,8 @@ pub use crate::experience::binding::{RoomRecipeBinding, RECIPE_WALL_CATEGORY};
 
 mod caller_airc;
 pub use caller_airc::*;
+mod channels;
+pub(crate) use channels::{ActivityClose, ActivityOpen};
 mod spawn_activity_room;
 pub use spawn_activity_room::*;
 

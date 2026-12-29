@@ -22,19 +22,21 @@ pub struct VerifiedServingCapture {
 
 pub(super) fn verified_capture(
     server: &dyn LlamaServerControl,
+    process: Option<&dyn crate::inference::llama_server::ProcessOwner>,
     snapshot: &ServingSnapshot,
     intent_revision: u64,
 ) -> Option<VerifiedServingCapture> {
     if !snapshot.ready || server.paging_recovery_required() {
         return None;
     }
-    let launch = server.owned_serving_target()?;
+    let process = process?; // only a process this core launched has launch evidence to verify
+    let launch = process.owned_serving_target()?;
     if snapshot.active_model.as_deref() != Some(launch.target.model.id.as_str())
         || snapshot.adapters != launch.target.adapter_paths()
         || (snapshot.served_context_window, snapshot.lanes)
             != sequence_share(launch.observed.pool_tokens, launch.observed.lanes, launch.target.model.context_window)
         || snapshot.host_prompt_cache_mib != launch.launched_host_prompt_cache_mib
-        || server.owned_engine()? != launch.identity
+        || process.owned_engine()? != launch.identity
     {
         return None;
     }
@@ -95,6 +97,7 @@ pub(super) fn snapshot_from_outcome(
                 // A lane with a verified window is serving, not loading.
                 loading_model: None,
                 held_for: None,
+                no_model: None,
                 // The claim carries the age of its evidence. Stamped HERE, at the
                 // moment the reconcile confirmed readiness — not at read time, which
                 // is what let `ready:true` survive a SIGKILLed process for as long as
@@ -132,6 +135,7 @@ pub(super) fn snapshot_from_outcome(
                 // gates on THIS, never on a row's declaration alone.
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
+                vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
                 vision_model: vision.map(|v| v.model_id),
             }
         }
@@ -206,16 +210,23 @@ impl ServingDaemonModule {
         }
         let current = verified_capture(
             self.server.as_ref(),
+            self.process.as_deref(),
             &self.serving_tx.borrow(),
             capture.intent_revision,
         )?;
         (current.launch.identity == capture.launch.identity).then_some(capture)
     }
 
+    /// The child this daemon's engine runs in, when a process this core launched serves it.
+    pub(super) fn owned_engine(&self) -> Option<crate::inference::llama_server::OwnedEngineIdentity> {
+        self.process.as_ref().and_then(|process| process.owned_engine())
+    }
+
     pub(super) fn acknowledge_verified_target(&self, live: &ServingSnapshot, intent_revision: u64) {
         if self.intent.snapshot().revision == intent_revision {
             let _ = self.verified_target.send_replace(verified_capture(
                 self.server.as_ref(),
+                self.process.as_deref(),
                 live,
                 intent_revision,
             ));
@@ -226,7 +237,7 @@ impl ServingDaemonModule {
     /// Keeping the incumbent/loading identities preserves resource attribution;
     /// cancellation can no longer leave an old ready snapshot blocking recovery.
     pub(super) fn publish_lifecycle_admission(
-        serving: &watch::Sender<ServingSnapshot>,
+        serving: &crate::inference::llama_server::ServingState,
         verified: &watch::Sender<Option<VerifiedServingCapture>>,
         bus: Option<&Arc<MessageBus>>,
         loading: Option<&str>,

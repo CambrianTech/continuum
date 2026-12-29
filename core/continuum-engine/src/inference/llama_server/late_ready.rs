@@ -21,7 +21,7 @@ use super::*;
 /// A launch whose readiness wait ended while its engine was still alive and loading.
 pub(super) struct LoadingLaunch {
     tail: ReadyTail,
-    terminal: Option<super::control::ReadinessRefusal>,
+    terminal: Option<crate::inference::engine_control::ReadinessRefusal>,
 }
 
 /// What makes two launches the same launch: everything the engine was started with.
@@ -436,6 +436,12 @@ mod tests {
         let (child, held) = stand_in_engine(test);
         let pid = child.id();
         let endpoint = crate::inference::slots::directory().endpoint(root);
+        // A sibling test that ended earlier may have left this root's generation unobserved, if the OS handed us back its ephemeral port — same binary, one process-global directory. That engine was killed with its own test (release(), or kill_on_drop on drop), so only the observation of its exit is missing, and no one will ever make it: establish that fact before starting our own generation (card 2bfa3fc9).
+        if let Some(predecessor) = endpoint.incumbent() {
+            if !predecessor.has_exited() {
+                predecessor.observed_exit();
+            }
+        }
         let transition = endpoint.transition().await;
         let generation = transition.start_generation().expect("the engine's generation");
         process.install_child(child, generation.clone(), None, None);
@@ -550,7 +556,7 @@ mod tests {
         target.placement = LanePlacement::Cpu;
         let gate = crate::inference::serving_lifecycle::LifecycleGate::unowned(true);
         let operation = gate.try_operation().expect("test: a fresh gate is free");
-        let outcome = ensure_model_serving_if_current(&fresh, &target, false, crate::inference::llama_server::Reconciling { current: &|| true, operation: &operation }).await;
+        let outcome = ensure_model_serving_if_current(crate::inference::llama_server::Serving::by_process(&fresh), &target, false, crate::inference::llama_server::Reconciling { current: &|| true, operation: &operation }).await;
         assert!(matches!(outcome, EnsureOutcome::AlreadyServing), "a healthy engine is adopted, not replaced: {outcome:?}");
         assert!(!fresh.owns_child(), "the restarted core spawned nothing");
     }
@@ -617,7 +623,7 @@ mod tests {
         let flag = process.loading.lock().as_ref().expect("retained launch").tail.debug_flag.clone();
         DebugBuildWatch::new(flag).observe("warning: DEBUG BUILD (asserts enabled)");
         let err = process.finish_pending_readiness(&|| true).await.expect_err("debug build refused");
-        assert!(matches!(err, LlamaServerError::ReadinessRefused(super::super::control::ReadinessRefusal::DebugBuild { .. })));
+        assert!(matches!(err, LlamaServerError::ReadinessRefused(crate::inference::engine_control::ReadinessRefusal::DebugBuild { .. })));
         health.store(false, std::sync::atomic::Ordering::SeqCst);
         let repeated = tokio::time::timeout(Duration::from_secs(2), process.finish_pending_readiness(&|| true))
             .await.expect("a terminal refusal does not wait for health").expect_err("still refused");
@@ -689,6 +695,28 @@ mod tests {
         // evidence, never the dead incumbent's capability (Codex on 2b37cbfab).
         assert_eq!(*cell.lock(), ServedEngine::default(), "a discarded candidate leaves no evidence");
         assert!(!evidence_takes_tail_tools(cell), "and no retired engine's capability");
+        release(process).await;
+    }
+
+    // what this catches (card 2bfa3fc9; Codex on #5954, engine job 1/1631): an ephemeral port the OS hands back to a later fake_engine in the same binary names an endpoint whose predecessor test left behind a started, never-exited generation — one process-global directory, retained state. The fixture died at setup: start_generation refused with "predecessor engine exit remains unverified". That predecessor's engine was killed with its own test (release(), or kill_on_drop on drop), so only the observation of its exit is missing; timed_out_launch establishes that fact before starting our own generation.
+    #[tokio::test]
+    async fn a_retained_predecessor_on_a_reused_root_is_drained_before_setup() {
+        const TEST: &str = "a_retained_predecessor_on_a_reused_root_is_drained_before_setup";
+        if serve_as_stand_in() {
+            return;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        // The collision state, made deterministic: a live fake engine at the root, and an endpoint already holding a started generation whose exit no one will ever observe — exactly what a finished sibling test leaves when its port comes back.
+        let root = fake_engine(ready(false), ready(true)).await;
+        {
+            let endpoint = crate::inference::slots::directory().endpoint(&root);
+            let transition = endpoint.transition().await;
+            let predecessor = transition.start_generation().expect("test: the retained predecessor starts");
+            assert!(!predecessor.has_exited(), "the collision state: a started generation whose exit is unobserved");
+        }
+        // Before the fix this panics with "predecessor engine exit remains unverified".
+        let (process, generation, _pid, _held) = timed_out_launch(&root, prepared(&root, dir.path(), "16384"), TEST, None).await;
+        assert!(!generation.has_exited(), "the fixture's own generation is live");
         release(process).await;
     }
 }

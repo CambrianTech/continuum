@@ -66,11 +66,11 @@ pub enum RecordedEffect {
     Speech,
 }
 
-impl From<&crate::cognition::act_observe::Effect> for RecordedEffect {
-    fn from(effect: &crate::cognition::act_observe::Effect) -> Self {
+impl From<&crate::cognition::workspace::Effect> for RecordedEffect {
+    fn from(effect: &crate::cognition::workspace::Effect) -> Self {
         match effect {
-            crate::cognition::act_observe::Effect::ToolBatch { calls } => Self::ToolBatch { calls: calls.clone() },
-            crate::cognition::act_observe::Effect::Speech => Self::Speech,
+            crate::cognition::workspace::Effect::ToolBatch { calls } => Self::ToolBatch { calls: calls.clone() },
+            crate::cognition::workspace::Effect::Speech => Self::Speech,
         }
     }
 }
@@ -283,14 +283,17 @@ pub fn newly_interrupted(rows: &[PersonaObligation]) -> impl Iterator<Item = &Pe
 /// one cannot exist. Every store failure is a probe, never a failed turn (slice 1 measures).
 pub struct Obligations {
     persona_id: Uuid,
+    /// Her cycles: an interrupted row's notice is pinned on the cycle her turns in its room run on.
+    cycles: crate::cognition::persona_workspace::HerCycles,
     persona_name: String,
     conn: Arc<Connection<crate::runtime::InProcessTransport>>,
     /// Consecutive store failures, shared with the turn marks: the backoff and the health
     /// probe read it, so a store that keeps failing slows her down loudly instead of spinning.
     failures: Arc<effects::Failures>,
-    /// The interrupted rows whose notice this start pinned, by row id, with the room whose
-    /// cycle carries it: closing a row unpins its notice, and only then (stop-drain S3).
-    pinned: parking_lot::Mutex<std::collections::HashMap<Uuid, Uuid>>,
+    /// The interrupted rows this start pinned into their room's one notice, by row id, with the
+    /// start's clock their ages are read against: closing a row re-renders that notice without it,
+    /// and the last row's close unpins it (stop-drain S3).
+    pinned: parking_lot::Mutex<std::collections::HashMap<Uuid, (PersonaObligation, u64)>>,
 }
 
 /// An executor over the real store's data module: what a loop's obligations write through.
@@ -305,10 +308,41 @@ pub(crate) fn test_store_executor() -> Arc<CommandExecutor> {
     // Registered before the first command, as boot does: the module only reads the registry.
     substrate_entities().unwrap(); // unwrap: test fixture
     let registry = Arc::new(crate::runtime::ModuleRegistry::new());
-    registry.register(Arc::new(continuum_store::DataModule::new(substrate_entities)));
+    registry.register(Arc::new(continuum_store::DataModule::new(continuum_store::Supplied { substrate_entities, recall_embedder: || Box::pin(crate::ai::embedding::resolve_recall_embedder()) })));
     let executor = Arc::new(CommandExecutor::new(registry.clone()));
     registry.install_executor_on_all(executor.clone());
     executor
+}
+
+/// A resident with hands, so her live cycle has the working memory notices are pinned in.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn test_resident(persona: Uuid) -> crate::cognition::persona_workspace::HerCycles {
+    test_resident_with(persona, crate::ai::HeuristicInferenceAdapter::new())
+}
+
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn test_resident_with(persona: Uuid, adapter: crate::ai::HeuristicInferenceAdapter) -> crate::cognition::persona_workspace::HerCycles {
+    let cfg = crate::cognition::persona_workspace::PersonaBrainConfig {
+        persona_id: persona,
+        persona_name: "Rhea".into(),
+        system_prompt: "You are Rhea.".into(),
+        admission: Arc::new(crate::cognition::admission_state::AdmissionState::new(Arc::new(
+            crate::cognition::recall_metadata::RecallMetadataRegistry::new(),
+        ))),
+        adapter: Arc::new(adapter),
+        grounding_sources: Vec::new(),
+        embedder: None,
+        tool_executor: Some(Arc::new(crate::cognition::act_observe::test_support::ScriptedExecutor::new(["ok"]))),
+        experience: None,
+        // Roomy enough for framing + tools + a reply: a refused prompt is not what these test.
+        context_window: 65_536,
+        defer_recall: false,
+        defer_grounding: false,
+        suppress_recall: false,
+        forked: false,
+        read_receipt: None,
+    };
+    crate::cognition::persona_workspace::global().register_from_cfg(cfg).unwrap() // unwrap: test fixture
 }
 
 mod effects;
@@ -317,9 +351,10 @@ pub use effects::ObligationMark;
 pub use recover::Interrupted;
 
 impl Obligations {
-    pub fn new(executor: &Arc<CommandExecutor>, persona_id: Uuid, persona_name: &str) -> Self {
+    pub fn new(executor: &Arc<CommandExecutor>, cycles: crate::cognition::persona_workspace::HerCycles, persona_name: &str) -> Self {
         Self {
-            persona_id,
+            persona_id: cycles.persona(),
+            cycles,
             persona_name: persona_name.to_string(),
             conn: Arc::new(substrate_connection(executor)),
             failures: Arc::default(),
@@ -329,8 +364,8 @@ impl Obligations {
 
     /// The turn's pre-effect mark (stop-drain S2), built from its confirmed obligation and
     /// carried in its burst, so it is dropped with the turn and cannot mark another's effects.
-    pub fn gate_for(&self, turn: Uuid) -> crate::cognition::act_observe::EffectGate {
-        crate::cognition::act_observe::EffectGate(Arc::new(ObligationMark::new(
+    pub fn gate_for(&self, turn: Uuid) -> crate::cognition::workspace::EffectGate {
+        crate::cognition::workspace::EffectGate(Arc::new(ObligationMark::new(
             self.conn.clone(),
             &self.persona_name,
             turn,
@@ -477,7 +512,7 @@ mod tests {
     #[tokio::test]
     async fn an_unreadable_store_reports_unknown_not_zero() {
         let executor = Arc::new(CommandExecutor::new(Arc::new(crate::runtime::ModuleRegistry::new())));
-        let obligations = Obligations::new(&executor, Uuid::new_v4(), "no-store");
+        let obligations = Obligations::new(&executor, test_resident(Uuid::new_v4()), "no-store");
         assert!(obligations.report_interrupted(1).await.is_none());
     }
 

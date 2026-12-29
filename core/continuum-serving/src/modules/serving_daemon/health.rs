@@ -2,15 +2,9 @@
 
 use super::*;
 
-/// Slow liveness HEARTBEAT cadence (#175 self-heal): reconcile ticks between decode
-/// smoke-probes of the LIVE lane. The reconcile fast-path trusts the published `ready`
-/// snapshot and never re-probes a child it owns ([`crate::inference::llama_server`] —
-/// "trusted thereafter, no per-tick decode load"), so a Metal-GPU-OOM-POISONED backend —
-/// which answers every control-plane read (`/health`, `/v1/models`, `/props`) with 200
-/// while every `llama_decode` 500s (`kIOGPUCommandBufferCallbackErrorOutOfMemory`) — stays
-/// `ready:true` FOREVER and the persona substrate is bricked until a human reboots. This
-/// heartbeat re-verifies the actual COMPUTE path on a cadence far slower than [`TICK`], so
-/// it costs one tiny generation per minute, not one per tick.
+/// Reconcile ticks between health observations. An in-process lane publishes its own work
+/// and progress. A quiet external process requires a compute check because its control
+/// endpoint can still respond after the device has failed.
 pub(super) const HEALTH_PROBE_EVERY_TICKS: u64 = 12; // 12 × 5s ≈ 60s
 
 /// Consecutive failed heartbeats before the lane is declared WEDGED and flipped
@@ -145,7 +139,7 @@ impl ServingDaemonModule {
         {
             return None;
         }
-        let server = self.server.clone();
+        let process = self.process.clone();
         let reading = self.prefill_knee_reading.clone();
         // the model the rates are measured FOR; with the engine's pid (read on the task), two
         // reads pair only on the same engine process
@@ -162,7 +156,7 @@ impl ServingDaemonModule {
             let engine = model
                 .zip(crate::inference::lane_pidfile::read())
                 .map(|(model, pid)| crate::inference::prefill_knee::EngineRead { model, pid });
-            if let Some(slots) = server.slots_body().await {
+            if let Some(slots) = slots_body(process.as_deref()).await {
                 crate::inference::prefill_knee::observe_slots(
                     &slots,
                     EpochMs::now().millis(),
@@ -173,24 +167,11 @@ impl ServingDaemonModule {
         }))
     }
 
-    pub(super) fn spawn_health_heartbeat_if_due(&self) -> Option<JoinHandle<()>> {
-        // Slow-cadence gate: only every Nth tick runs a probe.
-        if self.health_ticks.fetch_add(1, Ordering::Relaxed) % HEALTH_PROBE_EVERY_TICKS != 0 {
-            return None;
-        }
-        // Only meaningful when we BELIEVE we have a ready live lane to verify. Not-ready
-        // (booting / mid-relaunch) → nothing to probe; reset the streak so a fresh lane
-        // that becomes ready starts clean.
-        let believe_ready = {
-            let s = self.serving_tx.borrow();
-            s.ready && s.active_model.is_some()
-        };
-        if !believe_ready {
-            *self.frozen_slots.lock() = None;
-            self.health_fails.store(0, Ordering::Relaxed);
-            return None;
-        }
-        let _ = self.spawn_prefill_knee_read();
+    /// Whether the process lane has rejected enough consecutive real turns to be declared wedged, declaring it when
+    /// so. The streak is counted and cleared only by the HTTP adapters of the served address, so it is evidence about
+    /// a process lane alone: an in-process engine publishes its own (recovery in place, then its wedge flag, read by
+    /// [`Self::take_reported_wedge`]) and is never judged by this number (Cormac and Codex on #6731).
+    fn process_lane_rejects_real_turns(&self) -> bool {
         // #363: SUSTAINED REAL-TURN FAILURE OUTRANKS EVERY TRUST PATH BELOW. The
         // 2026-08-07 blackout (25 min, every citizen turn dead, serving/status
         // ready:true throughout) was a wedge class neither trust path can see:
@@ -219,7 +200,55 @@ impl ServingDaemonModule {
                 self.bus.get(),
                 "sustained real-turn failures (smoke probe may still pass)",
             );
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn spawn_health_heartbeat_if_due(&self) -> Option<JoinHandle<()>> {
+        // Slow-cadence gate: only every Nth tick runs a probe.
+        if self.health_ticks.fetch_add(1, Ordering::Relaxed) % HEALTH_PROBE_EVERY_TICKS != 0 {
             return None;
+        }
+        // Only meaningful when we BELIEVE we have a ready live lane to verify. Not-ready
+        // (booting / mid-relaunch) → nothing to probe; reset the streak so a fresh lane
+        // that becomes ready starts clean.
+        let believe_ready = {
+            let s = self.serving_tx.borrow();
+            s.ready && s.active_model.is_some()
+        };
+        if !believe_ready {
+            *self.frozen_slots.lock() = None;
+            self.health_fails.store(0, Ordering::Relaxed);
+            return None;
+        }
+        let _ = self.spawn_prefill_knee_read();
+        // The driver publishes each step and the work it is currently doing. Overrun owns
+        // long steps, wedge_flag owns device faults. Observing neither submits nor seats a turn.
+        use crate::inference::engine_control::Heartbeat;
+        match self.server.heartbeat() {
+            // A process serves: its HTTP lane's real-turn failures are its evidence, read here and nowhere else.
+            Heartbeat::External => {
+                if self.process_lane_rejects_real_turns() {
+                    return None;
+                }
+            }
+            Heartbeat::Unpublished => return None,
+            Heartbeat::Published { incarnation, work, progress } => {
+                let now = std::time::Instant::now();
+                continuum_base::probe!(
+                    class = "serving.health.observed",
+                    incarnation = incarnation.get(),
+                    doing = ?work.doing,
+                    last_work = ?progress.map(|step| step.work),
+                    overrun = ?work.longest.map(|_| work.outlasted(now).is_some()),
+                    last_rows = ?progress.map(|step| step.rows.get()),
+                    work_age_ms = ?now.checked_duration_since(work.since).map(|age| age.as_millis()),
+                    progress_age_ms = ?progress.and_then(|step| now.checked_duration_since(step.at)).map(|age| age.as_millis()),
+                    "engine observation from its own work and progress"
+                );
+                return None;
+            }
         }
         // DELIVERY BEATS PROBING. `decode_smoke_ok` is a real multi-token generation through
         // the LIVE slots, so it competes for the same slots as actual work. A lane saturated by
@@ -278,7 +307,7 @@ impl ServingDaemonModule {
                         if self.health_probing.swap(true, Ordering::AcqRel) {
                             return None;
                         }
-                        let server = self.server.clone();
+                        let process = self.process.clone();
                         let serving_tx = self.serving_tx.clone();
                         let force_relaunch = self.force_relaunch.clone();
                         let lifecycle = self.lifecycle.clone();
@@ -287,7 +316,7 @@ impl ServingDaemonModule {
                         let decode_age = self.decode_age.clone();
                         let bus = self.bus.get().cloned();
                         return Some(tokio::spawn(async move {
-                            let slots = server.slots_body().await;
+                            let slots = slots_body(process.as_deref()).await;
                             let current = {
                                 let state = serving_tx.borrow();
                                 state.ready
@@ -358,6 +387,7 @@ impl ServingDaemonModule {
             return None;
         }
         let server = self.server.clone();
+        let process = self.process.clone();
         let serving_tx = self.serving_tx.clone();
         let health_fails = self.health_fails.clone();
         let health_probing = self.health_probing.clone();
@@ -422,7 +452,10 @@ impl ServingDaemonModule {
             // changed fingerprint = queue contention (probe couldn't get a slot
             // because real work held them); frozen = wedge evidence, same threshold
             // and latency as before.
-            let cur_fp = server.slots_activity_fingerprint().await;
+            let cur_fp = match process.as_deref() {
+                Some(process) => process.slots_activity_fingerprint().await,
+                None => None, // no process, no `/slots`: cannot say, never exoneration
+            };
             let prev_fp = {
                 let mut guard = last_miss_fp.lock();
                 std::mem::replace(&mut *guard, cur_fp)
@@ -451,7 +484,10 @@ impl ServingDaemonModule {
             // into a kill loop. Large in-flight investment (≥ quarter-window,
             // relative — never an absolute constant) doubles the miss
             // threshold; a quiet lane keeps base patience and still dies fast.
-            let inflight = server.slots_max_inflight_prompt_tokens().await;
+            let inflight = match process.as_deref() {
+                Some(process) => process.slots_max_inflight_prompt_tokens().await,
+                None => None, // no process: base patience
+            };
             let window = serving_tx.borrow().served_context_window;
             let threshold = crate::inference::llama_server::wedge_miss_threshold(
                 HEALTH_FAILS_TO_RELAUNCH,
@@ -501,7 +537,7 @@ impl ServingDaemonModule {
     /// alive by every liveness measure, and making no progress by the only one that mattered.
     pub(super) fn declare_lane_wedged(
         force_relaunch: &Arc<AtomicBool>,
-        serving_tx: &watch::Sender<ServingSnapshot>,
+        serving_tx: &crate::inference::llama_server::ServingState,
         bus: Option<&Arc<MessageBus>>,
         reason: &str,
     ) {
@@ -546,7 +582,15 @@ impl ServingDaemonModule {
             &self.force_relaunch,
             &self.serving_tx,
             self.bus.get(),
-            "a slot reported impossible progress (>1.0)",
+            "the live engine reported it cannot serve (a slot's impossible progress, or its device failed)",
         );
+    }
+}
+
+/// The `/slots` body of the process serving the engine; `None` where no process serves it.
+async fn slots_body(process: Option<&dyn crate::inference::llama_server::ProcessOwner>) -> Option<serde_json::Value> {
+    match process {
+        Some(process) => process.slots_body().await,
+        None => None,
     }
 }

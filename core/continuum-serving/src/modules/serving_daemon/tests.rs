@@ -27,7 +27,8 @@ use crate::inference::planning::serving_plan::footprint::apply_kv_quantization;
 
 pub(super) const GB: u64 = 1_000_000_000;
 
-use crate::inference::llama_server::LlamaServerError;
+use crate::inference::engine_control::LlamaServerError;
+use crate::inference::llama_server::ProcessOwner;
 use std::sync::atomic::AtomicUsize;
 
 /// Fake serving control: counts serve() calls and reports nothing live
@@ -35,6 +36,7 @@ use std::sync::atomic::AtomicUsize;
 /// stub for the reconcile WIRING; the reconcile DECISION itself is tested in
 /// `inference::llama_server` against its own fake.
 pub(super) struct FakeServer {
+    heartbeat: crate::inference::engine_control::Heartbeat,
     serves: Arc<AtomicUsize>,
     idles: Arc<AtomicUsize>,
     ok: bool,
@@ -68,6 +70,7 @@ impl FakeServer {
             ok,
             idles: Arc::new(AtomicUsize::new(0)),
             smoke_ok: Arc::new(AtomicBool::new(true)),
+            heartbeat: crate::inference::engine_control::Heartbeat::External,
             wedge: Default::default(),
             slots_fp: Default::default(),
             paging_endpoint: None,
@@ -84,6 +87,12 @@ impl FakeServer {
 
 #[async_trait]
 impl LlamaServerControl for FakeServer {
+    fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat { self.heartbeat }
+
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::Roster
+    }
+
     fn paging_recovery_required(&self) -> bool {
         self.paging_endpoint
             .as_ref()
@@ -92,11 +101,6 @@ impl LlamaServerControl for FakeServer {
 
     fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
         Some(self.wedge.clone())
-    }
-
-    fn owned_serving_target(&self) -> Option<crate::inference::llama_server::OwnedServingTarget> {
-        self.verified_reads.fetch_add(1, Ordering::SeqCst);
-        None
     }
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
         if let Some(effect) = &self.probe_effect {
@@ -114,10 +118,10 @@ impl LlamaServerControl for FakeServer {
     async fn set_prompt_cache_limit(
         &self,
         _limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::llama_server::PromptCacheLimit, LlamaServerError> {
+    ) -> Result<crate::inference::engine_control::PromptCacheLimit, LlamaServerError> {
         // No daemon test here resizes the cache: the fake is an engine without the route.
         Err(LlamaServerError::PromptCacheRefused(
-            crate::inference::llama_server::PromptCacheRefusal::RouteMissing,
+            crate::inference::engine_control::PromptCacheRefusal::RouteMissing,
         ))
     }
     async fn active_adapters(&self, _target: &ServingTarget) -> Result<Vec<String>, LlamaServerError> {
@@ -147,7 +151,7 @@ impl LlamaServerControl for FakeServer {
     }
     async fn served_geometry(&self) -> Result<crate::inference::weight_residency::ContextGeometry, LlamaServerError> {
         // One sequence's worth of the fixed window above: the share these tests publish.
-        Ok(crate::inference::weight_residency::ContextGeometry { allocated_tokens: 11008, max_tokens_per_sequence: 11008, sequence_capacity: 1 })
+        Ok(crate::inference::weight_residency::ContextGeometry { allocated_tokens: 11008, max_tokens_per_sequence: 11008, sequence_capacity: 1, holding: crate::inference::weight_residency::KvHolding::Shared })
     }
     async fn served_lanes(&self) -> Result<u32, LlamaServerError> {
         // 0 = "this fake's /props names no slot count", i.e. nothing to compare
@@ -160,6 +164,14 @@ impl LlamaServerControl for FakeServer {
         // liveness-heartbeat tests) independently of the control plane; defaults
         // true (a healthy fake decodes).
         self.smoke_ok.load(Ordering::Relaxed)
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for FakeServer {
+    fn owned_serving_target(&self) -> Option<crate::inference::llama_server::OwnedServingTarget> {
+        self.verified_reads.fetch_add(1, Ordering::SeqCst);
+        None
     }
     async fn slots_body(&self) -> Option<serde_json::Value> {
         self.slots_reads.fetch_add(1, Ordering::SeqCst);
@@ -182,7 +194,9 @@ impl LlamaServerControl for FakeServer {
 pub(super) fn fake_model(id: &str) -> Model {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     Model {
-        weights_bytes: None,
+        // A real row carries its weights (stamped where the GGUF resolves); without them it has no footprint and a
+        // launch refuses it, since its geometry sizes the prompt cache (19f465f98f deleted the fixed CACHE_RAM_MIB).
+        weights_bytes: Some(9 << 30),
         mmproj_bytes: None,
         id: id.to_string(),
         name: None,
@@ -223,6 +237,13 @@ pub(super) fn fake_model(id: &str) -> Model {
 pub(super) fn test_catalog() -> Arc<ModelCatalog> {
     let reg = crate::model_registry::catalog::registry().expect("Rust catalog must validate");
     Arc::new(ModelCatalog::from_registry(&reg))
+}
+
+/// The daemon's serving state on a bus of its own: the real owner, isolated from the node's bus
+/// and from every other test's daemon.
+pub(super) fn test_serving() -> crate::inference::llama_server::ServingState {
+    crate::inference::llama_server::ServingState::on(&continuum_sage::component::Bus::new(), ServingSnapshot::empty())
+        .expect("test: a fresh bus has no serving writer")
 }
 
 pub(super) fn test_resource_daemon() -> Arc<ResourceDaemon> {
@@ -298,7 +319,7 @@ async fn cancelled_exclusive_teacher_restores_real_owned_child() {
 // inputs, a real child, and the actual HTTP checkpoint acknowledgement.
 #[cfg(windows)]
 pub(crate) async fn exercise_cancelled_exclusive_teacher(
-    server: Arc<dyn LlamaServerControl>,
+    server: Arc<crate::inference::llama_server::LlamaServerProcess>,
     generation: crate::inference::slots::EngineGeneration,
     root: &str,
     checkpoint_http: JoinHandle<()>,
@@ -430,14 +451,14 @@ pub(crate) async fn exercise_cancelled_exclusive_teacher(
     );
 }
 
-pub(super) fn daemon_with(server: Arc<dyn LlamaServerControl>) -> ServingDaemonModule {
+pub(super) fn daemon_with<T: LlamaServerControl + ProcessOwner + 'static>(server: Arc<T>) -> ServingDaemonModule {
     daemon_on_card(server, 53 * GB)
 }
 
 /// The same daemon on a card of a chosen size — the host floor is derived from
 /// PHYSICAL VRAM, so a test about "a genuinely small box" must give it one.
-pub(super) fn daemon_on_card(
-    server: Arc<dyn LlamaServerControl>,
+pub(super) fn daemon_on_card<T: LlamaServerControl + ProcessOwner + 'static>(
+    server: Arc<T>,
     vram_bytes: u64,
 ) -> ServingDaemonModule {
     daemon_on_authority(server, vram_bytes, test_resource_daemon())
@@ -446,8 +467,8 @@ pub(super) fn daemon_on_card(
 /// The harness daemon over a memory authority the test drives (its capacity source, its
 /// leases, its consumers): the owner-to-planner boundary (`host_budget_snapshot`) then reads a
 /// board the test controls.
-pub(super) fn daemon_on_authority(
-    server: Arc<dyn LlamaServerControl>,
+pub(super) fn daemon_on_authority<T: LlamaServerControl + ProcessOwner + 'static>(
+    server: Arc<T>,
     vram_bytes: u64,
     resource_daemon: Arc<ResourceDaemon>,
 ) -> ServingDaemonModule {
@@ -457,9 +478,10 @@ pub(super) fn daemon_on_authority(
         gpu,
         system,
         resource_daemon,
-        server,
+        crate::inference::llama_server::Served::by_process(server),
         test_catalog(),
         test_pin_store(),
+        test_serving(),
     );
     // Every harness daemon OWNS its demand pool: a private working set and an empty
     // leased-in ring. Both are process globals in production and shared by every test
@@ -532,8 +554,10 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,
+        vision_sidecar_window: None,
         loading_model: None,
         held_for: None,
+        no_model: None,
     }
 }
 

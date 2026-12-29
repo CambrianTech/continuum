@@ -37,6 +37,22 @@ pub(super) struct Lesson {
     pub unlisted: Vec<u32>,
 }
 
+/// What a belief review covered: the beliefs the request LISTED, never all she holds. A list cut to fit the
+/// served slot reviews only its kept head, and the rest wait for a later pass.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Reviewed {
+    pub reviewed: usize,
+    pub superseded: usize,
+}
+
+impl Lesson {
+    /// The review this lesson is the verdict of, for a request that listed `listed` prior beliefs: `None` when it
+    /// listed none, so nothing was reviewed whatever she holds.
+    pub(super) fn reviewed(&self, listed: usize) -> Option<Reviewed> {
+        (listed > 0).then_some(Reviewed { reviewed: listed, superseded: self.supersedes.len() })
+    }
+}
+
 impl DistilledLesson {
     /// The format the request asks the engine to hold the answer to, for a request that lists
     /// `listed` prior beliefs: `supersedes` can name each of them at most once and nothing else

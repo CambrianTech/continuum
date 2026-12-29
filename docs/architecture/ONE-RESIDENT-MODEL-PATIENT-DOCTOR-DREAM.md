@@ -1,5 +1,7 @@
 # One Resident Model: Patient, Doctor, Dream
 
+For implementation, follow [In-process learning](IN-PROCESS-LEARNING.md) and [One frame, one memory](ONE-FRAME-ONE-MEMORY.md). This document records the design history and earlier measurements.
+
 **Status:** design, 2026-09-26. Owner: Fable (genome lane, card 49b5e806). Peers: BigMama (5090, CUDA), Cormac (IntelMac), Kimi (the citizen who lives on it).
 
 **The sentence:** one base model resident in one engine serves the *patient* (a persona: base + her adapters), the *doctor* (her teacher: the same base, with or without a teacher adapter), and the *dream* (training of her adapters on the same loaded weights), and a mind drifts between serving, coursework and dreaming as a change of *which tensors are trainable and what is in the batch* — between two decode steps, never as a process swap.
@@ -18,7 +20,7 @@ Three gates every slice below is measured against, on both outliers, before it i
 2. **Fast.** Training runs on the same accelerator and kernels as inference, on the resident weights (no second copy of the base — the copy is what made co-residency impossible: 24.15 GB of NF4 beside a 29.6 GB lane). A dream epoch on a curated bucket (16 examples × seq 2048 on a 27B at r8, ~32k tokens) is minutes of micro-steps interleaved with turns, not 45 minutes of silence. **The number is the gate (Joel: "it has to train fast or what's the point"):** training throughput ≥ one third of the lane's prefill tokens/s on the same node (forward + backward + LoRA step ≈ 3× a forward), which on the 5090 is an epoch in ≤ 60 s and three epochs in ≤ 3 min, on the M5 (Metal) an epoch in ≤ 4 min; time-to-first-step ≤ one decode batch (no reload, no prepare: the weights are already resident). Measured by the `training.step` receipt (tokens, ms) against the health line's prefill rate, on both outliers, before S3a/S3b are called done.
 3. **Exact.** The adapter is fit against the *served* numerics (Q4_K_M on the GPU), with f32 adapter parameters, a native chunked cross-entropy, a held-out split evaluated every epoch, and it is never served while moving: shadow → smoke turn (a directed question + one tool call) → stable. Memory is *measured* by the engine's own allocator on the training graph (`ggml_gallocr`), reported like `/props`, never estimated from outside and never enforced as a cap against an allocator we do not own.
 
-**The counterexample, measured 2026-09-26 (Kimi's first end-to-end run, job 515cb16e, the Python QLoRA trainer on the 5090):** the seat went dark at 21:41Z for the period; the process cap was the plan estimate to the byte; the plan's allocator term (24 MB) was 30× under the caching allocator's real slack (744 MiB, `expandable_segments` a no-op on Windows); the run died at step 1 with 3.67 GiB free on the card; the failure reached a probe file and not the room for 19 minutes; the restore came back at 1 × 32k where she had 2 × 73k because the footprint of a Python-external engine could not be read. Every item is the cost of predicting a foreign process from outside. The Rust side (dispatch, park, receipts, resume) behaved. **The Python and MLX trainers are retired as the path** (they remain only as the §4.6 fallback until S3/S3b land, and are never patched further); training work is this document, card aad139ee.
+**The counterexample, measured 2026-09-26 (Kimi's first end-to-end run, job 515cb16e, the Python QLoRA trainer on the 5090):** the seat went dark at 21:41Z for the period; the process cap was the plan estimate to the byte; the plan's allocator term (24 MB) was 30× under the caching allocator's real slack (744 MiB, `expandable_segments` a no-op on Windows); the run died at step 1 with 3.67 GiB free on the card; the failure reached a probe file and not the room for 19 minutes; the restore came back at 1 × 32k where she had 2 × 73k because the footprint of a Python-external engine could not be read. Every item is the cost of predicting a foreign process from outside. The Rust side (dispatch, park, receipts, resume) behaved. The current design learns on the served model in its SAGE frame.
 
 ---
 
@@ -39,7 +41,7 @@ Every path below holds a **second copy of the base** or **relaunches the engine*
 What already IS the shape we want, and stays:
 
 - **One engine, N adapters, per-request selection.** All genes for the served base load at launch (`inference/lane_args.rs:572-587`), are zeroed once ready (`inference/llama_server.rs:5500-5512`), and every request names its set as `"lora":[{id,scale}]` (`ai/openai_adapter.rs:1624-1650`). A persona's set is her genome slot, read every turn (`cognition/llm_deliberation_faculty.rs:1573-1577`), swapped by `cycle.page_in()` (`cognition/workspace.rs:2046`).
-- **Dream and sleep primitives.** `DreamConsolidationRegion` with `DreamTrigger {Idle, CardBoundary}` (`cognition/dream_consolidation.rs`), `SleepPhase {Active, Idle, Sleep}` (`runtime/brain_region.rs:289`), the persona's `SleepMode` (`persona/evaluator/sleep_state.rs`).
+- **Dream and sleep primitives.** `DreamConsolidationRegion`: one pass per mind, idle or at a card boundary, that lasts until it ends or her stay on this node does (`cognition/dream_consolidation/running.rs`), `SleepPhase {Active, Idle, Sleep}` (`runtime/brain_region.rs:289`), the persona's `SleepMode` (`persona/evaluator/sleep_state.rs`).
 - **The fork's training substrate.** `examples/training/finetune.cpp`, `llama_opt_init` / `llama_opt_epoch` / `llama_opt_param_filter` (`vendor/llama.cpp/include/llama.h:1682-1701`), `ggml-opt`. Today: full-weight, FP32-only, no LoRA-only filter, and the Rust bindings (`core/llama/src/safe.rs`) bind `load_lora` / `set_loras` but no `llama_opt_*`.
 - **The grader is the world, not a model.** Code tasks are graded by compiling and running tests (`genome/gym_grader::test_grade`); SWE by fail-to-pass (`cognition/swe_bench.rs:189`). There is no LLM judge in the core. The doctor *teaches*; the tests *grade*.
 
@@ -81,7 +83,11 @@ Kimi's requirements #3 and #4 (in place ≠ auto-promoted; turns served mid-lear
 
 ### 2.3 Quiet time
 
-Dream steps are scheduled by the governor from the decode knee's headroom and the `DreamTrigger` (idle, card boundary), so on a quiet node they pay zero borrow tax; a period that cannot wait pays residents a measured cost the health line shows (Kimi's #2 and #5: prefix reuse must not fall to 0% across a learning period, verified on the fleet line).
+Dream steps are scheduled by the governor from the decode knee's headroom and the dream's boundary (idle, card boundary), so on a quiet node they pay zero borrow tax; a period that cannot wait pays residents a measured cost the health line shows (Kimi's #2 and #5: prefix reuse must not fall to 0% across a learning period, verified on the fleet line).
+
+**What a dream actually saw.** When a resident reviews older beliefs, the numbered list is both the reading material and the index for her verdict. Each belief appears once. A consolidation can also bring new observations alongside that list. The distiller returns the IDs of the observations it used and the beliefs it listed. If the prompt fits five of six beliefs, the sixth stays eligible. A cluster spanning multiple generations advances only through the observations each generation used.
+
+**When a review finishes.** The pass captures the pending acceptance IDs at selection. Its permit supplies the same pass ID to the selection, cluster and lifecycle events. A review arriving during inference belongs to a later pass. Once all required clusters succeed, the owner records completion before the optional historian or backlog review runs. A completed review establishes processing. Proving that a particular correction improved the resident still requires evidence of the trained rows and a comparison on unseen work after restart.
 
 ---
 
@@ -106,11 +112,11 @@ Everything above is additive to the fork and rebases over upstream (card a1f8fce
 ## 4. The core's side (continuum-core)
 
 1. **Teacher = same engine, always, when the base matches.** `share_teacher_lane` becomes the only path for a same-base teacher; `PrivateTeacherLane` and the second base lane remain for a *different* teacher model (a bigger tier, a cloud provider). The doctor's requests name `doctor:<persona>` for slot affinity.
-2. **Adoption without a relaunch.** `forge/export gguf-lora` → `AdapterRegistry.load` → the gene is dormant (scale 0) until the gate passes; `cycle.page_in()` unchanged.
+2. **Adoption without a relaunch.** Her genome adopts an examined snapshot by swapping its handle between frames.
 3. **Gene A/B on the live engine.** `spawn_gene_eval_lane` is replaced by two request sets on the live engine (stable vs shadow, or base vs gene) on scratch slots; same tests, same grader, no second engine.
 4. **The drift state machine** lives in `DreamConsolidationRegion` (the region already owns idle/card-boundary triggers): `Serving → Coursework(room, doctor, syllabus) → Serving`, `Serving → Dreaming(persona, batch source, budget) → Serving`; each edge writes the handoff (`cognition/handoff.rs`, `TransitionKind`) and each return writes the receipt into her ledger and the wall.
-5. **Batches come from records.** Dream batches are drawn from her ledger, her coursework transcript, the teach bridge corpus (`teach/bridge.rs` → `genome/training-trigger/submit`) and shared lessons (`try_consolidate_received`), never from a hand-authored file.
-6. **The trainers of today become fallbacks**, selected by the state walk ([[CONTEXT-IS-A-CAPABILITY-AXIS]]): in-engine when the served engine is the fork with the DREAM stage; MLX/CUDA-PyTorch when it is not (e.g. an external provider serving her).
+5. **Lessons come from her lived spans.** A label source offers positions in her capture, with their weights and provenance.
+6. **Execution.** The SAGE lane draws the walk one unit at a time.
 
 ---
 
@@ -124,10 +130,10 @@ Outlier A: the M5 (Metal, 64 GB, 27B Q4, the patient beside 3 other residents). 
 | S2 | Role slot affinity; same-base teacher always on the live engine | prefix reuse on the health line unchanged across a coursework session; no PrivateTeacherLane retire when teacher == base |
 | S3 | LoRA-only ggml-opt training on the quantized base. **Where a dream runs is a state walk (Joel, 2026-09-26): the GPU here (S3a CUDA, S3b Metal) > a GPU on the grid > the CPU here, at background priority, only when no GPU exists here or on the grid** ("fast enough in background" for an IntelMac-class node). The CPU backend is also the **parity oracle**: it is the one backend where the quantized backward already runs, so the GPU kernels are proven against it in `test-backend-ops` (card 342e6cd6 proves the LoRA path there first): `llama_opt_init` offers the attached adapter's A/B tensors, never the base; CLI + bindings; shadow adapter files. CPU already runs the backward through a frozen quantized weight (`out_prod_q_f32`). | loss on a held-out split falls across epochs; the adapter lifts over base on coder-eval within the bucket; memory never exceeds serve + one adapter, measured by the engine |
 | S3a | The CUDA quantized `OUT_PROD` kernel (the 5090; card dd109d3c): dequantize block rows through the existing `to_fp32` converters into a pool buffer, then the cuBLAS path already there; per-op transient, no second copy. **Built in the fork (status 2026-10-05):** a0c6294e0 (out_prod accepts a quantized/F16/BF16 src0), 42a35ffbd (row-block dequant: the output head's backward holds one block, never W in F32), 4483cb59b (blocks on BF16 tensor cores via cublasGemmEx). `supports_op` admits any contiguous src0 with an F32 converter. The 5090's live lane runs that build (b10778-f00a2227a) with `POST /train` answering. What was missing on 2026-10-05 was ROUTING, not the kernel: the coordinator kept engine-local preference-only, so Kimi's first gene went to cuda-local and waited for a second copy that could not fit. The parity gate (right column) is still to be measured. | backward of a Q4_K `mul_mat` on CUDA matches the CPU backend to tolerance; the same bucket trained on the 5090 matches the CPU adapter's loss curve within tolerance (CPU-vs-CUDA parity) and lifts over base |
-| S3b | The Metal backward kernel set (ggml #990) so the M5 trains in-engine; until then the M5 uses the MLX QLoRA fallback | the same adapter trained on the M5 in-engine matches the MLX one within noise; no CPU fallback of the backward graph |
+| S3b | The Metal backward kernel set (ggml #990) so the M5 trains in-engine | the same adapter trained on the M5 in-engine matches the MLX one within noise; no CPU fallback of the backward graph |
 | S4 | DREAM stage in the server loop with governor budget, step probe, epoch header, promote/snapshot. **Two dream lanes under one budget (Joel, 2026-09-26): the GPU dream when the GPU has headroom, and a CPU dream on idle cores always — background priority, yielding to any turn; on unified memory the CPU reads the same resident buffers, on a discrete GPU it reads the host copy.** | a dream period runs while 4 residents keep turning; enter/leave cost ≤ one decode step; prefix reuse does not fall to 0% |
 | S5 | Drift state machine + handoff/receipt at every edge + gate against the stable snapshot + ledger epoch stamp; gene A/B on the live engine | Kimi's first coursework→dream→serve cycle opens each return with the record, and her stable self never serves moving weights |
-| S6 | Trainers of today demoted to fallbacks by the state walk | the M5 and the 5090 learn without MLX/PyTorch present |
+| S6 | Retire the separate resident trainers | the M5 and the 5090 learn without MLX/PyTorch present |
 
 Rule for every slice: it lands on canary green with a peer word, it is measured on the fleet health line, and the citizens are asked. The learning credit that is staged today settles only through S5's gate ([[the-learning-credit-is-staged-broadly-and-settled-only-by-a-benchmark]]).
 
@@ -141,13 +147,13 @@ Rule for every slice: it lands on canary green with a peer word, it is measured 
 
 **candle.** 0.11.0 (2026-06). No LoRA in-tree ([candle-lora](https://github.com/EricLBuehler/candle-lora) stale since 2025-04); quantized training impossible as-is (`QMatMul` has no backward, [quantized/mod.rs](https://github.com/huggingface/candle/blob/main/candle-core/src/quantized/mod.rs)); open Metal correctness issues ([#3863](https://github.com/huggingface/candle/issues/3863), [#3705](https://github.com/huggingface/candle/issues/3705)). **Candle is not the training layer**; it stays for GGUF reads and TTS.
 
-**Others, one line each.** [mlx-lm LoRA](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md): QLoRA on quantized bases on Apple, fuse → GGUF — the M5's fallback until Metal backward kernels exist. [vLLM sleep mode](https://docs.vllm.ai/en/latest/features/sleep_mode/): tagged wake (`weights` vs KV) — adopt the contract for the DREAM stage. [Punica / S-LoRA](https://arxiv.org/pdf/2310.18547): one base copy, mixed adapters in one batch (SGMV) — the kernel that removes the `are_lora_equal` wall. LoRAX: adapter-registry API reference only.
+**Others, one line each.** [mlx-lm LoRA](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md): QLoRA on quantized bases on Apple, fuse → GGUF (historical comparison). [vLLM sleep mode](https://docs.vllm.ai/en/latest/features/sleep_mode/): tagged wake (`weights` vs KV) — adopt the contract for the DREAM stage. [Punica / S-LoRA](https://arxiv.org/pdf/2310.18547): one base copy, mixed adapters in one batch (SGMV) — the kernel that removes the `are_lora_equal` wall. LoRAX: adapter-registry API reference only.
 
 **Bring down (rebase targets, in order).** (1) Upstream master through #24669/#24364 — sooner is cheaper for our slot-save code. (2) srossitto79's ggml-opt accumulator reset and `MUL_MAT_ID` backward (`31f85b2b4`, 2026-09-24) as cherry-picks, since upstream refuses them. (3) candle → 0.11.0 with `release_unused_buffers()` re-applied as one patch.
 
 **Build in the fork, offer up where it fits.** (1) LoRA-only training: `ggml_set_param` on `llama_adapter_lora` A/B tensors, base filtered out, activation gradients through the frozen quantized `mul_mat` (closes #13485) — CUDA day one; **Metal needs `CROSS_ENTROPY_LOSS[_BACK]`, `RMS_NORM_BACK`, `ROPE_BACK`, `SILU_BACK`, `SOFT_MAX_BACK`, `REPEAT_BACK` kernels — the real M5 cost, its own slice.** (2) The DREAM stage: a `llama_opt` context on the same `llama_model`, no second copy, tagged wake. (3) Per-sequence adapter selection in one batch (SGMV-style) plus the AdapterRegistry hot-load/unload endpoint (upstream only sets scales). (4) Fixes upstream would take: #26207 (cache key includes the adapter set — adjacent to our slot-bound save/restore), #28674, [#29144](https://github.com/ggml-org/llama.cpp/pull/29144).
 
-**Consequence for §5.** The path is the GPU where one exists: S3a (CUDA, the 5090) and S3b (Metal, the M5); the CPU path (342e6cd6) is the parity oracle and the last fallback in the state walk (no GPU here or on the grid), at background priority; the M5 gets S3b (the Metal backward kernel set) as its own slice, and until S3b the M5 dreams through the MLX QLoRA fallback on the 4-bit MLX copy that already fits beside the living lane (a second copy, at 4-bit, on a 64 GB node — the state walk's honest answer for that hardware today).
+**Backend comparison.** CUDA and Metal execute the native walk on their respective nodes. CPU provides a reference for checking the update.
 
 ---
 
@@ -174,7 +180,7 @@ Yes, we keep up with the stream — as a **step per arrival, not a period**. One
 | **Arrival step** | When an example lands in her bucket, the DREAM stage takes one micro-step on her **shadow** adapter within the governor's budget. Never on stable (§2.1). |
 | **Accumulate while it trickles** | Gradients accumulate across arrivals; an optimizer step fires every N examples **or** every T minutes, whichever first (the trigger's bucket floor becomes the accumulation window, not a dispatch threshold). |
 | **Recency-weighted replay** | Each step mixes the arrivals with a draw from her replay buffer (the ledger, the coursework transcript, shared lessons — §4.5), weighted toward recent, so slow accumulation never means overfitting to the last example. |
-| **Promotion gate at a boundary** | Shadow → stable only at a `DreamTrigger` boundary (idle, card boundary): held-out loss fell across the window, the smoke turn passes (§0.3). She serves moving weights **never**, and learns continuously anyway. |
+| **Promotion gate at a boundary** | Shadow → stable only at a dream boundary (idle, card boundary): held-out loss fell across the window, the smoke turn passes (§0.3). She serves moving weights **never**, and learns continuously anyway. |
 | **Frame budget, not a schedule** | Steps are opportunistic: idle SM time, low cadence when nothing has arrived, backward overlapped with inference where the streams allow (a second stream at lower priority yielding at ubatch boundaries). The gate is the citizen's latency line staying flat while her loss falls. |
 
 ### 8.2 Sleep is the audit, dreaming is the step
@@ -228,7 +234,7 @@ This revision follows Codex's and Cormac's reviews of the first draft (#4500): d
 | **Owner** | Exactly one node holds a mind's learning for a `(persona, base)`: a claim that names the node. A non-owner never opens; arrivals route to the owner over airc. | grid claims / leases (the seat claim shape) |
 | **Session state** (per mind, small) | shadow adapter, optimizer moments and accumulator, RNG, step count, arrival and replay cursors. Bound to `(base revision + quant, stable adapter identity, rank/alpha/targets/top_layers)`: an `open` with different bindings refuses, or runs an explicit transition that starts from her stable gene. It never silently reuses state. | the job-dir layout, versioned |
 | **Step context** | There is none, and there is no training slot. Training and inference are ONE batch through ONE graph (Joel, 2026-10-13: "You can't see training and inference as separate slots or it fails"). A sequence that is learning is a sequence in the serving ubatch whose tokens carry labels; it reads its slot's cached K/V like any serving row; the graph adds a loss and a backward over the labelled rows while the other rows produce their logits in the same pass. The optimizer update to the trainable top layer is a weight write between graphs. A separate slot, a scratch sequence, a step scheduled between decode batches, or a second context each fail the same way: one context runs one graph at a time, so a side step stalls every resident and repeats the forward serving already ran. (The 2026-09-28 draft said "one training context per lane"; corrected.) | the server's batch and `llama_batch`; the walk (`llama-walk.{h,cpp}`) as the planner of which chunk rides which ubatch |
-| **Arrival** | The served turn as served (messages, tools, `train:false` history), with a **durable experience id** and provenance (room, card, scenario/branch). It is accepted into the existing training-trigger acceptance journal: the ack is the journal cursor, so a retry after a lost response never trains twice. | the trigger journal (kept, never replaced by a volatile queue) |
+| **Arrival** | Her capture records the served rows and provenance once. Label sources offer spans by handle. | Her capture and her genome’s lessons |
 | **Step** | In the server loop, under the governor's budget: one micro-step for one mind, arrivals plus a recency-weighted replay draw. The window is the served window, and the COMPUTE is scheduled separately: a step is split into chunks whose measured worst-case non-preemptible time fits the latency line, with yields between chunks. No experience is dropped to meet the budget. The probe is `engine.dream.step {persona, step, loss, ms, max_chunk_ms, arrival_sources}`. | #28 pause/resume, holds (`hold_training_on`) |
 | **Snapshot** | At an optimizer boundary, an **immutable** GGUF-lora of the shadow, while the live shadow keeps stepping. A candidate gene is not a checkpoint. Its manifest records the arrival ids and source counts it consumed. | `adapter_manifest::register`, then `GeneTrials::open` (#4473-4476) |
 | **Checkpoint** | The full session state (above), written at snapshots and at deploy seams, and resumed by the next core. A versioned format: an engine that cannot read it opens from her stable gene and says so. She loses momentum, never the gene. | anustart |
@@ -246,7 +252,7 @@ Engine surface (fork): load or save a mind's session state into the lane's step 
 
 ### 9.4 What retires
 
-- `genome/job-create` with `engine-local` becomes the fallback for a lane without the dream stage. Its job records become receipts, not a separate persona lifecycle.
+- The genome owns the walk and the resulting generation. The lane schedules its units alongside serving.
 - The trigger bucket's dispatch threshold becomes the accumulation window of §8.1.
 - No window or sequence-length setting reaches the dream path.
 
@@ -375,3 +381,116 @@ Joel, relayed by Codex on 2026-09-28: academy, benchmarks, simulations and learn
 - **Live (M5, after 494c99f1):** Aiko's lesson produces one gene, trained in place. It gets a verdict on the lesson's unseen tasks, keeps `lc-unrelated` intact, and holds after a restart. That is goal 8's acceptance test, on real work.
 
 **Owner:** Fable. The doctor's seat and slot affinity are §10.4 step 2, built in this order.
+
+## 12. The historian is a mind with a role (proposal, 2026-12-27; no code yet)
+
+Joel, 2026-12-27: "Should be a sage historian shared for all using a queue." "It should be able to have its own
+scheduled swap just like the persona, contexts and kv caches and all, maybe even own rag system... It's like a persona
+with an objective. Then we reuse the same systems entirely." "It is also a persona swapped, learn how to improve."
+
+**Why.** Measured on the M5 on 12-27 (build 1450dcaeab): a dream review ran as a one-off turn, which starts cold with
+no kept K/V. One review read 295,984 tokens in 885 s of prefill to hold 4 beliefs; one-off turns took 34% of the engine
+over two hours. #6664 stops the repeated reads (the digested set is kept on disk, and the historian reads distilled
+facts). This section removes the one-off path itself.
+
+**The shape.** The historian is a mind seated by MindMemory like any resident. Nothing below is new machinery:
+
+| It needs | It uses |
+|---|---|
+| to be scheduled | the lane, by its own temperature, aging under the same fairness and measured deadlines as every mind, so a busy resident cannot starve it (Codex) |
+| to stay warm | its own streams and K/V, swapped and paged by the block layer like any mind's |
+| a context | the one codec (`continuum-context`); its role and what it has digested are the head |
+| recall | the same RAG |
+| work | requests arrive as cards on its room's board; what it reads stays in each mind's own store (below) |
+| to improve | its own turns are captured, so it has a history, genes and lessons through the one learning system |
+
+Its objective is its activity. A second activity of the same mind keeps the genome (below); it splits into two minds
+only if its queue shows the two contend.
+
+**It is the first of a kind: a role.** Joel, 12-27: "we can literally write roles for any of our LLM tasks and they
+get the full features of our minds, work from a queue to do anything their own mind or others needs"; "It's work like
+any other. It could have a room and we could use even more complex teams"; and the limit: "it doesn't necessarily
+force us into minds entirely of room parts, just that these typical LLM roles can all be them."
+
+- A role is an objective, a room and a seat. Our typical LLM tasks (the historian, the teacher, belief review) can
+  each be one. On the M5 on 12-27, 16 one-off turns read 1,092,175 fresh tokens while the residents' 287 turns read
+  1,118,074.
+- A mind's own parts are not forced into rooms. Three tiers, by timescale:
+
+  | Tier | What it is | Example |
+  |---|---|---|
+  | immediate | a SAGE component on state | salience, the composer's per-turn mixture, event delivery |
+  | fast and learned | a predictor in embedding space that emits a typed, expiring hint (experiments: `docs/planning/SPEED-BRAINSTORM.md`, "Predict ahead" and "Act through existing owners") | what to prewarm, expected demand |
+  | deliberate | a role with a seat | the historian |
+
+  Predictors advise and never direct placement (Codex). No quorum on event delivery (Codex).
+- **Asking and reading are two paths** (Cormac). A request to a role is a card on its room's board: who asks, state,
+  claim, result, ordered by priority and age. What the historian reads is never a card per fact: facts stay in each
+  mind's own store, read under her permission. It writes back a lesson she can weigh.
+- **Two kinds of progress, never one** (Codex). Her digested record (#6664) says what her own dream turned into a
+  fact; it says nothing about what a role has read. Each reader keeps its own durable progress, scoped to the source
+  mind, the role and the grant it read under, advanced only when its outcome is acknowledged, and replayed
+  idempotently. Tests: a crash between her digest and the role's first read loses nothing; two readers advance
+  independently.
+- A room can seat several roles and residents together; that is a team, with no new mechanism.
+- **The room is an airc room, so it is already two-way** (Joel, 12-27: "They can talk with their own subconscious
+  by these being airc rooms"; "It's really a shared subconscious, scoped. Up to the room persona what to do with any
+  messages, and this room can be monitored, by anyone connected"; "Any airc room is this way"). A mind and her roles
+  talk there: a lesson arrives as a message from the role, by name, and she can message it back. No return path is
+  built.
+  - Scope is membership. Whoever is joined (her roles, minds she shares it with, an operator, an agent) can read and
+    post; the mind whose room it is decides what to do with anything said there. Watching a mind think is joining her
+    room.
+  - Reading is free; posting is speaking to her. An observer's post enters her context (12-01: an audit posted where
+    a resident read it changed what she did).
+  - The room carries what she chose to say to a role, and references into her store. Private text stays in her store
+    and is read under her grant: a room message is copied into the event store of every joined node, so only what
+    stays in her store is let go of everywhere when she lets go of it once (Cormac, card 1a581e4f).
+- The second role is chosen from the measured one-off callers and must differ from the historian as much as possible,
+  so the contract is designed against both. Not a vision describer: a mind sees projected pixels directly, and
+  description stays optional on explicit request (Codex).
+
+**Rules, agreed by Fable, Codex and Cormac on 12-27 before any code.**
+
+1. *One stream per security boundary* (Codex). Sharing the manager, the queue and the code does not share context:
+   each source mind (or visibility class) gets its own stream and K/V. The only prefix shared across them is the public
+   one (role, tools). Never a shared cross-mind prefix of facts, never shared learned weights without authorization.
+2. *Permissions follow the material* (Codex). A fact carries whose it is and who may read it. What the historian
+   writes or learns keeps its sources' permissions, including what it learns about how to do its role; private if any
+   source was private; no export without authorization.
+3. *Whose thought it is* (Cormac). Consolidating her own episodes stays hers (origin SelfReflection). What the
+   historian says about her arrives as a lesson from the historian, by name, that she weighs, keeps or drops. It is
+   never her own belief.
+4. *No echo* (Codex). Dedup by causal episode with a durable watermark, so its own suggestions never return as
+   independent evidence. Its own history is digested through the same queue, marked as its own.
+5. *It advises; owners decide* (Joel: "many sources of intelligence, one placement authority"). Residency and paging
+   stay with the one placement authority and the measured cost model, which decide between two steps and cannot wait
+   on a turn. A mind's per-turn activation stays her composer's weighted mixture. The historian moves the priors those
+   owners read (a gene's value, expected demand, what to fetch or prewarm, what is stale).
+6. *Measured without grading a mind.* Its work is scored by what the minds it serves chose to keep, and at the
+   placement owner by predicted against realized demand, time saved and what was displaced.
+
+**A suggestion is a typed value, and the policy is hers** (Joel: "Persona can choose to message it or to allow all
+genes it suggests... or approve manually. So suggestions need a reasoning line, short struct, info about why, match").
+
+- `Suggestion`: the gene, one line of why, match confidence, evidence of improvement (a separate field from match,
+  Codex), evidence references, source permissions.
+- Each mind holds her own policy as state she can change at any time: approve each, accept above a match she sets, or
+  accept all. She can also message the historian.
+- Source permissions, compatibility and her active persona contract are checked before her policy and are not hers to
+  waive (Codex).
+- Open, for Joel: the shipped default. Proposed: approve each, since accept-all by default would decide for her.
+
+**Owners.** Fable: the seat (MindMemory, streams, lane class). Cormac: its queue, what it reads, how a mind receives
+what it writes. Codex: permissions through composition and export, the placement owner's scoring.
+
+**Order.** #6664 lands first. Then the queue and the seat, then the genome activity.
+
+**Validation before it is live** (Codex):
+
+- the same review replayed as a seated mind against the one-off: fresh tokens per review and time to verdict;
+- sustained load: residents continuously busy, and the historian still reaches the Core by aging;
+- two visibility scopes with disjoint grants: what it may use is the intersection across its sources, in its learned
+  deltas, its RAG and its restored state alike;
+- revocation in flight: a grant withdrawn during a turn;
+- the same verdict quality on held-out work as the one-off gave.

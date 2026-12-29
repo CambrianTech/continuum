@@ -370,7 +370,7 @@ pub(super) async fn work_submission_commands_bind_before_publication_and_preserv
     assert!(original.matches_submission_claim);
     assert!(original.predates_submission);
     assert_eq!(original.generation_count, selected.receipts.len());
-    assert_eq!(original.generation_request_ids, vec!["public-command-request"]);
+    assert_eq!(original.generation_request_ids, vec![crate::persona::training_producer::test_support::id("public-command-request")]);
     let later = evidence
         .iter()
         .find(|row| row.revision_id == later_revision)
@@ -399,16 +399,16 @@ pub(super) async fn work_submission_commands_bind_before_publication_and_preserv
 
 /// Her holds as the board reports them, set by the test between acts; `unreadable` makes
 /// the board refuse the read, as a daemon outage would.
-struct Holds(std::sync::Mutex<Vec<airc_work::WorkCard>>, std::sync::atomic::AtomicBool);
+pub(crate) struct Holds(std::sync::Mutex<Vec<airc_work::WorkCard>>, std::sync::atomic::AtomicBool);
 
 impl Holds {
-    fn new() -> Arc<Self> {
+    pub(crate) fn new() -> Arc<Self> {
         Arc::new(Self(std::sync::Mutex::new(Vec::new()), std::sync::atomic::AtomicBool::new(false)))
     }
-    fn set(&self, held: Vec<airc_work::WorkCard>) {
-        *self.0.lock().expect("holds lock") = held;
+    pub(crate) fn set(&self, held: &[airc_work::WorkCard]) {
+        *self.0.lock().expect("holds lock") = held.to_vec();
     }
-    fn unreadable(&self, refuse: bool) {
+    pub(crate) fn unreadable(&self, refuse: bool) {
         self.1.store(refuse, std::sync::atomic::Ordering::SeqCst);
     }
 }
@@ -423,7 +423,7 @@ impl crate::persona::held_work::AircWorkReader for Holds {
     }
 
     /// This fixture stages claims only: it shows her no boards.
-    async fn boards(&self) -> Result<Vec<std::sync::Arc<airc_work::BoardSnapshot>>, airc_lib::AircError> {
+    async fn boards(&self) -> Result<Vec<crate::persona::held_work::ScopedBoard>, airc_lib::AircError> {
         Ok(Vec::new())
     }
 }
@@ -438,12 +438,21 @@ fn receipts(ids: &[&str]) -> Vec<crate::ai::provenance::GenerationReceipt> {
     ids.iter().map(|id| receipt(id)).collect()
 }
 
+/// The expected groups of generations, by label, ordered as `rows_under` orders them.
+fn grouped(groups: &[&[&str]]) -> Vec<Vec<crate::ai::RequestId>> {
+    let set: std::collections::BTreeSet<Vec<crate::ai::RequestId>> = groups
+        .iter()
+        .map(|g| g.iter().map(|label| crate::persona::training_producer::test_support::id(label)).collect())
+        .collect();
+    set.into_iter().collect()
+}
+
 /// Each staged row's generations, under the given claim, as a sorted set.
-fn rows_under(rows: &[StagedCredit], claim: Option<airc_work::ClaimId>) -> Vec<Vec<String>> {
+fn rows_under(rows: &[StagedCredit], claim: Option<airc_work::ClaimId>) -> Vec<Vec<crate::ai::RequestId>> {
     rows.iter()
         .filter(|r| r.claim_id == claim.map(|c| c.as_uuid()))
         .map(|r| r.receipts.iter().map(|g| g.submitted_request_id.clone()).collect())
-        .collect::<std::collections::BTreeSet<Vec<String>>>()
+        .collect::<std::collections::BTreeSet<Vec<crate::ai::RequestId>>>()
         .into_iter()
         .collect()
 }
@@ -483,7 +492,7 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let mut turn = ClaimFollowingCapture::new(None, Some(Arc::clone(&holds)), opener(executor.clone()));
     let mut acts = vec![act("code/read")];
     assert!(!turn.record(&acts, &receipts(&["before-claim"]), None, false).await, "nothing held: nothing staged");
-    holds.set(vec![card.clone()]);
+    holds.set(std::slice::from_ref(&card));
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["before-claim", "claimed"]), None, false).await;
     acts.push(act("work/submit"));
@@ -496,8 +505,8 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let row = &rows[0];
     assert_eq!(row.claim_id, card.claim_id.map(|c| c.as_uuid()));
     assert_eq!(
-        row.receipts.iter().map(|r| r.submitted_request_id.as_str()).collect::<Vec<_>>(),
-        ["claimed", "issuing"],
+        row.receipts.iter().map(|r| r.submitted_request_id).collect::<Vec<_>>(),
+        [crate::persona::training_producer::test_support::id("claimed"), crate::persona::training_producer::test_support::id("issuing")],
         "the generation before the claim is never credited to it"
     );
 
@@ -506,7 +515,7 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let mut turn = ClaimFollowingCapture::new(Some(&first), Some(Arc::clone(&holds)), opener(executor.clone()));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["old-claim"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["old-claim", "reclaimed"]), None, false).await;
     acts.push(act("work/submit"));
@@ -514,8 +523,8 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
 
     let rows = stored_credit_rows(&conn_as(executor.clone(), persona), name).await;
     let under = |claim| rows_under(&rows, claim);
-    assert_eq!(under(card.claim_id), [vec!["claimed".to_string(), "issuing".into()], vec!["old-claim".into()]], "turn 1's row and turn 2's pre-reclaim act, each under the first claim");
-    assert_eq!(under(reclaimed.claim_id), [vec!["reclaimed".to_string(), "reissuing".into()]]);
+    assert_eq!(under(card.claim_id), grouped(&[&["claimed", "issuing"], &["old-claim"]]), "turn 1's row and turn 2's pre-reclaim act, each under the first claim");
+    assert_eq!(under(reclaimed.claim_id), grouped(&[&["reclaimed", "reissuing"]]));
 
     // The reclaimed submission's issuing generation resolves to exactly its claim's row.
     let room = Uuid::new_v4();
@@ -533,7 +542,7 @@ pub(super) async fn a_claim_taken_during_a_turn_credits_from_that_act_on() {
     let data = conn_as(executor, persona);
     let pending = reviewed::PendingSelection {
         publication: reviewed::Publication::of(room, &submitted),
-        issuing_generation: "reissuing".into(),
+        issuing_generation: crate::persona::training_producer::test_support::id("reissuing"),
     };
     if let Err(e) = reviewed::record_pending(&data, name, persona, pending).await {
         panic!("the pending binding records: {e}");
@@ -566,13 +575,13 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     reclaimed.claim_id = Some(airc_work::ClaimId::new());
     let first = CapturedCredit::from_selected_card(&card);
     let holds = Holds::new();
-    holds.set(vec![card.clone()]);
+    holds.set(std::slice::from_ref(&card));
 
     // The claim's read fails, the next act's read fails too, the third answers.
     let mut turn = ClaimFollowingCapture::new(Some(&first), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["before"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     assert!(!turn.record(&acts, &receipts(&["before", "claiming"]), None, false).await);
@@ -583,10 +592,10 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     turn.record(&acts, &receipts(&["before", "claiming", "unread", "answered"]), None, false).await;
     assert!(turn.record(&acts, &receipts(&["before", "claiming", "unread", "answered"]), None, true).await);
     let rows = stored_credit_rows(&conn_as(executor.clone(), persona), name).await;
-    assert_eq!(rows_under(&rows, card.claim_id), [vec!["before".to_string()]], "the old claim keeps only what came before the claiming act");
+    assert_eq!(rows_under(&rows, card.claim_id), grouped(&[&["before"]]), "the old claim keeps only what came before the claiming act");
     assert_eq!(
         rows_under(&rows, reclaimed.claim_id),
-        [vec!["claiming".to_string(), "unread".into(), "answered".into()]],
+        grouped(&[&["claiming", "unread", "answered"]]),
         "the new claim from the claiming act on, once a read said so"
     );
 
@@ -596,39 +605,39 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     newest.claim_id = Some(airc_work::ClaimId::new());
     let mut skipped = reclaimed.clone();
     skipped.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let on = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&on), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["third-before"]), None, false).await;
-    holds.set(vec![skipped.clone()]);
+    holds.set(std::slice::from_ref(&skipped));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["third-before", "unread-claim"]), None, false).await;
-    holds.set(vec![newest.clone()]);
+    holds.set(std::slice::from_ref(&newest));
     holds.unreadable(false);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["third-before", "unread-claim", "answered-claim"]), None, false).await;
     assert!(turn.record(&acts, &receipts(&["third-before", "unread-claim", "answered-claim"]), None, true).await);
     let rows = stored_credit_rows(&conn_as(executor.clone(), persona), name).await;
-    assert!(rows_under(&rows, reclaimed.claim_id).contains(&vec!["third-before".to_string()]));
-    assert_eq!(rows_under(&rows, newest.claim_id), [vec!["answered-claim".to_string()]], "the answered claim begins at its own act");
-    assert!(rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != "unread-claim")), "the unread claim's generation is no one's");
+    assert!(rows_under(&rows, reclaimed.claim_id).contains(&vec![crate::persona::training_producer::test_support::id("third-before")]));
+    assert_eq!(rows_under(&rows, newest.claim_id), grouped(&[&["answered-claim"]]), "the answered claim begins at its own act");
+    assert!(rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != crate::persona::training_producer::test_support::id("unread-claim"))), "the unread claim's generation is no one's");
 
     // Claim B unread, then release B and the read answers A again: unchanged across two board
     // acts proves nothing, so A stops at the unread claim and resumes after the answering act.
     let mut b = reclaimed.clone();
     b.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let a = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&a), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["a-before"]), None, false).await;
-    holds.set(vec![b.clone()]);
+    holds.set(std::slice::from_ref(&b));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["a-before", "b-claim"]), None, false).await;
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     holds.unreadable(false);
     acts.push(act("work/release"));
     turn.record(&acts, &receipts(&["a-before", "b-claim", "b-release"]), None, false).await;
@@ -637,30 +646,30 @@ pub(super) async fn an_unread_claim_stages_nothing_until_a_read_says_whose_it_wa
     assert!(turn.record(&acts, &receipts(&["a-before", "b-claim", "b-release", "a-after"]), None, true).await);
     let rows = stored_credit_rows(&conn_as(executor.clone(), persona), name).await;
     let under_a = rows_under(&rows, reclaimed.claim_id);
-    assert!(under_a.contains(&vec!["a-before".to_string()]) && under_a.contains(&vec!["a-after".to_string()]));
+    assert!(under_a.contains(&vec![crate::persona::training_producer::test_support::id("a-before")]) && under_a.contains(&vec![crate::persona::training_producer::test_support::id("a-after")]));
     assert!(
-        rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != "b-claim" && g.submitted_request_id != "b-release")),
+        rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != crate::persona::training_producer::test_support::id("b-claim") && g.submitted_request_id != crate::persona::training_producer::test_support::id("b-release"))),
         "the uncertain stretch is credited to no claim, not restored to A"
     );
 
     // Still unread when the turn ends: what came before is staged, the rest credited to no one.
     let mut again = reclaimed.clone();
     again.claim_id = Some(airc_work::ClaimId::new());
-    holds.set(vec![reclaimed.clone()]);
+    holds.set(std::slice::from_ref(&reclaimed));
     let start = CapturedCredit::from_selected_card(&reclaimed);
     let mut turn = ClaimFollowingCapture::new(Some(&start), Some(Arc::clone(&holds)), opener_for(executor.clone(), persona, name));
     let mut acts = vec![act("code/read")];
     turn.record(&acts, &receipts(&["second-before"]), None, false).await;
-    holds.set(vec![again.clone()]);
+    holds.set(std::slice::from_ref(&again));
     holds.unreadable(true);
     acts.push(act("work/claim"));
     turn.record(&acts, &receipts(&["second-before", "never-read"]), None, false).await;
     assert!(turn.record(&acts, &receipts(&["second-before", "never-read"]), None, true).await);
     let rows = stored_credit_rows(&conn_as(executor, persona), name).await;
-    assert!(rows_under(&rows, reclaimed.claim_id).contains(&vec!["second-before".to_string()]));
+    assert!(rows_under(&rows, reclaimed.claim_id).contains(&vec![crate::persona::training_producer::test_support::id("second-before")]));
     assert!(rows_under(&rows, again.claim_id).is_empty(), "an unread claim is never guessed");
     assert!(
-        rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != "never-read")),
+        rows.iter().all(|r| r.receipts.iter().all(|g| g.submitted_request_id != crate::persona::training_producer::test_support::id("never-read"))),
         "the generation after the unread claim is credited to no claim"
     );
 }

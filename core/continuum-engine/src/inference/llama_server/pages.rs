@@ -155,7 +155,6 @@ pub(super) struct PageDirState {
     pub(super) retiring: Vec<RetiringPageOwner>,
 }
 
-
 pub(super) struct RetiringPageOwner {
     pub(super) child: tokio::process::Child,
     pub(super) generation: crate::inference::slots::EngineGeneration,

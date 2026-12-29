@@ -11,14 +11,22 @@ use super::*;
 #[test]
 fn the_deploy_log_handle_is_one_bash_can_run_under() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let log = dir.path().join("deploy.log");
+    // The sanctioned seam (class_writer.rs): a class rooted in this test's own tempdir, where
+    // production resolves it from the home — and the log is named by the class, never a picked path.
+    std::fs::create_dir_all(dir.path().join("logs")).expect("class root");
+    let writer = continuum_kernel::system_resources::disk_reporters::TrackedDir::new(
+        "test-class",
+        dir.path().join("logs"),
+    )
+    .writer();
+    let log = writer.path(std::path::Path::new(CONSUMER_LOG)).expect("class path");
     std::fs::write(&log, "seed\n").expect("seed");
     let bash = continuum_base::shell_portable::locate_bash().expect("Git bash is a build prerequisite on Windows");
     let status = std::process::Command::new(bash)
         .args(["-c", "echo from-bash"])
         .stdin(Stdio::null())
-        .stdout(Stdio::from(open_log_for_child(&log).expect("open")))
-        .stderr(Stdio::from(open_log_for_child(&log).expect("open")))
+        .stdout(Stdio::from(open_log_for_child(&writer).expect("open")))
+        .stderr(Stdio::from(open_log_for_child(&writer).expect("open")))
         .status()
         .expect("spawn");
     assert!(status.success(), "bash under the log handle exited {status}");
@@ -55,9 +63,9 @@ async fn build_receipts_are_bounded_owned_and_fail_closed() {
     }
     std::fs::write(&receipt.0, "{broken").unwrap();
     assert!(receipt.deployment_failure().is_err());
-    assert!(matches!(receipt.classify_deployment_failure("installer failed".into()), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
     std::fs::write(&receipt.0, "").unwrap();
-    assert!(matches!(receipt.classify_deployment_failure("installer failed".into()), PublishedCoreError::OperationalBlocked(_)));
+    assert!(matches!(receipt.classify_deployment_failure("installer failed"), PublishedCoreError::OperationalBlocked(_)));
     drop(receipt);
     assert!(!receipt_path.exists());
 

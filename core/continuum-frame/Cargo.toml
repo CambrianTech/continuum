@@ -1,0 +1,8 @@
+[package]
+name = "continuum-frame"
+version = "0.1.0"
+edition = "2021"
+description = "What a video frame's native surface IS (NATIVE-FRAME-TRANSPORT.md): its identity, plane layout, colour facts, rotation and a region of it, plus the one YUV-to-RGB matrix every backend's fit pass takes. Descriptors only: no pixels, no handles' lifetimes, no consumer dependencies."
+
+[dependencies]
+thiserror = { workspace = true }

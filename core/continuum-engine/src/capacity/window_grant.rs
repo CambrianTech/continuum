@@ -17,6 +17,7 @@
 use std::collections::BTreeMap;
 
 use crate::inference::planning::window_allocator::Tokens;
+pub use continuum_types::ai::grant_lease::{GrantLease, GrantOwner, GrantRevision};
 
 mod lease;
 pub(crate) use lease::{record_reclaimed_grant, record_refused_grant};
@@ -24,64 +25,6 @@ pub use lease::is_grant_retiring;
 #[cfg(test)]
 pub(crate) use lease::dyno_seam;
 pub use lease::{hold_for_act, ActHold, publish_at_the_act, DispatchState, DispatchWait, begin_grant_handoff, GrantHandoff, HandoffRefused, grant_with_reservations, honoring_reservations, honoring_reservations_and_receipts, reserve_attempt, settle, GrantReservation, ReserveRefused, TerminalReceipt};
-
-/// One publication of one mind's grant: monotonic and never reused in this process. A grant that
-/// moves, or a new engine incarnation, takes a new revision, so a lease priced at an old one fails
-/// even when the size came back (shrink then regrow to the same size is the ABA case a size compare
-/// would miss).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct GrantRevision(u64);
-
-impl GrantRevision {
-    /// A test's revision literal (production revisions are only issued at a publish).
-    #[cfg(test)]
-    pub(crate) const fn test(n: u64) -> Self {
-        Self(n)
-    }
-
-    /// The next revision this process has never issued.
-    fn issue() -> Self {
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-    }
-}
-
-/// The grant owner that issued a revision: one per process (the serving daemon's grant table), so
-/// a revision from another owner (another core on the grid, a restarted one) is never this one's.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct GrantOwner(uuid::Uuid);
-
-impl GrantOwner {
-    /// The owner's id on a wire (a residency or grant registered with an engine names it).
-    pub fn id(&self) -> uuid::Uuid {
-        self.0
-    }
-
-    /// This process's grant owner.
-    pub fn this_process() -> Self {
-        static OWNER: std::sync::OnceLock<GrantOwner> = std::sync::OnceLock::new();
-        *OWNER.get_or_init(|| GrantOwner(uuid::Uuid::new_v4()))
-    }
-}
-
-/// What a request is priced against: her grant's size and its IDENTITY, the revision that
-/// published it on which engine incarnation by which owner. A reserve compares the identity,
-/// never the size.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GrantLease {
-    pub tokens: u32,
-    pub revision: GrantRevision,
-    /// The engine incarnation the grant is on (pid, OS start time, port: a restarted pid is another).
-    pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
-    pub owner: GrantOwner,
-}
-
-impl GrantLease {
-    /// The same publication of the same grant: revision, incarnation and owner.
-    pub fn same_identity(&self, other: &GrantLease) -> bool {
-        (self.revision, self.engine, self.owner) == (other.revision, other.engine, other.owner)
-    }
-}
 
 /// Stamp `next`'s revisions against `current` (what is published now): a mind whose grant is
 /// unchanged on the same engine incarnation keeps her revision; any other takes a new one.
@@ -115,9 +58,19 @@ pub struct PoolGrants {
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// Each mind's grant revision ([`stamp_revisions`]).
     pub revisions: BTreeMap<uuid::Uuid, GrantRevision>,
+    /// Each mind owed a seat, at the publication she became owed (the dispatch owner's queue, oldest
+    /// first by value). A waiting mind reads her place in it ([`Self::owed_rank`]), never the churn.
+    pub owed: BTreeMap<uuid::Uuid, u64>,
 }
 
 impl PoolGrants {
+    /// How many owed minds wait ahead of her (owed at an earlier publication, ties by id), when she
+    /// is owed. `None` when she is not owed: granted, or not waiting on this pool.
+    pub fn owed_rank(&self, persona: uuid::Uuid) -> Option<usize> {
+        let since = *self.owed.get(&persona)?;
+        Some(self.owed.iter().filter(|(mind, at)| (**at, **mind) < (since, persona)).count())
+    }
+
     /// Her grant, when she is one of the minds on this pool.
     pub fn grant_for(&self, persona: uuid::Uuid) -> Option<u32> {
         self.by_mind.get(&persona).copied()
@@ -157,6 +110,28 @@ pub fn current_grant(persona: uuid::Uuid) -> Option<u32> {
 /// Her current grant and its revision: what a request is priced against and reserved by.
 pub fn current_lease(persona: uuid::Uuid) -> Option<GrantLease> {
     GRANTS.get()?.borrow().as_ref()?.lease_for(persona)
+}
+
+/// Where a mind waiting for her window stands in the latest publication.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitingPlace {
+    /// She holds a grant: her wait is answered.
+    Granted,
+    /// She is owed a seat behind this many owed minds.
+    Owed { ahead: usize },
+    /// Neither granted nor owed: the dispatch owner has not queued her.
+    Unqueued,
+}
+
+/// Her place in the latest publication, or `None` when no grants are published in this process.
+pub fn waiting_place(persona: uuid::Uuid) -> Option<WaitingPlace> {
+    let grants = GRANTS.get()?.borrow();
+    let grants = grants.as_ref()?;
+    Some(match (grants.grant_for(persona), grants.owed_rank(persona)) {
+        (Some(_), _) => WaitingPlace::Granted,
+        (None, Some(ahead)) => WaitingPlace::Owed { ahead },
+        (None, None) => WaitingPlace::Unqueued,
+    })
 }
 
 /// How wide one seat on this node's engine is: the most ONE mind may be granted, as the grant owner
@@ -238,8 +213,7 @@ pub struct GrantEvaluation {
     pub seq: u64,
     /// When this evaluation began reading its inputs: a mind measured before it is in them.
     pub started: std::time::Instant,
-    /// The publisher's own interval between evaluations: a waiter that sees none begin within two
-    /// of them knows the publisher stalled (`mind_window::WindowRefused::PublisherSilent`).
+    /// The publisher's own interval between evaluations.
     pub cadence: std::time::Duration,
     pub engine: Option<crate::inference::engine_residency::EngineIncarnation>,
     /// The grants current after this evaluation (`None` when none are published).
@@ -339,19 +313,23 @@ pub fn evaluations_receiver() -> Option<tokio::sync::watch::Receiver<Option<Gran
     EVALUATIONS.get().cloned()
 }
 
-static DEMAND_MOVED: tokio::sync::Notify = tokio::sync::Notify::const_new();
+/// How many demand moves there have been: every listener holds its own receiver, so each sees every
+/// move. A `Notify` woke one waiter of all the process's listeners (`notify_one`), so a second listener
+/// (another daemon's in the test process, a relaunch's) took the wake meant for this one (the M5,
+/// 2026-11-25: a_demand_move_publishes_the_grants_without_a_tick timing out under parallel load).
+static DEMAND_MOVED: std::sync::LazyLock<tokio::sync::watch::Sender<u64>> = std::sync::LazyLock::new(|| tokio::sync::watch::Sender::new(0));
 
 /// A mind became ready without a grant, or an act ended and its cells came free: the grants
 /// publisher evaluates now, never at its next tick (RTOS rule 10; the M5 2026-11-15: every ready
-/// mind waited up to a 5 s tick for a grant the free cells already held). A notify with no
-/// waiter keeps one permit, so a move during an evaluation is never lost.
+/// mind waited up to a 5 s tick for a grant the free cells already held).
 pub fn demand_moved() {
-    DEMAND_MOVED.notify_one();
+    DEMAND_MOVED.send_modify(|moves| *moves = moves.wrapping_add(1));
 }
 
-/// Resolves at the next [`demand_moved`] (or at once, for one made while nobody waited).
-pub async fn demand_moves() {
-    DEMAND_MOVED.notified().await;
+/// A listener's own receiver of demand moves, made before it waits (a move after this call is never
+/// missed: its `changed()` resolves for it).
+pub fn demand_moves() -> tokio::sync::watch::Receiver<u64> {
+    DEMAND_MOVED.subscribe()
 }
 
 /// One measured mind's current demand on the pool: her floor and target, and whether a turn of hers
@@ -616,6 +594,20 @@ mod tests {
     /// A mind whose need is her target (a wish with no held turn yet).
     fn demand(mind: u32, need: u32, in_flight: bool, ceiling: u32) -> Demand<u32> {
         Demand { mind, need: t(need), target: t(need), wish: t(need), in_flight, settled: true, ceiling }
+    }
+
+    // what this catches (Codex on card 06254dcc): a waiting mind's place read wrong, which her grant
+    // wait counts as progress. Minds owed at the same publication are one cohort, ordered by id as the
+    // dispatch owner iterates them; a mind not owed has no rank, which is not rank zero.
+    #[test]
+    fn her_rank_counts_older_cohorts_then_ids_and_absent_is_not_rank_zero() {
+        let mind = uuid::Uuid::from_u128;
+        let grants = PoolGrants { owed: BTreeMap::from([(mind(1), 7), (mind(2), 9), (mind(3), 9), (mind(4), 12)]), ..PoolGrants::default() };
+        assert_eq!(grants.owed_rank(mind(1)), Some(0), "the oldest waits behind no one");
+        assert_eq!(grants.owed_rank(mind(2)), Some(1), "same publication as mind 3: the lower id goes first");
+        assert_eq!(grants.owed_rank(mind(3)), Some(2), "behind the older one and her cohort's lower id");
+        assert_eq!(grants.owed_rank(mind(4)), Some(3));
+        assert_eq!(grants.owed_rank(mind(5)), None, "not owed: no rank, never rank zero");
     }
 
     // what this catches: a window divided by a count (Joel, 2026-11-03: "What a mind needs not what

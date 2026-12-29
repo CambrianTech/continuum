@@ -28,6 +28,13 @@ use crate::system_resources::drives::{detect_drives, DriveInfo, DriveRole, MIN_C
 use crate::governor::types::HardwareClass;
 use crate::inference::planning::serving_plan::{host_budget_from, HostBudgetInputs};
 
+/// The host's physical cores: what a CPU-bound computation is given a thread each of. Never the logical count, whose
+/// second thread of a core adds nothing to one that keeps its vector units busy.
+pub fn physical_cores() -> std::num::NonZeroU16 {
+    let counted = u16::try_from(num_cpus::get_physical()).ok().and_then(std::num::NonZeroU16::new);
+    counted.unwrap_or(std::num::NonZeroU16::MIN) // unwrap_or: a host that counts none, or more than 65,535, runs on one
+}
+
 /// What THIS box can do — the catalog's resolution input. Composes the hardware class,
 /// live device capacity, detected drives, and the perf-core count into one descriptor.
 #[derive(Debug, Clone)]
@@ -121,13 +128,9 @@ impl SystemProfile {
         let hw_profile = probe_hardware_profile();
         let hardware = classify_hardware(&hw_profile);
 
-        // Live free RAM (the probe's `system_ram_bytes` is TOTAL, not free).
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        // NOT `available_memory()` — 0 on macOS, so `DeviceCapacity::system_ram_free_bytes`
-        // was a permanent zero on every Mac for anyone budgeting against it.
-        let system_ram_free_bytes =
-            crate::system_resources::memory_pressure::available_from(&sys);
+        // Live free RAM from the memory authority's own sample (the probe's `system_ram_bytes` is TOTAL, not
+        // free; and NOT sysinfo's `available_memory()`, which is 0 on macOS).
+        let system_ram_free_bytes = crate::system_resources::memory_pressure::sample_host_memory().available;
 
         let capacity = DeviceCapacity {
             gpu_total_bytes: hw_profile.total_vram_bytes,
@@ -146,6 +149,7 @@ impl SystemProfile {
 mod tests {
     use super::*;
     use crate::governor::types::{PowerSource, TargetSilicon, ThermalClass};
+    use crate::system_resources::drives::DriveKind;
 
     fn hw(silicon: TargetSilicon, vram_mb: u64, ram_mb: u64) -> HardwareClass {
         HardwareClass {
@@ -180,13 +184,13 @@ mod tests {
                     mount: "C:\\".into(),
                     total_bytes: 2000 * GB,
                     available_bytes: 40 * GB,
-                    role: DriveRole::System,
+                    role: DriveRole::System, kind: DriveKind::Unknown,
                 },
                 DriveInfo {
                     mount: "D:\\continuum-cold".into(),
                     total_bytes: 16_000 * GB,
                     available_bytes: 15_000 * GB,
-                    role: DriveRole::Cold,
+                    role: DriveRole::Cold, kind: DriveKind::Unknown,
                 },
             ],
         )
@@ -201,7 +205,7 @@ mod tests {
                 mount: "C:\\".into(),
                 total_bytes: 500 * GB,
                 available_bytes: 20 * GB, // below the 32 GiB cold floor
-                role: DriveRole::System,
+                role: DriveRole::System, kind: DriveKind::Unknown,
             }],
             8,
             crate::capacity::profile_fixtures::FIXTURE_HEADROOM,

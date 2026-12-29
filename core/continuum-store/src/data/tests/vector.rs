@@ -4,7 +4,7 @@ use super::*;
 
 #[tokio::test]
 async fn test_vector_index_and_stats() {
-    let module = DataModule::new(no_substrate_entities);
+    let module = test_module();
     let (_tmp, db_path) = test_db_path("vector_index");
 
     // Create schema with embedding field
@@ -101,7 +101,7 @@ async fn test_vector_index_and_stats() {
 
 #[tokio::test]
 async fn test_vector_search_basic() {
-    let module = DataModule::new(no_substrate_entities);
+    let module = test_module();
     let (_tmp, db_path) = test_db_path("vector_search");
 
     // Create schema
@@ -226,7 +226,7 @@ async fn test_vector_search_basic() {
 
 #[tokio::test]
 async fn test_vector_cache_invalidation() {
-    let module = DataModule::new(no_substrate_entities);
+    let module = test_module();
     let home = tempfile::tempdir().unwrap();
     let _home = crate::paths::test_home::HomeGuard::set(home.path()).await;
     let db_path = "@node".to_string();

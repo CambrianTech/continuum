@@ -5,8 +5,15 @@ edition = "2021"
 publish = false
 
 [dependencies]
-continuum-kernel = { path = "../continuum-kernel" }
-continuum-engine = { path = "../continuum-engine" }
+continuum-kernel = { workspace = true }
+continuum-types = { workspace = true }
+continuum-base = { workspace = true }
+continuum-host = { workspace = true } # durable: the cache's snapshot replaces the last one whole
+rayon.workspace = true # the matrix and top-k kernels run across cores
+wide = { workspace = true } # portable SIMD (f32x8): vectorized at any opt-level
+futures = { workspace = true }
+tracing.workspace = true
+uuid.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -16,6 +23,8 @@ inventory = { workspace = true }
 ts-rs.workspace = true
 
 [dev-dependencies]
-continuum-kernel = { path = "../continuum-kernel", features = ["test-fixtures"] }
-continuum-engine = { path = "../continuum-engine", features = ["test-fixtures"] }
-continuum-memory = { path = "../continuum-memory" }  # DeterministicEmbeddingProvider for the command tests
+continuum-kernel = { workspace = true, features = ["test-fixtures"] }
+continuum-types = { workspace = true, features = ["test-fixtures"] }
+
+[features]
+test-fixtures = ["continuum-kernel/test-fixtures", "continuum-types/test-fixtures"]

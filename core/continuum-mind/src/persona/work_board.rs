@@ -4,9 +4,11 @@
 //! commands (`modules::work`) are one surface over these, and her own loop is another.
 
 pub mod advance;
-pub mod board_index;
+pub mod boards;
 pub mod create_once;
 pub mod events;
+pub mod her_boards;
+pub mod holds_watch;
 pub mod horizon;
 pub mod review;
 pub mod submissions;

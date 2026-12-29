@@ -10,7 +10,7 @@ export type LookView = {
 /**
  * The participant this frame belongs to (the airc roster id).
  */
-participant: string, 
+participant: string, call: string, track: string, 
 /**
  * Content address of the frame (sha256-hex) — a stable id for this exact image.
  */

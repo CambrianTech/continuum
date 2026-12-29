@@ -29,7 +29,7 @@ pub struct MemoryAppendMemoryParams {
 crate::action_command! {
     /// Append a single memory to a persona's memory: written through to the
     /// persona's durable `longterm.db` FIRST (the data layer is the truth),
-    /// then into the cached corpus (in-place O(1) write, trims to capacity).
+    /// then into the cached corpus (in-place O(1) write; RAM, not a count, sizes it).
     /// A missing corpus hydrates from the store before the append, so the
     /// first write after a core restart lands on top of history, not a void.
     pub struct MemoryAppendMemory { state: Arc<MemoryState> }
@@ -51,7 +51,7 @@ crate::action_command! {
         this.state
             .memory_manager
             .append_memory(&p.persona_id, p.memory)
-            .map_err(|e| CommandError::Internal(format!("memory/append-memory failed: {e}")))?;
+            .map_err(|e| CommandError::Internal(format!("her corpus did not take the memory: {e}")))?;
         log_debug!(
             "module", "memory_append_memory",
             "Appended memory (durable + corpus) for {}", p.persona_id

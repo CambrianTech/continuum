@@ -28,7 +28,7 @@ pub struct MemoryAppendEventParams {
 
 crate::action_command! {
     /// Append a single timeline event to a persona's cached corpus (in-place O(1)
-    /// write, trims to capacity). Records cross-context activity for consciousness.
+    /// write; RAM, not a count, sizes it). Records cross-context activity for consciousness.
     /// Events stay CACHE-ONLY by design — the room transcript is the durable
     /// record of activity ([[room-transcript-is-not-durable]] carves the split:
     /// memories persist to longterm.db, session events don't) — but a missing
@@ -49,7 +49,7 @@ crate::action_command! {
         this.state
             .memory_manager
             .append_event(&p.persona_id, p.event)
-            .map_err(|e| CommandError::Internal(format!("memory/append-event failed: {e}")))?;
+            .map_err(|e| CommandError::Internal(format!("her corpus did not take the event: {e}")))?;
         log_debug!(
             "module", "memory_append_event",
             "Appended event to corpus for {}", p.persona_id

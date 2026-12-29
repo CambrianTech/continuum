@@ -209,18 +209,15 @@ impl LlmDeliberationFaculty {
         // newest-first budget fit, still adjacent to the reply, still out of the cacheable
         // system prefix) while leaving the ask last, where she answers it. Proven by
         // bisect: ask-last → clean code; facts-last → parrot loop.
-        let spoken = super::super::super::deliberation_budget::recent_own_speech(
-            crate::identity::PeerId::from_uuid(self.persona_id),
-            ws.room_id,
-        );
-        let room_speech = super::super::super::deliberation_budget::recent_room_speech(ws.room_id);
+        let (own_speech, room_speech) = (ws.said.own(), ws.said.room());
         let fact_cx = super::super::super::perception_facts::FactContext {
             turns: &ws.turns,
-            own_speech: &spoken,
+            own_speech: &own_speech,
             room_speech: &room_speech,
             working_memory: self.working_memory.as_ref(),
             room_id: Some(ws.activity_room_id),
             persona_id: Some(self.persona_id),
+            her_runs: crate::cognition::mind_parts::HerRuns::read(self.persona_id),
         };
         let mut facts = perceived;
         facts.extend(
@@ -301,6 +298,8 @@ impl LlmDeliberationFaculty {
             .iter()
             .filter(|c| c.decision.is_none() && c.fault.is_none() && c.trailing)
             .filter(|c| !c.content.trim().is_empty())
+            // What she recalls is her view's recall Collection (`context_streams::recall`), never a block.
+            .filter(|c| c.faculty != crate::cognition::workspace::FacultyId::Recall)
             .collect();
         pieces.sort_by(|a, b| deliberation_prompt::stable_prefix_order(a.faculty.as_str(), b.faculty.as_str()));
         let blocks: Vec<crate::cognition::context_streams::blocks::Grounding> = pieces
@@ -366,6 +365,19 @@ impl LlmDeliberationFaculty {
             let observations = wm.active_action_observations(seq);
             let calls = wm.active_action_native_calls(seq);
             use crate::cognition::context_streams::tail::Results;
+            // A native exchange continues as native protocol only when its ids pair one to one. One
+            // stored without them (the M5, 2026-11-19 06:21Z: calls parsed with empty ids) cannot be
+            // answered natively, yet what she did and what came back are known: it is carried as its
+            // receipt, never refused on every act after (her mind stopped: Aiko refused 32 times,
+            // Benchy 12, on every build, 06:36-06:41Z) and never given ids it did not have.
+            let call_ids: Vec<&str> = calls.iter().map(|call| call.id.as_str()).collect();
+            let result_ids: Vec<&str> = observations.iter().map(|o| o.output.result.tool_use_id.as_str()).collect();
+            let uncorrelated = !calls.is_empty() && !super::types::native_ids_correlate(&call_ids, &result_ids);
+            if uncorrelated {
+                continuum_base::probe!(class = "delib.receipt.uncorrelated", seq = seq, calls = calls.len() as u64, results = observations.len() as u64, "a native exchange without paired ids is carried as its receipt");
+            }
+            // Her calls are carried only with the native exchange they belong to.
+            let calls = if uncorrelated { Vec::new() } else { calls };
             let results = if calls.is_empty() {
                 // Legacy receipts have no native IDs to echo. Whole: the one allocation
                 // pages it only past what her window holds beside every other hard limit
@@ -404,10 +416,10 @@ impl LlmDeliberationFaculty {
                     attachments.push(part.clone());
                 }
             }
-            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id };
+            let actions = crate::cognition::context_streams::actions::Actions { memory: wm, persona: self.persona_id, activity: crate::cognition::context_streams::activity::of_step(ws) };
             Some(crate::cognition::context_streams::tail::Acted {
                 seq,
-                newest: actions.newest(),
+                newest: actions.newest(seq),
                 words,
                 calls,
                 results,
@@ -437,6 +449,8 @@ impl LlmDeliberationFaculty {
         }
         let tail = crate::cognition::context_streams::tail::Tail::of(
             self.persona_id,
+            // who may read this turn's room; her act carries its own, from the room it was made in
+            crate::cognition::context_streams::visibility_in(self.persona_id, Some(ws.activity_room_id)),
             crate::cognition::context_streams::tail::Parts {
                 framing,
                 ask: stimulus,
@@ -446,6 +460,14 @@ impl LlmDeliberationFaculty {
                 acted,
             },
         );
+        // What her hippocampus surfaced for this room. A memory of a line her conversation shows
+        // is that line (`Recall::held_elsewhere`): this act's turns, and every line her view
+        // still renders from earlier in its epoch.
+        let recall = self.recalled.as_ref().and_then(|recalled| recalled.latest()).filter(|frame| frame.value.room == ws.room_id).map(|frame| {
+            let this_act = ws.turns.iter().filter_map(|turn| turn.source.map(|source| source.event.as_u128()));
+            let conversation = self.views.with(crate::cognition::context_streams::activity::of_step(ws), |view| crate::cognition::context_streams::recall::lines_held(&frame.value.memories, this_act, view));
+            crate::cognition::context_streams::recall::Recall { persona: self.persona_id, frame: frame.value, conversation }.source()
+        });
         let mut prompt = PromptMessages {
             input_identity: input.finalize().into(),
             history: Vec::new(),
@@ -455,9 +477,12 @@ impl LlmDeliberationFaculty {
                 held: crate::cognition::context_streams::held_work::HeldWorkStream { persona: self.persona_id, work: std::sync::Arc::clone(&ws.held) },
                 facts: crate::cognition::context_streams::facts::Facts { persona: self.persona_id, facts },
                 tail,
+                recall,
+                activity: crate::cognition::context_streams::activity::of_step(ws),
             },
             result_pointers: Vec::new(),
             grounding_at: 0,
+            hers: Default::default(), // unread until her view is laid
             stimulus: None,
             latest_result: Vec::new(),
             action_statement: None,

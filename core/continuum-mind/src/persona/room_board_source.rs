@@ -645,8 +645,7 @@ impl RoomBoardSource {
                 "[available work] {n} card(s) on this board are claimable — unclaimed, \
                  or their holder's claim lease lapsed; the most recently changed are listed last, and \
                  the rest are counted under `work/list`. A card is \
-                 picked up with `work/claim` (its id); once claimed it is yours to \
-                 work with your tools. Claimable work waits until someone chooses it.",
+                 picked up with `work/claim` (its id), which makes you its holder.",
                 n = open.len(),
             );
             items.push(
@@ -728,13 +727,6 @@ impl RoomBoardSource {
         items.extend(submission);
 
         let delivery = RagDelivery::of(ROOM_BOARD, super::viewstate_rag::rag_items(items), false);
-        tracing::debug!(
-            persona_id = %self.persona_id,
-            cards = board.cards.len(),
-            delivered = delivery.items.len(),
-            tokens_used = delivery.tokens_used,
-            "room_board: deliver"
-        );
         delivery
     }
 }

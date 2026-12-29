@@ -33,22 +33,27 @@ mod recency;
 
 mod observation;
 mod receipt_output;
+mod receipt_lines;
 /// The one renderer of a call's arguments, for the tool result's status line (`tool_executor::answer`).
 pub(crate) use observation::call_args;
 pub use observation::{extract_paths, ActOutcome, ActStatus, Observation, ToolOutput, ToolVerb};
 
 mod types;
+mod act_report;
+mod say;
+pub mod observed;
+
+pub use act_report::{ActReport, CutIn, RunEffect, MIND_ACTED};
+pub(crate) use act_report::fingerprint as act_fingerprint;
 pub use types::{SettleOutcome, SettleStep};
 
 mod apply;
 /// Marks committed before an effect reaches the world (stop-drain S2, card 68811445).
-pub mod effect_mark;
-pub use effect_mark::{Effect, EffectGate, EffectMark};
 pub(crate) mod disk_change;
 pub use apply::{apply_act, ActChain};
 
 mod settle;
-pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit};
+pub use settle::{drive_to_settle_with_credit, TurnBudget, TurnCredit, TurnHands, TurnOwner};
 pub use settle::{drive_to_settle, drive_to_settle_with_input, settle_step};
 
 #[cfg(test)]
@@ -69,7 +74,8 @@ pub mod test_support {
         NativeBatchOutcome, ParsedToolBatch, ToolError, ToolExecutionContext, ToolExecutor, ToolOutcome,
     };
     use crate::cognition::working_memory::WorkingMemory;
-    use crate::cognition::workspace::{ActingBody, Contribution, Decision, Faculty, FacultyId, Workspace};
+    use crate::cognition::workspace::{Contribution, Decision, Faculty, FacultyId, Workspace};
+    use crate::cognition::workspace_cycle::ActingBody;
     use crate::cognition::admission_state::AdmissionState;
     use crate::cognition::recall_metadata::RecallMetadataRegistry;
 
@@ -262,6 +268,7 @@ pub mod test_support {
             text: String::new(),
             acts,
             scope: None,
+            room: None,
         }
     }
 
@@ -274,6 +281,7 @@ pub mod test_support {
             text: crate::cognition::working_memory::WM_SETTLEMENT_PREFIX.to_string(),
             acts: Vec::new(),
             scope: None,
+            room: None,
         }
     }
 

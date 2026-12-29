@@ -19,9 +19,10 @@ mod host;
 mod receipt;
 mod run;
 mod schedule;
+pub mod set;
 mod verdict;
 
-pub use host::{ExamHost, ExamRefusal, GeneExam};
+pub use host::{ExamHost, ExamRefusal, GeneExam, SetHears, SetSaid};
 pub use receipt::{receipt_id, ExamOutcome, GeneExamReceipt, RestartEvidence};
 pub use run::Examiner;
 pub use schedule::{due, ExamDue, ExamKind};

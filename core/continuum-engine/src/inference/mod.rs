@@ -10,10 +10,8 @@
 //!
 //! Architecture:
 //!   backends/           — llama.cpp adapter/scheduler, `read_gguf_metadata`
-//!   vendored/           — Vendored llama.cpp / metal helpers
 //!   lora.rs             — LoRA weight loading and merging
 //!   llamacpp_adapter.rs — Production AIProviderAdapter (in-process llama.cpp)
-//!   ort_providers.rs    — ORT (ONNX Runtime) provider helpers
 //!   recipe_budget.rs    — KV cache budget planning per recipe
 //!   footprint_registry/ — VRAM/UMA footprint tracking
 //!   kv_quant.rs         — KV cache quantization helpers
@@ -23,10 +21,14 @@ pub mod backends;
 pub mod batching_probe;
 pub mod child_log;
 pub mod embed_lane_memory;
+pub mod need;
+pub mod onto;
+pub mod prefill_watch;
 pub mod engine_client;
 pub use engine_client::engine_client;
 pub mod engine_stall;
 pub mod stderr_relay;
+pub mod native_log_sink;
 pub mod backend_receipt;
 pub(crate) mod engine_install;
 mod launch_inputs;
@@ -40,7 +42,6 @@ pub mod kv_cache_plan;
 pub mod kv_quant;
 pub mod lane_args;
 pub mod lane_demand;
-pub mod lane_health;
 pub mod lane_send;
 pub mod stream_liveness;
 pub mod lane;
@@ -55,13 +56,25 @@ pub mod prefill_spike;
 pub mod served_window_store;
 pub mod serving_rates;
 pub mod proven_pool;
+pub mod stream_cost;
 pub(crate) mod node_state;
 pub mod lane_registry;
 pub mod weights_stamp;
+pub mod applied_basis;
+pub mod resident_need;
+pub mod engine_swap;
+pub mod engine_time;
+pub mod engine_turn;
 pub mod engine_residency;
+pub mod learning;
+pub mod kept_turns;
+pub mod lived;
+pub mod engine_control;
 pub mod llama_server;
 pub mod llamacpp_adapter;
+pub mod in_process_engine;
 pub mod measured_hold;
+pub mod micro_batch_sizing;
 pub mod page_ref;
 pub mod slots;
 pub mod speed_pulse;
@@ -72,7 +85,6 @@ pub mod llm_module_bus;
 pub mod llm_module_service;
 pub mod lora;
 pub mod model_commands;
-pub mod ort_providers;
 pub mod placement_capture;
 pub mod recipe_budget;
 pub mod request_body;
@@ -92,7 +104,6 @@ pub mod wire_tap;
 pub mod placement_watch;
 pub mod planning;
 pub mod weight_residency;
-pub mod vendored;
 pub mod vision_sidecar;
 pub mod wedge;
 pub mod workload;

@@ -24,17 +24,33 @@
 //! every scaled cell / mip level is built from — and [`frame`], the content-hash
 //! `MediaFrame` that caches derivatives on `SharedCompute` (compute-once, shared).
 
-pub mod frame;
 pub mod artifact;
+pub mod camera_files; // the files a camera's producer fills, made by the core
+pub mod channels;
+pub mod clock; // the one clock what is seen and heard here is compared on
+pub mod frame;
+pub mod frame_block; // the camera's block, mapped and claimed
+pub mod hearing;
 pub mod image_ops;
+#[cfg(test)]
+mod luma_watch;
+pub mod luma_ring;
+pub mod noticing;
+pub mod openings;
 pub mod perception_buffer;
+mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
+pub mod rings;
+pub mod voice_ring;
+pub mod voice_ring_file; // the file a voice's samples live in, made by the core
 
 pub use frame::{FrameDescriber, MediaFrame};
 pub use perception_buffer::{
-    LookFidelity, LookImage, LookScope, ParticipantId, Percept, PerceptionBuffer,
+    LookFidelity, LookImage, LookScope, Observation, ParticipantId, Percept, PerceptionBuffer, VideoSource,
 };
-pub use perception_registry::{registry as perception_registry, AMBIENT_PERCEPTION_SIZE};
+pub use perception_registry::{
+    install_audience, registry as perception_registry, Refused as FrameRefused, AMBIENT_PERCEPTION_SIZE,
+};
 pub use projection::{project_image, MediaResolution, ProjectedMedia};

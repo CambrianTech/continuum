@@ -5,7 +5,7 @@
 //! > "You ignore and miss major throughput issues including models that got fucked by
 //! > serving and are on cpu. You never catch it and we are waiting an eternity."
 //!
-//! The governor plans a placement ([`super::llama_server::LanePlacement`]) and the spawn
+//! The governor plans a placement ([`super::engine_control::LanePlacement`]) and the spawn
 //! passes flags — but llama.cpp decides the real allocation at load time, and it can land
 //! somewhere else entirely (Metal init failure, VRAM exhaustion at map time, a build
 //! without GPU kernels). When that happens the lane still answers `/health`, still

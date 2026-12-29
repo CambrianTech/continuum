@@ -25,42 +25,28 @@ use std::sync::Arc;
 
 use super::optimizer_slots::{OptimizerLease, Role, Slot, Slots};
 
+mod memory;
+pub use memory::{MemoryRole, MemoryRow};
+mod adapted;
+pub use adapted::{adapted_blocks, BlocksUnknown};
+mod shadow;
+pub use shadow::{FreshGeometry, WalkGeometry, ShadowMeasure};
+mod lesson;
+mod walk;
+pub use walk::{WalkUnit, Walked, Walking};
+mod storage;
+pub use storage::{Demoted, Flushed, OptimizerBlock, OptimizerStorage, OptimizerStore};
+
 use super::*;
 
-/// One allocator a buffer comes from: the physical device it lives on, as the backend names it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct BufferType(pub(super) NonNull<sys::ggml_backend_buffer_type>);
-
-// SAFETY: a ggml buffer type is a backend-owned singleton that lives for the process and is only
-// read through its query functions, so its pointer may cross threads with the slot that names it.
-unsafe impl Send for BufferType {}
-unsafe impl Sync for BufferType {}
-
-impl BufferType {
-    /// The backend's own name for this buffer type ("CUDA0", "Metal", "CPU", ...).
-    pub fn name(&self) -> Result<&str, std::str::Utf8Error> {
-        unsafe { CStr::from_ptr(sys::ggml_backend_buft_name(self.0.as_ptr())) }.to_str()
-    }
-
-    /// The device's own name ("CUDA0", "MTL0", "CPU", ...), when the buffer type has a device.
-    pub fn device(&self) -> Option<Result<&str, std::str::Utf8Error>> {
-        let device = unsafe { sys::ggml_backend_buft_get_device(self.0.as_ptr()) };
-        if device.is_null() {
-            return None;
-        }
-        let name = unsafe { sys::ggml_backend_dev_name(device) };
-        (!name.is_null()).then(|| unsafe { CStr::from_ptr(name) }.to_str())
-    }
-
-    /// Whether these bytes are host memory (RAM), not device memory.
-    pub fn is_host(&self) -> bool {
-        unsafe { sys::ggml_backend_buft_is_host(self.0.as_ptr()) }
-    }
-}
+pub use super::held::BufferType;
 
 /// The memory owner's answer for one reply's shared workspace. Native code asks it before it
 /// allocates; it must not allocate itself.
 pub trait ReplyAdmission: Send {
+    /// Bytes held specifically for the walk's gradients and checkpoints. Native zero means unlimited.
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize>;
+
     /// Before the shared workspace grows: checks a lease already held (`held`) against the plan
     /// (`required`). It never takes or consumes a lease, so a repeated measurement is never charged
     /// twice.
@@ -75,12 +61,13 @@ pub enum Optimizer {
     Sgd { learning_rate: f32, weight_decay: f32 },
 }
 
-/// How the backward pass walks the reply's chunks.
+/// How the backward pass walks the reply's chunks. The walk is always exact: each chunk's loss is
+/// carried back through the cached K/V and state of the chunks before it. A plain walk, stopping at
+/// each boundary, lost cosine 0.949 / norm 0.889 against the exact step (Qwen3.5-0.8B, a reply split
+/// at ubatch 64, fork test-walk-exact, M5 Metal, 2026-11-27), and the fork refuses a reply past one
+/// ubatch without it.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Walk {
-    /// Carry each chunk's loss backward through the cached K/V of the chunks before it (one exact
-    /// step per window). false stops the gradient at each chunk boundary.
-    pub exact: bool,
     /// How many cached positions before a chunk receive its gradient; `None` is the whole window.
     pub horizon: Option<NonZeroU32>,
 }
@@ -94,6 +81,8 @@ pub struct Shadow {
     /// Recompute each layer's intermediates in the backward pass instead of keeping them all.
     pub recompute: bool,
     pub walk: Walk,
+    /// Where its optimizer state lives: her gene's block (`storage.rs`); `None`: native code allocates it.
+    pub storage: Option<OptimizerStore>,
 }
 
 /// The target after one reply token.
@@ -105,7 +94,7 @@ pub enum Label {
 }
 
 impl Label {
-    fn native(self) -> i32 {
+    pub(super) fn native(self) -> i32 {
         match self {
             Self::Target(token) => token,
             Self::Unlabelled => -1,
@@ -154,6 +143,10 @@ pub enum Finished {
     /// Not confirmed restored: the context is quarantined and keeps the admission (its bytes
     /// retained) until [`Learner::recover`] proves the optimizer and workspace released.
     Failed { refusal: LearnRefusal, seq: i32 },
+    /// Ended while her mind was saved out ([`LearnRun::finish`]): it applied nothing and restored nothing, and
+    /// the context's optimizer is free for its next reply. Her owner empties what she holds past her served prefix.
+    /// `uncertain` as for [`Finished::Uncertain`]: a graph was mid-update, so her shadow is not to be kept.
+    Away { admission: Box<dyn ReplyAdmission>, uncertain: bool },
 }
 
 /// What a verified recovery hands back.
@@ -258,12 +251,19 @@ impl CallbackHolder {
 
 /// Learning over one serving context. Holds no state of its own: the context does.
 pub struct Learner<'c, 'm> {
+    replaces: Option<&'c LoraAdapter>,
     ctx: &'c mut Context<'m>,
 }
 
 impl<'c, 'm> Learner<'c, 'm> {
     pub fn new(ctx: &'c mut Context<'m>) -> Self {
-        Self { ctx }
+        Self { ctx, replaces: None }
+    }
+
+    /// The serving adapter whose contribution is replaced only on labelled rows.
+    pub fn replacing(mut self, parent: Option<&'c LoraAdapter>) -> Self {
+        self.replaces = parent;
+        self
     }
 
     fn holder(&mut self) -> &mut CallbackHolder {
@@ -309,9 +309,9 @@ impl<'c, 'm> Learner<'c, 'm> {
     /// Retain a shadow before she learns into it: the context keeps the adapter and its optimizer
     /// lease until [`Learner::release_shadow`]. Retaining one already retained hands the new lease
     /// back (the first one stays, with whatever it already admitted).
-    pub fn retain_shadow(&mut self, adapter: Arc<LoraAdapter>, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
-        let key = ShadowKey::of(&adapter);
-        self.holder().shadows.retain(key, Retained { _adapter: adapter, lease, slots: Slots::default() }).map_err(|refused| refused.lease)
+    pub fn retain_shadow(&mut self, adapter: &Arc<LoraAdapter>, lease: Box<dyn OptimizerLease>) -> Result<(), Box<dyn OptimizerLease>> {
+        let key = ShadowKey::of(adapter);
+        self.holder().shadows.retain(key, Retained { _adapter: Arc::clone(adapter), lease, slots: Slots::default() }).map_err(|refused| refused.lease)
     }
 
     /// Release a shadow's optimizer: only when native code confirms no optimizer references the
@@ -362,7 +362,7 @@ impl<'c, 'm> Learner<'c, 'm> {
     }
 
     /// Select her shadow under this reply's admission and begin the reply.
-    pub fn begin<'l>(&'l mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun<'l, 'c, 'm>, Refused> {
+    pub fn begin(&mut self, shadow: &Shadow, admission: Box<dyn ReplyAdmission>, reply: &Reply<'_>) -> Result<LearnRun, Refused> {
         if let Some(refusal) = self.quarantine().or(self.accounting()) {
             return Err(Refused { refusal: refusal.clone(), admission });
         }
@@ -399,7 +399,7 @@ impl<'c, 'm> Learner<'c, 'm> {
             holder.selected = Some(key);
             std::ptr::from_mut(holder).cast::<c_void>()
         };
-        let params = shadow_params(shadow, data);
+        let params = shadow_params(shadow, data, self.replaces);
         let selected = unsafe { sys::llama_opt_init(self.ctx.as_ptr(), self.ctx.model.as_ptr(), params) };
         // The init ended, admitted or refused: native code's own buffers say what survived.
         self.reconcile();
@@ -428,7 +428,7 @@ impl<'c, 'm> Learner<'c, 'm> {
             let refusal = self.refusal("learn_begin");
             return Err(Refused { refusal, admission: self.reclaim() });
         }
-        Ok(LearnRun { learner: self, result, seq: reply.seq, shadow: key, steps_before, state: RunState::Running, _buffers: (tokens, labels, restore) })
+        Ok(LearnRun { result, seq: reply.seq, shadow: key, steps_before, state: RunState::Running, _buffers: (tokens, labels, restore) })
     }
 
     /// Take the reply's admission back out of the holder (native state unchanged by the reply):
@@ -456,10 +456,12 @@ impl<'c, 'm> Learner<'c, 'm> {
     }
 }
 
-/// One reply in progress. Holds the context until it finishes.
-#[must_use = "a run is finished explicitly: dropping it drains, and an unconfirmed restoration quarantines the context"]
-pub struct LearnRun<'l, 'c, 'm> {
-    learner: &'l mut Learner<'c, 'm>,
+/// One reply in progress. It holds no borrow of the context, only its own buffers, and is lent the context for each
+/// step (as [`walk::Walking`] is): between two steps the context serves every other sequence, and her own may be
+/// parked and bound back (the fork's `WALK_LIVE_PARK`: the same update). While it lives the context's optimizer is the
+/// reply's, and its owner ends it with [`LearnRun::finish`] on the context it began on.
+#[must_use = "a run holds the context's optimizer and its reply's admission until its owner finishes it"]
+pub struct LearnRun {
     result: NonNull<sys::ggml_opt_result>,
     seq: i32,
     /// Her shadow, and its native step count when the reply began.
@@ -470,93 +472,135 @@ pub struct LearnRun<'l, 'c, 'm> {
     _buffers: (Vec<i32>, Vec<i32>, Vec<i32>),
 }
 
-impl LearnRun<'_, '_, '_> {
+/// Quote and execution use the same checkpoint planner. Neither changes a later
+/// mind's budget on this shared context, including refusal and unwind paths.
+///
+/// # Safety
+/// The caller exclusively owns the live context for this entire operation.
+unsafe fn with_walk_host<T>(ctx: *mut sys::llama_context, budget: std::num::NonZeroUsize, operation: impl FnOnce() -> T) -> T {
+    struct Reset(*mut sys::llama_context);
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            // SAFETY: the scope ends before the exclusive borrow of the context.
+            unsafe { sys::llama_opt_set_walk_host_budget(self.0, 0) }
+        }
+    }
+    // SAFETY: guaranteed by the caller. Zero means unlimited to the planner.
+    unsafe { sys::llama_opt_set_walk_host_budget(ctx, budget.get()) }
+    let _reset = Reset(ctx);
+    operation()
+}
+impl LearnRun {
+    /// Her mind is bound to `seq` now: the sequence an uncertain end quarantines. The native reply follows her through
+    /// every save and bind by itself; this is only its name here.
+    pub fn bound_to(&mut self, seq: i32) {
+        self.seq = seq;
+    }
+
+    /// Learn the reply through the exact walk in tiles of `rows` (the fork's `llama_opt_learn_tile`): each tile's
+    /// forward, then the reverses last to first with gradients carried into the earlier tiles, one optimizer update,
+    /// the same step as the whole reply in one graph. Its workspace is one tile's, never the whole reply's. Call before
+    /// the first step.
+    pub fn tile(&mut self, learner: &mut Learner<'_, '_>, rows: std::num::NonZeroU32) -> Result<(), LearnRefusal> {
+        let Some(limit) = learner.holder().admission.as_deref().and_then(|a| a.walk_host()) else {
+            return Err(LearnRefusal { step: "learn_tile", message: "no host grant for the exact walk".into() });
+        };
+        let ctx = learner.ctx.as_ptr();
+        // The walk stores its stride at planning time. Leave subsequent measurements on this shared context independent.
+        let accepted = unsafe {
+            with_walk_host(ctx, limit, || sys::llama_opt_learn_tile(ctx, rows.get()))
+        };
+        if accepted {
+            Ok(())
+        } else {
+            Err(learner.refusal("learn_tile"))
+        }
+    }
+
     /// One chunk: a gradient chunk or the stable restoration. After the run ended, its end again:
     /// native code is never stepped past a terminal status.
-    pub fn step(&mut self) -> Result<Progress, LearnRefusal> {
+    pub fn step(&mut self, learner: &mut Learner<'_, '_>) -> Result<Progress, LearnRefusal> {
         if let Some(ended) = self.state.ended() {
             return ended;
         }
-        let status = unsafe { sys::llama_opt_learn_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_step")
+        let status = unsafe { sys::llama_opt_learn_step(learner.ctx.as_ptr()) };
+        self.reconciled(learner);
+        self.observe(learner, status, "learn_step")
     }
 
     /// After a native step: its graph build may have asked for optimizer buffers, so native code says
     /// what survived. If accounting is no longer trusted, no further gradient runs: the reply drains
     /// and only restores, and it can no longer finish as Learned.
-    fn reconciled(&mut self) {
-        self.learner.reconcile();
-        if self.learner.accounting().is_some() {
-            self.drain();
+    fn reconciled(&mut self, learner: &mut Learner<'_, '_>) {
+        learner.reconcile();
+        if learner.accounting().is_some() {
+            self.drain(learner);
         }
-    }
-
-    /// One indivisible graph node: the finest quantum, for a turn that cannot wait a whole chunk.
-    pub fn graph_step(&mut self) -> Result<Progress, LearnRefusal> {
-        if let Some(ended) = self.state.ended() {
-            return ended;
-        }
-        let status = unsafe { sys::llama_opt_learn_graph_step(self.learner.ctx.as_ptr()) };
-        self.reconciled();
-        self.observe(status, "learn_graph_step")
-    }
-
-    /// Whether a further gradient chunk remains (restoration needs no new grant).
-    pub fn needs_gradient(&mut self) -> bool {
-        unsafe { sys::llama_opt_learn_needs_gradient(self.learner.ctx.as_ptr()) }
     }
 
     /// Stop admitting gradient chunks; later steps only restore the served tail. Steps already
-    /// committed stay committed. Call between steps; a repeat is harmless.
-    pub fn drain(&mut self) {
-        unsafe { sys::llama_opt_learn_drain(self.learner.ctx.as_ptr()) };
+    /// committed stay committed. A repeat is harmless. While her mind is saved out native code ends the
+    /// reply at the drain (the fork's `llama-context-learn-park.cpp`), so native code is asked whether it
+    /// survived: a run is never left Running over a reply that is gone.
+    pub fn drain(&mut self, learner: &mut Learner<'_, '_>) {
+        let ctx = learner.ctx.as_ptr();
+        unsafe { sys::llama_opt_learn_drain(ctx) };
+        if self.state.is_running() && !unsafe { sys::llama_opt_learn_open(ctx) } {
+            self.state = RunState::Away; // the native reply is gone: the result is this run's to free
+        }
     }
 
-    /// Run to the end: drain, then step until the restoration is confirmed or refused. A confirmed
-    /// restoration hands the admission back; anything else quarantines the context. Consuming `self`
-    /// makes a second finish unrepresentable.
-    pub fn finish(mut self) -> Finished {
-        match self.run_out() {
+    /// End it wherever its mind is: drain, then step until the restoration is confirmed or refused. A
+    /// confirmed restoration hands the admission back; an unconfirmed one quarantines the context. Saved
+    /// out, it ended at the drain ([`Finished::Away`]): there is no sequence to restore, so nothing is.
+    /// Consuming `self` makes a second finish unrepresentable.
+    pub fn finish(mut self, learner: &mut Learner<'_, '_>) -> Finished {
+        if self.state.is_running() {
+            self.drain(learner);
+        }
+        if matches!(self.state, RunState::Away) {
+            learner.reconcile();
+            let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
+            return Finished::Away { uncertain: quarantined || learner.accounting().is_some(), admission: learner.reclaim() };
+        }
+        match self.run_out(learner) {
             Ok(()) => {
-                let ctx = self.learner.ctx.as_ptr();
+                let ctx = learner.ctx.as_ptr();
                 let after = unsafe { sys::llama_opt_shadow_steps(ctx, self.shadow.0.as_ptr()) };
                 // Her shadow's effects are uncertain if native code says so, or if what it owns no
                 // longer matches what was admitted: either way the reply is never reported Learned.
                 let quarantined = unsafe { sys::llama_opt_shadow_quarantined(self.shadow.0.as_ptr()) };
-                let uncertain = quarantined || self.learner.accounting().is_some();
+                let uncertain = quarantined || learner.accounting().is_some();
                 let committed = committed_steps(self.steps_before, after);
                 let loss = self.loss();
-                restored(self.learner.reclaim(), committed, uncertain, loss)
+                restored(learner.reclaim(), committed, uncertain, loss)
             }
             Err(refusal) => {
-                self.learner.quarantine_after(&refusal, self.seq);
+                learner.quarantine_after(&refusal, self.seq);
                 Finished::Failed { refusal, seq: self.seq }
             }
         }
     }
 
-    fn run_out(&mut self) -> Result<(), LearnRefusal> {
-        if self.state.is_running() {
-            self.drain();
-        }
+    fn run_out(&mut self, learner: &mut Learner<'_, '_>) -> Result<(), LearnRefusal> {
         loop {
-            match self.step()? {
+            match self.step(learner)? {
                 Progress::Done => return Ok(()),
                 Progress::More => {}
             }
         }
     }
 
-    fn observe(&mut self, status: sys::llama_opt_learn_status, step: &'static str) -> Result<Progress, LearnRefusal> {
+    fn observe(&mut self, learner: &mut Learner<'_, '_>, status: sys::llama_opt_learn_status, step: &'static str) -> Result<Progress, LearnRefusal> {
         let native = if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_MORE {
             Status::More
         } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_DONE {
             Status::Done
+        } else if status == sys::llama_opt_learn_status_LLAMA_OPT_LEARN_AWAY {
+            Status::Away
         } else {
             Status::Failed
         };
-        let learner = &mut *self.learner;
         self.state.observe(native, || learner.refusal(step))
     }
 
@@ -567,17 +611,12 @@ impl LearnRun<'_, '_, '_> {
     }
 }
 
-impl Drop for LearnRun<'_, '_, '_> {
+impl Drop for LearnRun {
     fn drop(&mut self) {
-        // finish() already reclaimed or quarantined; an unfinished run is run out here.
-        let unfinished = self.learner.ctx.learn_callbacks.as_ref().is_some_and(|holder| holder.admission.is_some());
-        if unfinished {
-            match self.run_out() {
-                Ok(()) => drop(self.learner.reclaim()),
-                Err(refusal) => self.learner.quarantine_after(&refusal, self.seq),
-            }
+        // native code reads the result until the reply ends; an unended run's result outlives it rather than dangle
+        if !self.state.is_running() {
+            unsafe { sys::ggml_opt_result_free(self.result.as_ptr()) };
         }
-        unsafe { sys::ggml_opt_result_free(self.result.as_ptr()) };
     }
 }
 
@@ -587,6 +626,8 @@ enum Status {
     More,
     Done,
     Failed,
+    /// Her mind is saved out: nothing ran and the reply is still open.
+    Away,
 }
 
 /// A run's state. A failure is terminal and kept apart from a confirmed restoration, so neither a
@@ -596,6 +637,8 @@ enum RunState {
     Running,
     Restored,
     Failed(LearnRefusal),
+    /// Ended while her mind was saved out.
+    Away,
 }
 
 impl RunState {
@@ -609,6 +652,7 @@ impl RunState {
             Self::Running => None,
             Self::Restored => Some(Ok(Progress::Done)),
             Self::Failed(refusal) => Some(Err(refusal.clone())),
+            Self::Away => Some(Err(LearnRefusal { step: "learn_step", message: "the reply ended while its mind was saved out".into() })),
         }
     }
 
@@ -624,6 +668,8 @@ impl RunState {
                 *self = Self::Failed(refusal.clone());
                 Err(refusal)
             }
+            // refused, and still running: the reply is open for her return
+            Status::Away => Err(refusal()),
         }
     }
 }
@@ -632,8 +678,19 @@ impl RunState {
 struct Released;
 
 impl ReplyAdmission for Released {
+    fn walk_host(&self) -> Option<std::num::NonZeroUsize> { None }
+
     fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
         false
+    }
+}
+
+impl Optimizer {
+    /// AdamW at `learning_rate`, every other parameter ggml's own default: the one owner of those
+    /// numbers, which the llama-server learning path used, so a learner never types its betas.
+    pub fn adamw(learning_rate: f32) -> Self {
+        let defaults = unsafe { sys::ggml_opt_get_default_optimizer_params(std::ptr::null_mut()) }.adamw;
+        Optimizer::AdamW { learning_rate, beta1: defaults.beta1, beta2: defaults.beta2, eps: defaults.eps, weight_decay: defaults.wd }
     }
 }
 
@@ -683,7 +740,7 @@ fn native_horizon(horizon: Option<NonZeroU32>) -> u32 {
     }
 }
 
-fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
+fn shadow_params(shadow: &Shadow, data: *mut c_void, replaces: Option<&LoraAdapter>) -> sys::llama_opt_params {
     sys::llama_opt_params {
         n_ctx_train: 0,
         param_filter: Some(sys::llama_opt_param_filter_all),
@@ -695,13 +752,16 @@ fn shadow_params(shadow: &Shadow, data: *mut c_void) -> sys::llama_opt_params {
             Optimizer::Sgd { .. } => sys::ggml_opt_optimizer_type_GGML_OPT_OPTIMIZER_TYPE_SGD,
         },
         adapter: shadow.adapter.ptr.as_ptr(),
+        replaces: replaces.map_or(std::ptr::null_mut(), |parent| parent.ptr.as_ptr()),
         recompute: shadow.recompute,
-        walk_exact: shadow.walk.exact,
+        walk_exact: true,
         walk_horizon: native_horizon(shadow.walk.horizon),
         static_admission: Some(optimizer_buffer_admitted),
         static_admission_data: data,
         workspace_admission: Some(workspace_admitted),
         workspace_admission_data: data,
+        static_storage: None,
+        static_storage_data: std::ptr::null_mut(),
     }
 }
 
@@ -796,164 +856,4 @@ unsafe extern "C" fn workspace_admitted(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    // what this catches: an unlabelled token sent as a real token id (training on a row that has no
-    // target), or a target rewritten.
-    #[test]
-    fn an_unlabelled_token_is_the_native_no_target() {
-        assert_eq!(Label::Unlabelled.native(), -1);
-        assert_eq!(Label::Target(151_643).native(), 151_643);
-    }
-
-    // what this catches: a released admission that still admits, so a run already handed back
-    // could grow memory nobody owns.
-    #[test]
-    fn a_handed_back_admission_admits_nothing() {
-        assert!(!Released.workspace(BufferType(NonNull::dangling()), 1, 1));
-    }
-
-    fn refusal() -> LearnRefusal {
-        LearnRefusal { step: "learn_step", message: "device lost".into() }
-    }
-
-    // what this catches (Codex on #6148): a native refusal marked as done, so a later finish
-    // returned Learned for a run that failed.
-    #[test]
-    fn a_failure_after_a_step_stays_failed_through_later_steps_and_finish() {
-        let mut state = RunState::Running;
-        assert!(matches!(state.observe(Status::More, refusal), Ok(Progress::More)));
-        assert!(matches!(state.observe(Status::Failed, refusal), Err(r) if r.message == "device lost"));
-        assert!(!state.is_running());
-        assert!(matches!(state.ended(), Some(Err(r)) if r.step == "learn_step"));
-    }
-
-    // what this catches: a confirmed restoration overwritten by a later status, or read as running
-    // so finish drains and steps a reply native code already ended.
-    #[test]
-    fn a_confirmed_restoration_is_terminal() {
-        let mut state = RunState::Running;
-        assert!(matches!(state.observe(Status::Done, refusal), Ok(Progress::Done)));
-        assert!(matches!(state.ended(), Some(Ok(Progress::Done))));
-        assert!(!state.is_running());
-    }
-
-    /// Counts the optimizer bytes it admitted and never releases them by itself: its owner does.
-    struct Counting(std::sync::Arc<std::sync::atomic::AtomicU64>);
-
-    impl OptimizerLease for Counting {
-        fn admit(&self, _: Slot, bytes: u64) -> bool {
-            self.0.fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
-            true
-        }
-        fn release(&self, _: Slot, bytes: u64) {
-            self.0.fetch_sub(bytes, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
-    /// Admits every workspace check, so a quarantine test sees only where the admission lives.
-    struct Open;
-
-    impl ReplyAdmission for Open {
-        fn workspace(&self, _: BufferType, _: u64, _: u64) -> bool {
-            true
-        }
-    }
-
-    fn key(n: usize) -> ShadowKey {
-        ShadowKey(NonNull::dangling().map_addr(|addr| addr.saturating_add(n * 64)))
-    }
-
-    // what this catches (Codex on #6148): a quarantine that let go of the failed run's admission, or
-    // a holder that still admitted workspace while quarantined.
-    #[test]
-    fn a_quarantine_keeps_the_failed_runs_admission_and_admits_nothing() {
-        let mut holder = CallbackHolder::empty();
-        holder.admission = Some(Box::new(Open));
-        let admission = holder.admission.take();
-        holder.quarantine = Some(Quarantine { refusal: refusal(), seq: 3, admission });
-        assert!(holder.admission.is_none(), "an empty holder refuses every workspace growth");
-        assert!(holder.quarantine.as_ref().is_some_and(|q| q.admission.is_some() && q.seq == 3));
-    }
-
-    // what this catches (Codex on #6148): switching A -> B -> A, or a refused selection of B, dropping
-    // a shadow (its adapter and its optimizer lease) while native code keeps its optimizer, with the
-    // caller's own handles gone.
-    #[test]
-    fn a_switch_or_a_refused_selection_never_drops_a_retained_shadow() {
-        let admitted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        let lease = |bytes: &std::sync::Arc<std::sync::atomic::AtomicU64>| -> Box<dyn OptimizerLease> {
-            Box::new(Counting(std::sync::Arc::clone(bytes)))
-        };
-        let mut shadows: Shadows<Box<dyn OptimizerLease>> = Shadows::new();
-        let (a, b) = (key(1), key(2));
-        assert!(shadows.retain(a, lease(&admitted)).is_ok());
-        let slot = Slot { role: Role::Static, device: BufferType(NonNull::dangling()) };
-        assert!(shadows.get(a).is_some_and(|l| l.admit(slot, 64)));
-        // B is retained; a selection of B native code refuses changes nothing retained.
-        assert!(shadows.retain(b, lease(&admitted)).is_ok());
-        // Back to A: retaining it again hands the new lease back; the first, with its bytes, stays.
-        assert!(shadows.retain(a, lease(&admitted)).is_err());
-        assert!(shadows.get(a).is_some() && shadows.get(b).is_some());
-        assert_eq!(admitted.load(std::sync::atomic::Ordering::Relaxed), 64, "A's optimizer bytes stay leased across the switches");
-        // Only a confirmed release takes a shadow out.
-        assert!(shadows.take(b).is_some());
-        assert!(shadows.get(b).is_none() && shadows.get(a).is_some());
-    }
-
-    // what this catches (Codex on #6148): a begin then an immediate finish (drained before any
-    // gradient) reported as Learned with zero committed updates; a drain after a commit losing the
-    // steps it kept; a shadow native code marks uncertain read as learned; a loss on no commit.
-    #[test]
-    fn learned_only_when_her_shadows_own_count_rose_and_its_effects_are_certain() {
-        let admission = || -> Box<dyn ReplyAdmission> { Box::new(Open) };
-        assert_eq!(committed_steps(7, 7), 0, "drained before a gradient: nothing committed");
-        assert_eq!(committed_steps(7, 9), 2, "a drain after commits keeps those committed");
-        assert_eq!(committed_steps(9, 7), 0, "a count that fell is no commit");
-        assert!(matches!(restored(admission(), 0, false, Some(1.5)), Finished::Unchanged { .. }));
-        assert!(matches!(restored(admission(), 2, false, Some(1.5)), Finished::Learned { steps, loss: Some(_), .. } if steps.get() == 2));
-        assert!(matches!(restored(admission(), 2, true, Some(1.5)), Finished::Uncertain { steps: 2, .. }));
-        assert!(matches!(restored(admission(), 0, true, None), Finished::Uncertain { steps: 0, .. }));
-    }
-
-    // what this catches (Codex on #6148): recovery calling native code to release the workspace while
-    // a shadow still holds the scheduler (native refuses: opt_configured), or dropping the
-    // quarantine or a retained shadow's lease on the way.
-    #[test]
-    fn recovery_waits_for_every_retained_shadow_and_keeps_them_until_released() {
-        let mut shadows: Shadows<Box<dyn OptimizerLease>> = Shadows::new();
-        let admitted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
-        assert!(shadows.retain(key(1), Box::new(Counting(std::sync::Arc::clone(&admitted)))).is_ok());
-        assert!(shadows.retain(key(2), Box::new(Counting(admitted))).is_ok());
-        assert_eq!(shadows.len(), 2, "recover refuses before any native call while this is nonzero");
-        assert!(shadows.take(key(1)).is_some());
-        assert_eq!(shadows.len(), 1, "one release leaves the other shadow, and recovery, waiting");
-        assert!(shadows.take(key(2)).is_some());
-        assert_eq!(shadows.len(), 0);
-    }
-
-    // what this catches (Codex on #6149): a visit's buffer of an unknown kind, or owned for a shadow
-    // this context does not retain, absorbed quietly instead of an accounting defect; and one
-    // shadow's roles summed into another's.
-    #[test]
-    fn a_visit_attributes_bytes_by_shadow_and_role_or_names_the_defect() {
-        let mut shadows: Shadows<()> = Shadows::new();
-        assert!(shadows.retain(key(1), ()).is_ok());
-        let resident = Resident { rows: vec![(key(1), Role::Static, 270_368), (key(1), Role::Host, 32)], unknown: None };
-        assert_eq!((resident.bytes(key(1), Role::Static), resident.bytes(key(1), Role::Host)), (270_368, 32));
-        assert!(resident.unattributed(&shadows).is_none());
-        let stray = Resident { rows: vec![(key(2), Role::Host, 32)], unknown: None };
-        assert!(stray.unattributed(&shadows).is_some_and(|r| r.step == "accounting"));
-        let unknown = Resident { rows: Vec::new(), unknown: Some("optimizer_moments".into()) };
-        assert!(unknown.unattributed(&shadows).is_some_and(|r| r.message.contains("optimizer_moments")));
-    }
-
-    // what this catches: the native "whole window" encoding leaking past the boundary, or a real
-    // horizon rewritten.
-    #[test]
-    fn the_whole_window_is_llamas_zero_only_at_the_boundary() {
-        assert_eq!(native_horizon(None), 0);
-        assert_eq!(native_horizon(NonZeroU32::new(512)), 512);
-    }
-}
+mod tests;

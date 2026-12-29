@@ -1,8 +1,8 @@
 use super::*;
 
 pub(super) async fn run_pass(
-    cycle: &crate::cognition::workspace::WorkspaceCycle,
-    isolation: &crate::cognition::workspace::EvalIsolation,
+    cycle: &crate::cognition::workspace_cycle::WorkspaceCycle,
+    isolation: &crate::cognition::workspace_cycle::EvalIsolation,
     tasks: &[EvalTask],
     room: crate::identity::ActivityRoom,
     max_acts: crate::cognition::act_observe::TurnBudget,
@@ -19,8 +19,7 @@ pub(super) async fn run_pass(
 ) -> PassOutcome {
     let mut pass = 0u32;
     let mut results = Vec::with_capacity(tasks.len());
-    let mut infra_faults = 0u32;
-    let mut infra_reason: Option<String> = None;
+    let mut infra = Faults::default();
     // THE NATURAL PROCTORED EXAM (Joel: "we use our own persona as naturally as possible, as
     // if these are proctored exams... natural personas even in tests, with memories intact").
     // She sits down ONCE: rewind to the pre-eval frame at PASS start (each A/B arm still
@@ -184,9 +183,8 @@ pub(super) async fn run_pass(
         // settlement: she may act (run code, read a file, search), observe the
         // result as memory, and re-perceive — the live act→observe motion, paced
         // by the grader because the eval room has no metronome.
-        // Pose the task as an EXAMINER'S REQUEST TO HER, not a bare imperative. The
-        // [Directed Presence] block answers "a task → answer it now" only
-        // when the model RECOGNIZES the message as asking something OF IT; a terse gym
+        // Pose the task as an EXAMINER'S REQUEST TO HER, not a bare imperative: she answers
+        // a task only when the model RECOGNIZES the message as asking something OF IT; a terse gym
         // imperative ("Implement `fn eval`…") reads to a coder model as ambient text
         // "about" a task, so it takes the pleasantry-rest PASS hatch and scores 0
         // WITHOUT ATTEMPTING (glass-boxed 2026-07-19: hard-rs settled to Decision::Pass
@@ -235,16 +233,10 @@ pub(super) async fn run_pass(
                 ),
             )
         };
-        // `directed = true`: an exam question is put TO the persona — it is not
-        // ambient room chatter she may let pass. This withholds the bare-PASS silence
-        // escape (the [Conversational Presence] block) for the eval turn, the same kind of
-        // measurement control as the greedy-temperature pin: it isolates the coding
-        // *capability* signal from the *participation* decision. Without it a coder
-        // model takes the "reply PASS, nothing reaches the room" exit on a directed
-        // question (reproduced via glass-box replay — 0/13 on the gym). She can still
-        // decline in her own words; she just isn't handed the silent hatch. The live
-        // path computes directedness from real addressing (TODO #9); pinning it here
-        // is the eval's exam-is-directed control. See `Workspace::directed_at_self`.
+        // `directed = true`: an exam question is put TO the persona, which gives the exam turn
+        // its lane priority. Her prompt is the same on every turn (THE-WHOLE-MIND law 9: the
+        // directed variant that said "answer it now" is gone), so a coder model taking PASS on
+        // a gym task (0/13 once, glass-boxed) is measured here, never prompted away.
         // LAST-RESORT hang backstop — NOT a wedge detector (2026-08-23, second cut).
         //
         // Wedge detection is the SERVING layer's job and it is event-based there: the
@@ -311,7 +303,7 @@ pub(super) async fn run_pass(
                 match tokio::time::timeout(std::time::Duration::from_secs(60), &mut drive).await {
                     Ok(s) => break s,
                     Err(_) => {
-                        let worked_recently = crate::inference::llama_server::ms_since_real_work()
+                        let worked_recently = crate::inference::llama_server::ms_since_served_work()
                             .is_some_and(|ms| ms < 60_000);
                         if worked_recently {
                             idle = std::time::Duration::ZERO;
@@ -349,10 +341,7 @@ pub(super) async fn run_pass(
         // run void, and ABORT — every remaining task would only accrue more phantom zeros on
         // a dead lane. The caller reports InfraUnavailable, NEVER a fake pass_rate.
         if let Some(cause) = &settled.inference_error {
-            infra_faults += 1;
-            if infra_reason.is_none() {
-                infra_reason = Some(format!("task '{}': {cause}", t.id));
-            }
+            infra.add(&format!("task '{}': {cause}", t.id));
             results.push(EvalTaskResult {
                 id: t.id.clone(),
                 ok: false,
@@ -561,7 +550,7 @@ Fix the workspace and finish —                              the grade reads th
             }
             }
         }
-        let answer = settled.spoken.clone().unwrap_or_default();
+        let answer = settled.spoken.clone().unwrap_or_default(); // JUSTIFIED: a turn that spoke nothing is graded on an empty answer, and that miss is the grade
         // DoD-INFRA GATE (2026-08-25): the grader itself could not run (missing
         // workspace, refused/not-found command). This is NOT a model miss — record it
         // as an infra fault (which flips the whole run to InfraUnavailable, so no
@@ -569,30 +558,7 @@ Fix the workspace and finish —                              the grade reads th
         // gold gate gives, applied to the DoD's own execution — for every dod-graded
         // activity, benchmarks and real projects alike.
         if let Some(reason) = dod_infra {
-            infra_faults += 1;
-            if infra_reason.is_none() {
-                infra_reason = Some(reason.clone());
-            }
-            continuum_base::probe!(
-                class = "eval.task.infra_fault",
-                task = %t.id,
-                cause = %reason,
-                "definition-of-done could not run — task marked infra, not a scored miss, not taught"
-            );
-            results.push(EvalTaskResult {
-                id: t.id.clone(),
-                ok: false,
-                grade: format!("infra (DoD could not run, NOT a wrong answer): {reason}"),
-                acts: settled.acts as u32,
-                answer,
-                latency_ms: settled.metrics.latency_ms,
-                output_tokens: settled.metrics.output_tokens,
-                tokens_per_second: settled.metrics.tokens_per_second(),
-                decode_tokens_per_second: settled.metrics.decode_tokens_per_second(),
-                cache_hit_rate: settled.metrics.cache_hit_rate(),
-                prefill_ms: settled.metrics.prefill_ms,
-                decode_ms: settled.metrics.decode_ms,
-            });
+            results.push(infra.void(t, &settled, Ungraded { answer, reason }));
             continue; // no grade, NO lesson — a harness fault teaches nothing
         }
         // `settled.inference_error` is None here — the abort above consumed every infra
@@ -604,15 +570,21 @@ Fix the workspace and finish —                              the grade reads th
             // her own eyes (the eye-node path) and score the element tree — the money signal for
             // "can a persona build a UI that works", judged on the structure a non-visual model
             // reads too. Default target `index.html`; default threshold 1.0 ("it works").
-            let target = t.target.as_deref().unwrap_or("index.html");
-            let threshold = t.ui_pass_threshold.unwrap_or(1.0);
-            perception_grade(cycle, target, &t.ui_checks, threshold, task_root, &answer).await
+            let target = t.target.as_deref().unwrap_or("index.html"); // JUSTIFIED: the task schema's documented default target (comment above)
+            let threshold = t.ui_pass_threshold.unwrap_or(1.0); // JUSTIFIED: the task schema's documented default threshold, 1.0 = it works (comment above)
+            match perception_grade(cycle, target, &t.ui_checks, threshold, task_root, &answer).await {
+                DodVerdict::InfraError(reason) => {
+                    results.push(infra.void(t, &settled, Ungraded { answer, reason }));
+                    continue; // nobody could look: no grade, no lesson
+                }
+                seen => (seen.passed(), seen.message().to_string()),
+            }
         } else if let (Some(file), Some(test)) = (&t.solution_file, &t.test) {
             // ARTIFACT-graded: she was told to WRITE her solution to `file` and verify it with her
             // own tools. Grade her HANDS (the file she wrote + compiled), not her MOUTH (spoken
             // text) — the only way the act→verify loop shows up in the score. Same harness as
             // test_grade (strip her main, append test, compile, run).
-            let lang = t.lang.as_deref().unwrap_or("rust");
+            let lang = t.lang.as_deref().unwrap_or("rust"); // JUSTIFIED: a task naming no language is a Rust task, the task schema's default
             crate::genome::gym_grader::test_grade_file(
                 task_root.map(std::path::Path::new),
                 file,
@@ -675,10 +647,14 @@ Fix the workspace and finish —                              the grade reads th
         if let (Some(sol), Some(root)) = (t.solution_file.as_deref(), workspace_root) {
             let src = std::path::Path::new(root).join(sol);
             if src.is_file() {
-                if let Some(home) = dirs::home_dir() {
+                let home = crate::paths::continuum_home();
+                if let Err(e) = &home {
+                    tracing::warn!(task = %t.id, error = %e, "graded solution not preserved: no continuum home");
+                }
+                if let Ok(home) = home {
                     let run_tag = live_eval_run_id().unwrap_or_else(|| "unkeyed".into()); // no live run registered = a test/dev drive; still preserved, under one bucket
                     let dst_dir = home
-                        .join(".continuum/bench-receipts")
+                        .join("bench-receipts")
                         .join(run_tag)
                         .join("solutions");
                     let dst = dst_dir.join(sol.replace('/', "__"));
@@ -686,14 +662,6 @@ Fix the workspace and finish —                              the grade reads th
                         .and_then(|_| std::fs::copy(&src, &dst));
                     if let Err(e) = copied {
                         tracing::warn!(task = %t.id, error = %e, "graded solution not preserved");
-                    } else {
-                        continuum_base::probe!(
-                            class = "eval.artifact.preserved",
-                            task = %t.id,
-                            path = %dst.display(),
-                            ok = ok,
-                            "graded solution copied to durable receipts — reviewable after the world sweeps"
-                        );
                     }
                 }
             }
@@ -735,8 +703,8 @@ Fix the workspace and finish —                              the grade reads th
     PassOutcome {
         pass,
         results,
-        infra_faults,
-        infra_reason,
+        infra_faults: infra.count,
+        infra_reason: infra.first,
     }
 }
 
@@ -746,16 +714,31 @@ fn task_budget(
     t: &EvalTask,
     inherit: crate::cognition::act_observe::TurnBudget,
 ) -> crate::cognition::act_observe::TurnBudget {
-    t.max_acts
-        .map(|steps| crate::cognition::act_observe::TurnBudget::Steps(steps as usize))
-        .unwrap_or(inherit)
+    t.max_acts.map_or(inherit, |steps| crate::cognition::act_observe::TurnBudget::Steps(steps as usize))
 }
 
 /// An exam's declared resource policy: part of what it measures, so declared by the exam or
 /// its caller and never defaulted, and recorded on every ledger row it produces.
 #[derive(Clone, Copy, Debug, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(into = "PolicyRow")]
 pub(crate) struct ExamPolicy {
     pub(crate) budget: crate::cognition::act_observe::TurnBudget,
     pub(crate) max_retries: u32,
+}
+
+/// The policy as a ledger row keeps it: with the tools an exam's hands could call, since a score under other ones is
+/// another measurement.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PolicyRow {
+    budget: crate::cognition::act_observe::TurnBudget,
+    max_retries: u32,
+    tools: Vec<String>,
+}
+
+impl From<ExamPolicy> for PolicyRow {
+    fn from(policy: ExamPolicy) -> Self {
+        let ExamPolicy { budget, max_retries } = policy;
+        Self { budget, max_retries, tools: crate::cognition::persona_tools::exam_tools() }
+    }
 }

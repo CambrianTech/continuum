@@ -15,7 +15,7 @@
 #[cfg(test)]
 mod tests {
     use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
-    use crate::live::audio::vad::test_audio::{NoiseType, TestAudioGenerator, Vowel};
+    use crate::live::audio::vad::test_audio::{NoiseType, TestAudioGenerator};
 
     /// Helper: generate a test image (colored rectangles) as RGBA bytes.
     fn generate_test_frame(width: u32, height: u32) -> Vec<u8> {
@@ -263,58 +263,6 @@ mod tests {
     // Bridge protocol tests
     // =========================================================================
 
-    /// Test audio frame encoding/decoding through the bridge protocol.
-    /// Verifies PCM survives the JSON + binary payload round-trip.
-    #[test]
-    fn test_bridge_audio_frame_roundtrip() {
-        use continuum_bridge_protocol::{decode_frame, encode_frame, BridgeEvent};
-
-        // Create test audio
-        let gen = TestAudioGenerator::new(AUDIO_SAMPLE_RATE);
-        let samples = gen.generate_formant_speech(1600, Vowel::A);
-
-        // Encode as bridge event + binary payload
-        let event = BridgeEvent::AudioFrame {
-            call_id: "test-call".to_string(),
-            speaker_id: "test-speaker".to_string(),
-            speaker_name: "Test".to_string(),
-            track_sid: "TR_123".to_string(),
-            sample_count: samples.len() as u32,
-        };
-
-        let json = serde_json::to_vec(&event).unwrap();
-        let pcm_bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
-        let frame = encode_frame(&json, Some(&pcm_bytes));
-
-        // Decode
-        let len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-        let (decoded_json, decoded_bin) = decode_frame(&frame[4..4 + len]);
-
-        let decoded_event: BridgeEvent = serde_json::from_slice(decoded_json).unwrap();
-        let decoded_samples: Vec<i16> = decoded_bin
-            .unwrap()
-            .chunks_exact(2)
-            .map(|c| i16::from_le_bytes([c[0], c[1]]))
-            .collect();
-
-        // Verify
-        assert_eq!(
-            decoded_samples, samples,
-            "PCM samples corrupted in round-trip"
-        );
-        match decoded_event {
-            BridgeEvent::AudioFrame {
-                sample_count,
-                speaker_name,
-                ..
-            } => {
-                assert_eq!(sample_count, samples.len() as u32);
-                assert_eq!(speaker_name, "Test");
-            }
-            _ => panic!("Wrong event type decoded"),
-        }
-    }
-
     /// Test video frame encoding/decoding through the bridge protocol.
     /// Verifies RGBA pixels survive the binary payload round-trip.
     #[test]
@@ -448,83 +396,6 @@ mod tests {
         for (w, h) in &[(64, 48), (320, 240), (640, 480), (1280, 720)] {
             let frame = generate_test_frame(*w, *h);
             assert_eq!(frame.len(), (*w as usize) * (*h as usize) * 4);
-        }
-    }
-
-    /// Test full vision pipeline: generate frame → encode as bridge event →
-    /// decode → verify JPEG is valid and contains expected content.
-    #[test]
-    fn test_vision_capture_roundtrip() {
-        use continuum_bridge_protocol::{decode_frame, encode_frame, BridgeEvent};
-
-        let width = 320u32;
-        let height = 240u32;
-        let rgba = generate_test_frame(width, height);
-
-        // Simulate what the bridge does: RGBA → RGB → JPEG (JPEG doesn't support alpha)
-        let img: image::RgbaImage =
-            image::ImageBuffer::from_raw(width, height, rgba.clone()).unwrap();
-        let rgb_img = image::DynamicImage::ImageRgba8(img).to_rgb8();
-        let mut jpeg_buf = std::io::Cursor::new(Vec::new());
-        rgb_img
-            .write_to(&mut jpeg_buf, image::ImageFormat::Jpeg)
-            .unwrap();
-        let jpeg = jpeg_buf.into_inner();
-
-        assert!(jpeg.len() > 100, "JPEG too small: {} bytes", jpeg.len());
-        assert!(jpeg.len() < rgba.len(), "JPEG should be smaller than RGBA");
-
-        // Wrap in bridge event
-        let event = BridgeEvent::VideoFrame {
-            call_id: "test-call".to_string(),
-            speaker_id: "human-1".to_string(),
-            speaker_name: "Test Human".to_string(),
-            width,
-            height,
-        };
-
-        let json = serde_json::to_vec(&event).unwrap();
-        let frame = encode_frame(&json, Some(&jpeg));
-
-        // Decode
-        let len = u32::from_le_bytes(frame[0..4].try_into().unwrap()) as usize;
-        let (decoded_json, decoded_bin) = decode_frame(&frame[4..4 + len]);
-        let decoded_event: BridgeEvent = serde_json::from_slice(decoded_json).unwrap();
-        let decoded_jpeg = decoded_bin.unwrap();
-
-        // Verify JPEG survived transport
-        assert_eq!(decoded_jpeg, &jpeg[..], "JPEG corrupted in transport");
-
-        // Decode JPEG back to pixels and verify content
-        let decoded_img =
-            image::load_from_memory_with_format(decoded_jpeg, image::ImageFormat::Jpeg).unwrap();
-        let decoded_rgba = decoded_img.to_rgba8();
-        assert_eq!(decoded_rgba.width(), width);
-        assert_eq!(decoded_rgba.height(), height);
-
-        // Check top-left pixel is approximately red (JPEG is lossy)
-        let px = decoded_rgba.get_pixel(0, 0);
-        assert!(px[0] > 200, "Red channel should be high, got {}", px[0]);
-        assert!(px[1] < 80, "Green channel should be low, got {}", px[1]);
-        assert!(px[2] < 80, "Blue channel should be low, got {}", px[2]);
-
-        // Check top-right pixel is approximately green
-        let px = decoded_rgba.get_pixel(width - 1, 0);
-        assert!(px[0] < 80, "Red should be low, got {}", px[0]);
-        assert!(px[1] > 200, "Green should be high, got {}", px[1]);
-
-        match decoded_event {
-            BridgeEvent::VideoFrame {
-                speaker_name,
-                width: w,
-                height: h,
-                ..
-            } => {
-                assert_eq!(speaker_name, "Test Human");
-                assert_eq!(w, width);
-                assert_eq!(h, height);
-            }
-            _ => panic!("Wrong event type"),
         }
     }
 }

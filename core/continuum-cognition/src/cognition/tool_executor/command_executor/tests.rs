@@ -32,6 +32,49 @@
     }
 
     /// Minimal module that echoes its params back under `test/echo`.
+    /// A command that PARKS at a barrier before returning. A barrier of width
+    /// W releases only when W calls are simultaneously in-flight — so the
+    /// batch completes IFF dispatch is concurrent. If anything serializes the
+    /// calls (a shared lock, a FIFO queue), the W-th call never arrives, the
+    /// barrier never trips, and the surrounding timeout fails the test. A
+    /// deterministic concurrency proof, not a flaky wall-clock threshold.
+    struct BarrierModule {
+        gate: Arc<tokio::sync::Barrier>,
+        /// How many calls reached the barrier.
+        reached: Arc<std::sync::atomic::AtomicUsize>,
+    }
+
+    #[async_trait]
+    impl ServiceModule for BarrierModule {
+        fn config(&self) -> ModuleConfig {
+            ModuleConfig {
+                name: "barrier",
+                priority: ModulePriority::Normal,
+                command_prefixes: &["load/"],
+                event_subscriptions: &[],
+                needs_dedicated_thread: false,
+                max_concurrency: 0,
+                tick_interval: None,
+            }
+        }
+        async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
+            Ok(())
+        }
+        async fn handle_command(
+            &self,
+            _command: &str,
+            params: Value,
+        ) -> Result<CommandResult, String> {
+            // Every concurrent caller must reach here before any proceeds.
+            self.reached.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.gate.wait().await;
+            Ok(CommandResult::Json(params))
+        }
+        fn as_any(&self) -> &dyn Any {
+            self
+        }
+    }
+
     struct EchoModule;
 
     #[async_trait]
@@ -168,6 +211,24 @@
         }
     }
 
+    // what this catches (Aris on the M5, 2026-12-27): a refusal for a required field that a build added after her
+    // tool list was sent, indistinguishable from her own slips. Only a field of the command's own params, absent and
+    // not sent under another name, is recorded for her faculty to judge; every other refusal is hers to correct.
+    #[test]
+    fn only_an_absent_required_field_is_recorded_against_her_head() {
+        use crate::cognition::tool_executor::arguments::unmet_of;
+        use crate::cognition::tool_executor::dispatch::Refused;
+        use crate::sdk_codegen::{ArgumentsRefusal, FieldProblem, JsonKind};
+        let refused = |problem: FieldProblem| Refused::Arguments { canonical: "work/note".into(), refusal: ArgumentsRefusal::field("after", problem) };
+        let absent = refused(FieldProblem::Missing { sent: None, sent_as: None, choices: None });
+        assert_eq!(unmet_of(&absent), Some(crate::cognition::tool_head::Unmet { verb: "work/note".into(), field: "after".into() }));
+        let renamed = refused(FieldProblem::Missing { sent: None, sent_as: Some("then".into()), choices: None });
+        assert_eq!(unmet_of(&renamed), None, "a field she sent under another name is hers to rename");
+        let mistyped = refused(FieldProblem::WrongType { expected: "a string".into(), sent: JsonKind::Number });
+        assert_eq!(unmet_of(&mistyped), None, "a field she sent with the wrong type is hers to correct");
+        assert_eq!(unmet_of(&Refused::Panicked { verb: "work/note".into() }), None);
+    }
+
     fn executor_with_echo() -> CommandToolExecutor {
         // Registry audit (mind cut): stays in the mind: these tests dispatch only `test/echo`,
         // declared by this module's own `EchoModule`, never the auto-seeded surface.
@@ -227,7 +288,7 @@
     #[tokio::test]
     async fn failed_call_becomes_error_result_not_batch_failure() {
         // It saves through the production store: the class is the test fixture's, never ~/.continuum.
-        crate::cognition::tool_executor::spill::prepare_store_fixture();
+        crate::cognition::result_store::prepare_store_fixture();
         let exec = executor_with_echo();
         let calls = vec![NativeToolCall {
             id: "t1".to_string(),
@@ -254,6 +315,47 @@
         // Line 1 is the one frame (answer.rs); the client wrapper's own text never reaches her.
         assert!(content.starts_with("refused test/nonexistent()"), "one status line: {content}");
         assert_eq!(content.matches("refused").count(), 1, "no client-wrapper prefix leaks to the model: {content}");
+    }
+
+    // what this catches: a kept head may still declare a verb her gate now refuses (card 47ed6ba9); the
+    // declaration preserves bytes, the gate decides what runs. Her call must reach the gate AS HER (a local
+    // persona, her own peer id) and be refused there. An executor that dispatched without her identity would
+    // meet the default gate, which allows, and the verb would run.
+    #[tokio::test]
+    async fn a_verb_her_gate_refuses_is_refused_as_her_and_never_runs() {
+        use crate::routing::{CallerSource, ClosurePolicy, ForbiddenReason, Verdict};
+        // It saves through the production store: the class is the test fixture's, never ~/.continuum.
+        crate::cognition::result_store::prepare_store_fixture();
+        let registry = Arc::new(ModuleRegistry::new());
+        registry.register(Arc::new(EchoModule));
+        let persona = Uuid::new_v4();
+        let her = crate::identity::PeerId::from_uuid(persona);
+        let asked = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let record = Arc::clone(&asked);
+        let policy = ClosurePolicy::new("her echo is withdrawn", move |decision, caller| {
+            let as_her = caller.is_some_and(|id| id.peer_id == her && id.source == CallerSource::LocalPersona);
+            match record.lock() {
+                Ok(mut seen) => seen.push(as_her),
+                Err(poisoned) => panic!("the gate's record: {poisoned}"),
+            }
+            match as_her && decision.path().starts_with("test/") {
+                true => Verdict::Forbidden { reason: ForbiddenReason::NoPermissionForUri(decision.path().to_string()) },
+                false => Verdict::Allowed,
+            }
+        });
+        let executor = Arc::new(CommandExecutor::new(registry).with_policy(Arc::new(policy)));
+        let hands = CommandToolExecutor::for_persona(executor, persona);
+
+        let (is_error, content) = dispatch(&hands, "test/echo", json!({ "path": "deploy.md" })).await;
+
+        assert!(is_error, "a verb her gate refuses is an error result: {content}");
+        assert!(content.contains("forbidden"), "she is told the gate refused it: {content}");
+        assert!(content.starts_with("refused test/echo("), "one refusal line, no result of the module's: {content}");
+        let asked = match asked.lock() {
+            Ok(seen) => seen,
+            Err(poisoned) => panic!("the gate's record: {poisoned}"),
+        };
+        assert_eq!(*asked, [true], "the gate was asked once, about her");
     }
 
     // what this catches: a reported note (a thought cut at the output limit) routed as a command
@@ -304,6 +406,56 @@
         assert!(out.results[0].content.contains("NOT run for you"), "her teacher text, whole: {}", out.results[0].content);
     }
 
+    /// Her calls on her hands (MIND-PARTS §8b): a resident's batch asks her SAGE `Hands`, never runs inline.
+    mod hands {
+        use super::*;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio::sync::Barrier;
+
+        // what this catches (Delia, 2026-12-04; Joel: "sage event and handle driven all her tools so they can't
+        // loop"): a resident's call run inline outside her hands, so nothing on her bus says it; or the same act asked
+        // again while it runs, run twice. Her hands are linked as her Resident links them; the batch holds one act
+        // twice and a different act once. The repeated act reaches the command once, its second ask is told which
+        // call holds it, and the different act runs.
+        #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        async fn the_same_act_while_it_runs_joins_it_and_runs_once() {
+            let gate = Arc::new(Barrier::new(3));
+            let reached = Arc::new(AtomicUsize::new(0));
+            let registry = Arc::new(ModuleRegistry::new());
+            registry.register(Arc::new(BarrierModule { gate: Arc::clone(&gate), reached: Arc::clone(&reached) }));
+            let context = ctx();
+            let exec = exec_over(registry, context.persona_id);
+            let bus = Arc::new(continuum_sage::component::Bus::new());
+            let hands = match continuum_sage::call::Hands::<crate::cognition::mind_parts::CommandCall>::new(&bus) {
+                Ok(hands) => hands,
+                Err(taken) => return assert_eq!(Some(taken), None, "her task topic is unclaimed"),
+            };
+            let owner = continuum_flow::dataflow::OwnerId(context.persona_id);
+            let running = continuum_sage::component::start(hands, &bus, owner, 1);
+            let _linked = crate::cognition::mind_parts::link_hands(context.persona_id, running.teller(), Arc::clone(&bus));
+
+            let call = |id: &str, i: u32| NativeToolCall { id: id.to_string(), name: "load/work".to_string(), input: json!({ "i": i }) };
+            let calls = vec![call("a", 1), call("again", 1), call("b", 2)];
+            let batch = crate::ai::types::CallBatch::classify(calls, crate::ai::types::CallOrigin::Generated(crate::ai::types::GenerationEnd::Finished));
+            let ran = tokio::spawn(async move { exec.execute_native_batch(&batch, &context).await });
+            gate.wait().await; // both distinct acts are at the gate: a second run of "a" would be a fourth arrival
+            let out = match ran.await {
+                Ok(Ok(out)) => out,
+                Ok(Err(error)) => return assert_eq!(Some(error.to_string()), None, "the batch runs"),
+                Err(joined) => return assert_eq!(Some(joined.to_string()), None, "the batch task ends"),
+            };
+            assert_eq!(reached.load(Ordering::SeqCst), 2, "each distinct act reached its command once");
+            let by_id = |id: &str| out.results.iter().find(|result| result.tool_use_id == id);
+            assert!(by_id("a").is_some_and(|result| result.is_error.is_none()), "the first ask ran and landed");
+            assert!(by_id("b").is_some_and(|result| result.is_error.is_none()), "a different act runs");
+            assert!(
+                by_id("again").is_some_and(|result| result.is_error == Some(true) && result.content.contains("already running as call")),
+                "the repeated ask is told the call that holds its act: {:?}",
+                by_id("again").map(|result| &result.content)
+            );
+        }
+    }
+
     /// Concurrency + load proofs. Gated behind `stress-tests` per the test
     /// doctrine (timing/multi-thread tests are compile-time gated, not `#[ignore]`).
     /// Run them: `cargo test -p continuum-core --features stress-tests \
@@ -315,46 +467,6 @@
         use std::sync::Arc;
         use std::time::{Duration, Instant};
         use tokio::sync::Barrier;
-
-        /// A command that PARKS at a barrier before returning. A barrier of width
-        /// W releases only when W calls are simultaneously in-flight — so the
-        /// batch completes IFF dispatch is concurrent. If anything serializes the
-        /// calls (a shared lock, a FIFO queue), the W-th call never arrives, the
-        /// barrier never trips, and the surrounding timeout fails the test. A
-        /// deterministic concurrency proof, not a flaky wall-clock threshold.
-        struct BarrierModule {
-            gate: Arc<Barrier>,
-        }
-
-        #[async_trait]
-        impl ServiceModule for BarrierModule {
-            fn config(&self) -> ModuleConfig {
-                ModuleConfig {
-                    name: "barrier",
-                    priority: ModulePriority::Normal,
-                    command_prefixes: &["load/"],
-                    event_subscriptions: &[],
-                    needs_dedicated_thread: false,
-                    max_concurrency: 0,
-                    tick_interval: None,
-                }
-            }
-            async fn initialize(&self, _ctx: &ModuleContext) -> Result<(), String> {
-                Ok(())
-            }
-            async fn handle_command(
-                &self,
-                _command: &str,
-                params: Value,
-            ) -> Result<CommandResult, String> {
-                // Every concurrent caller must reach here before any proceeds.
-                self.gate.wait().await;
-                Ok(CommandResult::Json(params))
-            }
-            fn as_any(&self) -> &dyn Any {
-                self
-            }
-        }
 
         fn load_calls(n: usize) -> Vec<NativeToolCall> {
             (0..n)
@@ -396,6 +508,7 @@
             let registry = Arc::new(ModuleRegistry::new());
             registry.register(Arc::new(BarrierModule {
                 gate: Arc::new(Barrier::new(N)),
+                reached: Arc::default(),
             }));
             let exec = exec_over(registry, Uuid::new_v4());
 
@@ -424,6 +537,7 @@
             let registry = Arc::new(ModuleRegistry::new());
             registry.register(Arc::new(BarrierModule {
                 gate: Arc::new(Barrier::new(PERSONAS)),
+                reached: Arc::default(),
             }));
             let executor = Arc::new(CommandExecutor::new(registry));
 

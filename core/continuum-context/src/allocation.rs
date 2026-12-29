@@ -38,6 +38,7 @@ use crate::flex::{flex_allocate, floors, AllocationState, FlexAllocation, FlexCl
 pub use crate::ladder::{Choice, Consumer, Leveled, Rungs};
 pub mod need;
 pub mod newest;
+mod reading;
 pub mod priced;
 pub mod search;
 pub use need::{ActNeed, BeyondTrained, NeedWindow, TrainedContext};
@@ -142,6 +143,9 @@ pub struct ActClaims {
     /// Her newest result: whole, or (a saved one, past what the window holds beside every other
     /// hard limit) its first page cut to the room left ([`Newest`]).
     pub newest: Newest,
+    /// How many tokens new to her engine she can read this act ([`reading`]); `None` while its reading rate is
+    /// unmeasured, and then only the window sizes her newest result.
+    pub reads: Option<u32>,
     /// Her hands: each verb whole, at its summary, or at its pointer (its name, expanded by
     /// `commands/help`).
     pub tools: Head,
@@ -158,6 +162,9 @@ pub struct ActClaims {
     pub reply: FlexClaim,
     /// Each source of her view, `view/<source>`, at the source's priority.
     pub view: Vec<ViewClaim>,
+    /// Everything her live view's epoch holds in the engine, charged (`View::held_total`): what a turnover releases
+    /// and re-prefills. The one figure of what she holds; each view claim's min is only its share.
+    pub view_held: u32,
     /// What holding context costs her act on the node and model serving her ([`crate::price`]):
     /// the allocation holds the window where her value per second peaks ([`priced`]).
     /// `Unmeasured` prices nothing and fills the window as before.
@@ -205,6 +212,9 @@ pub struct ActPlan {
     pub priced: Priced,
     /// Her need as this act measured it: the window the price chose ([`need`]).
     pub need: ActNeed,
+    /// The price of context her act was planned under: what holding costs her view's advance
+    /// (`view::advance`, `depth::Hold`).
+    pub price: ContextPrice,
 }
 
 /// The fixed, required claim of one part.
@@ -274,8 +284,26 @@ pub fn first_guess(window: u32, groups: &[Group], continuous: &[FlexClaim]) -> V
 
 /// THE allocation of one act: the window her act holds ([`priced::hold`]: where her value per
 /// second peaks, never past `window`), shared across `claims`.
-pub fn allocate(window: u32, claims: ActClaims) -> ActPlan {
+pub fn allocate(window: u32, mut claims: ActClaims) -> ActPlan {
+    seat_view_held(&mut claims);
     priced::hold(window, claims)
+}
+
+/// Seat what her view's epoch holds beyond its sources' shares (sent events no source still offers: acts her tail
+/// joined that her actions no longer list, her own turns) in the view source with the most room to grow, the one her
+/// tail feeds: held there, the plan grants her view what it holds instead of giving that room to another part and
+/// turning her epoch over (Atlas, the M5, 2026-12-05 03:28:43Z).
+fn seat_view_held(claims: &mut ActClaims) {
+    let share = |claim: &FlexClaim| claim.min_tokens.max(claim.floor_tokens);
+    let shares = claims.view.iter().map(|view| share(&view.claim)).fold(0u32, u32::saturating_add);
+    let residue = claims.view_held.saturating_sub(shares);
+    if residue == 0 {
+        return;
+    }
+    if let Some(view) = claims.view.iter_mut().max_by_key(|view| view.claim.max_tokens.saturating_sub(share(&view.claim))) {
+        view.claim.min_tokens = share(&view.claim).saturating_add(residue);
+        view.claim.max_tokens = view.claim.max_tokens.max(view.claim.min_tokens);
+    }
 }
 
 /// Every hard limit of `claims` that the search never reduces: framing, the required input, her
@@ -318,7 +346,8 @@ fn hold_arrived(window: u32, claims: &mut ActClaims) {
 fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     hold_arrived(window, &mut claims);
     let hard = hard_limits(&claims);
-    let ActClaims { framing, required, newest, tools, grounding, last_move, history, reply, view, price: _, trained: _ } = claims;
+    let time_left = reading::left_for_newest(&claims);
+    let ActClaims { framing, required, newest, reads: _, tools, grounding, last_move, history, reply, view, view_held: _, price, trained: _ } = claims;
     // Her newest result is irreducible at its WHOLE: chosen before the search, against every other
     // part at its HARD LIMIT (the reply's measured need included), so the detail above any part's
     // hard limit and every optional part collapse before it (goal 7; Cormac on #5779). Only past
@@ -326,9 +355,10 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
     // (`newest.rs`): content, never a summary or a bare handle.
     // A page leaves her reply its whole want: a page that took the reply's growth too would
     // trade her answer for more of what she already has a handle to.
-    let left = window.saturating_sub(hard.saturating_add(reply.floor_tokens));
+    // Room is the window's and her time's: the lesser of what the window holds beside them and what she can read.
+    let left = time_left.within(window.saturating_sub(hard.saturating_add(reply.floor_tokens)));
     // Her grounding keeps its handles beside a page: enrichment at its least, never her result's room.
-    let page_room = window.saturating_sub(hard.saturating_add(reply.max_tokens.max(reply.floor_tokens)).saturating_add(grounding.hard_limit()));
+    let page_room = time_left.within(window.saturating_sub(hard.saturating_add(reply.max_tokens.max(reply.floor_tokens)).saturating_add(grounding.hard_limit())));
     let (mut newest_shown, mut newest_cost) = newest.shown(left, page_room);
     let paged = matches!(newest_shown, NewestShown::Page { .. });
     // A page needs no particular size, but a head level that changes re-prefills her whole prompt
@@ -496,7 +526,7 @@ fn plan_at(window: u32, mut claims: ActClaims) -> ActPlan {
         (id::LAST_MOVE, last_move.hard_limit()),
         (id::GROUNDING, 0),
     ];
-    ActPlan { window, plan, claims: all, newest_shown, limits, hard_limits, chosen, lost, rise, searched, priced: Priced::Unmeasured, need: ActNeed::Unpriced }
+    ActPlan { window, plan, claims: all, newest_shown, limits, hard_limits, chosen, lost, rise, searched, priced: Priced::Unmeasured, need: ActNeed::Unpriced, price }
 }
 
 impl ActPlan {
@@ -593,12 +623,7 @@ impl ActPlan {
     /// its receipt); the consumer of the report is admission (ONE-ACT stage 3/4: her need grows,
     /// admission places her on a larger window, or she waits).
     pub fn irreducible_shortfall(&self) -> Option<IrreducibleShortfall> {
-        overflow(self.window, &self.limits, &[]).map(|over| IrreducibleShortfall {
-            needed: over.needed,
-            window: over.window,
-            binding: over.binding,
-            binding_limit: over.binding_limit,
-        })
+        overflow(self.window, &self.limits, &[])
     }
 
     /// The levels the allocation chose for the leveled part `id` (framing, tools, grounding): one
@@ -722,4 +747,4 @@ pub fn start_shares(start: u32, sources: &[StartSource]) -> Result<Vec<u32>, Sta
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

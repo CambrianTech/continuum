@@ -18,9 +18,9 @@ use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use super::similar::{gate_for, SimilarCandidate};
-use crate::ai::embedding::EmbeddingProvider;
-use crate::ai::embedding::vector_math::detect_clusters;
+use super::similar::{gate_for, unembedded, SimilarCandidate};
+use crate::EmbeddingProvider;
+use crate::vector_math::detect_clusters;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 fn default_min_z() -> f32 {
@@ -97,7 +97,7 @@ pub async fn group_texts(
     let start = Instant::now();
     let mut vectors: Vec<Vec<f32>> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        vectors.push(embedder.embed(&c.text).await);
+        vectors.push(embedder.embed(&c.text).await.map_err(|unavailable| unembedded(embedder.as_ref(), "a candidate", unavailable))?);
     }
     // A group is what a human then acts on (a close). So this REFUSES rather than
     // guesses: with no usable null and no explicit floor there is no scale in which
@@ -109,12 +109,11 @@ pub async fn group_texts(
         _ if min_similarity > 0.0 => ("threshold", min_similarity),
         _ => {
             return Err(CommandError::Invalid(format!(
-                "embedder '{}' has no usable unrelated-null (spread below {}): grouping \
+                "embedder '{}' has no usable unrelated-null (not a semantic space, or no spread): grouping \
                  refused — a floor borrowed from another space would merge distinct items. \
                  Pass `minSimilarity` explicitly to group at a raw cosine you take \
                  responsibility for.",
-                embedder.id(),
-                super::similar::MIN_NULL_STD
+                embedder.id()
             )))
         }
     };
@@ -176,7 +175,7 @@ crate::register_command!(EmbeddingGroups);
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_memory::memory::DeterministicEmbeddingProvider;
+    use crate::DeterministicEmbeddingProvider;
 
     // what this catches (Cormac, #4140; Benchy's addendum): on a node whose embedder
     // resolved to the lexical fallback (the Intel tier, ~11 h straight), the measured
@@ -185,7 +184,7 @@ mod tests {
     #[tokio::test]
     async fn the_lexical_fallback_refuses_to_group_without_an_explicit_floor() {
         let e: Arc<dyn EmbeddingProvider> =
-            Arc::new(crate::ai::embedding::LexicalEmbedder::new());
+            Arc::new(crate::LexicalEmbedder::new());
         let cands: Vec<SimilarCandidate> = [
             ("a", "the serving lane test fails on the card"),
             ("b", "the desktop build test fails on the client"),

@@ -2,6 +2,8 @@ use super::*;
 
 pub(crate) use crate::persona::operator_peer::{persona_airc, persona_runtime};
 
+use crate::persona::work_board::horizon::{bounded_board_horizon_for_card, measured_bound_ms, BoardReadTimedOut};
+
 pub(super) fn priority_str(p: Priority) -> &'static str {
     match p {
         Priority::P0 => "p0",
@@ -27,15 +29,35 @@ pub(super) async fn resolve_card_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<WorkCardId, CommandError> {
-    // Fast path: a full id needs no board read.
-    let shown = shown::<WorkCardId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    let shown = s.parse::<Shown<WorkCardId>>().map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
+        Ok(horizon) => {
+            // `shown` is still in scope — contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| CommandError::Invalid(e.to_string()))
+        }
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself (retry, back off) instead of
+            // parsing prose; Display carries the wait and — when the per-room probe named it —
+            // the room whose board was still being read. No log statement duplicates it.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for id resolution: {e}")))?;
-    resolve_card_id_in_boards(&horizon, s)
+}
+
+/// What airc refused of the card she named as `requested`, in words she can act on. Refused as not on this room's board
+/// after the verb has followed the card, it is on no board she can see: she is told so, and which card begins like the id
+/// she wrote (Eitan, 2026-12-27: six claims of ids whose first digits alone were right, each answered with a room to switch to).
+pub(super) async fn refused_by_airc(airc: &Arc<Airc>, card_id: WorkCardId, requested: &str, refusal: airc_lib::AircError) -> CommandError {
+    if matches!(refusal, airc_lib::AircError::WorkCardNotInCurrentRoom { .. }) {
+        if let Ok(horizon) = board_horizon_for_card(airc, Some(card_id)).await {
+            if horizon.boards.iter().all(|(_, board)| board.card(card_id).is_none()) {
+                return horizon.not_found(<WorkCardId as ShownKind>::LABEL, requested);
+            }
+        }
+    }
+    CommandError::Internal(refusal.to_string())
 }
 
 /// Resolve against an already-read view, so reading a card need not fold the
@@ -55,7 +77,7 @@ fn refused<T: ShownKind>(horizon: &BoardHorizon, s: &str, e: ShownIdError) -> Co
 
 /// `s` as an id typed back at a boundary, refused in the id type's own words.
 pub(super) fn shown<T: ShownKind>(s: &str) -> Result<Shown<T>, CommandError> {
-    Shown::try_from(s).map_err(|e| CommandError::Invalid(e.to_string()))
+    s.parse::<Shown<T>>().map_err(|e| CommandError::Invalid(e.to_string()))
 }
 
 /// Resolve a claim id the same way [`resolve_card_id`] resolves cards (#164:
@@ -68,17 +90,25 @@ pub(super) async fn resolve_claim_id(
     airc: &std::sync::Arc<airc_lib::Airc>,
     s: &str,
 ) -> Result<ClaimId, CommandError> {
-    let shown = shown::<ClaimId>(s)?;
-    if let Some(id) = shown.full() {
-        return Ok(id);
+    let shown = s.parse::<Shown<ClaimId>>().map_err(|e| CommandError::Invalid(e.to_string()))?;
+    if let Some(id) = shown.full() { return Ok(id); }
+    match bounded_board_horizon_for_card(airc, None, measured_bound_ms()).await {
+        Ok(horizon) => {
+            // `shown` is still in scope here — it contains the short form from prefix
+            shown.resolve_in(&horizon)
+                .map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
+                    CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
+                    other => other,
+                })
+        }
+        Err(BoardReadTimedOut { waited_ms, blocked_room }) => {
+            // Typed so a caller can branch on the timeout itself instead of parsing prose. The
+            // old edge speculated "your claim may have expired" here — but a read failure is not
+            // evidence of expiry; the miss path (claim_gone_hint / not_found_in) says that where
+            // it is actually true. No log statement duplicates this outcome.
+            Err(CommandError::TimedOut { waited_ms, blocked_room })
+        }
     }
-    let horizon = board_horizon(airc)
-        .await
-        .map_err(|e| CommandError::Internal(format!("board read for claim resolution: {e}")))?;
-    shown.resolve_in(&horizon).map_err(|e| match refused::<ClaimId>(&horizon, s, e) {
-        CommandError::Invalid(why) => CommandError::Invalid(claim_gone_hint(why)),
-        other => other,
-    })
 }
 
 /// A claim id that resolves to nothing on a readable board has one dominant cause the
@@ -110,15 +140,6 @@ pub(super) fn parse_state(s: &str) -> Result<CardState, CommandError> {
 }
 
 // ─────────────────────────── work/claim ──────────────────────────
-/// Locate `card_id`'s room, switch the caller's current room there, and retry the
-/// claim once.
-///
-/// Returns `None` when no subscribed room holds the card, or when the card's room
-/// IS the current one (the room that already refused has nothing to follow) — in
-/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
-/// means a room-switched claim was attempted and that result REPLACES the refusal,
-/// so a genuine contention in the card's room still reports as contention.
-
 /// What she now holds, in the room the claim LANDED in — the followed room when the
 /// claim followed the card. The renewal loop reads this beside its subscription walk,
 /// so a claim on a room this scope does not subscribe to is still renewed (card
@@ -142,16 +163,24 @@ pub(crate) async fn record_held_claim(airc: &Arc<Airc>, card_id: WorkCardId, cla
     );
 }
 
+/// Locate `card_id`'s room, switch the caller's current room there, and retry the
+/// claim once.
+///
+/// Returns `None` when no subscribed room holds the card, or when the card's room
+/// IS the current one (the room that already refused has nothing to follow) — in
+/// both cases the original wrong-room refusal stands, verbatim. `Some(result)`
+/// means a room-switched claim was attempted and that result REPLACES the refusal,
+/// so a genuine contention in the card's room still reports as contention.
 pub(crate) async fn claim_following_card_room(
     airc: &Arc<Airc>,
     card_id: WorkCardId,
     ttl_ms: u64,
     origin: airc_work::ClaimOrigin,
 ) -> Option<Result<ClaimId, airc_lib::AircError>> {
-    follow_card_room(airc, card_id, "work/claim").await?;
+    follow_card_room(airc, card_id).await?;
     let claimed = airc.claim_work_card_with_origin(ClaimWorkCard { card_id, ttl_ms }, origin).await;
     if claimed.is_ok() {
-        crate::persona::work_board::board_index::wrote_card(airc, card_id);
+        crate::persona::work_board::her_boards::wrote_card(airc, card_id).await;
     }
     Some(claimed)
 }

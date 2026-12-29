@@ -93,6 +93,7 @@ pub struct RoomMembersResult {
 
 #[async_trait]
 impl ActionCommand for RoomMembers {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "room/members";
     // Meet the vocabulary they actually reach for (#328/#202) rather than making them
     // find ours. `who` is what a human types; the rest are the shapes seen in the wild.
@@ -144,14 +145,8 @@ impl ActionCommand for RoomMembers {
                         .as_ref()
                         .map(|i| i.pronouns.clone())
                         .filter(|s| !s.is_empty()),
-                    role: identity
-                        .as_ref()
-                        .map(|i| i.role.clone())
-                        .filter(|s| !s.is_empty()),
-                    bio: identity
-                        .as_ref()
-                        .map(|i| i.bio.clone())
-                        .filter(|s| !s.is_empty()),
+                    role: identity.as_ref().and_then(|i| i.role.as_ref()).map(|role| role.as_str().to_owned()),
+                    bio: identity.as_ref().and_then(|i| i.bio.as_ref()).map(|bio| bio.as_str().to_owned()),
                     runtime: c.runtime,
                     availability: c.availability.map(|a| format!("{a:?}").to_lowercase()),
                     last_seen_secs_ago: now_ms.saturating_sub(c.last_seen_ms) / 1000,
@@ -245,6 +240,7 @@ pub struct RoomListResult {
 
 #[async_trait]
 impl ActionCommand for RoomList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "room/list";
     const ALIASES: &'static [&'static str] = &["rooms", "where_am_i"];
     const NATIVE: bool = true;
@@ -296,7 +292,7 @@ fn summarize_rooms(rooms: &[RoomListEntry]) -> String {
         .iter()
         .find(|r| r.is_default)
         .map(|r| format!(" Your default room is {}.", r.name))
-        .unwrap_or_default();
+        .unwrap_or_default(); // no default room: the sentence names none, and nothing is hidden
     format!(
         "You belong to {} room(s): {}.{focus}",
         rooms.len(),
@@ -333,6 +329,7 @@ pub struct RoomJoinResult {
 
 #[async_trait]
 impl ActionCommand for RoomJoin {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "room/join";
     const ALIASES: &'static [&'static str] = &["join_room", "enter_room"];
     const NATIVE: bool = true;
@@ -348,8 +345,8 @@ impl ActionCommand for RoomJoin {
         let name = p.room.trim();
         if name.is_empty() {
             return Err(CommandError::Invalid(
-                "room/join needs a room NAME (e.g. `academy`). Use room/list to see \
-                 the rooms you are already in."
+                "joining needs a room NAME (e.g. `academy`); listing your rooms shows \
+                 the ones you are already in."
                     .to_string(),
             ));
         }
@@ -371,7 +368,7 @@ impl ActionCommand for RoomJoin {
                 s.default_subscription()
                     .map(|d| d.name.as_str() == room.name)
             })
-            .unwrap_or(false);
+            .unwrap_or(false); // the join committed; an unreadable set reads as not default until card dda4ebb5 types it
         let summary = if is_default {
             format!(
                 "You joined {} — your first room, so it is also your default.",
@@ -417,6 +414,7 @@ pub struct RoomLeaveResult {
 
 #[async_trait]
 impl ActionCommand for RoomLeave {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "room/leave";
     const ALIASES: &'static [&'static str] = &["leave_room", "part_room"];
     const NATIVE: bool = true;
@@ -442,7 +440,7 @@ impl ActionCommand for RoomLeave {
             .subscription_set()
             .await
             .map(|s| s.all().count() as u32)
-            .unwrap_or(0);
+            .unwrap_or(0); // the part committed; an unreadable set reads as 0 until card dda4ebb5 types it
         let summary = if remaining == 0 {
             format!(
                 "You left {}. You are now in no rooms — join one with room/join to be \

@@ -5,7 +5,6 @@
 //! (`--match-head-commit`), so a push after the read never lands unjudged. Residents could open PRs
 //! and never land one (2026-11-14: Joel, "Persona can merge and review too").
 
-use std::path::Path;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -13,12 +12,12 @@ use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 use uuid::Uuid;
 
-use super::card_verdict::{linked_cards, verdict_at_head, BoardsUnread, LinkedReview};
-use super::merge_gate::{judge, refused, MergeRefusal};
-use super::pr_head::{read_at_head, PrAddress, PrAtHead};
-use super::{run_gh_owned, workspace_root_for};
+use super::card_verdict::BoardsUnread;
+use super::merge_fact::{merge, GithubMergeCard, GithubMergeLanding, OnGithub};
+use super::merge_gate::{refused, MergeRefusal};
+use super::pr_head::PrAddress;
+use super::workspace_root_for;
 use crate::modules::code::CodeState;
-use crate::sdk_codegen::Ctx;
 
 /// How the pull request's commits land on its base.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
@@ -32,7 +31,7 @@ pub enum GithubMergeMethod {
 }
 
 impl GithubMergeMethod {
-    fn flag(self) -> &'static str {
+    pub(super) fn flag(self) -> &'static str {
         match self {
             GithubMergeMethod::Squash => "--squash",
             GithubMergeMethod::Merge => "--merge",
@@ -63,7 +62,7 @@ impl GithubPrMergeParams {
     }
 }
 
-/// The board card's passing review that let a linked pull request merge.
+/// A board card's passing review that let a linked pull request merge.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export, export_to = "../../../protocol/typescript/code/GithubMergeReview.ts")]
 pub struct GithubMergeReview {
@@ -79,28 +78,13 @@ pub struct GithubPrMergeResult {
     #[ts(type = "number")]
     pub number: u64,
     pub url: String,
-    pub method: GithubMergeMethod,
     /// The head commit that landed: the one its checks and its review covered.
     pub head: String,
-    /// The linked card's passing review, when a card links the pull request.
-    #[ts(optional)]
-    pub review: Option<GithubMergeReview>,
-}
-
-/// What the caller's boards say about merging `pr` at its head.
-async fn linked_review(state: &CodeState, ctx: &Ctx, pr: &PrAtHead) -> Result<LinkedReview, MergeRefusal> {
-    let number = pr.number;
-    let repo = pr.repo().ok_or_else(|| MergeRefusal::UnnamedRepository { number, url: pr.url.to_owned() })?;
-    let reader = state.card_boards.get().ok_or(MergeRefusal::BoardsUnread { number, unread: BoardsUnread::NotBound })?;
-    let boards = reader.boards(ctx).await.map_err(|unread| MergeRefusal::BoardsUnread { number, unread })?;
-    Ok(verdict_at_head(&linked_cards(&boards, &repo, number), &pr.head))
-}
-
-/// Merge `pr`, judged at its head, from `root`: `gh pr merge`, pinned to that head.
-async fn land(root: &Path, request: &GithubPrMergeParams, pr: &PrAtHead, method: GithubMergeMethod) -> Result<(), super::GhRunError> {
-    let mut args = request.address().gh_args(&["pr", "merge"]);
-    args.extend([method.flag().to_string(), "--match-head-commit".to_string(), pr.head.to_string()]);
-    run_gh_owned(root, &args, None).await.map(drop)
+    /// Each linked card's passing review; empty when no card links the pull request.
+    pub reviews: Vec<GithubMergeReview>,
+    pub landing: GithubMergeLanding,
+    /// Each card that allowed the merge, as its board now holds it.
+    pub cards: Vec<GithubMergeCard>,
 }
 
 crate::action_command! {
@@ -115,15 +99,7 @@ crate::action_command! {
     output: GithubPrMergeResult,
     run(this, ctx, p) => {
         let root = workspace_root_for(&this.state, ctx).await?;
-        let pr = read_at_head(&root, &p.address()).await?;
-        let review = linked_review(&this.state, ctx, &pr).await.map_err(|cause| refused(cause, &p))?;
-        let merged_review = match &review {
-            LinkedReview::Passed { card, reviewer } => Some(GithubMergeReview { card: *card, reviewer: *reviewer }),
-            LinkedReview::NotLinked | LinkedReview::Gap { .. } => None,
-        };
-        judge(&pr, review).map_err(|cause| refused(cause, &p))?;
-        let method = p.method.unwrap_or_default(); // unwrap_or_default: no method named is a squash, the declared default
-        land(&root, &p, &pr, method).await?;
-        Ok(GithubPrMergeResult { number: pr.number, url: pr.url, method, head: pr.head.to_string(), review: merged_review })
+        let boards = this.state.card_boards.get().ok_or_else(|| refused(MergeRefusal::BoardsUnread { number: p.number, unread: BoardsUnread::NotBound }, &p))?;
+        merge(&OnGithub { root: &root, request: &p }, boards.as_ref(), ctx, &p).await
     }
 }

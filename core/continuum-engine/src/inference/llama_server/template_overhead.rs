@@ -18,28 +18,10 @@
 //! from them against its own text estimate, per kind of message, at their highest, so its estimate
 //! errs high on every observation (cognition's `prompt/template.rs`).
 
-use std::sync::Arc;
+pub use continuum_types::ai::template_measurement::{TemplateMeasurement, TemplateSample};
 
 use crate::ai::types::{ChatMessage, ContentPart, MessageContent};
 use crate::inference::engine_residency::EngineIncarnation;
-
-/// One probe message and the engine tokens it added where it stood in the middle of a
-/// conversation (its render with it, less its render without it).
-#[derive(Debug, Clone)]
-pub struct TemplateSample {
-    pub message: ChatMessage,
-    pub added: u32,
-}
-
-/// The engine's observations of its template, for the engine and model a request reaches.
-#[derive(Debug, Clone, Default)]
-pub enum TemplateMeasurement {
-    /// Not measured: a caller prices message text at its density alone (which carries the
-    /// template inside its ratio) and says so.
-    #[default]
-    Unmeasured,
-    Measured(Arc<[TemplateSample]>),
-}
 
 /// The kind of message a template wraps differently: the role it renders under, or a native tool
 /// call or result. The one owner of how a message is classified, for the probes and the pricing.
@@ -98,6 +80,7 @@ fn call(name: &str, input: serde_json::Value) -> ChatMessage {
         role: "assistant".into(),
         content: MessageContent::Parts(vec![ContentPart::ToolUse { id: "c1".into(), name: name.into(), input }]),
         name: None,
+        generated: None,
     }
 }
 

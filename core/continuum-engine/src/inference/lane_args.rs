@@ -40,12 +40,14 @@
 //! the reason and invites the reversion. They are copied verbatim from
 //! `llama_server.rs`, not paraphrased.
 
-/// The physical micro-batch a lane prefills in (`--ubatch-size`): the unit its `/slots`
-/// prefill counters advance by, so also how long a starved stream must be willing to see no
-/// counter move (`inference::sse_stream`). One number, set once here.
-// derived-or-floor: measured 2026-08-21 on the M5 (llama-bench, production gguf): 2048 nearly doubles prefill over 1024, and 4096 failed to allocate beside a serving lane.
-// context-budget-exempt: the engine's physical prefill micro-batch (--ubatch-size), a compute-pass size, never a context or prompt budget.
-pub(crate) const UBATCH_TOKENS: u32 = 2048;
+/// The physical micro-batch a lane prefills in (`--ubatch-size`): the engine's own logical batch
+/// ([`llama::ContextParams::native_batch_width`], 2048), so one prefill pass is one engine batch. It is
+/// the unit a lane's `/slots` prefill counters advance by, so also how long a starved stream must be
+/// willing to see no counter move (`inference::sse_stream`). Measured 2026-08-21 on the M5 (llama-bench,
+/// production gguf): 2048 nearly doubles prefill over 1024, and 4096 failed to allocate beside a lane.
+pub(crate) fn micro_batch() -> u32 {
+    llama::ContextParams::native_batch_width()
+}
 
 use std::path::Path;
 
@@ -130,19 +132,13 @@ impl LaneInvocation {
         }
     }
 
-    /// A lane that can train (`--train-dir`) and keeps base weights on the CPU serves
-    /// them unrepacked. llama.cpp repacks quantized CPU weights into a layout only its
-    /// CPU kernels read (CPU_REPACK: get_tensor/cpy_tensor NULL), and the backward pass
-    /// needs the standard layout. Measured IntelMac 2026-10-15T23:35Z (fork cc2e05ff2,
-    /// Qwen2.5-0.5B Q4_K_M, -ngl 0): repacked, a learn fails ("OUT_PROD 'grad for
-    /// ffn_swiglu-23' on blk.23.ffn_down.weight: no backend can run"); on a Metal host
-    /// the same request crashes in ggml_backend_tensor_copy (card 5b497852). With
-    /// --no-repack it learns (loss 1.608, 1418 ms). Price there: prompt 3-8% slower,
-    /// generation within noise, so only train-capable CPU lanes pay it; a GPU lane keeps
-    /// repack. `cpu_weights` mirrors the engine's own /train guard: CPU-only, or any
-    /// tensor override (server-train.cpp: "-ngl all or --no-repack").
+    /// A lane that can train (`--train-dir`) serves the weights it holds on the CPU in the layout
+    /// [`llama::Purpose::repacks`] decides (its receipts are there). `cpu_weights` mirrors the
+    /// engine's own /train guard: CPU-only, or any tensor override (server-train.cpp: "-ngl all
+    /// or --no-repack"); a lane with every layer on the GPU holds no repackable weight.
     fn no_repack_when_training_on_cpu(&mut self, cpu_weights: bool) {
-        if cpu_weights && self.has("--train-dir") && !self.has("--no-repack") {
+        let purpose = if self.has("--train-dir") { llama::Purpose::Learns } else { llama::Purpose::Serves };
+        if cpu_weights && !purpose.repacks() && !self.has("--no-repack") {
             self.args.push("--no-repack".to_string());
         }
     }
@@ -164,50 +160,6 @@ impl LaneInvocation {
 
 /// The flags EVERY generation lane carries, regardless of model or placement.
 ///
-/// The GOVERNED size of llama-server's host-RAM prompt cache (`--cache-ram`),
-/// in MiB. llama.cpp defaults this to 8192 — 8 GiB of host RAM the substrate
-/// never passed, never budgeted, and never told the governor about
-/// (KV-CACHE-ECONOMY §4: "own it or turn it off"; the 2026-07-13 rule — no
-/// cache class without an owner). Measured 2026-08-26: a saved 20k-token
-/// conversation restores from this cache in ~0.1s vs ~32.9s re-prefill (~330×),
-/// so the cache is load-bearing for slot eviction — kept at HALF the default:
-/// 4 GiB comfortably holds every slot's conversation once on the current
-/// geometry, and the governor accounts this exact number as a term of the
-/// host-cache lease (`serving_daemon::moe_host_cache_lease_inputs`), so the
-/// expert cache can never be sized as if this RAM were free.
-/// COLD-START PRIOR only (restore-economy 1.b): the value a lane gets when no
-/// citizen demand has ever been measured (fresh install, or a single-purpose
-/// eval/vision lane). Every steady-state serve derives the real number via
-/// [`host_prompt_cache_mib`] from per-citizen measured demand — this constant
-/// is a declared prior with provenance, the same pattern as
-/// `ServingDemand`'s bootstrap ("cold start is a real state, not a missing
-/// measurement"), never the sizing decision itself.
-pub const CACHE_RAM_MIB: u32 = 4096;
-
-// context-budget-exempt: a COUNT of saved recurrent-state checkpoints (each a fixed
-// slice of host memory), not a context or prompt size; the token spacing that does scale
-// with the served window is derived from it in `checkpoint_min_step`.
-/// Context checkpoints each slot keeps (llama.cpp `--ctx-checkpoints`). Their count
-/// is their memory: the spacing, not the count, is what scales with the window.
-pub const CTX_CHECKPOINTS: u32 = 32;
-
-/// The finest checkpoint spacing: within a kilotoken below any divergence on a
-/// window short enough for CTX_CHECKPOINTS to cover at that spacing.
-pub const MIN_CHECKPOINT_STEP: u32 = 1024;
-
-/// Checkpoint spacing for a slot whose window is `per_slot_ctx` tokens: as fine as
-/// MIN_CHECKPOINT_STEP, and never so fine that CTX_CHECKPOINTS stop short of the
-/// window's end. Past the last one llama.cpp erases the OLDEST checkpoint, which is
-/// the one a turn's shared prefix needs, so a long prompt would re-prefill from 0.
-pub fn checkpoint_min_step(per_slot_ctx: u32) -> u32 {
-    per_slot_ctx.div_ceil(CTX_CHECKPOINTS).max(MIN_CHECKPOINT_STEP)
-}
-
-/// The absolute floor in MiB — not a sizing decision, just a refusal to pass
-/// llama-server a zero. The REAL floor is one conversation's worth, derived per
-/// model in [`host_prompt_cache_mib`]; hardcoding a byte count here would be the
-/// same mistake this function exists to delete.
-pub const CACHE_RAM_HARD_FLOOR_MIB: u32 = 256;
 
 /// The ONE-CONVERSATION floor in BYTES — the largest single conversation this cache
 /// must be able to hold without thrashing, from this model's own geometry. Below it
@@ -236,7 +188,7 @@ pub fn one_conversation_bytes(citizen_demand_tokens: &[u32], kv_per_token: u64) 
 ///
 /// ## Why a constant was wrong
 ///
-/// `CACHE_RAM_MIB` was reasoned as "4 GiB comfortably holds every SLOT's
+/// The deleted `CACHE_RAM_MIB` was reasoned as "4 GiB comfortably holds every SLOT's
 /// conversation once". True, and irrelevant: we serve `--parallel 1`, and the
 /// citizens time-share that one slot. The cache must hold one conversation per
 /// LIVE CITIZEN, not per slot. Measured 2026-08-28 with four citizens on one
@@ -282,8 +234,10 @@ pub fn host_prompt_cache_mib(
         .fold(0u64, |a, b| a.saturating_add(b));
     let floor = one_conversation_bytes(citizen_demand_tokens, kv_per_token);
     let granted = want.max(floor).min(affordable_bytes.max(1));
-    let mib = (granted / (1024 * 1024)) as u32;
-    mib.max(CACHE_RAM_HARD_FLOOR_MIB)
+    // Under a MiB affordable is no cache: `--cache-ram 0` disables it (server-context.cpp), the
+    // measured answer. A floor here would promise memory the lease says is not there (the
+    // 5090 launched 256 MiB at affordable 0 until 2026-12-16).
+    u32::try_from(granted / (1024 * 1024)).unwrap_or(u32::MAX) // unwrap_or: a grant past u32 MiB is clamped by --cache-ram's own type
 }
 
 /// Conditional flags (KV quant, flash-attn, mmproj, MTP draft, resident override,
@@ -354,17 +308,14 @@ pub fn base_invocation(
             // (~5k tokens, the results ledger) and diverge where working memory is
             // re-rendered; with the first checkpoint at ~350 tokens and the next
             // only after 8192, the rollback landed at the head → cache_n 0 on every
-            // pinned turn. The spacing is derived so the slot's CTX_CHECKPOINTS
-            // cover its WHOLE window (`checkpoint_min_step`): a fixed 1024 x 32
-            // covered 32k, and on a 55k prompt llama.cpp erased its oldest
-            // checkpoint, the one at the end of the stable head, so the next turn
-            // re-prefilled from 0 (the 5090, 2026-10-05: cached 15064 or 0 on
-            // every turn of Kimi's).
-            arg("--ctx-checkpoints"),
-            CTX_CHECKPOINTS.to_string(),
+            // pinned turn. `auto` (our fork's `server_context::checkpoint_step`) spaces each
+            // sequence's checkpoints over its OWN prompt, so the engine's count covers it
+            // whole: a slot window was the wrong ruler (under --kv-unified it is the pool, and
+            // a fixed 1024 x 32 covered only 32k; the 5090 2026-10-05 re-prefilled Kimi's 55k
+            // turns from 0). The count is the engine's own (`n_ctx_checkpoints`).
             arg("--checkpoint-min-step"),
-            checkpoint_min_step(total_ctx / lanes.max(1)).to_string(),
-            // The governed host-RAM prompt cache — see [`CACHE_RAM_MIB`]. Explicit
+            arg("auto"),
+            // The governed host-RAM prompt cache — see [`host_prompt_cache_mib`]. Explicit
             // so llama.cpp's 8 GiB default can never run un-owned again (§4).
             arg("--cache-ram"),
             cache_ram_mib.to_string(),
@@ -407,7 +358,7 @@ pub fn base_invocation(
             // lane, and production always runs beside one. The live receipt to watch
             // stays `inference.prefill.complete`'s ingest_tok_per_s.
             arg("--ubatch-size"),
-            arg(&UBATCH_TOKENS.to_string()),
+            micro_batch().to_string(),
             // Overflow must FAIL, never silently amputate. With context shift on
             // (the llama.cpp default), a prompt larger than the slot's window has
             // its MIDDLE evicted and generation proceeds on the mutilated prompt —

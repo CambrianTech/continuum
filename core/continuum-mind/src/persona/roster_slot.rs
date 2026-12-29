@@ -20,8 +20,8 @@ use uuid::Uuid;
 /// One provisional-label source for every reader (the chat projection, the presence
 /// emitter, the persona's grounding roster): compression principle.
 pub fn provisional_sender_name(sender_id: Uuid) -> String {
-    let simple = sender_id.simple().to_string();
-    format!("peer-{}", &simple[..8]) // head-cut-ok: the board's 8-char id rendering of a label, never prompt content cut short
+    // the board's id rendering: the uuid's first field, the same 8 hex digits its simple form starts with
+    format!("peer-{:08x}", sender_id.as_fields().0)
 }
 
 /// airc's `AgentAvailabilityState` → its stable neutral wire label — airc's
@@ -58,14 +58,14 @@ pub fn roster_slot_from_card(member: &airc_lib::RoomMemberCard) -> RosterSlotVie
     };
     let display_name = identity
         .and_then(|i| non_empty(&i.name))
-        .unwrap_or_else(|| provisional_sender_name(member.peer_id.as_uuid()));
+        .unwrap_or_else(|| provisional_sender_name(member.peer_id.as_uuid())); // an uncarded peer's honest provisional label (doc above)
     RosterSlotView {
         member_id: member.peer_id.as_uuid(),
         display_name,
         kind,
         // The card path is where cross-system badges finally flow (the
         // member path's "no badge map" comment stops being true here).
-        integrations: identity.map(|i| i.integrations.clone()).unwrap_or_default(),
+        integrations: identity.map(|i| i.integrations.clone()).unwrap_or_default(), // an uncarded member carries no badges
         provenance: Provenance {
             runtime: member.runtime.clone(),
         },
@@ -76,8 +76,8 @@ pub fn roster_slot_from_card(member: &airc_lib::RoomMemberCard) -> RosterSlotVie
             .map(str::to_owned),
         last_seen_ms: member.last_seen_ms,
         pronouns: identity.and_then(|i| non_empty(&i.pronouns)),
-        role_label: identity.and_then(|i| non_empty(&i.role)),
-        bio: identity.and_then(|i| non_empty(&i.bio)),
+        role_label: identity.and_then(|i| i.role.as_ref()).map(|role| role.as_str().to_owned()),
+        bio: identity.and_then(|i| i.bio.as_ref()).map(|bio| bio.as_str().to_owned()),
         // Vitals / loadout / avatar / genes fold in by id downstream, same
         // as the member path — see the field notes on
         // the member projection the legacy roster source used.

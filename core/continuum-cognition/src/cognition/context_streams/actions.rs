@@ -12,7 +12,7 @@ use continuum_context::source::{Item, Source, StoredWhole};
 
 use super::{element, priority, ContextMessage, Producer};
 use crate::cognition::working_memory::{ActRendering, WorkingMemory};
-use crate::cognition::tool_executor::tool_output::Reopen;
+use crate::cognition::result_store::reopen::Reopen;
 
 /// The source's name: her view's fold edge for it is what bounds her resident log
 /// (`WorkingMemory::release_folded`).
@@ -22,6 +22,8 @@ pub(crate) struct Actions<'a> {
     pub memory: &'a WorkingMemory,
     /// Whose spill directory a stored whole is read from (`load`).
     pub persona: uuid::Uuid,
+    /// The activity whose view these feed: only its acts are here (`super::activity`).
+    pub activity: continuum_persona_engine::protocol::ActivityId,
 }
 
 impl Actions<'_> {
@@ -36,22 +38,25 @@ impl Actions<'_> {
     /// One act as this source's item, following `cause`: every act's the same way.
     fn item(&self, act: ActRendering, cause: Cause) -> Item<ContextMessage> {
         let stored = act.stored.map(|(chars, handle)| StoredWhole { chars, handle, content: Content::Absent });
+        let visibility = super::visibility_in(self.persona, act.room);
         let item = Item::rendered(self.act(act.seq), cause, act.seq.to_string(), ContextMessage::user(act.full), act.content)
             .with_summary(act.summary.map(ContextMessage::user))
             .with_pointer(ContextMessage::user(act.pointer))
-            .with_stored(stored);
+            .with_stored(stored)
+            .with_visibility(visibility);
         match act.act {
             Some(identity) => item.with_act(identity),
             None => item,
         }
     }
 
-    /// Her newest act (the one in flight, which her act's tail carries) as this source's item,
+    /// Her act `seq` (the one in flight, which her act's tail carries) as this source's item,
     /// following the act before it in its room: its element, cause, identity and outcome hash are
     /// what her tail's result item carries, so her view judges it on its arrival
-    /// (`tail::Tail`, CONTINUUM-ENGINE section 5 invariant 4). `None` with no act in flight.
-    pub(crate) fn newest(&self) -> Option<Item<ContextMessage>> {
-        let act = self.memory.in_flight_rendering()?;
+    /// (`tail::Tail`, CONTINUUM-ENGINE section 5 invariant 4), and who may read it is what her tail's call and
+    /// result carry. `None` when her memory no longer holds that act.
+    pub(crate) fn newest(&self, seq: u64) -> Option<Item<ContextMessage>> {
+        let act = self.memory.rendering_of(seq)?;
         let (earlier, _) = self.memory.action_renderings();
         let cause = earlier
             .iter()
@@ -92,6 +97,8 @@ impl Source<ContextMessage> for Actions<'_> {
                 .to_owned(),
         );
         let (acts, in_flight) = self.memory.action_renderings();
+        // Only this activity's acts: another activity's are its own view's, never piled here.
+        let acts: Vec<_> = acts.into_iter().filter(|act| super::activity::holds(self.activity, act.room)).collect();
         // Her acts older than what her view shows unfolded live in her archive: one standing line,
         // the same bytes however many there are, so it never churns her prefix.
         let archived = self.memory.holds_archived_acts().then(|| {
@@ -149,7 +156,7 @@ impl Source<ContextMessage> for Actions<'_> {
         let stored = item.stored()?;
         let seq: u64 = item.key().parse().ok()?;
         let label = self.memory.action_whole_label(seq)?;
-        let body = crate::cognition::tool_executor::spill::saved_whole(self.persona, &stored.handle).ok()?;
+        let body = crate::cognition::result_store::saved_whole(self.persona, &stored.handle).ok()?;
         Some(ContextMessage::user(format!("{label}{body}")))
     }
 

@@ -3,31 +3,39 @@
 use super::*;
 use continuum_cli_lifecycle::deploy_health::RefusalKind;
 
-/// The consumer's log — the only place its output can land, since the scheduled task
-/// has no stdout. Set once by `deploy-consume`; read by the dark build to redirect
-/// the build's own output there too.
-pub(super) static DEPLOY_LOG: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+/// The consumer's log — the only place its output can land, since the scheduled task has no
+/// stdout. It lives in the `logs` disk class (ONE-BUDGET contract 6): a writer names its file
+/// relative to the class and never picks a path. Read by the dark build to redirect the build's
+/// own output there too.
+pub(super) const CONSUMER_LOG: &str = "deploy-consume.log";
 
-/// The parent's OWN notes: `.append(true)` is the atomic append (FILE_APPEND_DATA
-/// positions every write at the end, whoever else is writing); a Rust `writeln!` is
-/// fine with it. Only a CHILD needs `open_log_for_child` (Fable, #4233).
-pub(super) fn deploy_log_file() -> Option<std::fs::File> {
-    let path = DEPLOY_LOG.get()?;
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+/// The consumer log's class writer. This process is a tool, not the booted core: no measurement
+/// registry is installed in it, and doctrine forbids creating a second one ("tools without the
+/// running substrate do not create a second registry/scanner"), so the class resolves through
+/// `tool_writer` — the same standard rows boot resolves, write-only. `None` when no home anchors
+/// the resolution: notes then go unwritten and builds inherit their output.
+pub(super) fn consumer_log_writer() -> Option<continuum_kernel::system_resources::disk_reporters::ClassWriter> {
+    continuum_kernel::system_resources::disk_reporters::tool_writer("logs").ok()
 }
 
-/// A log handle a CHILD can be handed as its stdout/stderr. NOT `.append(true)`:
+/// The parent's OWN notes: the class writer appends, which positions every write at the end,
+/// whoever else is writing; a Rust `writeln!` is fine with it. Only a CHILD needs
+/// `open_log_for_child` (Fable, #4233).
+pub(super) fn deploy_log_file() -> Option<std::fs::File> {
+    consumer_log_writer()?.append(std::path::Path::new(CONSUMER_LOG)).ok()
+}
+
+/// A log handle a CHILD can be handed as its stdout/stderr. NOT an append-mode open:
 /// on Windows that opens the handle with FILE_APPEND_DATA and no FILE_WRITE_DATA,
 /// and an MSYS bash handed such a handle as its stdout exits 1 before running a
 /// line — every unattended deploy on the 5090 died in one second with an EMPTY
 /// log, "warm build exited exit code: 1" and nothing else, for a day (2026-09-19).
-/// Full write access, positioned at the end: the same append, in a handle every
-/// child accepts.
-pub(super) fn open_log_for_child(path: &Path) -> std::io::Result<std::fs::File> {
-    use std::io::Seek;
-    let mut file = std::fs::OpenOptions::new().create(true).write(true).open(path)?;
-    file.seek(std::io::SeekFrom::End(0))?;
-    Ok(file)
+/// `ClassWriter::open_at_end` is full write access positioned at the end — the same append,
+/// in a handle every child accepts — through the class's held directory.
+pub(super) fn open_log_for_child(
+    writer: &continuum_kernel::system_resources::disk_reporters::ClassWriter,
+) -> std::io::Result<std::fs::File> {
+    writer.open_at_end(std::path::Path::new(CONSUMER_LOG))
 }
 
 /// Say it on stdout AND in the log, stamped.
@@ -67,59 +75,6 @@ pub(super) fn retry_launcher(ping: &Value) -> Result<PathBuf, String> {
     ping.get("deployConsumerCli").and_then(Value::as_str).map(PathBuf::from)
         .filter(|path| path.is_absolute())
         .ok_or_else(|| "resource retry cannot prove the active launcher CLI (external, legacy or unreadable ownership)".into())
-}
-
-pub(super) async fn verify_consumer_protocol(cli: &Path) -> Result<(), String> {
-    let mut command = supervisor_install::quiet_command(cli);
-    command.args(["deploy-consume", "--protocol"]).stdin(Stdio::null());
-    let mut command = tokio::process::Command::from(command);
-    command.kill_on_drop(true);
-    // Same bounded startup diagnostic as the existing live-core provenance probe.
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), command.output())
-        .await.map_err(|_| "consumer protocol probe exceeded the existing 30s provenance bound".to_string())?
-        .map_err(|e| format!("cannot verify consumer protocol at {}: {e}", cli.display()))?;
-    let expected = continuum_cli_lifecycle::prebuilt_artifact::CONSUMER_LEASE_PROTOCOL.to_string();
-    if !output.status.success() || String::from_utf8_lossy(&output.stdout).trim() != expected {
-        return Err(format!("registered consumer {} does not declare the cooperating lease protocol; finish its supported rollout before retry", cli.display()));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-pub(super) fn retry_task_matches(report: &supervisor_install::TaskReport, envelope: &continuum_cli_lifecycle::installed_release::Envelope, mode: &str, sid: &str) -> bool {
-    report.present && report.enabled && report.actions == 1
-        && report.command.eq_ignore_ascii_case(&envelope.bootstrap)
-        && report.arguments == envelope.arguments(mode) && report.user_sid == sid
-}
-
-#[cfg(windows)]
-pub(super) async fn verify_registered_consumer(root: &Path) -> Result<continuum_cli_lifecycle::installed_release::ValidatedRelease, String> {
-    use continuum_cli_lifecycle::installed_release;
-    let sid = supervisor_install::caller_sid().await?;
-    let program_files = PathBuf::from(std::env::var_os("ProgramFiles").ok_or("ProgramFiles is unset")?);
-    let mut selected = None;
-    let mut selected_text = None;
-    for (task, mode) in [(supervisor_install::CORE_TASK, "core"), (supervisor_install::DEPLOY_TASK, "deploy")] {
-        let report = supervisor_install::task_report(task).await?;
-        let envelope = installed_release::envelope(&report.description)?
-            .ok_or_else(|| format!("{task} has a legacy/unreadable launcher; complete supervisor rollout before retry"))?;
-        envelope.validate(root, &program_files, &sid)?;
-        if !retry_task_matches(&report, &envelope, mode, &sid) {
-            return Err(format!("{task} does not match its registered supervisor authority; preserve resource conditions"));
-        }
-        let text = installed_release::read_receipt(Path::new(&envelope.active_release))?;
-        if selected_text.as_ref().is_some_and(|previous| previous != &text) {
-            return Err("registered release changed while verifying consumer rollout".into());
-        }
-        if selected.is_none() {
-            let payload = continuum_core::paths::payload_root(root)?;
-            let release = installed_release::validate_receipt(&text, root, &payload, &sid)?;
-            verify_consumer_protocol(Path::new(&release.release.cli)).await?;
-            selected = Some(release); // retain sealed payload pins through compare-and-clear
-            selected_text = Some(text);
-        }
-    }
-    selected.ok_or_else(|| "registered consumer release is absent".into())
 }
 
 /// The consumer follows the REQUEST, not a tip it once read: while it waits on CI for one
@@ -165,21 +120,28 @@ pub(super) async fn deploy_consume(options: DeployConsumeOptions) -> Result<(), 
     // The parent's launch permit ends at spawn. Reacquire in the consumer and
     // retain custody for its whole pass so a delayed Scheduler/detached child
     // cannot begin work inside a maintenance window.
-    #[cfg(windows)]
-    let _maintenance_permit = supervisor_install::maintenance::StartupPermit::acquire_deploy(&continuum_root()?)?;
+    let _maintenance_permit = supervisor_install::consumer_rollout::acquire_deploy_permit(&continuum_root()?)?;
     let attempts_path = consume_attempts_path()?;
     let _consumer_lease = ConsumeLedger::take_lease(&attempts_path)?;
     if let Some((build, digest)) = options.retry_resource {
         let root = continuum_root()?;
-        #[cfg(windows)]
-        let _install_lease = take_install_lease(&root)?;
+        let _install_lease = supervisor_install::consumer_rollout::acquire_install_lease(&root)?;
         // Supported launchers must have completed the cooperating-protocol rollout.
         // Previously launched old consumers must be quiesced by their lifecycle owner;
         // this lease cannot exclude arbitrary manually launched noncooperating binaries.
         let cli = retry_launcher(&running_core_provenance("deploy/consumer-capability", "resource retry rollout").await?)?;
-        verify_consumer_protocol(&cli).await?;
-        #[cfg(windows)]
-        let _registered_release = verify_registered_consumer(&root).await?;
+        supervisor_install::consumer_rollout::verify_consumer_protocol(&cli).await?;
+        // The payload-root thunk keeps continuum-core's kernel path out of cli-lifecycle and
+        // resolves only on Windows, where a registered consumer is verified at all. A resolver
+        // failure rides back as the typed PayloadRoot cause.
+        let _registered_release = supervisor_install::consumer_rollout::verify_registered_consumer(
+            &root,
+            || {
+                continuum_core::paths::payload_root(&root)
+                    .map_err(supervisor_install::consumer_rollout::RolloutRefusal::PayloadRoot)
+            },
+        )
+        .await?;
         let claim_path = continuum_cli_lifecycle::deploy_claim::claim_path(&root);
         if claim_path.exists() && continuum_cli_lifecycle::deploy_claim::read(&root).is_none() {
             return Err("deploy claim is unreadable; preserve it and resolve ownership before resource retry".into());
@@ -211,20 +173,11 @@ pub(super) enum PassEnd {
 
 pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
     let request_path = deploy_request_path()?;
-    let _ = DEPLOY_LOG.set(
-        continuum_core::paths::continuum_root()
-            .join("logs")
-            .join("deploy-consume.log"),
-    );
-    if let Some(dir) = DEPLOY_LOG.get().and_then(|p| p.parent()) {
-        let _ = std::fs::create_dir_all(dir);
-    }
+    // No log setup here: the consumer's log lives in the `logs` disk class, whose writer opens
+    // (and creates) both directory and file on first use — ONE-BUDGET contract 6.
     let tip = read_deploy_request_tip(&request_path);
     let running = running_build_sha().await;
     let repo = tracked_repo_dir()?;
-    // An operator's work, judged by the one predicate the tracker reads too: a moved submodule
-    // pointer is this consumer's to align (below), a change inside one is not (card a1e1af51).
-    let dirty = continuum_git::submodules::has_operator_work(&git_in(&repo, &continuum_git::submodules::STATUS_ARGS)?);
     // The deploy claim is the tracker's own input (`deploy_claim::in_flight`). A LIVE owner
     // excludes this consumer whether or not its claim expired: its checkout is its own, and
     // checking out a new tip under it dooms its build (card 634f644d). Only a dead owner's
@@ -269,14 +222,11 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         tip.as_deref(),
         tip_build_key.as_deref(),
         running.as_deref(),
-        dirty,
         build_in_flight,
         prior_failures,
     );
     if let Some(request) = tip.as_deref() {
         let refusal = match &verdict {
-            ConsumeVerdict::RefuseDirty => Some((RefusalKind::CheckoutDirty,
-                "tracked checkout has uncommitted work; consumer preserves it".to_string())),
             ConsumeVerdict::GaveUp => Some((RefusalKind::AttemptsExhausted,
                 format!("requested build exhausted {prior_failures} attempts"))),
             _ => None,
@@ -288,7 +238,7 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
         }
     }
     deploy_note(&format!(
-        "deploy-consume: request={} running={} dirty={dirty} in_flight={build_in_flight} prior_failures={prior_failures} → {verdict:?}",
+        "deploy-consume: request={} running={} in_flight={build_in_flight} prior_failures={prior_failures} → {verdict:?}",
         tip.as_deref().unwrap_or("none"), // unwrap_or: display only — "none" is the honest word for no request
         running.as_deref().unwrap_or("none") // unwrap_or: display only — no core answering prints as "none"
     ));
@@ -298,11 +248,6 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
             "deploy-consume: tip {} failed {prior_failures} times on this box — not retrying; \
              the tracker's deploy.stranded is the receipt, and a NEW tip resets this",
             tip.as_deref().unwrap_or("?") // unwrap_or: GaveUp is only returned with a tip present; "?" would mean the verdict lied
-        )),
-        ConsumeVerdict::RefuseDirty => Err(format!(
-            "deploy-consume: {} has uncommitted work — a consumer never stashes an operator's \
-             tree; commit or stash it and the next tick deploys",
-            repo.display()
         )),
         ConsumeVerdict::Deploy => {
             let tip = tip.unwrap_or_default(); // unwrap_or_default: Deploy is only returned with a tip present
@@ -331,17 +276,44 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 // the same claim for this pid, and its guard releases it at the handoff.
                 let _claim = DeployClaimGuard::take(&tip);
                 git_in(&repo, &["fetch", "--quiet", "origin"])?;
-                git_in(&repo, &["checkout", "--quiet", "--detach", &tip])?;
+                // The deploy worktree — never the main checkout. Created AFTER the fetch and
+                // inside the attempt: a tip this repo does not have yet gets its chance to arrive
+                // first (the old order ran before the fetch, outside the claim, and failed with
+                // git's "invalid reference" uncharged), and every failure here counts as one of
+                // the tip's attempts. Shared across passes so a superseded request can retry
+                // without re-cloning.
+                let worktree = ensure_deploy_worktree(&repo, &tip)?;
+                // The worktree stands at this tip from the creation above, so no checkout is
+                // needed — it IS detached at the right commit.
                 // A checkout moves gitlinks, not submodule trees: every present submodule
                 // checkout follows the tip's pin, registered or not, and none is cloned
                 // (2026-09-27 #4437; card a1e1af51, enrico's unregistered engine checkout).
-                continuum_git::submodules::align(&repo, &|args| git_in(&repo, args))?;
+                continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+                    let wt = worktree.to_string_lossy();
+                    let mut all: Vec<&str> = vec!["-C", wt.as_ref(), "-c", "submodule.recurse=false"];
+                    all.extend_from_slice(args);
+                    git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
+                })?;
                 // The dark build locates tools/scripts/start-server.sh by walking UP FROM
                 // THE CWD, and a scheduled task starts in System32 — the same wall the
                 // Macs' launchd tracker hit ("under launchd the cwd is /; continuum reboot
-                // then finds no source"). The consumer knows the repo; it stands in it.
-                std::env::set_current_dir(&repo)
-                    .map_err(|e| format!("deploy-consume: cannot enter {}: {e}", repo.display()))?;
+                // then finds no source"). The consumer knows the worktree.
+                //
+                // WHERE THIS BUILD'S ARTIFACTS GO (review of #6365, item 7): start-server.sh owns
+                // CARGO_TARGET_DIR and defaults it to the SHARED cache — its single-start-path
+                // contract, one binary for every `continuum start` (the 2026-06-22 ghost-target
+                // incident) — so this worktree builds warm against that one directory. The
+                // stale-build hazard CLAUDE.md's phase-2 rule guards is answered here by what the
+                // script already stamps: CONTINUUM_BUILD_SOURCE="$REPO_ROOT@<HEAD>" names THIS
+                // checkout and commit (a canary build after a worktree build kept the wrong SHA and
+                // #194 refused three 5090 deploys, 2026-10-04), plus cargo's own fingerprinting.
+                // CLAUDE.md phase 2 (COW-seeded private target dirs) is for AGENT worktrees — many
+                // short-lived trees; the deploy checkout is ONE durable fixed-path tree refreshed in
+                // place, so a private unseeded dir would mean cold-rebuilding every sidecar at every
+                // tip change. Stated per the review's offer; if the shared dir is still judged wrong
+                // here, that is follow-up work, not this patch.
+                std::env::set_current_dir(&worktree)
+                    .map_err(|e| format!("deploy-consume: cannot enter {}: {e}", worktree.display()))?;
                 let service = consumer_uses_service(std::env::consts::OS);
                 // Only a verified CI artifact reaches the handoff. Missing or rejected
                 // artifacts refuse this attempt before touching the running core.
@@ -367,11 +339,16 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                 let prebuilt = match ci_core {
                     CiCore::Built { core, key } => {
                         if key != newest_key {
-                            // An older published core: stand the checkout on ITS commit, so
+                            // An older published core: stand the worktree on ITS commit, so
                             // the reboot's build-sha check and deploy-verify compare like with
                             // like. The next pass moves on toward the tip.
-                            git_in(&repo, &["checkout", "--quiet", "--detach", &key])?;
-                            continuum_git::submodules::align(&repo, &|args| git_in(&repo, args))?;
+                            git_in(&worktree, &["checkout", "--quiet", "--detach", &key])?;
+                            continuum_git::submodules::align(&worktree, &|args: &[&str]| {
+                                let wt = worktree.to_string_lossy();
+                                let mut all: Vec<&str> = vec!["-C", wt.as_ref(), "-c", "submodule.recurse=false"];
+                                all.extend_from_slice(args);
+                                git_outcome(&continuum_core::system_resources::bounded_command::run_to_exit("git", &all))
+                            })?;
                             deploy_note(&format!(
                                 "deploy-consume: {key} is the newest core CI has published (the request is {tip}); deploying it now"
                             ));
@@ -385,10 +362,13 @@ pub(super) async fn deploy_consume_pass() -> Result<PassEnd, String> {
                     CiCore::Superseded(new_tip) => return Ok(PassEnd::Superseded(new_tip)),
                 };
                 let preparation_path = prebuilt.clone();
-                let companion_result = install_ci_companions(&repo, &prebuilt).await;
+                // install_ci_companions runs `install-llama-server.sh` from the working tree
+                // (non-Windows). The worktree has its submodules aligned, so scripts that need
+                // llama.cpp find it there.
+                let companion_result = install_ci_companions(&worktree, &prebuilt).await;
                 deploy_note(&format!(
                     "▶ deploy-consume: {} — reboot into {deployed}{} --prebuilt (the CI build)",
-                    repo.display(),
+                    worktree.display(),
                     if service { " --service" } else { "" }
                 ));
                 // A downloaded core lives in the artifact cache; launchd execs only its slot,

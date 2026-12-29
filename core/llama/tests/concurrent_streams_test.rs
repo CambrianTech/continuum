@@ -29,7 +29,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::Instant;
 
-use llama::{Batch, ContextParams, Model, ModelParams, Sampler};
+use llama::{Batch, ContextParams, Model, ModelParams, Pos, Sampler};
 
 fn test_model() -> Option<PathBuf> {
     if let Ok(home) = std::env::var("HOME") {
@@ -61,7 +61,7 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
         let chunk_end = (chunk_start + n_batch).min(total);
         batch.clear();
         for i in chunk_start..chunk_end {
-            batch.push(prompt_tokens[i], i as i32, &[0], i == last_idx);
+            batch.push(prompt_tokens[i], Pos::try_from(i).expect("a prompt a sequence can address"), &[0], i == last_idx);
         }
         ctx.decode(&batch).expect("prefill");
         chunk_start = chunk_end;
@@ -69,7 +69,7 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
 
     let mut sampler = Sampler::greedy();
     let mut n_decoded = 0usize;
-    let mut n_cur = total as i32;
+    let mut n_cur = Pos::try_from(total).expect("a prompt a sequence can address");
     let start = Instant::now();
     for _ in 0..max_tokens {
         let token = sampler.sample(&ctx, -1);
@@ -79,7 +79,7 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
         batch.clear();
         batch.push(token, n_cur, &[0], true);
         ctx.decode(&batch).expect("gen");
-        n_cur += 1;
+        n_cur = n_cur.advanced(1).expect("a generation a sequence can address");
         n_decoded += 1;
     }
     (n_decoded, start.elapsed().as_millis())
@@ -89,7 +89,7 @@ fn generate_once(model: &Model, prompt: &str, max_tokens: usize) -> (usize, u128
 /// Arc<Model>. Returns (per-thread token counts, wall-clock ms).
 fn run_concurrent(n_streams: usize, prompt: &str, max_tokens: usize) -> Option<(Vec<usize>, u128)> {
     let path = test_model()?;
-    let model = Arc::new(Model::load(&path, ModelParams::default()).ok()?);
+    let model = Arc::new(Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).ok()?);
 
     // Warm up: solo run primes Metal kernels so concurrent timing isn't
     // polluted by first-call overhead.
@@ -124,7 +124,7 @@ fn no_corruption_two_streams() {
             return;
         }
     };
-    let model = Arc::new(Model::load(&path, ModelParams::default()).expect("load"));
+    let model = Arc::new(Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load"));
 
     let p1 = "fn add(a: u32, b: u32) -> u32 {\n";
     let p2 = "fn multiply(a: u32, b: u32) -> u32 {\n";
@@ -144,7 +144,7 @@ fn no_corruption_two_streams() {
 #[test]
 #[ignore]
 fn no_corruption_four_streams() {
-    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::default()).ok()) {
+    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::all_layers(llama::Purpose::Serves)).ok()) {
         Some(m) => Arc::new(m),
         None => {
             eprintln!("no model — skipping");
@@ -188,7 +188,7 @@ fn solo_throughput_baseline() {
             return;
         }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let _ = generate_once(&model, "warm", 4); // warmup
     let (n, ms) = generate_once(&model, "fn add(a: u32, b: u32) -> u32 {\n", 32);
     let tok_s = (n as f64) * 1000.0 / (ms as f64);
@@ -221,7 +221,7 @@ fn concurrent_streams_match_solo_throughput() {
             return;
         }
     };
-    let model = Model::load(&path, ModelParams::default()).expect("load");
+    let model = Model::load(&path, ModelParams::all_layers(llama::Purpose::Serves)).expect("load");
     let _ = generate_once(&model, "warm", 4);
     let (solo_n, solo_ms) = generate_once(&model, "fn add(a: u32, b: u32) -> u32 {\n", 32);
     let solo_tok_s = (solo_n as f64) * 1000.0 / (solo_ms as f64);
@@ -261,7 +261,7 @@ fn concurrent_streams_match_solo_throughput() {
 fn concurrent_does_not_panic_or_segv() {
     // Pure stress: 8 concurrent threads, tiny outputs. Catches data
     // races, double-frees in shared Model, batch buffer aliasing.
-    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::default()).ok()) {
+    let model = match test_model().and_then(|p| Model::load(&p, ModelParams::all_layers(llama::Purpose::Serves)).ok()) {
         Some(m) => Arc::new(m),
         None => {
             eprintln!("no model — skipping");

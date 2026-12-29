@@ -23,23 +23,13 @@ use std::sync::{Arc, OnceLock};
 use crate::cognition::channel_digest::ChannelDigestBuilder;
 use crate::cognition::channel_digest_region::DigestBuffer;
 use crate::cognition::channel_element::ChannelElementCache;
-use crate::ai::embedding::{CachingEmbeddingProvider, LexicalEmbedder};
 
-/// The shared element cache. Its embedder is the content-addressed lexical
-/// bootstrap for now — element embeddings are LAZY and currently uninvoked by the
-/// digest-to-prompt path (digests carry text, not vectors), so the choice is inert
-/// until recall relevance reads `ChannelElement::embedding`. When that lands it MUST
-/// unify with `resolve_recall_embedder` so channel-element and recall vectors share
-/// one embedding space ([[embeddings-are-per-content-computed-once-shared]]).
+/// The shared element cache. An element embedding, when a reader needs one, comes from
+/// `resolve_recall_embedder` so channel-element and recall vectors share one embedding
+/// space ([[embeddings-are-per-content-computed-once-shared]]).
 pub fn global_channel_element_cache() -> Arc<ChannelElementCache> {
     static G: OnceLock<Arc<ChannelElementCache>> = OnceLock::new();
-    G.get_or_init(|| {
-        let embedder = Arc::new(CachingEmbeddingProvider::new(Arc::new(
-            LexicalEmbedder::new(),
-        )));
-        Arc::new(ChannelElementCache::new(embedder))
-    })
-    .clone()
+    G.get_or_init(|| Arc::new(ChannelElementCache::new())).clone()
 }
 
 /// The shared digest builder over the global element cache. Both the region

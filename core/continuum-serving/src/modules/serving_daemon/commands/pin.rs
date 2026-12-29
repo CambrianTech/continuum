@@ -13,7 +13,7 @@
 //!
 //! - Unknown model id ⇒ [`CommandError::NotFound`].
 //! - In the catalog but not downloaded (no GGUF on disk) ⇒ [`CommandError::Denied`]
-//!   naming the fix (`models/pull`).
+//!   naming the fix (download it first).
 //! - On disk but won't fit a serving lane in the current budget ⇒
 //!   [`CommandError::Denied`] naming the shortfall (needs ~XGB, host has ~YGB).
 //!
@@ -46,7 +46,7 @@ use ts_rs::TS;
 
 use crate::inference::llama_server::ServingSnapshot;
 use crate::model_registry::live::{Availability, ModelCatalog};
-use crate::modules::serving_daemon::PinFitChecker;
+use crate::modules::serving_daemon::{PinFit, PinFitChecker};
 use crate::modules::serving_pin_store::ServingPinStore;
 use crate::sdk_codegen::CommandError;
 
@@ -87,6 +87,38 @@ pub struct PinReport {
     pub detail: String,
 }
 
+/// Why a pin was refused, said in words only at the command's edge.
+struct PinRefused<'a> {
+    model: &'a str,
+    fit: &'a PinFit,
+    /// Whether the catalog says the model's files are on this node.
+    downloaded: bool,
+}
+
+impl std::fmt::Display for PinRefused<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let model = self.model;
+        match self.fit {
+            PinFit::Evaluated { weights_bytes, budget_bytes, .. } => write!(
+                f,
+                "model '{model}' won't fit a lane in this host's ~{1:.1}GB serving budget right now: a lane holds its ~{0:.1}GB of weights \
+                 plus its context, so it can exceed the budget even when the weights alone fit. Pin a smaller model, free VRAM, or leave it \
+                 to the autonomic planner.",
+                gb(*weights_bytes),
+                gb(*budget_bytes)
+            ),
+            PinFit::NoPlan { weights_bytes, budget_bytes } => write!(
+                f,
+                "model '{model}' ({:.1}GB of weights) got no serving plan against this host's ~{:.1}GB budget: the planner refused it; nothing was pinned",
+                gb(*weights_bytes),
+                gb(*budget_bytes)
+            ),
+            PinFit::NoFootprint { .. } if self.downloaded => write!(f, "model '{model}' has no servable GGUF on disk; nothing was pinned"),
+            PinFit::NoFootprint { .. } => write!(f, "model '{model}' is in the catalog but not downloaded: download it first, then pin it"),
+        }
+    }
+}
+
 fn gb(bytes: u64) -> f32 {
     (bytes as f64 / 1_000_000_000.0) as f32
 }
@@ -117,39 +149,15 @@ crate::action_command! {
         // 1. The model must exist in the live universe — never pin a typo.
         let snap = this.catalog.snapshot();
         let live = snap.get(&p.model_id).ok_or_else(|| {
-            CommandError::NotFound(format!(
-                "unknown model id '{}' — call models/list to see the live universe",
-                p.model_id
-            ))
+            CommandError::NotFound(format!("unknown model id '{}': it is not in this node's live model catalog", p.model_id))
         })?;
 
         // 2. Fit-gate against the live budget BEFORE pinning — the same math the
         //    autonomic tick uses, so this verdict agrees with what the reconcile
         //    would actually do. Refuse loud rather than pin something unservable.
-        let verdict = (this.fit)(&live.model);
-        let plan = match verdict.plan {
-            Some(plan) if plan.fits_on_gpu => plan,
-            Some(_) => {
-                return Err(CommandError::Denied(format!(
-                    "model '{}' needs ~{:.1}GB of weights but this host's serving budget is only \
-                     ~{:.1}GB right now — it won't fit a lane. Pin a smaller model, free VRAM, or \
-                     leave it to the autonomic planner.",
-                    p.model_id,
-                    gb(verdict.weights_bytes),
-                    gb(verdict.budget_bytes),
-                )));
-            }
-            None => {
-                let why = if live.status.availability == Availability::Ready {
-                    "has no servable GGUF on disk"
-                } else {
-                    "is in the catalog but not downloaded"
-                };
-                return Err(CommandError::Denied(format!(
-                    "model '{}' {} — run models/pull '{}' first, then pin it",
-                    p.model_id, why, p.model_id
-                )));
-            }
+        let (plan, weights_bytes, budget_bytes) = match (this.fit)(&live.model) {
+            PinFit::Evaluated { plan, weights_bytes, budget_bytes } if plan.fits_on_gpu => (plan, weights_bytes, budget_bytes),
+            fit => return Err(CommandError::Denied(PinRefused { model: &p.model_id, fit: &fit, downloaded: live.status.availability == Availability::Ready }.to_string())),
         };
 
         // 3. The promote/demote "from" — what is live at the moment we pin.
@@ -180,8 +188,8 @@ crate::action_command! {
             pinned_model: p.model_id,
             previous_model,
             served_context_window: plan.served_context_window,
-            weights_gb: gb(verdict.weights_bytes),
-            budget_gb: gb(verdict.budget_bytes),
+            weights_gb: gb(weights_bytes),
+            budget_gb: gb(budget_bytes),
             detail,
         })
     }
@@ -227,17 +235,9 @@ mod tests {
         }
     }
 
-    /// A fit-checker that returns a fixed verdict regardless of the model.
-    fn fixed_fit(verdict: PinFit) -> PinFitChecker {
-        // PinFit is not Clone (carries a ServingPlan); rebuild it per call from its parts.
-        let plan = verdict.plan.clone();
-        let weights = verdict.weights_bytes;
-        let budget = verdict.budget_bytes;
-        Arc::new(move |_m| PinFit {
-            plan: plan.clone(),
-            weights_bytes: weights,
-            budget_bytes: budget,
-        })
+    /// A fit-checker that returns the same verdict for every model, built fresh per call.
+    fn fixed_fit(verdict: impl Fn() -> PinFit + Send + Sync + 'static) -> PinFitChecker {
+        Arc::new(move |_m| verdict())
     }
 
     fn build(
@@ -280,8 +280,8 @@ mod tests {
     async fn unknown_model_is_not_found() {
         let (catalog, _id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(true)),
+            fixed_fit(|| PinFit::Evaluated {
+                plan: plan(true),
                 weights_bytes: 0,
                 budget_bytes: 0,
             }),
@@ -311,8 +311,8 @@ mod tests {
     async fn model_that_wont_fit_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(false)),
+            fixed_fit(|| PinFit::Evaluated {
+                plan: plan(false),
                 weights_bytes: 30_000_000_000,
                 budget_bytes: 8_000_000_000,
             }),
@@ -331,14 +331,12 @@ mod tests {
     }
 
     // what this catches: a model with no servable artifact (plan None) is denied
-    // with the models/pull fix named — never pinned.
+    // with the fix named (download it first): never pinned.
     #[tokio::test]
     async fn not_downloaded_is_denied() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: None,
-                weights_bytes: 0,
+            fixed_fit(|| PinFit::NoFootprint {
                 budget_bytes: 8_000_000_000,
             }),
             catalog,
@@ -352,6 +350,26 @@ mod tests {
         assert_eq!(pin_rx.borrow().revision, 0, "refused pin changes no intent");
     }
 
+    // what this catches: a model the planner gives no plan at all is refused, never pinned.
+    #[tokio::test]
+    async fn no_plan_is_denied() {
+        let (catalog, id) = catalog_and_id();
+        let (cmd, pin_rx, _dir) = build(
+            fixed_fit(|| PinFit::NoPlan {
+                weights_bytes: 4_000_000_000,
+                budget_bytes: 8_000_000_000,
+            }),
+            catalog,
+        );
+        let err = cmd
+            .run(&Ctx::default(), ServingPinParams { model_id: id })
+            .await
+            .expect_err("a model with no plan must be denied");
+        assert!(matches!(err, CommandError::Denied(_)));
+        assert!(pin_rx.borrow().pinned.is_none());
+        assert_eq!(pin_rx.borrow().revision, 0, "refused pin changes no intent");
+    }
+
     // what this catches: a fitting model IS pinned — the watch flips to Some(id),
     // which is exactly what live_candidates intersects on, and the report carries
     // the planner's served window.
@@ -359,8 +377,8 @@ mod tests {
     async fn fitting_model_is_pinned() {
         let (catalog, id) = catalog_and_id();
         let (cmd, pin_rx, _dir) = build(
-            fixed_fit(PinFit {
-                plan: Some(plan(true)),
+            fixed_fit(|| PinFit::Evaluated {
+                plan: plan(true),
                 weights_bytes: 4_000_000_000,
                 budget_bytes: 40_000_000_000,
             }),

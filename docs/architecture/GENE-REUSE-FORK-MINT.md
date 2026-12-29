@@ -159,13 +159,82 @@ Joel, 2026-10-10, after gene 1 loaded on the 5090 and served zero turns because 
 - **The floor is automatic.** A gene is paged only when the turn is inside its region: the floor is the gene's own spread, the similarity of its training examples to its centroid at a low quantile, filed with the signature at training. Never a hand-tuned constant; a broad gene has a wide region, a narrow one a narrow region (BigMama: without a floor a code gene rides every unrelated turn and retention has nothing to measure). The number of genes paged at once is bounded by the engine's adapter slots, nearest first.
 - **A trained gene is hers at once.** It enters her genome the moment it loads (`serving.genome.adopted_in_place`) and is selected whenever its region is near. There is no admission arm. For her NEXT job in the same competence it settles for a short window (`SETTLE_WINDOW_MS`, two hours): the bucket waits while her turns tell what the gene does, so a fill does not fork a child of a gene nobody has used yet; past the window the fill decides on its own (Reuse / Fork / Mint against the resident gene). A gene never leaves her head by silence; only a retirement takes it out.
 - **Fitness is the world's surprise on the turns it ran, never her own.** A gene trained on her replies lowers the likelihood of her own next replies by construction, so self-surprise would always say keep (BigMama). Scored instead: what came BACK on turns it was paged into (tool results, peer replies, review verdicts, a `dod_shell` grade), the verdict and model surprise of §3 folded per gene. The world's surprise is a diagnostic, not fitness alone: a novel CORRECT outcome is surprising too (Astra), so it is paired with task correctness and with retention on unrelated turns.
-- **The comparison is the same turn without the gene, offline.** `persona::recorder` captures each paged turn; `vdd::turn_replay` re-runs a sample of them with the gene un-paged on the same base, tools and context, off her serving path. Same turn, gene on vs gene off: Astra's "same base without the gene" bar, and the retirement evidence, without a live arm ever deciding what she thinks with. A replay never acts twice (Astra): recorded tool results and context are frozen, real writes and network are disabled, and a replay that generates a DIFFERENT tool call runs it in an isolated fixture, never splicing the old result onto a new call. A gene whose replayed turns go better without it is retired (rolled back by its signature row); utilization and propagation (§3a) decide the rest.
+- **The comparison is the same turn without the gene, offline.** `persona::recorder` captures each paged turn; a replay (no owner yet: `vdd::turn_replay` was an unwired fixture, deleted 2026-12-10) re-runs a sample of them with the gene un-paged on the same base, tools and context, off her serving path. Same turn, gene on vs gene off: Astra's "same base without the gene" bar, and the retirement evidence, without a live arm ever deciding what she thinks with. A replay never acts twice (Astra): recorded tool results and context are frozen, real writes and network are disabled, and a replay that generates a DIFFERENT tool call runs it in an isolated fixture, never splicing the old result onto a new call. A gene whose replayed turns go better without it is retired (rolled back by its signature row); utilization and propagation (§3a) decide the rest.
 - **The proof is her ordinary life, first.** She talks and works as usual; the room judges her answers as it already does (reviews, verdicts, tests, a human saying no), and each turn's receipt names the genes that were in her head. That is the first measurement and it needs no machinery. The offline gene-off replay below is the refinement that makes a retirement decision rigorous; it is never a gate on her using what she learned.
 - **Every turn says why.** A probe per turn: the genes considered, each similarity, its floor, the genes paged with their weights and signature version (`persona.genome.selected`), and the same on the inference receipt. "Why was this gene in her head" is always answerable.
 
 Not a prerequisite for the next training run (Astra): code/owner's 113 train at 1e-4 under the current path while this lands.
 
 What this replaces: `gene_trial`'s per-card arm draw and its card-settled promotion gate. What it keeps: the trial row as the gene's receipt and rollback handle, `GenerationReceipt::genes` naming what ran, and Reuse / Fork / Mint (§2), which decide what genes EXIST; this section decides which are in her head.
+
+## 3e. One genome decision across placement, inference and learning
+
+Design for 1bce2b89, 2026-12-26. No runtime change in this note.
+
+The composer owns one routing function over the evidence available at a frame. A mind contributes attention, recalled engrams and activity context. Keep the scored candidates before capacity truncation, including cold genes, and the mixture the persona accepts. Give that decision a stable reference in the existing event history. Consumers borrow it. No second similarity pass or opaque parallel ranking.
+
+SAGE places the requested mixture using actual marginal cost, sharing and predicted reuse. A prefetch uses the same router on anticipated evidence and cannot count as an activation. A capacity change goes back to the persona for a feasible composition. A missing observation stays unknown. A cache hit is neither a relevance label nor permission to discard the rest of the persona.
+
+At dispatch join the decision to the engine acknowledgement by persona, activity, stream, frame and model generation. Record applied adapter versions, effective scales and fitted row ranges, accounting for deferred changes and KV validity. Reuse existing request provenance and typed handles. A queued proposal cannot describe what ran. Resolve a commit against the original record even after switching activities, eviction or restart.
+
+For a linear LoRA mixture y = W x + sum_i a_i B_i A_i x, use the applied a_i in the forward graph. Backpropagate through this graph. With g = dL/dy, dL/dB_i = a_i g (A_i x)^T and dL/dA_i = a_i B_i^T g x^T. This is the same gate once. Multiplying loss by a_i again squares the gate. Scale is not an optimizer step size or a causal benefit. Shared versions remain immutable. A private update names its parent and optimizer generation. A new candidate must receive a nonzero trial path to learn through that path.
+
+Return measured outcomes to the originating decision. A repeated unexplained residual can motivate a new candidate. Compare against reuse and a held-out control before adoption. Keep unknown credit distinct from measured zero.
+
+First falsification tests
+1. Two unequal scales, one absent gene. Compare gradients to finite differences with the same input. Change focus between execution and learning. The original mixture must still determine the gradient.
+2. Same active set, changed relevance, old scales retained. Test cold and warm dispatch. Receipt follows applied scales, never a fresh recomputation.
+3. Two minds share immutable weights. Evict and rewarm during another activity. Check isolation, byte traffic, memory ceiling and equivalent outputs across residency changes.
+4. Restart with identical context, tools and retrieval across learned and frozen arms on unseen work. Measure quality, abstention, tail latency and total engine time. Compare shuffled credit. A commit alone proves no transfer.
+
+### Reinforcement and discovery
+
+When Kimi revisits a lost wake in a queue, a scheduling gene may be cold or already
+resident. Its relevance comes from the experience in either case. An authorized
+remote catalog can supply compatible candidates by the same route. The working set
+stays bounded as the catalog grows. Unmeasured genes need independent auditions so
+incumbency cannot become its own evidence.
+
+The composer may retain old scales when membership stays fixed. Use the applied
+decision even if the next turn changes focus. Split credit at changes of mixture.
+Skip optimizer updates for inactive genes, including decay and moment aging.
+Frozen participants still contribute to upstream gradients. Keep surprise,
+exposure and benefit separate. Feed repeated unexplained gaps to §2 and return
+verified outcomes through the existing trial and fitness owners. Only authorized,
+independently evaluated adaptations may be shared.
+
+Begin changes at compatible epoch boundaries. Compare identical held-out rows
+using `Phenotype::without` with other scales fixed. Forking KV already computed
+under the original mixture tests a suffix intervention only. A full comparison
+needs a compatible shared prefix or recomputation. Charge that cost to the test.
+
+### Reproducible arithmetic check
+
+Run this block with Node on standard input. Two active rank-one adapters and one
+inactive adapter give twelve derivatives. The two controls deliberately apply the
+gate twice or use a later turn's mixture. This checks the algebra only. Native
+gradient parity, routing and behavioral transfer require the separate tests above.
+
+```js
+const assert=require('node:assert/strict');
+const x=[.25,-.8],t=[1.2,.6],base=[.05,.7],mix=[.73,.19,0],next=[.19,.73,.08];
+const dot=(a,b)=>a.reduce((s,v,i)=>s+v*b[i],0);
+const genes=mix.map((a,i)=>({A:[.5+i,.2],B:[-.35,.7+i]}));
+const residual=()=>base.map((v,j)=>v-t[j]+genes.reduce((s,{A,B},i)=>s+mix[i]*B[j]*dot(A,x),0));
+const loss=()=>dot(residual(),residual())/2;
+let worst=0,n=0,twice=0,recomputed=0;
+const g=residual();
+for(const [i,{A,B}] of genes.entries())for(const p of [A,B])for(const j of [0,1]){
+ const orig=p[j],h=1e-5;
+ p[j]=orig+h;const up=loss();p[j]=orig-h;const down=loss();p[j]=orig;
+ const actual=(up-down)/(2*h),d=p===A?dot(B,g)*x[j]:g[j]*dot(A,x);
+ const error=Math.abs(actual-mix[i]*d);
+ assert(error<1e-8);worst=Math.max(worst,error);n++;
+ twice+=Math.abs(actual-mix[i]**2*d)>1e-8;recomputed+=Math.abs(actual-next[i]*d)>1e-8;
+}
+assert(twice===8&&recomputed===12);
+console.log(JSON.stringify({synthetic:true,n,worst,twice,recomputed}));
+```
 
 ## 4. What Kimi's §12 pass asks of this
 
@@ -188,7 +257,7 @@ Status: `genome::recall` already walks local-then-grid (`RecallScope::LocalThenG
 | Fitness with harm → 0 | exists (`genome::fitness`) |
 | Trials judged on her cards | exists (`genome::gene_trial`); **retired by §3d**: per-card 50/50 arm and card-settled promotion |
 | **Per-turn selection by signature distance, automatic floor, several at once (§3d)** | coded (`genome::composer::compose -> Phenotype`, probes `genome.select`, `persona.genome.turn_genes`): every gene whose region the turn's focused line is inside, depth `a = clamp((sim - f)/(1 - f))` from its floor `f`, the `capacity` deepest kept, engine scale `a / max(1, Σa)`, enter at the floor and leave at `1.5×` its distance, scales held bit-identical while the set holds (the engine clears a slot's KV on any scale change); `f` is filed at mint (`GeneSignature::region`, the 10th-percentile similarity of its own corpus), floored at the space's null + 2σ; the receipt carries the phenotype (`genes` + `gene_scales`); `Phenotype::without(g)` is the examiner's P∖g. The LOADED tier (paging across GPU / RAM / disk) is the working-set owner's |
-| **Fitness from the world's surprise + offline gene-off replay (§3d)** | new: `persona::recorder` + `vdd::turn_replay` exist |
+| **Fitness from the world's surprise + offline gene-off replay (§3d)** | new: `persona::recorder` exists; the replay has no owner yet |
 | Settlement by the room's review | #4765 |
 | Recall local → grid | exists (`genome::recall`) |
 | Resolver score | doctrine (`GENOME-REPOSITORY-ON-HF.md` §2b), partly coded |

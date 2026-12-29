@@ -30,7 +30,7 @@ pub async fn root_acting_workspace(
     // hands of the fork it opened, never hers.
     if hands.context.is_none() {
         return Err(crate::sdk_codegen::CommandError::Internal(
-            "refusing to root her default hands: a measurement, solve or replay roots its own fork's hands".to_string(),
+            "refusing to root her default hands: a measurement, solve or replay roots its own fork's hands".to_string(), // cold: refusal path
         ));
     }
     drive_create_workspace(
@@ -138,6 +138,50 @@ pub async fn close_acting_context(hands: &ActingHands) -> Result<(), ContextNotC
     Ok(())
 }
 
+/// Her two cycles, built together when she is registered and held by her host: her live cycle, and her mind
+/// cycle for her mind room, with its own working memory, no captures and synchronous recall (PRIVACY-OF-THOUGHT.md
+/// §4). A turn asks them which it runs on; nothing looks her up.
+#[derive(Clone)]
+pub struct HerCycles {
+    persona: Uuid,
+    live: Arc<WorkspaceCycle>,
+    mind: Arc<WorkspaceCycle>,
+}
+
+impl HerCycles {
+    /// Whose cycles these are.
+    pub fn persona(&self) -> Uuid {
+        self.persona
+    }
+
+    /// Her live cycle.
+    pub fn live(&self) -> &Arc<WorkspaceCycle> {
+        &self.live
+    }
+
+    /// The cycle a turn of hers in `room` runs on: her mind cycle in her mind room, her live cycle everywhere else.
+    /// Her mind cycle mirrors her live cycle's genome, decoding and model binding first, so a page-in or a re-home
+    /// reaches her private turns at the next turn boundary.
+    pub fn for_room(&self, room: Uuid) -> Arc<WorkspaceCycle> {
+        match crate::cognition::mind_room::is_private_room(self.persona, room) {
+            true => {
+                self.mind.mirror_mind_from(&self.live);
+                Arc::clone(&self.mind)
+            }
+            false => Arc::clone(&self.live),
+        }
+    }
+}
+
+/// Her mind cycle from her template: synchronous recall (a deferred recall worker would fold dispatch completions
+/// into it as well as her live memory) and no captures.
+fn assemble_mind(mut cfg: PersonaBrainConfig, restored: Option<super::super::working_memory::VolatileSnapshot>) -> ResidentWorkspace {
+    cfg.defer_recall = false;
+    let restored = restored.map(|wm| PersistedVolatile { wm, mind: None });
+    let (cycle, working_memory) = assemble_workspace_cycle(cfg, restored, Capture::Withheld);
+    ResidentWorkspace { cycle: Arc::new(cycle), working_memory }
+}
+
 impl PersonaWorkspaceRegistry {
     pub fn new() -> Self {
         Self::default()
@@ -149,50 +193,6 @@ impl PersonaWorkspaceRegistry {
             .lock()
             .get(persona_id)
             .map(|entry| Arc::clone(&entry.cycle))
-    }
-
-    /// The cycle a turn of `persona_id` in `room` runs on: her mind cycle in her mind room,
-    /// her live cycle everywhere else. THE selection the service loop asks (one rule, two
-    /// call sites: a message turn and a self/continuation turn).
-    pub fn cycle_for_room(&self, persona_id: &Uuid, room: Uuid) -> Option<Arc<WorkspaceCycle>> {
-        if crate::cognition::mind_room::is_private_room(*persona_id, room) {
-            self.mind_cycle(persona_id)
-        } else {
-            self.get(persona_id)
-        }
-    }
-
-    /// Her mind cycle, built on first use from her template with its own working memory,
-    /// no captures, and synchronous recall (a deferred recall worker would fold dispatch
-    /// completions into it as well as her live memory). Before every use it mirrors her live
-    /// cycle's genome, decoding and model binding, so a page-in or a re-home reaches her
-    /// private turns at the next turn boundary. `None` when she has no live cycle or template.
-    pub fn mind_cycle(&self, persona_id: &Uuid) -> Option<Arc<WorkspaceCycle>> {
-        let live = self.get(persona_id)?;
-        let cached = self.mind_cycles.lock().get(persona_id).map(|entry| Arc::clone(&entry.cycle));
-        let mind = match cached {
-            Some(mind) => mind,
-            None => {
-                let _assembly = self.assembly.lock();
-                // Bound to its own statement: a guard in an `if let` scrutinee would live into
-                // the `else` and deadlock on the insert below (non-reentrant lock).
-                let built_meanwhile = self.mind_cycles.lock().get(persona_id).map(|entry| Arc::clone(&entry.cycle));
-                if let Some(mind) = built_meanwhile {
-                    mind
-                } else {
-                    let mut cfg = self.templates.lock().get(persona_id)?.clone();
-                    cfg.defer_recall = false;
-                    let (cycle, working_memory) = assemble_workspace_cycle(cfg, None, Capture::Withheld);
-                    let cycle = Arc::new(cycle);
-                    self.mind_cycles
-                        .lock()
-                        .insert(*persona_id, ResidentWorkspace { cycle: Arc::clone(&cycle), working_memory });
-                    cycle
-                }
-            }
-        };
-        mind.mirror_mind_from(&live);
-        Some(mind)
     }
 
     /// The personas that have a fork-template right now — i.e. the set
@@ -284,12 +284,13 @@ impl PersonaWorkspaceRegistry {
     pub fn register_from_cfg(
         &self,
         cfg: PersonaBrainConfig,
-    ) -> std::io::Result<Arc<WorkspaceCycle>> {
+    ) -> std::io::Result<HerCycles> {
         let _assembly = self.assembly.lock();
         let persona_id = cfg.persona_id;
-        let template = cfg.clone();
+        let template = cfg.clone(); // cold: once per resident registration at boot
         // Assembly restores disk state; do it outside the lookup lock.
-        let restored = load_volatile(persona_id)?;
+        let mut restored = load_volatile(persona_id)?;
+        let mind = assemble_mind(cfg.clone(), restored.as_mut().and_then(|persisted| persisted.mind.take())); // cold: once per resident registration at boot
         let (cycle, working_memory) = assemble_workspace_cycle(cfg, restored, Capture::Recorded);
         bind_archive(persona_id, &working_memory);
         // A resident keeps her learned tool head in her own store; a fork never does.
@@ -309,7 +310,11 @@ impl PersonaWorkspaceRegistry {
                 working_memory,
             },
         );
-        Ok(cycle)
+        // cycles, then templates, then mind_cycles (the one canonical lock order); a respawn replaces her mind cycle too.
+        let her_mind = Arc::clone(&mind.cycle);
+        self.mind_cycles.lock().insert(persona_id, mind);
+        drop(cycles);
+        Ok(HerCycles { persona: persona_id, live: cycle, mind: her_mind })
     }
 
     /// Get the persona's mind, building + caching it from `cfg` on first access.
@@ -390,6 +395,9 @@ impl PersonaWorkspaceRegistry {
             .iter()
             .map(|(id, entry)| (*id, Arc::clone(&entry.working_memory)))
             .collect();
+        // Her mind cycle's memory rides sealed in her own checkpoint (`save_volatile`); its own lock, after cycles'.
+        let minds: std::collections::HashMap<Uuid, Arc<WorkingMemory>> =
+            self.mind_cycles.lock().iter().map(|(id, entry)| (*id, Arc::clone(&entry.working_memory))).collect(); // cold: once per checkpoint save, never per act or step
         #[cfg(all(test, feature = "stress-tests"))]
         {
             let pause = self.checkpoint_pause.lock().take();
@@ -406,7 +414,7 @@ impl PersonaWorkspaceRegistry {
         }
         let save_one = |id: Uuid, memory: Arc<WorkingMemory>| {
             let started = std::time::Instant::now();
-            let result = save_volatile(id, reason, staged_deadline, &memory);
+            let result = save_volatile(id, reason, staged_deadline, &memory, minds.get(&id).map(|mind| mind.as_ref()));
             let (outcome, bytes, archive) = match &result {
                 Ok(Checkpointed::Written { bytes, archive }) => ("ok", *bytes, *archive),
                 Ok(Checkpointed::Unchanged { archive }) => ("unchanged", 0, *archive),
@@ -514,6 +522,21 @@ impl PersonaWorkspaceRegistry {
         workspace_root: Option<&str>,
         suppress_recall: bool,
     ) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, with_tools.then(crate::identity::hands_context::HandsContext::exam), workspace_root, suppress_recall)
+    }
+
+    /// Replay reads the original checkout. Only a separate exam workspace may be edited.
+    pub(crate) fn fork_replay_cycle(&self, persona_id: &Uuid) -> Option<WorkspaceCycle> {
+        self.fork_measurement(persona_id, Some(crate::identity::hands_context::HandsContext::replay()), None, false)
+    }
+
+    fn fork_measurement(
+        &self,
+        persona_id: &Uuid,
+        hands: Option<crate::identity::hands_context::HandsContext>,
+        workspace_root: Option<&str>,
+        suppress_recall: bool,
+    ) -> Option<WorkspaceCycle> {
         let mut cfg = self.templates.lock().get(persona_id)?.clone();
         cfg.admission = Arc::new(cfg.admission.fork_detached());
         cfg.suppress_recall = suppress_recall;
@@ -533,15 +556,15 @@ impl PersonaWorkspaceRegistry {
         // fumble; grade her hands (`solution_file`/`dod_shell`/`workspace_root`) → keep
         // them. This is exam hygiene, the same family as the greedy/directed controls —
         // [[adaptive-tool-surface-meets-you-in-the-middle]], [[eval-is-an-exam-not-a-life]].
-        if !with_tools {
+        if let Some(context) = hands {
+            give_fork_its_own_hands(&mut cfg, *persona_id, context);
+        } else {
             cfg.tool_executor = None;
             // Capability consistency: grounding that DESCRIBES her hands
             // (workspace-map's tool paths + "drill in with code/list…") must not
             // be delivered into a hands-stripped cycle — a perception surface
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
-        } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
         }
         Some(build_workspace_cycle(cfg))
     }
@@ -600,7 +623,7 @@ impl PersonaWorkspaceRegistry {
             // never describes affordances that don't exist this cycle.
             cfg.grounding_sources.retain(|g| !g.describes_hands());
         } else {
-            give_fork_its_own_hands(&mut cfg, *persona_id);
+            give_fork_its_own_hands(&mut cfg, *persona_id, crate::identity::hands_context::HandsContext::exam());
         }
         Some(build_workspace_cycle(cfg))
     }
@@ -629,23 +652,12 @@ impl PersonaWorkspaceRegistry {
     pub fn reflector_handles(
         &self,
         persona_id: &Uuid,
-    ) -> Option<(
-        Arc<AdmissionState>,
-        Arc<dyn AIProviderAdapter>,
-        Option<String>,
-    )> {
-        // Lock order contract: `cycles` THEN `templates` (see struct docs).
-        // `get` takes + releases the cycles lock before we touch templates.
-        let cycle = self.get(persona_id)?;
+    ) -> Option<(Arc<AdmissionState>, Arc<crate::cognition::model_binding::ModelBinding>)> {
+        // Read route, adapter and declared context from one binding generation.
+        let binding = self.get(persona_id)?.current_binding()?;
         let templates = self.templates.lock();
         let cfg = templates.get(persona_id)?;
-        // Adapter AND served-model id from the live binding: a request without
-        // the model id degenerated on the dream's first live pass (role-token
-        // runaway) while turns — which send it — were clean.
-        let (adapter, model) = cycle
-            .current_model_route()
-            .unwrap_or_else(|| (cfg.adapter.clone(), None)); // unwrap_or_else: no live binding yet, so the adapter she was built with and no served-model id (named, never invented)
-        Some((Arc::clone(&cfg.admission), adapter, model))
+        Some((Arc::clone(&cfg.admission), binding))
     }
 
     /// How many persona minds are resident.
@@ -675,14 +687,15 @@ pub fn global() -> Arc<PersonaWorkspaceRegistry> {
 // falls apart" (Joel 2026-07-12; nine reboots that day = nine blank wakes).
 // The persisted file is the SAME serialization grid-sync will ship — one
 // format, one seam ([[persona-mind-persists-across-shutdowns]]).
-/// On-disk shape: the working-memory snapshot plus the own-speech ring (the
-/// ring is process-global in `deliberation_budget`, so it dies with the
-/// process unless carried here — the repetition detectors were re-blinded by
-/// every reboot until this).
+/// On-disk shape: the working-memory snapshot. What she said is not here: the transcript holds
+/// it, and her speech part pages it. A checkpoint from an older core still parses; the
+/// `own_speech` it carried is ignored.
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PersistedVolatile {
     pub(super) wm: super::super::working_memory::VolatileSnapshot,
-    pub(super) own_speech: OwnSpeechPersisted,
+    /// Her mind cycle's memory, opened from her sealed private part (`load_volatile`); never written here plain.
+    #[serde(skip)]
+    pub(super) mind: Option<super::super::working_memory::VolatileSnapshot>,
 }
 
 /// Give a resident her archive, so her resident log is bounded by her view's fold edge. A failure

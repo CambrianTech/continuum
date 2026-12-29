@@ -5,6 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
+use continuum_host::capacity_space::Space;
+
 /// Minimum free space for a drive to qualify as a usable COLD/frozen tier. Below this
 /// a second drive is too small to hold model artifacts / MoE expert sets, so it does
 /// not change the resolution — the offering degrades exactly as if the drive were
@@ -33,6 +35,27 @@ pub enum DriveRole {
     Cold,
 }
 
+/// What the OS reports a drive is made of. Flash serves; a spinning disk is the cold archive (C: is
+/// typically flash and D: a big slow disk; on a Mac the internal SSD against an external drive).
+/// Ordered slowest first, so the faster of two drives is the greater; an unreported kind ranks with
+/// the slowest, so the core never moves a model onto a drive it cannot vouch for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum DriveKind {
+    Unknown,
+    Spinning,
+    Flash,
+}
+
+impl From<sysinfo::DiskKind> for DriveKind {
+    fn from(kind: sysinfo::DiskKind) -> Self {
+        match kind {
+            sysinfo::DiskKind::SSD => DriveKind::Flash,
+            sysinfo::DiskKind::HDD => DriveKind::Spinning,
+            sysinfo::DiskKind::Unknown(_) => DriveKind::Unknown,
+        }
+    }
+}
+
 /// A drive the system can place artifacts on — DETECTED, not configured. This is the
 /// "recognize the storage" primitive: the system sees its OWN drives, so a user never
 /// hand-places a model file (the manual `curl`-to-`D:` that this exists to retire).
@@ -43,15 +66,25 @@ pub struct DriveInfo {
     pub total_bytes: u64,
     pub available_bytes: u64,
     pub role: DriveRole,
+    /// Flash or spinning, as the OS reports it.
+    pub kind: DriveKind,
 }
 
-/// Enumerate mounted drives (sysinfo) and flag the COLD tier: the largest-available
-/// drive that ISN'T the system/root drive and clears [`MIN_COLD_TIER_BYTES`]. Every
-/// other drive is `System`. Matches the `disk_pressure` sysinfo pattern
-/// (`total_space`/`available_space`). Detection only — the roles feed RESOLUTION, so a
-/// box with no qualifying second drive simply has no `Cold` drive (offering degrades).
+/// The mounted drives, read now. See [`drives_of`].
 pub fn detect_drives() -> Vec<DriveInfo> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
+    drives_of(&sysinfo::Disks::new_with_refreshed_list())
+}
+
+/// The drives in one sysinfo reading: the ONE place a reading becomes drives, for a caller that
+/// lists them once and for the disk monitor, which keeps its reading and refreshes it. Each mount
+/// with its space as reported (`total_space`/`available_space`), the COLD tier flagged (the
+/// largest-available drive that ISN'T the system/root drive and clears [`MIN_COLD_TIER_BYTES`];
+/// every other drive is `System`; a box with no qualifying second drive has no `Cold` drive), and
+/// one drive per pool of free bytes ([`one_per_shared_capacity`]).
+///
+/// The monitor once built its own list beside this one, without roles, kinds or the capacity rule,
+/// and that list is the one relief and `volume_for` read.
+pub fn drives_of(disks: &sysinfo::Disks) -> Vec<DriveInfo> {
     let mut infos: Vec<DriveInfo> = disks
         .iter()
         .map(|d| DriveInfo {
@@ -59,21 +92,34 @@ pub fn detect_drives() -> Vec<DriveInfo> {
             total_bytes: d.total_space(),
             available_bytes: d.available_space(),
             role: DriveRole::System,
+            kind: d.kind().into(),
         })
         .collect();
 
-    #[cfg(windows)]
-    let system_path = std::env::var_os("SystemRoot").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let system_path = Some(PathBuf::from("/"));
+    let system_path = continuum_host::system_volume::system_root();
     assign_cold_role(&mut infos, system_path.as_deref(), |index| {
         // APFS volumes can share one capacity container despite distinct mounts
-        // (including the root snapshot and writable Data volume). sysinfo exposes
-        // no container identity. Do not advertise unproven capacity separation;
-        // external APFS offload awaits a container-aware storage identity adapter.
+        // (including the root snapshot and writable Data volume). Do not advertise
+        // capacity separation between them: an APFS drive is never the cold tier
+        // until placement reads `capacity_space` for the pair it compares.
         cold_capacity_is_resolved(disks.list()[index].file_system())
     });
-    infos
+    one_per_shared_capacity(infos, continuum_host::capacity_space::of)
+}
+
+/// One drive per pool of free bytes. A mount drawing from the same capacity as a mount above it (APFS: the Data
+/// volume under `/`) is that drive seen twice: every path resolves to the upper one, and a consumer that walks
+/// the list meets a second full drive with nothing on it (the M5, 2026-12-28: relief ran a pass for
+/// `/System/Volumes/Data` 56 times, found no pool there and said nothing could be done). Two mounts sharing a
+/// capacity side by side both stay: neither holds the other's paths.
+fn one_per_shared_capacity(drives: Vec<DriveInfo>, space: impl Fn(&Path) -> Space) -> Vec<DriveInfo> {
+    let spaces: Vec<Space> = drives.iter().map(|drive| space(&drive.mount)).collect(); // cold: once per drive listing
+    let under_its_own_capacity = |at: usize| {
+        matches!(spaces[at], Space::Shared(_))
+            && drives.iter().zip(&spaces).any(|(above, shared)| *shared == spaces[at] && above.mount != drives[at].mount && drives[at].mount.starts_with(&above.mount))
+    };
+    let seen_twice: Vec<bool> = (0..drives.len()).map(under_its_own_capacity).collect(); // cold: once per drive listing
+    drives.into_iter().zip(seen_twice).filter(|(_, twice)| !twice).map(|(drive, _)| drive).collect() // cold: once per drive listing
 }
 
 fn cold_capacity_is_resolved(file_system: &std::ffi::OsStr) -> bool {
@@ -93,7 +139,7 @@ fn assign_cold_role(
     let Some(system_mount) = system_path
         .filter(|path| path.is_absolute())
         .and_then(|path| drive_holding(drives, path))
-        .map(|drive| mount_comparison_path(&drive.mount))
+        .map(|drive| continuum_host::system_volume::mount_comparison_path(&drive.mount))
     else {
         return;
     };
@@ -102,7 +148,7 @@ fn assign_cold_role(
         .enumerate()
         .filter(|(index, drive)| {
             eligible(*index)
-                && mount_comparison_path(&drive.mount) != system_mount
+                && continuum_host::system_volume::mount_comparison_path(&drive.mount) != system_mount
                 && drive.available_bytes >= MIN_COLD_TIER_BYTES
         })
         .max_by_key(|(_, drive)| drive.available_bytes)
@@ -124,38 +170,13 @@ fn assign_cold_role(
 /// budget already resolved its drive by longest prefix (`ipc/mod.rs`); this is that
 /// rule, hoisted, so the two can never disagree again.
 pub fn drive_holding<'a>(drives: &'a [DriveInfo], path: &Path) -> Option<&'a DriveInfo> {
-    let path = mount_comparison_path(path);
+    let path = continuum_host::system_volume::mount_comparison_path(path);
     drives
         .iter()
-        .filter(|d| path.starts_with(mount_comparison_path(&d.mount)))
+        .filter(|d| path.starts_with(continuum_host::system_volume::mount_comparison_path(&d.mount)))
         .max_by_key(|d| d.mount.as_os_str().len())
 }
 
-// canonicalize returns verbatim prefixes on Windows, while sysinfo mount points
-// use ordinary prefixes. This is comparison only; filesystem operations retain
-// their native spelling and long-path support.
-fn mount_comparison_path(path: &Path) -> PathBuf {
-    #[cfg(windows)]
-    {
-        use std::path::{Component, Prefix};
-        let mut components = path.components();
-        if let Some(Component::Prefix(prefix)) = components.next() {
-            let mut normalized = match prefix.kind() {
-                Prefix::Disk(letter) | Prefix::VerbatimDisk(letter) => PathBuf::from(format!("{}:", char::from(letter.to_ascii_uppercase()))),
-                Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
-                    let mut root = PathBuf::from(r"\\");
-                    root.push(server);
-                    root.push(share);
-                    root
-                },
-                _ => return path.to_path_buf(),
-            };
-            normalized.extend(components);
-            return normalized;
-        }
-    }
-    path.to_path_buf()
-}
 
 #[cfg(test)]
 mod tests {
@@ -173,7 +194,7 @@ mod tests {
             mount: PathBuf::from(mount),
             total_bytes: 10 * MIN_COLD_TIER_BYTES,
             available_bytes,
-            role: DriveRole::System,
+            role: DriveRole::System, kind: DriveKind::Unknown,
         };
         let mut drives = [
             drive(system, 8 * MIN_COLD_TIER_BYTES),
@@ -212,6 +233,45 @@ mod tests {
         assert_eq!(missing_system[0].role, DriveRole::System);
     }
 
+    // what this catches (the M5, 2026-12-28): one pool of free bytes listed as two drives, so relief ran an empty
+    // pass for the second on every frame. The mount under its own capacity goes; side-by-side mounts of one pool,
+    // a mount under a different pool, and mounts that own their capacity all stay.
+    #[test]
+    fn a_mount_under_its_own_capacity_is_not_a_second_drive() {
+        use std::ffi::OsString;
+        let drive = |mount: &str| DriveInfo { mount: PathBuf::from(mount), total_bytes: 1_000, available_bytes: 100, role: DriveRole::System, kind: DriveKind::Flash };
+        let pool = |name: &str| Space::Shared(OsString::from(name));
+        let space = |mount: &Path| match mount.to_str() {
+            Some("/" | "/System/Volumes/Data" | "/System/Volumes/VM") => pool("disk3"),
+            Some("/Volumes/a" | "/Volumes/b") => pool("disk5"),
+            Some("/System/Volumes/Hardware") => pool("disk1"),
+            _ => Space::Own,
+        };
+        let listed = ["/", "/System/Volumes/Data", "/System/Volumes/VM", "/System/Volumes/Hardware", "/Volumes/a", "/Volumes/b", "/Volumes/usb", "/Volumes/usb/inner"].map(drive).to_vec();
+        let kept = one_per_shared_capacity(listed, space);
+        let mounts: Vec<&Path> = kept.iter().map(|drive| drive.mount.as_path()).collect();
+        assert_eq!(mounts, ["/", "/System/Volumes/Hardware", "/Volumes/a", "/Volumes/b", "/Volumes/usb", "/Volumes/usb/inner"].map(Path::new));
+        // Every spelling of a path in the pool still finds its drive (Codex on #6688): the home's scratch, and one
+        // spelled through the mount that went.
+        for path in ["/Users/x/.continuum/cache/blocks", "/System/Volumes/Data/Users/x/.continuum/cache/blocks", "/System/Volumes/VM/swapfile0"] {
+            assert_eq!(drive_holding(&kept, Path::new(path)).map(|drive| drive.mount.as_path()), Some(Path::new("/")), "{path}");
+        }
+    }
+
+    // what this catches: the drives every consumer reads (the monitor's frame, relief, `volume_for`) still listing
+    // one pool of free bytes twice on the host this runs on, whatever its mounts are. True on every host: where no
+    // capacity is shared there is nothing to drop and nothing listed twice.
+    #[test]
+    fn no_listed_drive_sits_under_another_of_its_own_capacity() {
+        use continuum_host::capacity_space::of;
+        let drives = detect_drives();
+        for (at, drive) in drives.iter().enumerate() {
+            let Space::Shared(pool) = of(&drive.mount) else { continue };
+            let above = drives.iter().enumerate().find(|(other, upper)| *other != at && drive.mount.starts_with(&upper.mount) && of(&upper.mount) == Space::Shared(pool.clone())); // cold: a test's own comparison
+            assert!(above.is_none(), "{} is listed under {:?}, the same capacity", drive.mount.display(), above.map(|(_, upper)| &upper.mount));
+        }
+    }
+
     // what this catches (2026-09-18, the 5090 at 0 bytes free reading Normal): the
     // drive holding a path is found by LONGEST mount prefix in the platform's own
     // spelling — never by a constant one platform lacks — and a path on no listed
@@ -222,7 +282,7 @@ mod tests {
             mount: PathBuf::from(mount),
             total_bytes: total,
             available_bytes: total / 2,
-            role: DriveRole::System,
+            role: DriveRole::System, kind: DriveKind::Unknown,
         };
         // Each platform in ITS OWN spelling — `Path` components are platform-defined,
         // so `C:\Users\x` is ONE component on Unix and this case can only mean
@@ -238,10 +298,10 @@ mod tests {
             // monitor's mount sample uses ordinary Windows spelling.
             let page_dir = tempfile::tempdir().unwrap();
             let physical = page_dir.path().canonicalize().unwrap();
-            let ordinary = mount_comparison_path(&physical);
+            let ordinary = continuum_host::system_volume::mount_comparison_path(&physical);
             let mount: PathBuf = ordinary.components().take(2).collect();
             let observed = [DriveInfo { mount, total_bytes: 8_000,
-                available_bytes: 4_000, role: DriveRole::System }];
+                available_bytes: 4_000, role: DriveRole::System, kind: DriveKind::Unknown }];
             assert_eq!(drive_holding(&observed, &physical).map(|d| d.total_bytes), Some(8_000),
                 "actual canonical page directory resolves through the monitor's volume selector");
             let unc = [drive(r"\\server\share\", 9_000)];

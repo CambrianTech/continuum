@@ -563,7 +563,6 @@ pub const MODULES: &[ModuleSpec] = &[
     ModuleSpec::new("memory", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new("rag", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new("cognition", ServiceGroup::Cognition, ModuleCategory::Core),
-    ModuleSpec::new("channel", ServiceGroup::Cognition, ModuleCategory::Core),
     ModuleSpec::new(
         "persona_allocator",
         ServiceGroup::Cognition,

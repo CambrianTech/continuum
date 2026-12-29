@@ -15,20 +15,11 @@
 //! - Local (Candle, llama.cpp)
 
 use crate::clog_warn;
-use crate::model_registry::{Capability, ProviderKind, ToolProtocol};
-use async_trait::async_trait;
-use std::collections::BTreeSet;
+use crate::model_registry::ProviderKind;
 use std::sync::Arc;
 
-use super::types::{
-    EmbeddingRequest, EmbeddingResponse, HealthStatus, ModelInfo, TextGenerationRequest,
-    TextGenerationResponse,
-};
-
-mod inference_device;
-pub use inference_device::*;
-mod dispatch_terms;
-pub use dispatch_terms::{generate_without_thinking, refuse_think_budget, refuse_unenforceable_admission, Dispatched, DispatchTermsPolicy};
+pub use continuum_types::ai::adapter::*;
+mod engine_dispatch;
 mod adapter_selection_error;
 pub use adapter_selection_error::*;
 mod global_registry;
@@ -39,5 +30,6 @@ pub use global_registry::{generate_text, global_registry, select_failure_message
 // `Arc::new(adapter)` directly to `register`. The shim was a
 // transitional wrapper; the elegant intentional architecture is the
 // Arc-native registry above.
+
 #[cfg(test)]
 mod tests;

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 mod cargo_cache_custody;
 mod cpu_target;
 mod msvc_cache;
+mod native_output;
 
 fn main() {
     let producer_out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
@@ -41,8 +42,20 @@ fn main() {
         .flag_if_supported("/EHsc")
         .include(submodule.join("include"))
         .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
         .file(manifest_dir.join("decode_boundary.cpp"))
         .compile("continuum_decode_boundary");
+    // A projector's facts from its file alone (mtmd's no-alloc load).
+    println!("cargo:rerun-if-changed=projector_boundary.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("tools/mtmd"))
+        .file(manifest_dir.join("projector_boundary.cpp"))
+        .compile("continuum_projector_boundary");
     // The model's own chat handling (common/chat): templates, tool calls, reasoning. Compiled
     // here, before llama-common is linked below, so GNU ld resolves its references.
     println!("cargo:rerun-if-changed=chat_boundary.cpp");
@@ -57,9 +70,26 @@ fn main() {
         .include(submodule.join("vendor"))
         .file(manifest_dir.join("chat_boundary.cpp"))
         .compile("continuum_chat_boundary");
+    // A fresh shadow for in-place learning (common's one adapter writer), before llama-common links.
+    println!("cargo:rerun-if-changed=learn_boundary.cpp");
+    println!("cargo:rerun-if-changed=learn_boundary.h");
+    println!("cargo:rerun-if-changed=learn_boundary_probe.cpp");
+    cc::Build::new()
+        .cpp(true)
+        .std("c++17")
+        .flag_if_supported("/EHsc")
+        .flag_if_supported("/utf-8")
+        .include(submodule.join("include"))
+        .include(submodule.join("ggml/include"))
+        .include(submodule.join("common"))
+        .include(submodule.join("vendor"))
+        .file(manifest_dir.join("learn_boundary.cpp"))
+        .file(manifest_dir.join("learn_boundary_probe.cpp")) // tests only; unreferenced, so never linked into the core
+        .compile("continuum_learn_boundary");
     println!("cargo:rerun-if-changed={}", submodule.display());
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=msvc_cache.rs");
+    println!("cargo:rerun-if-changed=native_output.rs");
     println!("cargo:rerun-if-changed=cpu_target.rs");
     println!("cargo:rerun-if-env-changed={}", cpu_target::PORTABLE_ENV);
 
@@ -72,6 +102,10 @@ fn main() {
         // LLAMA_BUILD_SERVER=OFF, so the install target dies at link. We consume the
         // LIBRARIES only; never build the app. (No-op on older trees: unknown -D is ignored.)
         .define("LLAMA_BUILD_APP", "OFF")
+        // The server's chat UI is a server asset we never build; its prebuilt fetch still ran at every
+        // configure and failed against the fork's releases ("-- UI: download dist.tar.gz.sha256 from
+        // b13838 failed" on each M5 deploy, 2026-12-12): a network call per build for nothing.
+        .define("LLAMA_USE_PREBUILT_UI", "OFF")
         // We want libmtmd (multimodal projector + image/audio encoder) so
         // the in-process LlamaCppAdapter can route ContentPart::Image to
         // the model natively instead of dropping it. mtmd lives under
@@ -117,7 +151,7 @@ fn main() {
     // GCC-world `stdc++`/`gomp`.
     let target_env = env::var("CARGO_CFG_TARGET_ENV").unwrap_or_default();
     let portable_cpu = env::var(cpu_target::PORTABLE_ENV).as_deref() == Ok("1");
-    for (name, value) in cpu_target::definitions(&target_arch, portable_cpu) {
+    for (name, value) in cpu_target::definitions(&target_os, &target_arch, portable_cpu) {
         cfg.define(name, value);
     }
 
@@ -220,6 +254,10 @@ fn main() {
         println!("cargo:rustc-link-lib=cuda");
         println!("cargo:rustc-link-lib=cudart");
         println!("cargo:rustc-link-lib=cublas");
+        // ggml-cuda's own CMake target links CUDA::cublasLt beside cublas; the synced fork calls it
+        // (fp8.cu, ggml-cuda.cu): 12 unresolved cublasLt symbols on Windows MSVC without it (Codex,
+        // 2026-11-25 at 9a37d05bed).
+        println!("cargo:rustc-link-lib=cublasLt");
     } else {
         cfg.define("GGML_CUDA", "OFF");
     }
@@ -239,18 +277,20 @@ fn main() {
     // cmake-rs reads compiler-selection environment without telling Cargo to
     // track it. A CLI built with newer MSVC must not reuse those native objects
     // when the installer selects the older CUDA-compatible toolchain (#4056).
-    let native_identity = if target_env == "msvc" {
-        let identity = msvc_cache::environment_identity();
-        let out = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR must be set"));
-        msvc_cache::prepare(&out, &identity).expect("cannot prepare MSVC native cache");
-        Some((out, identity))
-    } else {
-        None
+    let toolchain = if target_env == "msvc" { msvc_cache::environment_identity() } else { String::new() };
+    let kept = native_output::Kept::asked(&submodule, &toolchain);
+    let dst = match &kept {
+        Some(kept) => kept
+            .output(|dir| cfg.out_dir(dir).build())
+            .expect("cannot keep the native output"),
+        None if target_env == "msvc" => {
+            msvc_cache::prepare(&producer_out, &toolchain).expect("cannot prepare MSVC native cache");
+            let dst = cfg.build();
+            msvc_cache::record(&producer_out, &toolchain).expect("cannot record MSVC native cache identity");
+            dst
+        }
+        None => cfg.build(),
     };
-    let dst = cfg.build();
-    if let Some((out, identity)) = native_identity {
-        msvc_cache::record(&out, &identity).expect("cannot record MSVC native cache identity");
-    }
 
     // Link the static libraries cmake produced. cmake's MULTI-config generators
     // (Visual Studio / windows-msvc) nest libs under a per-config subdir as
@@ -437,6 +477,7 @@ fn main() {
         .allowlist_function("llama_.*")
         .allowlist_function("ggml_.*")
         .allowlist_function("mtmd_.*")
+        .allowlist_function("gguf_.*")
         .allowlist_type("llama_.*")
         .allowlist_type("ggml_.*")
         .allowlist_type("mtmd_.*")
@@ -476,6 +517,9 @@ fn main() {
     // These children supply static link inputs only; Metal's library is embedded
     // above. System runtime libraries remain outside this output. The generation
     // is also recorded in Cargo's captured producer output for legacy rollback.
+    if kept.is_some() {
+        return; // the libraries are not in this output: there is nothing of Cargo's to certify
+    }
     match std::fs::read_to_string(producer_out.join("build/CMakeCache.txt")) {
         Ok(resolved) if msvc_cache::static_inputs_only(&resolved) => {
             match cargo_cache_custody::publish_static_inputs(&producer_out) {

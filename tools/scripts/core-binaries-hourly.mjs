@@ -1,77 +1,85 @@
 // Hourly publication admission. No build, ledger, tag, or runtime mutation here.
 import { pathToFileURL } from 'node:url';
 import { resolveBuildKey } from './publication-build-key.mjs';
+import { platforms, runName } from './publication-legs.mjs';
 
-export const platforms = ['macos-arm64', 'macos-x86_64', 'windows-x86_64'];
-
-async function publicationComplete(api, repo, sha) {
+async function published(api, repo, sha, platform) {
   const prefix = `/repos/${repo}`;
-  const tag = `canary-${sha.slice(0, 12)}`;
-  const release = await api(`${prefix}/releases/tags/${tag}`, { allow404: true });
-  if (release !== null && !Array.isArray(release.assets)) throw new Error('release assets response is malformed');
-  let complete = release !== null && !release.draft && Array.isArray(release.assets);
-  if (complete) {
-    for (const platform of platforms) {
-      const name = `continuum-core-${platform}`;
-      const assets = ['.tar.gz', '.tar.gz.sha256', '.json'].map(suffix =>
-        release.assets.find(asset => asset.name === name + suffix && asset.size > 0));
-      if (assets.some(asset => !asset)) { complete = false; break; }
-      // Manifest is the publication commit point, uploaded last by the existing publisher.
-      if (!Number.isSafeInteger(assets[2].id)) throw new Error('manifest asset id is malformed');
-      const manifest = await api(`${prefix}/releases/assets/${assets[2].id}`, { asset: true });
-      if (manifest.git_sha !== sha || manifest.platform !== platform ||
-          manifest.archive !== `${name}.tar.gz` || !/^[0-9a-f]{64}$/.test(manifest.sha256)) {
-        complete = false;
-        break;
-      }
-    }
-  }
-  return complete;
+  const release = await api(`${prefix}/releases/tags/canary-${sha.slice(0, 12)}`, { allow404: true });
+  if (release === null) return false;
+  if (!Array.isArray(release.assets)) throw new Error('release assets response is malformed');
+  if (release.draft) return false;
+  const name = `continuum-core-${platform}`;
+  const assets = ['.tar.gz', '.tar.gz.sha256', '.json'].map(suffix =>
+    release.assets.find(asset => asset.name === name + suffix && asset.size > 0));
+  if (assets.some(asset => !asset)) return false;
+  // Manifest is the publication commit point, uploaded last by the existing publisher.
+  if (!Number.isSafeInteger(assets[2].id)) throw new Error('manifest asset id is malformed');
+  const manifest = await api(`${prefix}/releases/assets/${assets[2].id}`, { asset: true });
+  return manifest.git_sha === sha && manifest.platform === platform &&
+    manifest.archive === `${name}.tar.gz` && /^[0-9a-f]{64}$/.test(manifest.sha256);
 }
 
 // Only the successful publisher may hand off its own finishing run. The release
-// manifests prove publication, while the run receipt binds the exclusion to this
-// repository, workflow, branch and attempt. No arbitrary active-run exemption.
+// manifest proves publication, while the run receipt binds the exclusion to this
+// repository, workflow, branch, platform, key and attempt. No arbitrary active-run exemption.
 async function finishingPublication(api, repo, completion) {
-  const { runId, attempt, key } = completion;
+  const { runId, attempt, key, platform } = completion;
   if (!Number.isSafeInteger(runId) || runId <= 0 ||
-      !Number.isSafeInteger(attempt) || attempt <= 0 || !/^[0-9a-f]{40}$/.test(key)) {
+      !Number.isSafeInteger(attempt) || attempt <= 0 || !/^[0-9a-f]{40}$/.test(key) || !platforms.includes(platform)) {
     throw new Error('malformed publication completion');
   }
   const run = await api(`/repos/${repo}/actions/runs/${runId}`);
   if (run.id !== runId || run.run_attempt !== attempt || run.event !== 'workflow_dispatch' ||
       run.path !== '.github/workflows/core-binaries.yml' || run.head_branch !== 'canary' ||
+      run.display_title !== runName(platform, key) ||
       run.repository?.full_name !== repo || run.head_repository?.full_name !== repo ||
       run.status !== 'in_progress') throw new Error('publication completion run does not match');
-  if (!await publicationComplete(api, repo, key)) throw new Error('finishing publication is incomplete');
+  if (!await published(api, repo, key, platform)) throw new Error('finishing publication is incomplete');
   return runId;
 }
 
+// The platform an active run builds. A name that says none (a run begun before each had its own)
+// may be building any of them, so it holds every platform back.
+const builds = (run, platform) => {
+  const named = platforms.find(one => run.display_title?.startsWith(runName(one, '')));
+  return named === undefined || named === platform;
+};
+
+/** What each platform needs now: its own next build, or why not. No platform waits on another. */
 export async function planPublication(api, repo, resolve = resolveBuildKey, completion = null) {
   const finishingId = completion === null ? null : await finishingPublication(api, repo, completion);
   const prefix = `/repos/${repo}`;
   const { sha: tip } = await api(`${prefix}/commits/canary`);
   if (!/^[0-9a-f]{40}$/.test(tip)) throw new Error('canary did not resolve to a full SHA');
   const sha = await resolve(tip, process.cwd());
-  if (await publicationComplete(api, repo, sha)) return { sha, action: 'skip', reason: 'all platform manifests published' };
   const runs = await api(`${prefix}/actions/workflows/core-binaries.yml/runs?event=workflow_dispatch&per_page=100`);
   if (!Array.isArray(runs.workflow_runs)) throw new Error('workflow runs response is malformed');
-  if (runs.workflow_runs.some(run => run.event === 'workflow_dispatch' && run.status !== 'completed' &&
-      (finishingId === null || run.id !== finishingId))) {
-    return { sha, action: 'skip', reason: 'publication already queued or running' };
+  const active = runs.workflow_runs.filter(run => run.event === 'workflow_dispatch' &&
+    run.status !== 'completed' && run.id !== finishingId);
+  const plans = [];
+  for (const platform of platforms) {
+    if (await published(api, repo, sha, platform)) plans.push({ sha, platform, action: 'skip', reason: 'manifest published' });
+    else if (active.some(run => builds(run, platform))) plans.push({ sha, platform, action: 'skip', reason: 'publication already queued or running' });
+    else plans.push({ sha, platform, action: 'dispatch', reason: 'latest canary is not published for it' });
   }
-  return { sha, action: 'dispatch', reason: 'latest canary is not fully published' };
+  return plans;
 }
 
 export async function runPublication(api, repo, dryRun, resolve = resolveBuildKey, completion = null) {
-  const plan = await planPublication(api, repo, resolve, completion);
-  if (plan.action === 'dispatch' && !dryRun) {
-    // Keep the canary concurrency group while pinning the build's immutable identity.
-    await api(`/repos/${repo}/actions/workflows/core-binaries.yml/dispatches`, {
-      method: 'POST', body: { ref: 'canary', inputs: { build_key: plan.sha } },
-    });
+  const plans = await planPublication(api, repo, resolve, completion);
+  const done = [];
+  for (const plan of plans) {
+    const dispatched = plan.action === 'dispatch' && !dryRun;
+    if (dispatched) {
+      // Keep the canary concurrency group while pinning the build's immutable identity.
+      await api(`/repos/${repo}/actions/workflows/core-binaries.yml/dispatches`, {
+        method: 'POST', body: { ref: 'canary', inputs: { build_key: plan.sha, platform: plan.platform } },
+      });
+    }
+    done.push({ ...plan, dryRun, dispatched });
   }
-  return { ...plan, dryRun, dispatched: plan.action === 'dispatch' && !dryRun };
+  return done;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -91,7 +99,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   };
   const completion = process.env.PUBLICATION_COMPLETION_KEY === undefined ? null : {
     runId: Number(process.env.GITHUB_RUN_ID), attempt: Number(process.env.GITHUB_RUN_ATTEMPT),
-    key: process.env.PUBLICATION_COMPLETION_KEY,
+    key: process.env.PUBLICATION_COMPLETION_KEY, platform: process.env.PUBLICATION_COMPLETION_PLATFORM,
   };
   console.log(JSON.stringify(await runPublication(api, repo, process.env.DRY_RUN === 'true', resolveBuildKey, completion)));
 }

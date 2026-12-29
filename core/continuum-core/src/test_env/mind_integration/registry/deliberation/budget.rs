@@ -173,7 +173,7 @@ async fn a_scaled_calibration_after_turnovers_keeps_her_view_within_the_window()
     ]);
     let registry = WorkingSetRegistry::new();
     for tick in 0..3 {
-        registry.record_emission_in_memory(persona, 834, 0, crate::cognition::working_set::EmissionStop::Landed, tick);
+        registry.record_emission_in_memory(persona, crate::cognition::working_set::MeasuredEmission::new(834, 0, crate::cognition::working_set::EmissionStop::Landed), tick);
     }
     let faculty = LlmDeliberationFaculty::new(persona, "Ivar", "You are Ivar.", adapter.clone())
         .with_context_window(window)

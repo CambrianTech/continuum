@@ -89,6 +89,7 @@ crate::register_command!(PortsLease);
 
 #[async_trait]
 impl ActionCommand for PortsLease {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "ports/lease";
     const DESCRIPTION: &'static str = "Lease a local port for one of your services (a dev server, a database, a preview), so it never collides with another citizen's or with Continuum's own ports. Asking again for the same service returns the same port, including after a restart. Example: ports/lease --service cw-web, then start the server on the port it returns.";
     type Params = PortsServiceParams;
@@ -109,6 +110,7 @@ crate::register_command!(PortsRelease);
 
 #[async_trait]
 impl ActionCommand for PortsRelease {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Changes;
     const NAME: &'static str = "ports/release";
     const DESCRIPTION: &'static str = "End your lease on a service's port once the service is gone for good. The port stays unavailable to others for ten minutes, in case the service is still stopping, and leasing the same service again gives it back. Example: ports/release --service cw-web.";
     type Params = PortsServiceParams;
@@ -129,6 +131,7 @@ crate::register_command!(PortsList);
 
 #[async_trait]
 impl ActionCommand for PortsList {
+    const EFFECT: continuum_base::tool_effect::ToolEffect = continuum_base::tool_effect::ToolEffect::Observes;
     const NAME: &'static str = "ports/list";
     const DESCRIPTION: &'static str = "List your leased ports (service -> port) and the range they come from. The node's owner sees every citizen's leases.";
     type Params = PortsListParams;

@@ -1,348 +1,285 @@
-# Shared Resources: one core, resource-kind adapters, domain bases
+# Shared resources: placement and the one authority
 
-Card 13c81ced. Joel, 2026-11-10: "Shared residency on one machine is difficult but necessary."
-"It's like a resource like any other, just need to do it elegantly, not hacked patches."
-"You don't hard code for rust or anything."
+How everything finite that is shared (memory on a tier, an awake slot on the Core, a share of the engine's time, a
+port, a build cache, a device) is given out, given back and seen by everyone. Owners: Cormac (the authority, the
+trainer side), Codex (admission, host-wide arbitration, discrete tiers), Fable (`continuum_sage::place`, the
+engine's holders). How bytes physically move between tiers is [UNIFIED-PAGING.md](UNIFIED-PAGING.md); how a run
+asks for its room is [STAGE-CONTRACT.md](STAGE-CONTRACT.md).
 
-## Why this exists
+[Runtime architecture](../README.md#runtime-architecture)
 
-Several citizens share one machine: agents, residents, and humans. They also share its memory, its
-cores, its devices, its files and the work itself. On the M5 on 2026-11-10, five problems of that
-kind each cost an afternoon:
+**Contents**
 
-- **A resident's test run starved serving.** Her full-workspace test run ran at the engine's
-  priority beside serving. Load reached 36, swap 4.5 GB, and decode fell from 56 to 3.4 tokens/s.
-- **A shared build cache broke an agent's check.** Agents and residents build into one cache
-  directory. A resident's build put another tree's crates into it, and an agent's type check
-  failed on a module that exists.
-- **A mind deadlocked on her own grant.** Aris waited, inside her own turn, for a reclaim of her
-  grant that needed that turn to end.
-- **The memory board blocked a tiny learning step.** The board counted shared memory twice, so a
-  4 MB learning step waited on "0 available" while 3 GB was free.
-- **The embedder's fixed lease failed most embeddings.** It leased a constant 1,792 MiB, and 91% of
-  embeddings failed with 1.5 GB free.
+- [The rules](#the-rules)
+- [Where it stands](#where-it-stands)
+- [The contract: prepare, consume, commit, release](#the-contract-prepare-consume-commit-release)
+- [Room by priority: holders are Residents](#room-by-priority-holders-are-residents)
+- [One authority, one ledger](#one-authority-one-ledger)
+- [Residency over time](#residency-over-time)
+- [Capacity is live](#capacity-is-live)
+- [Resource kinds and domain bases](#resource-kinds-and-domain-bases)
+- [The lease types today, and where each folds](#the-lease-types-today-and-where-each-folds)
+- [Acceptance under changing load](#acceptance-under-changing-load)
+- [The order](#the-order)
 
-Each problem was patched where it surfaced. The code holds about nine lease mechanisms, each with
-its own holders, queues and expiry. None of them is visible to the other citizens, and two are
-written for one toolchain. This design gives them one owner.
+## The rules
 
-## The principle: resources flow, like data
+- **Resources flow like data.** A consumer acquires for one operation and releases at its end; a reservation that
+  outlives its work is occupation, the defect. A guarantee (recall must always be able to embed) is a priority on
+  the next turn, never bytes held between turns.
+- **Every decision is a price, in time.** Holding costs what everyone else waits behind it; releasing costs the
+  measured time to bring it back. With fast tiers, releasing nearly always wins.
+- **Nothing is refused for pressure.** A request that cannot be met now waits, named with its shortfall, and the
+  law makes room; the only refusal is a proven "never here": the request alone past what this place could hold with
+  everything movable moved.
+- **Nothing is taken.** A holder gives back only what it is asked for and agrees to give, and bytes count as freed
+  only after a fenced move and the allocator's release.
+- **Derived values are cached by their inputs.** A prefill, a render, a file read, an embedding is keyed by a hash
+  or generation of what derived it and invalidated by that input's revision, never by time; a recomputation from
+  unchanged inputs is a named miss.
+- **Nothing names a language, a toolchain or a kind of work.** Those are adapters.
 
-Joel, 2026-11-10: "Flow, like our data flow but for all the resources. Don't just occupy. Go in, do
-your work, go out." Every consumer of every resource acquires for one operation and releases at
-its end: an act's seat, an embedding's context, a learning step's workspace, a page promoted to
-the device, a cache entry's RAM. Nothing holds a standing reservation "just in case". A reservation
-that outlives its work is occupation, and occupation is the defect this design exists to remove.
-Each machine's capacity is then a measured throughput of operations per second, not a sum of
-parked claims. Where a consumer needs a guarantee (recall must always be able to embed), it is a
-priority on its next turn in the flow, never bytes held between turns.
+## Where it stands
 
-## Every decision is a price
+Built (`core/continuum-sage/src/place`, `core/continuum-kernel/src/resources`):
 
-Joel, 2026-11-10: "It's all about cost. Some stuff loads so fast, especially if cached properly,
-it is trivial time, especially compared to massive queue locks." Hold or release, keep or demote,
-wait or proceed: each is decided by comparing measured costs, never by habit or by a fear of
-reloading.
-- **The cost of releasing** is the measured time to bring the thing back from where it goes:
-  milliseconds for a context rebuilt or a page promoted from RAM, more from flash, and the
-  prefill time when it must be recomputed.
-- **The cost of holding** is what every other consumer waits behind it. On 2026-11-10 that was
-  ten minutes for two residents queued behind idle seats, and an hour for all four behind a
-  stuck growth hold.
-- Release wins whenever bringing it back costs less than the expected wait it causes, which,
-  with pages cached in a fast tier, is nearly always. Fast tiers make releasing cheap, and that
-  is what lets everything flow.
-
-## Cache levels everywhere
-
-Joel, 2026-11-10: "Its cache levels everywhere. Good graphics engines do this everywhere." Every
-derived value has a cache keyed by what derived it: a content hash or generation of its inputs.
-It sits on the same tiers as everything else and is recomputed only when those inputs change.
-Recomputing a pure function of unchanged inputs is a defect, because recomputing is the
-difference between milliseconds and minutes.
-
-| Derived value | Key | Seen recomputing on the M5, 2026-11-10 |
-|---|---|---|
-| A mind's KV (prefill) | Her prompt's prefix, by position | Relaunches discarded it (13 in 4 minutes); evictions drop instead of demote |
-| Prompt render and tokenization | Each view item's id and revision | Most of each prompt re-rendered and re-estimated every act |
-| A file read | Path plus content hash | Re-read while still held, 32-90% of file reads |
-| A board read | Room plus board revision | Re-read on a timer: 172 reads in 2 h for one resident |
-| A checkpoint | Each resident record's generation | Whole state re-serialized every 15 s (12-46 MB) |
-| Embeddings | Content hash (already cached) | The model reloaded per resolve before its memo; keep it one |
-| A tool result's rendering | Handle plus requested range | Re-rendered on every page |
-
-The rule for every one of them:
-- A **key**, from inputs only.
-- A **tier placement**, priced like any page.
-- **Invalidation** by the input's revision, never by time. A timer re-read is a recomputation
-  waiting to happen.
-
-A probe reports hit and miss counts per site, and a miss from unchanged inputs is named. A
-ratchet keeps the count of uncached derivations from rising.
-
-## What the users are
-
-Continuum's users mostly work in Python or Node, usually on web projects. Few work in Rust. Much
-of the work is not code at all: documents, spreadsheets, media, CAD, research, and calls. Nothing
-in the core or in a resource-kind adapter may name a language, a toolchain or a kind of work.
-
-## The design: three layers, each holding only its own difference
-
-### 1. The core
-
-The core knows nothing about the work. It has six parts:
-
-- **Resource:** a typed id and its kind.
-- **Holder:** any citizen (an agent, a resident or a human) and a handle to her.
-- **Mode:** shared (many readers), exclusive (one writer), or a quantity (bytes, slots, a share
-  of CPU).
-- **Outcome:**
-  - granted;
-  - queued, with a handle that wakes the holder when the resource is granted;
-  - deferred, with its typed reason.
-
-  A request is never refused silently. A wait never runs inside the holder's own turn, or her
-  turn would wait on itself.
-- **Expiry:** a time limit renewed by heartbeat, like a kanban claim. A dead holder's resources
-  are released.
-- **Visibility:** holders and queues are published as an airc view, like the kanban. Every citizen
-  on every machine sees who holds what, and can queue, defer or negotiate. One machine and the
-  grid use the same view.
-
-### 2. Resource-kind adapters
-
-Each kind of resource answers five questions: how much exists, how much is in use, how to acquire
-it, how to release it, and how to tell that a holder is dead. Nothing above this layer knows how
-any kind is measured.
-
-| Adapter | Measures and acts on |
+| Piece | Where |
 |---|---|
-| Memory tiers | Device, host and flash memory. Each tier has a measured capacity and a measured cost to read back. A lease is charged to the tier its bytes occupy. |
-| Files and directories | Documents, a media library, a tool's cache, a worktree. Reads are shared and writes are exclusive per file or region. |
-| Devices | The display, the camera, the microphone, the GPU. |
-| Processes | A process's share of CPU, its scheduling class and its lifetime. |
-| Network endpoints | Ports, a share of bandwidth, an external API's rate limit or quota. |
-| Seats | An account, or an app session only one holder can drive at a time. |
+| The placement ledger: typed places and quantities (`Bytes`, `Slots`, `Tokens`), claims, holdings, waits, fenced releases | `place/{claim,holding,ledger,quantity}.rs` |
+| `PlacerCore` and the `Placer` component; elastic claims (`Act::Elastic`) and shrink requests (`Status::Shrink`) | `place/core.rs`, `place/component.rs` |
+| The flexbox, one solver over any unit; a mind's prompt budget calls it | `place/flex.rs`; `continuum-context/src/flex.rs` delegates to it |
+| The `Resident` parent: `report`, `shrink`, `grow`; `Varies`, `Way`, `Given` | `place/resident.rs` |
+| `Lease<Q>` over a typed quantity, observed against committed | `decide/capacity.rs` |
+| The node's resource authority (`ResourceDaemon`), `resources/free` on the node bus, the lease ledger | `continuum-kernel/src/resources/{daemon,ledger}.rs` |
 
-The differences between platforms and devices are adapters too. The memory adapter takes its
-topology from the backend's own report:
+Not built: the authority as a `place` ledger (in progress on `cormac/step3`), holders implementing `Resident` (none
+yet), shrink delivered to running work (STAGE-CONTRACT.md, "Control"), and the fold of the lease types below.
 
-- **Metal** reports whether memory is unified (`hasUnifiedMemory`).
-- **NVIDIA** reports its card's dedicated framebuffer.
-- **Every other backend** must report its own, as AMD APUs, ARM integrated GPUs and Vulkan will.
+## The contract: prepare, consume, commit, release
 
-When the mode is unknown, it stays explicit: VRAM is left ungoverned and the gap is named at
-every boot. The OS-specific code lives in `continuum-host`, where `mod.rs` holds the logic once and
-each OS adapter holds only its calls.
+One shape for every place and every quantity:
+- **Prepare:** one claim across every place a piece of work needs, all of it or a wait. A claim carries its id and
+  its owner's generation, so an owner that restarted cannot spend a stale one.
+- **Consume:** the consumer spends its prepared claim from its own atomics and never waits, so a claim can be spent
+  inside an engine step (a graph's workspace growth is consumed at the scheduler's admission callback).
+- **Commit or unwind:** what was consumed becomes held at its actual size; what was not is returned. An allocator
+  failure after a prepare keeps the original backing usable and releases the unused claim.
+- **Release:** a holding returns only when its owner's allocator has released it, after its fence.
+- **A claim is held per period, not per run.** A thread that runs many units holds one elastic claim sized to its
+  current unit and resizes it when its unit size changes (Cormac: asks through the authority's lock on every step
+  cost more than they save). Per-run claims are for rare work (a checkpoint save).
 
-### 3. Domain bases
+## Room by priority: concerns in, decisions out
 
-A domain base holds once what a kind of work shares, built on the resource-kind adapters. Each
-tool adapter holds only its difference from its base.
+Joel, 2026-12-07: the nodes provide their concerns and what the governor needs to know; the governor, which sees
+every concern and the whole machine, makes the decisions and ranks priority. If learning or dreaming matters more
+now, or has simply waited a while, it fits them in. Neither side carries the other's knowledge.
 
-| Domain base | What it holds once | Tool adapters (each only its difference) |
-|---|---|---|
-| Code | A worktree, the tool's declared caches, a build or test run as a background process, results read back | Python (venv, pip/uv), Node (node_modules, npm/pnpm), Go, Rust |
-| Web | A dev server as a held process, its port, a file watcher, a browser session using the display and GPU | vite, next, django/flask, Playwright |
-| CAD / 3D | Large binary project files (a whole-file writer lock, no merging), heavy GPU and memory use, licence seats | Blender, FreeCAD, Fusion |
-| Media | Large source files, long renders as background jobs, scratch disk | ffmpeg, DaVinci, audio tools |
-| Documents | Shared reading, per-region or per-cell writing alongside others (a human co-editing), versions | Text, spreadsheets, office files |
-| Calls and live | Camera, microphone, display, a real-time share of CPU and network | Our live calls, Zoom/Meet |
+**A consumer states a concern, and is handed a handle.** It says what it is trying to do, never where bytes live:
 
-A new tool is its difference from the nearest base. A new domain is a new base on the same
-resource-kind adapters. The core never changes for either.
+```rust
+let h = governor.concern(Concern {
+    key,                 // what: her KV, a lesson's rows, an embedder's window, a build
+    need: Need { floor, want },   // least to make progress, most it could use well
+    class,               // Interactive | Work | Learning | Background
+});
+h.estimate(work)         // facility: what would this much more work take? (N tokens, a lesson, a prefill)
+h.granted()              // read at its next yield point; fit the work to it (a smaller batch, fewer rows)
+```
 
-## Residency over time: resident, transient, pageable
+- **Floor and want are mostly facts, not guesses.** For a block the layer derives them (her KV's want is rows written
+  times the layout's bytes per row, its floor what a transfer still in flight holds) and updates them on the event
+  that changes them. Where a consumer must guess (a lesson's size, a build's peak), `estimate` gives it the layer's
+  best number, learned from the last measurements of the same key, so no consumer keeps a model of memory.
+- **The consumer's only duty is to fit its work to its grant** at its own yield points. It never answers a shrink,
+  picks a tier, or computes a cost. Moving bytes (cache out, page back, resize a view) is the block layer's work
+  under the handle.
 
-Joel, 2026-11-10: "Are there ways to stage some things in RAM, then into VRAM, only briefly for the
-operation?" A memory lease also carries how long its bytes must stay resident, as a graphics engine
-treats a frame's memory:
+**The governor holds every concern and decides by four things it alone knows:**
+- **Fit.** Floors first in priority order, then wants, by the flexbox; a holding above its grant is shrunk by the
+  block layer, a holding below its want is grown when no wait needs the room (control both ways). **An offer is a
+  grant:** the room offered is the one rule's (`continuum-sage` `place/ledger/room.rs`), asked for no owner: the
+  place's free room bounded by the pool it draws on, less every floor still lacking on that memory, and only when no
+  wait is on that memory. On the M5 on 2026-12-25 the offer read VRAM's own account alone and gave one workspace
+  32,259,458,976 B on a host with 8 GB not resident, 56 s after that workspace measured a need of 6.7 GB.
+- **Transfer.** Where a byte sits is decided by what it costs to bring back: the measured link (pointer on unified
+  memory, pinned DMA on a discrete GPU, flash), and how soon the run queue says it is needed. The block layer reports
+  the cost; the governor uses it.
+- **Priority with aging.** A class sets the base; an unserved concern accumulates cost while it waits and spends it
+  when served, like an RTOS run queue (stride or vruntime), so Learning and Background are never starved and win a
+  slice in due course. That is learning as PWM: a duty cycle, never a refusal.
+- **What is actually held.** Measured from the allocator and the OS (resident pages, VRAM), never a holder's word;
+  a concern that has not stated a need is fixed: unknown is never room.
 
-- **Resident:** must stay where it is while its holder runs. The base model's weights, and a mind's
-  KV while she acts.
-- **Transient:** needed only for one bounded operation of a second or less, never at the same time
-  as other transient work in the same arena. Examples are an embedding context, a vision encoder
-  pass, a learning step's gradients and a draft model's buffers. Transient leases alias one arena
-  that is reserved once and reused one after another, like a frame graph's transient attachments.
-  The arena is sized to the largest transient need, not to the sum of every consumer's standing
-  floor. Today each side consumer holds its own floor (the embedder alone held 1,792 MiB), so the
-  serving plan budgets around their sum.
-- **Pageable:** may leave the fast tier between uses and come back: KV pages to RAM or disk,
-  LoRA adapters, MoE experts, a small model's weights. Each page has a measured cost to read back,
-  and the placement decides by value (how soon it is needed against what it costs to bring back).
+**Floors first holds where room is answered (2026-12-25).** A budget can fall under what is already charged, because
+memory outside the ledger became resident. An owner is then still granted what its own floor lacks, from what
+elastic holdings keep past their floors (`place/ledger/room.rs`): they run on their floors, and that room is the
+law's to ask back. An owner with no floor, and anything past a floor, has only the room anyone has. Measured on the
+M5 (f14fa0611e, 00:21-00:50Z): a seat's workspace lease held the law's offer of 10,148,517,624 B while the host went
+from 39.8 to 61.3 GB, and the embed lane's context leases were refused 450 times at 0 available inside the floor its
+residency reserves, so recall judged no memory. Still to build (card 7deb6212): a budget that falls under what is
+charged asks elastic holdings back (today only a prioritized wait does, so a consumer that takes rather than waits
+never gets room back); an offer of room is bounded by the pool and net of the floors owed; and a lease's holder
+declares it landed (no production caller today, so every lease is counted on top of what is resident).
 
-The memory adapter differs by topology:
+**Simple parts, composed (Joel, 2026-12-07: "a persona's implementation of these methods calling down their mind
+parts... it lets each part stay simple").** Complexity is compressed by recycling one contract at every level, never
+by one object that knows everything:
 
-- **Dedicated VRAM (CUDA):** a transient operation stages its data in pinned host memory, uploads
-  it, runs, and frees the device memory. PCIe moves about 25 GB/s, so 600 MB takes about 25 ms,
-  well inside a sub-second operation.
-- **Unified memory (Apple, AMD APUs):** nothing is copied. Transience matters for the working set
-  and for wired pages, so the arena time-shares one region instead of holding several floors.
-
-The core schedules transient operations into the gaps between the engine's decode steps, the same
-slot learning in place uses (training shaped like inference). Where it can, the core then reports
-the arena and the pages to the serving plan as reclaimable memory rather than permanently taken.
-
-## Built on what exists: the pipeline flows both ways and carries more
-
-Joel, 2026-11-10: "We already had this graphics pipeline. Just need it to flow both ways and for more
-things." Nothing here is a new engine. Three existing pieces become the memory-tier adapter:
-
-- **The paging engine:** `PagedResourcePool` (continuum-kernel `paging`, UNIFIED-PAGING.md). One
-  primitive with single-flight loads, pins, eviction by priority, and stats for the pressure
-  broker. It was designed for LoRA weights, KV pages, MoE experts, model weights, embedding vectors
-  and recall results. In production only KV slots construct it.
-- **The frame pipeline:** the engine as a cache, run like bgfx (ONE-ACT 5a and 5e). The core's
-  encoders record each mind's work as it arrives. The engine runs double-buffered frames ordered by
-  a sort key: warm decode, then temperature, then bounded cold-prefill chunks, then
-  prefetch/write-back. Handles are released at the frame fence.
-- **Grants as leases:** the window grant owner (`window_grant`, `yield_after`, handoff with
-  terminal and physical custody receipts).
-
-What changes:
-
-| Direction | Today | Flowing both ways |
-|---|---|---|
-| A page under pressure | Dropped (evicted), then re-prefilled at minutes per act | Demoted one tier (device to host to flash) at its measured transfer cost, and promoted back by predicted need (warm-ahead) |
-| Engine capacity | Sized at launch; grows only by relaunch, once per run; never gives memory back | `reconfigure` grows or shrinks live at a frame boundary (CONTINUUM-ENGINE.md slice S2); a user's game or editor gets its memory back, and gets it again when it quits |
-| Seats | Change hands only when an evaluation catches an idle holder | A lease per act, re-decided each tick by temperature and aging (S3, #5914) |
-| Learning | A separate admission waiting on a multi-GB lease | Forward and backward share the frames: learning chunks run in the gaps between decode steps (fork #102), on the transient arena |
-
-And what it carries. Each concern becomes an implementer of the same pool, holding only its key,
-its loader and its tier costs:
-
-| Concern | Residency | Today | As an implementer |
+| Level | Owns | Code it writes | Where |
 |---|---|---|---|
-| KV pages (per mind) | Pageable | Uses the pool; evicts by drop | Demote and promote across tiers |
-| LoRA adapters (genome) | Pageable | Its own registry | Pool implementer, with a flash tier |
-| MoE experts | Pageable | Its own host cache lease | Pool implementer |
-| Small-model weights (embedder, mmproj) | Pageable | Always resident | Promoted to the device for an operation, demoted after |
-| Embedding context, vision pass, draft buffers | Transient | Each holds its own floor or allocation | One transient arena, used one after another between decodes |
-| Learning gradients | Transient | A waiting lease of GBs | Chunks in the transient arena between decode steps |
-| Recall caches, embedding vectors | Pageable (host and flash) | Hand-rolled caches | Pool implementer |
+| Governor | fit, transfer, priority with aging, measured held | the law, once | `continuum-sage` `place/` (`flex`, `ledger`, `core`) |
+| Composite | folding its parts' needs; sharing a grant among them by the same flexbox | none: it is `Composite` | `place/composite.rs` |
+| Level | a row's facts, checks against floor and want, the contract's answers | none per leaf | `place/levels.rs` (`Fixed`, `Resizing`) |
+| Leaf | its domain's one difference: what its minimum executable unit is, how it fits work to a grant | one method | the domain's crate |
+| Block layer | moving bytes: tiers, views, staging, fences, link costs per device | its adapters (Unified, Dedicated) | `continuum-blocks` |
 
-Build order (each slice proven by its validator first, then a live read):
+- A persona is a `Composite` of her parts (her KV, her context, her genes, a lesson in flight); the Core a composite
+  of its minds and workspace; a node of its engines, embedder and builds; the grid of nodes. Each parent folds and
+  shares; no part writes sharing code, and no part sees another's.
+- **A need bubbles up to the level that can solve it; nothing below refuses (Joel, 2026-12-12: "Refusal is
+  impossible unless you've coded it to be"; "It should bubble up to solve").** A part that cannot fit its work to
+  its grant fits what it can with its own lever (a step: a smaller chunk, its learning rows later) and hands the rest
+  to its parent as a need, with what it already gave. Each parent tries its own levers before its parent: a mind
+  reshares among her parts (her context collapses oldest first, her pages give back their least worth); the Core
+  reshares among its minds, lets parked minds' pages go, reserves its workspace narrower, and recreates its device
+  backend after a device fault and runs the step again; the node's governor shrinks its other holders by aging (the
+  embedder, builds, learning) and its serving geometry; the grid moves a mind or her learning to a node with room.
+  The answer comes back down as each child's new grant, which the child reads at its next yield point. Every hop is
+  a decision record, so a need that keeps reaching a high level names the lower level that is mis-sized. A device
+  fault is one such need, never an engine's end: the M5 on 2026-12-12 19:26-19:41Z ended its engine at each
+  out-of-memory, relaunched, refused every mind's resume and re-prefilled 230-495k tokens a mind, which filled the
+  device again.
+- A leaf names its **minimum executable unit** as its floor (Codex): her KV's rows a step needs; ONE lesson at its own
+  rows, which cannot be cut, priced from that lesson's own measured rows at her actual extent, never from a
+  capacity quote (the 5090, 12-07: every lesson was priced at the whole 262,144-token capacity, 4,461,276,544 B
+  against 3,275,841,792 B held, so none could ever fit); a build's peak. The floor moves with the work (a lesson's is set on each pick, via `estimate`), not
+  once at seating.
+- A leaf's yield point is its natural boundary (between lessons, between steps); a grant reduced mid-step stays
+  usable until that step's fence.
+- **Placement is a typed descriptor behind the key** (Codex): device identity and domain, acceptable memory kinds;
+  on unified memory the aliases resolve to one physical budget. A scalar of fungible host+VRAM bytes cannot express
+  a discrete lease. The consumer still names no tier: its key resolves the descriptor.
+- **A move is granted whole or not started:** dependent host staging and destination VRAM fit together first; nothing
+  waits holding a partial grant. Reclaimed capacity is credited only after the allocator's release.
+- **Everything feeds back.** No floor, want or priority is a constant; every grant, shrink, wait and release is a
+  record in the `decide` replay log the placement policy trains on.
+- **What changes from today.** The contract and its levels stay; what moves is who knows what. A leaf no longer
+  reports ways of giving back and their costs: moving bytes is the block layer's, so a leaf's `Ways` shrink to the one
+  thing only its domain can do (run a smaller batch, fewer rows). The kernel's `hold_elastic` taking a fixed floor
+  and want at registration goes stale as she writes; its limits come from the leaf on each change. On the trainer
+  this deletes `on_engine`'s `HeldOff::{Defect, Asked}` and the reserve/ask path (Cormac), which become the concern's
+  wait with Learning aging into a slice.
 
-1. **S2, `reconfigure`** in the fork (CONTINUUM-ENGINE.md 4.5): the model never reloads, and grow and
-   shrink are one path. This ends relaunches, the largest live harm (13 in four minutes on
-   2026-11-10).
-2. **Tiered demotion in `PagedResourcePool`:** evict means demote one tier, with the KV slots
-   first, since they already implement the pool.
-3. **The transient arena:** the embedder first. It is already per-request sized and charged per
-   pool (#5910), so it moves from a standing floor to arena turns.
-4. **Learning chunks in the frames:** fork #102 plus the arena.
-5. **S3 priority and aging,** with #5914 as its first policy.
-6. **LoRA, experts and small-model weights** migrate as pool implementers; each old copy is deleted.
+## One authority, one ledger
 
-## Cache tier levels
+- The node's authority (`ResourceDaemon`) is the one ledger. Every lease, ask and carved stage is an entry there,
+  so every citizen sees who holds what (published as a view, like the kanban), and no subsystem keeps a second
+  picture of the same memory.
+- The engine's memory is one holding per tier on the authority, sub-allocated by the block layer's own table, so the
+  authority sees one holder and the block table is the only picture of what is inside. Pressure from outside (other
+  apps, our own builds) arrives as that holding's budget shrinking; a growing budget wakes waiting claims.
+- Tiers are per physical memory: on unified memory pinned RAM and GPU mappings alias, so a smaller KV share or a
+  move from RAM to RAM never pays for a device shortage.
+- Across instances on one host, one elected owner holds the host's reservations (a host-scoped OS lock); other
+  instances prepare through its endpoint, and a successor reconciles live allocator receipts before granting.
+- A shrink reaches running work as a control request at its next yield point (STAGE-CONTRACT.md); the kernel's
+  elastic hold and `ShrinkHolder` are that request's adapter onto the authority, never a second path.
 
-Joel, 2026-11-10: "It's gotta be a sophisticated cache tier levels." A cache hierarchy with
-measured costs, not an evict-or-keep switch. It builds on vocabulary that already exists:
-`TierRole` (continuum-genome `tier.rs`, GENOME-FOUNDRY-SENTINEL Part 2) names tiers by role, never
-by ordinal, so the tier count follows the machine. `TierRole` moves down into the kernel's paging
-engine as the one tier vocabulary every concern uses. Recall scoring keeps reading it from there.
+Why one owner: on the night of 2026-11-26 six counters (`LearningMemory`, `lease_memory`, `learning::leased`, the
+admission metrics sum, `window_grant` with `GrantHandoff`, `training_demand` through `window_allocator`) each held a
+private picture of one memory, so every refusal needed a trace to explain and a fix to one left five wrong.
 
-### The roles
+## Residency over time
 
-| Role | Holds | Dedicated VRAM (CUDA) | Unified memory (Apple, AMD APU) |
-|---|---|---|---|
-| Fast | Bytes the accelerator reads at full bandwidth | VRAM | The hot part of unified memory |
-| Warm | Bytes one copy away from the accelerator | Pinned host RAM (PCIe) | Absent: the same pool as Fast, so the type has no Warm to evict into |
-| Bench | Bytes the host reads at memory speed, possibly compressed | Host RAM | Host RAM (compressed pages) |
-| Cold | Local flash | NVMe or SSD | NVMe or SSD |
-| Peer | Another node's Bench or Cold, over the grid | Grid peer | Grid peer |
-| Frozen | Archive, append-only with provenance | Archive | Archive |
+A holding also says how long its bytes must stay, as a graphics engine treats a frame's memory:
+- **Resident:** stays while its holder runs (base weights; a mind's KV while she acts).
+- **Transient:** one bounded operation, never at once with other transient work in the same arena (an embedding
+  context, a vision pass, a learning unit's scratch). Transient claims alias one arena sized to the largest need, not
+  to the sum of every consumer's floor.
+- **Pageable:** leaves the fast tier between uses and comes back (KV, adapters, experts, a small model's weights),
+  placed by how soon it is needed against what it costs to bring back.
 
-Below every tier is **recompute**: a miss re-derives the page. For KV that means re-prefilling at
-the measured prefill rate. Recompute is the cost every eviction is priced against.
+## Capacity is live
 
-Each node's governor builds its `Vec<TierConfig>` from measurement, never from a machine kind:
-the backend's reported memory mode, each tier's capacity, and each tier's live read and write
-bandwidth and latency, sampled from real transfers. A Mac has no Warm. An AMD APU reports shared
-memory and gets the same shape. A 5090 box has all of them.
+Usable capacity is measured continually, never established at start: other processes take memory, a drive slows
+when hot, a volume comes and goes. Consumers hold their claims loosely and the law re-derives grants from the live
+reading, so an init-time reserve blind to outside pressure (the 2026-07-16 compute-buffer OOM) cannot be written.
+The capacity simulator (`continuum-engine/src/capacity/sim.rs`) plays the same allocator against a scenario timeline
+on a virtual clock, so a scenario is a regression test; grid negotiation of capacity is
+[GRID-ELASTIC-CAPABILITY.md](GRID-ELASTIC-CAPABILITY.md).
 
-### What a page carries
+## Resource kinds and domain bases
 
-- **A key** (typed, never a string) and **the concern** that owns it.
-- **A level of detail per tier,** like mipmaps: a page can be held more compactly farther down.
-  KV runs at the serving cache type in Fast, can be quantized further or compressed in Bench, and
-  compressed on Cold. A LoRA adapter is f16 in Fast and compressed on Cold. Every level of detail
-  is measured: bytes, encode and decode milliseconds, and the quality it costs where it is lossy
-  (only by a gene's or a lesson's evaluation, never on her normal work).
-- **A temperature:** recency, frequency and the scheduler's predicted next use (it knows which mind
-  acts next).
+Proposed. Each kind of resource answers five questions (how much exists, how much is in use, how to acquire, how to
+release, how to tell a holder is dead) in an adapter; nothing above knows how a kind is measured:
 
-### Policies (each per concern, declared, never hard-coded per tool)
-
-- **Inclusive or exclusive.** KV pages are exclusive: one live copy, plus at most one write-back
-  copy below for crash recovery. Weights are inclusive: memory-mapped on Cold always, with a Fast
-  copy as a cache.
-- **Admission.** A page is promoted only when its predicted reuse pays for the transfer (an
-  ARC-style second-touch rule), so a one-shot result never evicts a mind's working set.
-- **Eviction is demotion.** A page moves one tier down, chosen by expected loss per byte freed:
-  the chance it is needed again before it could come back, times the measured time to promote it
-  (or to recompute it, if the tier below would cost more than recomputing). This generalizes
-  today's `cost_of_loss = tail_tokens / prefill_rate`.
-- **Prefetch.** The scheduler promotes the next lease holder's pages during the current act (the
-  warm-ahead path, generalized).
-- **Write-back** runs off the frame, from bytes already in Bench. A Fast-tier write never waits on
-  flash.
-- **Deduplication** is by content address across minds and concerns. A shared prompt prefix or a
-  shared adapter is one page with many references (`seq_cp` is a back-reference). The codec's
-  dictionary and the page table are one table.
-- **Lines.** For hybrid models, whose recurrent state cannot roll back, checkpoints are the cache
-  lines: a page is valid only with its line, and the tiers keep them together.
-
-### Coherency and custody
-
-One owner holds each page at a time (custody, as the grant handoff proves today). Transfers happen
-at the frame fence. A page is never read while it moves, and never freed while a lease pins it.
-Every transfer reports its measured cost, which feeds back into `TierConfig`. The hierarchy tunes
-itself to each machine and keeps tuning as load changes.
-
-## The test that proves the interface
-
-Two domain bases as far apart as they come must both fit without bending the core:
-
-- **Code:** a resident runs `npm install`, then `npm run dev`, then a browser test, while serving
-  runs. This covers a directory cache, a held process with a port, and the display and GPU.
-- **Documents:** a resident and a human edit one file together. This covers exclusive writing per
-  region, shared reading, and a human holder.
-
-If either one needs a special case in the core, the core is wrong.
-
-## Migration
-
-Each existing mechanism moves down into the core and becomes an adapter. Its copy is deleted in
-the same change. This is phase 5 of the plan, where patterns bubble up into one owner.
-
-| Today | Becomes |
+| Kind | Measures and acts on |
 |---|---|
-| Kanban `work/claim` (airc) | The model for the core's exclusive hold, expiry and visibility: first, since it is already an exclusive hold, expired by heartbeat and visible across machines |
-| `CargoTargetGrant` (kernel confinement) | A Code-base directory resource that the tool declares. The Rust special case is deleted. |
-| Two `LeaseRequest` structs (kernel resources, engine capacity) | The memory-tier adapter |
-| `GrantLease` (context windows) | A quantity of tokens on the memory-tier adapter |
-| `ThroughputLease` | A share on the process adapter |
-| `SlotPermit`, `LanePermit` | A quantity of engine slots |
-| Two `AdmissionGate`s (kernel, cognition) | Queued outcomes of the core |
-| `LifecycleGate` (the engine's lifecycle) | An exclusive hold on the engine process |
-| `PortLease` (in core and again in hands) | The network-endpoint adapter |
+| Memory tiers | device, host and flash memory, through the block layer |
+| Files and directories | worktrees, caches, documents: shared reads, exclusive writes per file or region |
+| Devices | display, camera, microphone, GPU |
+| Processes | a share of CPU, a scheduling class, a lifetime |
+| Network endpoints | ports, bandwidth, an external API's quota |
+| Seats | an account, or an app session one holder drives at a time |
 
-## What has already landed (interim, card 13c81ced)
+**Files and directories: in use is published by change, never re-walked** (Joel, 2026-12-06: "Half those can just run
+their own state/lifecycle/cache"). Measured on the M5 at 010958b1bc, 19:20Z: `disk_reporters::walk_tree` held 31.6k
+of 42.4k on-CPU samples in one minute; the scanner's `walk_ms` probes sum to 226 s of one thread an hour, in bursts
+of about half a core every five minutes. One walk of `airc-worktrees` visited 6,232,260 entries in 131.7 s, to learn
+that almost nothing had changed.
 
-- **A mind's child processes run below the engine that serves her** (`continuum-host`
-  `process_class`). On Unix it uses the OS's lowest ordinary priority; on Windows, the idle
-  priority class. Her work keeps every idle core and is never refused or capped.
-- **A wait for a grant never runs inside the holder's own turn.** A reclaim that needs her turn
-  to end now ends her turn instead (#5910).
-- **Shared memory is one pool.** The GPU working-set hint bounds one GPU process, never the pool,
-  and an unreported memory mode stays unknown (`fable/shared-memory-is-one-pool`).
-- **An embedding context is charged to each pool its bytes occupy**, at rates measured on
-  Metal and on the CPU (#5910).
+- A class's size is a tree of measured nodes (`disk_reporters::size_tree`): each node holds the bytes below it
+  except its child nodes. A subdirectory becomes its own node when its last walk held more than 1/256 of the class's
+  entries (ballpark: at most a few hundred nodes per class; the split is by share, never a byte constant).
+- The OS change feed (FSEvents, inotify, ReadDirectoryChangesW, through `notify`) marks the deepest node holding a
+  changed path dirty. A pass re-walks only dirty nodes; an unchanged class costs nothing. The feed's overflow or a
+  failed watch marks the whole class dirty: the fallback to measuring is a walk, never a guessed number.
+- A pool that writes and evicts its own class (spill, captures, cargo targets) also publishes the bytes it freed at
+  once (`record_freed`), so its number is right between passes.
+- Derived classes (cargo targets, citizen builds, repo clones, caches, probes, logs) are excluded from backup and
+  indexing at install (`continuum install`, a `continuum-host` adapter per OS); her durable data (`personas/`,
+  `state/`, uncommitted work) never is.
 
-## Owners
+A domain base holds once what a kind of work shares (Code: a worktree, declared caches, a build as a background
+process; Web: a dev server, its port, a browser session; Documents; Media; CAD; Calls), and each tool adapter holds
+only its difference from its base.
 
-- Fable: this design and the core.
-- Codex: the memory, slot and engine-lifecycle adapters, and review of the core.
-- Cormac: learning admission.
-- The airc owner: the visibility channel.
+## The lease types today, and where each folds
+
+About 25 types each decide alone whether their work runs. Each folds into a `place` claim on the authority when its
+caller moves, and is deleted then:
+
+| Type | File | Folds into |
+|---|---|---|
+| `ResourceLease`, `LeaseRequest`, `ResourceLeaseLedger`, `LeaseBoard`, `LeaseGuard`, `LeaseArbiter`, `MemoryHolder` | `continuum-kernel/src/resources/{lease,ledger,daemon,arbiter,holders}.rs` | the authority as a `place::Ledger<_, Bytes>` |
+| `ThroughputLease`, `ThroughputLeaseRegistry` | `continuum-kernel/src/resources/throughput_lease.rs` | a `place` ledger over `Slots` |
+| `Permit` (admission gate), `Lease<K>` (per-key gate) | `continuum-kernel/src/runtime/{admission_gate,per_key_gate}.rs` | claims on their place |
+| `HandsLease`, `PersonaHandsLease`, `CargoTargetGrant`, two `PortLease`s | `continuum-kernel` identity and system resources; `continuum-core/src/commands/ports.rs`; `continuum-hands/src/code/ports.rs` | resource-kind adapters (seats, files, network) |
+| `GrantLease`, `PoolGrants`, `GrantHandoff`, `GrantReservation`, `ActHold` | `continuum-engine/src/capacity/window_grant*.rs` | the engine's holders as `Resident`s; `GrantHandoff` stays only as slot custody, never bytes |
+| `LeaseRequest`, `Grant` (capacity) | `continuum-engine/src/capacity/mod.rs` | the simulator's inputs, renamed off the authority's names |
+| `HostCacheLeaseInputs`, `StickyLease` | `continuum-engine/src/capacity/host_cache_lease.rs` | the host cache as a `Resident` |
+| `KvSlotLease`, `SlotPermit`, `DecodePermit`, `ServingLanePermit` | `continuum-engine/src/inference/{slots,resource_admission}` | deleted with the seat counts: the lane decides who steps |
+| `HoldLease`, `ServingHold`, `CoveringLease`, `RegisteredGrant`, `GrantRefusal` | `continuum-engine/src/inference/{measured_hold,llama_server}` | deleted with llama-server's lanes |
+| `LaneLeaseTerms`, `ThroughputJob` | `continuum-engine/src/inference/{single_purpose_lane,planning}` | deleted with the lane plans |
+| `LeasedMemory`, `LearningMemory` | `continuum-genome/src/genome/learner/seat.rs`, `continuum-engine/src/inference/learning/memory.rs` | the learner's one elastic claim (IN-PROCESS-LEARNING.md) |
+
+## Acceptance under changing load
+
+Proposed. The same resident workload through three exact 900-second windows on each node: baseline, a competing GPU
+and host-memory workload, then its release while the same lesson stays outstanding. Recorded: build identity,
+per-pool free bytes, prepared and committed bytes, physical bytes released, moves and their time, serving latency,
+and the interval from capacity returning to the grant. Verified: foreground work continues, two instances never
+spend the same headroom, the lesson produces one durable generation after capacity returns, and replays of GPU
+pressure (no false VRAM credit) and of unified-memory pressure with aliased views (no double credit).
+
+## The order
+
+1. The authority on `place` (Cormac): the kernel ledger and the throughput registry become `place` ledgers; their
+   copies deleted.
+2. The engine's holders as `Resident`s, the embedder's window first (it frees memory at once with no fork verb), then
+   the Core's workspace, then its KV (UNIFIED-PAGING.md, `MindStorage`).
+3. The learner's one elastic claim; the six counters deleted. Gate: the M5 and the 5090 each run 15 minutes on one
+   head with zero refusals that are not "never here", every wait naming what it waits for, and a learned generation
+   saved on both.
+4. The remaining lease types fold as their callers move, each PR deleting the types it replaces.

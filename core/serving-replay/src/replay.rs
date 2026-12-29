@@ -64,7 +64,7 @@ mod tests {
     use crate::target::PageInKind;
 
     fn four_minds() -> ActSequence {
-        build(&SyntheticSpec { minds: 4, acts: 32, shared_head_chars: 400, base_chars: 3000, tail_chars: 300, reply_chars: 80, switch: 0.6, seed: 11, n_predict: 2 })
+        build(&SyntheticSpec { bases: vec![3000; 4], acts: 32, shared_head_chars: 400, tail_chars: 300, reply_chars: 80, switch: 0.6, seed: 11, n_predict: 2 })
     }
 
     // what this catches: the replay misreporting the paging economy. Four minds on two

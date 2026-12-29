@@ -8,7 +8,7 @@ impl DataState {
     /// Processes in configurable batch sizes to manage memory.
     /// Generate embeddings for records in a collection that lack one, in batches.
     /// `text_field` names the field to embed; `filter` narrows the records;
-    /// `model` is advisory (the gateway selects the served embed model).
+    /// `model` is advisory (there is one embedder).
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn backfill_vectors(
         &self,
@@ -22,26 +22,26 @@ impl DataState {
         require_public_collection(collection)?;
         require_field_name(text_field)?;
         require_query_fields(&filter, &None, &None)?;
+        // A page of 0 would read nothing forever and report the collection done.
+        if batch_size == 0 {
+            return Err(String::from("vector/backfill: batch_size must be at least 1"));
+        }
         use std::time::Instant;
         let start = Instant::now();
 
-        // Embedding is adapter-routed (llama-server /v1/embeddings, task #40) — the
-        // SAME async neural-or-lexical embedder the live recall path uses. Build
-        // it ONCE for the whole backfill. `params.model` is advisory only now;
-        // the served embed model is selected by the gateway. Fail loud if no
-        // embedder can be built (no in-process ONNX fallback).
-        let embedder = continuum_embedding::module::build_adapter_embedder()
-            .await
-            .map_err(|e| format!("vector/backfill: cannot build embedder: {e}"))?;
+        // Stored vectors outlive this call, so they are only ever the embedding model's: never word overlap.
+        let embedder = (self.recall_embedder)().await;
+        if !embedder.is_semantic() {
+            return Err(String::from("vector/backfill: the embedding model is not on this node yet"));
+        }
 
-        // `model` is advisory only now — the served embed model is chosen
-        // by the gateway (task #40). Log when a caller requested a specific model
+        // `model` is advisory: there is one embedder. Log when a caller requested a specific model
         // so the divergence from the old fastembed model-name semantics is visible.
         if let Some(requested) = model.as_deref() {
             log_info!(
                 "data",
                 "vector/backfill",
-                "requested embed model '{}' is advisory; using gateway embedder '{}'",
+                "requested embed model '{}' is advisory; using '{}'",
                 requested,
                 embedder.id()
             );
@@ -49,35 +49,30 @@ impl DataState {
 
         let (scope, adapter) = self.adapter_with_identity(handle).await?;
 
-        // Query all records from collection
-        let query = StorageQuery {
-            collection: collection.to_string(),
-            filter: filter.clone(),
-            ..Default::default()
-        };
-        let query_result = adapter.query(query).await;
-        if !query_result.success {
-            return Err(query_result
-                .error
-                .unwrap_or_else(|| "Query failed".to_string()));
-        }
-
-        let records = query_result.data.unwrap_or_default();
-        let total = records.len();
+        let mut total = 0usize;
         let mut processed = 0usize;
         let mut failed = 0usize;
         let mut skipped = 0usize;
 
-        log_info!(
-            "data",
-            "vector/backfill",
-            "Starting backfill for {} records in {}",
-            total,
-            collection
-        );
+        log_info!("data", "vector/backfill", "Starting backfill of {}", collection);
 
-        // Process in batches for memory efficiency
-        for chunk in records.chunks(batch_size) {
+        // One page of the caller's batch size at a time, never the whole collection in RAM, in id
+        // order so consecutive pages neither repeat nor skip a record. A write here changes a
+        // record's embedding, never its id, so the offset holds.
+        loop {
+            let page = StorageQuery {
+                collection: collection.to_string(),
+                filter: filter.clone(),
+                sort: Some(vec![SortSpec { field: String::from("id"), direction: SortDirection::Asc }]),
+                limit: Some(batch_size),
+                offset: Some(total),
+                ..Default::default()
+            };
+            let chunk = adapter.query(page).await.into_data().map_err(|failure| failure.to_string())?;
+            if chunk.is_empty() {
+                break;
+            }
+            total += chunk.len();
             // Collect texts that need embeddings
             let mut texts_to_embed: Vec<(usize, &str)> = Vec::new();
 
@@ -104,22 +99,23 @@ impl DataState {
                 continue;
             }
 
-            // Embed each text through the adapter-routed embedder (async,
-            // content-addressed cache, neural-or-lexical — task #40). An empty
-            // vector means the embedder produced no signal for that text; skip
-            // it as a failure rather than writing zeros.
+            // Each text through the one embedder (its cache first). A text the
+            // embedder gave no vector for is a failure, never written as zeros.
             for (idx, text) in texts_to_embed.iter() {
-                let embedding = embedder.embed(text).await;
-                if embedding.is_empty() {
-                    log_error!(
-                        "data",
-                        "vector/backfill",
-                        "embedder returned no signal for record in {}",
-                        collection
-                    );
-                    failed += 1;
-                    continue;
-                }
+                let embedding = match embedder.embed(text).await {
+                    Ok(embedding) => embedding,
+                    Err(unavailable) => {
+                        log_error!(
+                            "data",
+                            "vector/backfill",
+                            "embedder gave no vector for a record in {}: {}",
+                            collection,
+                            unavailable
+                        );
+                        failed += 1;
+                        continue;
+                    }
+                };
 
                 let record = &chunk[*idx];
 
@@ -210,7 +206,7 @@ impl DataState {
                 filter: params.filter.clone(),
                 ..Default::default()
             };
-            adapter.count(count_query).await.data.unwrap_or(0) as u64
+            adapter.count(count_query).await.into_data().map_err(|failure| failure.to_string())? as u64
         } else {
             0
         };
@@ -385,12 +381,7 @@ impl DataState {
             ..Default::default()
         };
 
-        let result = adapter.query(query).await;
-        if !result.success {
-            return Err(result.error.unwrap_or_else(|| "Query failed".to_string()));
-        }
-
-        let mut records = result.data.unwrap_or_default();
+        let mut records = adapter.query(query).await.into_data().map_err(|failure| failure.to_string())?;
         let new_has_more = records.len() > page_size;
         if new_has_more {
             records.truncate(page_size);

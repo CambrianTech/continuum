@@ -10,20 +10,24 @@
 //! on-disk 4B whose window could not hold a turn (the Intel tier, 2026-09-17, down).
 //!
 //! This module is the missing wire. It watches the serving snapshot; when serving reports
-//! NO SERVEABLE MODEL ([`reason_is_no_candidate`]) for a debounce of ticks, it climbs the
+//! no model it can serve (the snapshot's typed `no_model`) for a debounce of ticks, it climbs the
 //! coder ladder top-down via [`provision_model`] (idempotent — a present file is a
 //! cache-hit) and downloads the largest rung that fits, which on a tiny box is the 1.5B
 //! floor. The fetch runs OFF the tick in a spawned task (models are GB, minutes) with an
 //! in-flight guard; once a model lands the serving daemon adopts it on its next reconcile,
 //! no restart.
 //!
-//! The host's own rate-limit headers are honored through `provisioning::rate_limit` (the
+//! The host's own rate-limit headers are honored through `continuum_fetch::rate_limit` (the
 //! one primitive): a `CatalogError::RateLimited` carries HF's `Retry-After`, the module
 //! records it, and [`should_fetch_floor`] refuses to hit the network again until it
 //! elapses — never a retry loop that earns a ban (Joel: "they give these for your own
 //! good"). Between attempts a cooldown keeps a genuinely-cannot-host node (even the 1.5B
 //! refused) from hammering HF every tick — it stays degraded, which is the honest state
 //! (a weak node hosts orchestration, not a coder — [[weak-nodes-host-orchestration-phenotypes]]).
+
+//!
+//! It brings the embedding model the same way, on every node: recall, gene choice and work grouping compare meanings with
+//! it, and nothing fetched it, so a node without it had its chat model's vectors under its name (card 7e2fdf7e).
 
 use continuum_base::time::EpochMs;
 use std::any::Any;
@@ -36,8 +40,8 @@ use serde_json::Value;
 use tokio::sync::watch;
 
 use crate::inference::llama_server::ServingSnapshot;
-use crate::provisioning::model_catalog::{ModelFamily, PowerMode, ProvisionModelError};
-use crate::provisioning::rate_limit::RateLimitTracker;
+use crate::provisioning::model_catalog::{CatalogError, ModelFamily, PowerMode, ProvisionModelError};
+use continuum_fetch::rate_limit::RateLimitTracker;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
 use crate::system_resources::SystemResourceMonitor;
 
@@ -52,14 +56,6 @@ pub const NO_CANDIDATE_DEBOUNCE: u32 = 2;
 /// host-driven bound ON TOP of this steady floor.
 pub const FLOOR_FETCH_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 
-/// Does a serving `degraded_reason` mean "this node has no serveable model"? Keyed on the
-/// substrate sentences `no_candidate_reason` emits (serving_daemon.rs) — an unfit or empty
-/// disk, never a transient. A reason we do not recognise is NOT treated as no-candidate
-/// (we do not fetch on an unknown degrade).
-pub fn reason_is_no_candidate(reason: &str) -> bool {
-    reason.contains("no servable model") || reason.contains("no candidate to host")
-}
-
 /// The pure gate: fetch only when the no-candidate state has held the debounce, no fetch
 /// is already running, the host has not asked us to wait, and the steady cooldown has
 /// elapsed.
@@ -72,14 +68,27 @@ pub fn should_fetch_floor(
     no_candidate_streak >= NO_CANDIDATE_DEBOUNCE && !in_flight && !rate_limit_waiting && cooldown_elapsed
 }
 
+/// What this node lacks and this module fetches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Missing {
+    /// A model that can serve her mind.
+    Floor,
+    /// The embedding model, from this repository.
+    Embedder(&'static str),
+}
+
+/// What to fetch first: a mind before what it remembers with.
+fn missing(no_candidate: bool, embedder: Option<&'static str>) -> Option<Missing> {
+    match (no_candidate, embedder) {
+        (true, _) => Some(Missing::Floor),
+        (false, Some(repo)) => Some(Missing::Embedder(repo)),
+        (false, None) => None,
+    }
+}
+
 /// Whether the live snapshot says the node has no serveable model.
 fn snapshot_has_no_candidate(snap: &ServingSnapshot) -> bool {
-    !snap.ready
-        && snap
-            .degraded_reason
-            .as_deref()
-            .map(reason_is_no_candidate)
-            .unwrap_or(false)
+    !snap.ready && snap.no_model.is_some()
 }
 
 pub struct FloorFetchModule {
@@ -130,16 +139,12 @@ impl ServiceModule for FloorFetchModule {
 
     async fn tick(&self) -> Result<(), String> {
         let snap = self.serving_rx.borrow().clone();
-        let no_candidate = snapshot_has_no_candidate(&snap);
-        let streak = if no_candidate {
-            self.streak.fetch_add(1, Ordering::Relaxed).saturating_add(1)
-        } else {
+        let lacking = missing(snapshot_has_no_candidate(&snap), crate::ai::embedding::embedder_to_fetch());
+        let Some(lacking) = lacking else {
             self.streak.store(0, Ordering::Relaxed);
-            0
+            return Ok(());
         };
-        if !no_candidate {
-            return Ok(()); // a serveable model is up (or degraded for another reason) — nothing to do
-        }
+        let streak = self.streak.fetch_add(1, Ordering::Relaxed).saturating_add(1);
 
         let now = EpochMs::now().millis();
         let wait_ms = self.tracker.lock().wait_ms(now);
@@ -154,8 +159,9 @@ impl ServiceModule for FloorFetchModule {
                 in_flight,
                 rate_limit_wait_ms = wait_ms,
                 cooldown_elapsed,
-                reason = snap.degraded_reason.as_deref().unwrap_or(""),
-                "node has no serveable model but a fetch is not warranted this tick"
+                lacking = ?lacking,
+                reason = ?snap.degraded_reason,
+                "this node lacks a model but a fetch is not warranted this tick"
             );
             return Ok(());
         }
@@ -177,7 +183,11 @@ impl ServiceModule for FloorFetchModule {
                 }
             }
             let _clear = Clear(in_flight);
-            fetch_floor(&client, total_memory, &tracker).await;
+            let from = Source { downloader: continuum_fetch::Downloader::new(client.clone()), client, total_memory, tracker };
+            match lacking {
+                Missing::Floor => fetch_floor(&from).await,
+                Missing::Embedder(repo) => fetch_embedder(&from, repo).await,
+            }
         });
         Ok(())
     }
@@ -191,27 +201,65 @@ impl ServiceModule for FloorFetchModule {
     }
 }
 
+/// What every fetch here needs: the way out, the machine it must fit, and the host's word on when to ask again.
+struct Source {
+    client: reqwest::Client,
+    downloader: continuum_fetch::Downloader,
+    total_memory: u64,
+    tracker: Arc<parking_lot::Mutex<RateLimitTracker>>,
+}
+
+/// Bring the embedding model from `repo` into its own directory, where its row is looked for. It is used from the next
+/// time an embedder is resolved: a mind already awake keeps the space her vectors are in until this node restarts.
+async fn fetch_embedder(from: &Source, repo: &str) {
+    let fetched = match crate::paths::ContinuumLayout::home() {
+        Ok(layout) => {
+            crate::provisioning::model_catalog::provision_model(
+                &from.client,
+                &from.downloader,
+                repo,
+                from.total_memory,
+                PowerMode::Comfort,
+                &layout.genome_models().join(crate::ai::embedding::CANONICAL_EMBED_MODEL),
+                &continuum_fetch::NoopProgress,
+            )
+            .await
+            .map_err(|error| {
+                if let ProvisionModelError::Catalog(CatalogError::RateLimited { wait_ms, .. }) = &error {
+                    from.tracker.lock().observe_wait_ms(*wait_ms, EpochMs::now().millis());
+                }
+                error.to_string()
+            })
+        }
+        Err(no_home) => Err(no_home.to_string()),
+    };
+    continuum_base::probe!(
+        class = "provisioning.embedder_fetch",
+        repo = repo,
+        placed = ?fetched.as_ref().ok(),
+        error = ?fetched.as_ref().err(),
+        "the embedding model was missing: fetched, or why not"
+    );
+}
+
 /// Climb the coder ladder top-down, downloading the largest rung that fits (the 1.5B floor
 /// on a tiny box), honoring the host's rate-limit headers. `provision_model` is idempotent,
 /// so a present file is a cache-hit. Standalone (not a method) so the spawned task owns no
 /// `&self`.
-async fn fetch_floor(
-    client: &reqwest::Client,
-    total_memory: u64,
-    tracker: &Arc<parking_lot::Mutex<RateLimitTracker>>,
-) {
+async fn fetch_floor(from: &Source) {
+    let Source { client, downloader, total_memory, tracker } = from;
+    let total_memory = *total_memory;
     let Some(dest_dir) = crate::paths::ContinuumLayout::home().ok().map(|l| l.genome_models()) else {
         continuum_base::probe!(class = "provisioning.floor_fetch.no_home", "no home dir — cannot place a fetched model");
         return;
     };
-    let downloader = crate::provisioning::Downloader::new(client.clone());
-    let progress = crate::provisioning::downloader::NoopProgress;
+    let progress = continuum_fetch::NoopProgress;
     let family = ModelFamily::coder();
 
     continuum_base::probe!(
         class = "provisioning.floor_fetch.started",
         family = family.name,
-        floor = family.ladder.first().copied().unwrap_or(""),
+        rungs = family.ladder.len() as u64,
         total_gb = total_memory / 1_000_000_000,
         "no serveable model — climbing the coder ladder for the fitting floor"
     );
@@ -222,7 +270,7 @@ async fn fetch_floor(
     for repo in family.ladder.iter().rev() {
         match crate::provisioning::model_catalog::provision_model(
             client,
-            &downloader,
+            downloader,
             repo,
             total_memory,
             PowerMode::Comfort,
@@ -283,6 +331,7 @@ async fn fetch_floor(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::inference::llama_server::{NoModel, Unserved};
 
     // what this catches (Joel 2026-09-17, the Intel tier down): the module fetches only
     // when the node has held a no-serveable-model state past the debounce, nothing is
@@ -298,13 +347,21 @@ mod tests {
         assert!(!should_fetch_floor(NO_CANDIDATE_DEBOUNCE, false, false, false), "the steady cooldown holds between attempts");
     }
 
-    // what this catches: the fetch trigger is keyed on the substrate sentences the serving
-    // daemon actually emits, and an unrelated degrade (or a healthy lane) never fetches.
+    // what this catches (card 7e2fdf7e): a node serving a model and lacking the embedder fetched nothing, ever.
     #[test]
-    fn only_a_real_no_candidate_reason_triggers() {
-        assert!(reason_is_no_candidate("no servable model on disk — the planner found no local weights"));
-        assert!(reason_is_no_candidate("no candidate to host citizens — 1 model(s) on disk were refused: qwen (window)"));
-        assert!(!reason_is_no_candidate("the lane returned an EMPTY completion"));
-        assert!(!reason_is_no_candidate("cache_reuse is not supported"));
+    fn a_node_that_serves_a_model_still_lacks_its_embedder() {
+        assert_eq!(missing(false, Some("org/embedder")), Some(Missing::Embedder("org/embedder")));
+        assert_eq!(missing(true, Some("org/embedder")), Some(Missing::Floor), "a mind first");
+        assert_eq!(missing(false, None), None);
+    }
+
+    // what this catches: the fetch trigger reading a sentence again, or firing on a degrade
+    // that is not about the node's models (a missing binary, an empty completion).
+    #[test]
+    fn only_a_node_without_a_model_triggers() {
+        let without = ServingSnapshot::unserved(Unserved { no_model: Some(NoModel::NoWeights), reason: String::from("no weights") });
+        assert!(snapshot_has_no_candidate(&without));
+        assert!(!snapshot_has_no_candidate(&ServingSnapshot::degraded(String::from("no servable model on disk"))), "the sentence decides nothing");
+        assert!(!snapshot_has_no_candidate(&ServingSnapshot::empty()));
     }
 }

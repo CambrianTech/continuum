@@ -52,7 +52,7 @@ Every roadmap item below is read through these rules. Owner-suggestion text from
 1. When PR merges, check off `- [x]` the item(s)
 2. Append the merge metadata: `merged: <yyyy-mm-dd> <PR#>`
 3. Update the per-layer counter in the Status table
-4. If the merge unblocks a downstream item, post on `#cambriantech` so the owner can pick it up
+4. If the merge unblocks a downstream item, post on `#general` so the owner can pick it up
 
 **For peers / observers:**
 

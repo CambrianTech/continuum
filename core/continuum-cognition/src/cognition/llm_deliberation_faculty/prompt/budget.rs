@@ -39,7 +39,7 @@ impl LlmDeliberationFaculty {
         let estimated = ledger.calibration.estimate_system(ledger.system)
             .saturating_add(ledger.calibration.estimate_all(ledger.messages))
             .saturating_add(ledger.tool_tokens);
-        let charged = charge(estimated).saturating_add(ledger.completion_reserve);
+        let charged = charge(estimated).saturating_add(ledger.completion_reserve).saturating_add(crate::cognition::llm_deliberation_faculty::act_room::ENGINE_FREE_CELLS as usize);
         if charged <= ledger.context_window as usize {
             return None;
         }

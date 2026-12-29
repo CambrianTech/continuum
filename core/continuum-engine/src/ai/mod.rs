@@ -17,7 +17,7 @@
 //! deepseek.initialize().await?;
 //! registry.register(Arc::new(deepseek), 0);
 //!
-//! let mut anthropic = AnthropicAdapter::new();
+//! let mut anthropic = AnthropicAdapter::new()?;
 //! anthropic.initialize().await?;
 //! registry.register(Arc::new(anthropic), 1);
 //!
@@ -38,17 +38,17 @@ pub mod embedding;
 // adapter no other form. Declaration." cfg gating IS the declaration.
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod heuristic_adapter;
-pub mod inference_error;
 pub mod json_in_prompt_tools;
 pub mod openai_adapter;
 pub mod openai_endpoints;
 pub mod provenance;
 pub mod registry_bridge;
-pub mod stream_sinks;
-pub mod think;
 pub mod tool_dialect;
 pub mod tool_usage;
-pub mod types;
+pub(crate) mod transport_diagnostic;
+
+// What everything says is `continuum-types`'; named here until this crate's callers name it there (cut 1, card dee88481).
+pub use continuum_types::ai::{fresh_provenance, generated_span, inference_error, stream_sinks, think, types};
 
 // Re-export commonly used types
 pub use adapter::{
@@ -64,6 +64,11 @@ pub use openai_adapter::OpenAICompatibleAdapter;
 pub use types::{
     ActiveAdapterRequest, ChatMessage, ContentPart, EmbeddingInput, EmbeddingRequest,
     EmbeddingResponse, FinishReason, HealthState, HealthStatus, MessageContent, ModelInfo,
-    NativeToolSpec, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
+    NativeToolSpec, RequestId, RoutingInfo, TextGenerationRequest, TextGenerationResponse, ToolCall,
     ToolChoice, ToolInputSchema, ToolResult, UsageMetrics,
 };
+
+/// Her sampler refused: the engine's own error, kept as the cause.
+pub(crate) fn sampler_refused(refused: llama::ChatRefusal) -> inference_error::InferenceError {
+    inference_error::InferenceError::Sampler(continuum_types::ai::engine_cause::EngineCause::of(refused))
+}

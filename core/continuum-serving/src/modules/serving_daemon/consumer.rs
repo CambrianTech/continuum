@@ -84,7 +84,7 @@ impl crate::modules::serving_prompt_cache::PromptCacheControl for EnginePromptCa
     async fn set_limit(
         &self,
         limit_mib: std::num::NonZeroU64,
-    ) -> Result<crate::inference::llama_server::PromptCacheLimit, crate::inference::llama_server::LlamaServerError> {
+    ) -> Result<crate::inference::engine_control::PromptCacheLimit, crate::inference::engine_control::LlamaServerError> {
         self.0.set_prompt_cache_limit(limit_mib).await
     }
 }
@@ -148,6 +148,9 @@ impl ServingDaemonModule {
         // first plans run with `ceiling() == None` and serve BOOTSTRAP_WORKING_SET — measured
         // 2026-08-20 as a 27B held at 16,384 while a 31,834-token peak sat on disk.
         self.working_set.rehydrate_all();
+        // Her dreams' measured distillation need, in the same boot window: a restart must not
+        // send her first dream back to her act's room, the size that wrote no lesson (cec2c526).
+        crate::cognition::working_set::distillations().rehydrate_all();
     }
 
     pub fn register_planner_on_authority_tick(self: &Arc<Self>) {

@@ -24,10 +24,13 @@
 # GPU flavor is named per leg ("Windows-NVIDIA x86_64"), because cargo-features.sh probes the
 # machine it runs on and a CI runner has no GPU. A Linux leg follows the same way.
 #
-# Hourly admission dispatches the latest unpublished canary. Active publication is
-# never cancelled by a newer tip. Old canary releases are pruned to the newest 20.
+# Hourly admission dispatches, for each platform alone, the latest canary not yet published for
+# it (one run per platform: tools/scripts/publication-legs.mjs). Active publication is never
+# cancelled by a newer tip. Old canary releases are pruned to the newest 20.
 
 name: core-binaries
+# Admission reads the platform and key back from this name (publication-legs.mjs, runName).
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('core-binaries {0} {1}', inputs.platform, inputs.build_key) || format('core-binaries PR {0}', github.head_ref) }}
 
 on:
   # A PR that changes HOW the binaries are built proves both legs before merge (build and
@@ -37,24 +40,43 @@ on:
       - 'tools/scripts/lib/**'
       - 'tools/scripts/shared/cargo-features.sh'
       - '.github/workflows/core-binaries.yml'
+      - '.github/actions/build-revision/**'
       - 'tools/scripts/tests/publish-core-package.test.sh'
+      - 'tools/scripts/publication-legs.mjs'
       - 'tools/scripts/ci-change-scope.cjs'
       - 'tools/scripts/tests/ci-change-scope.test.cjs'
+      # livekit-bridge is compiled by no other pull-request check (bin-only crate),
+      # so a change to it or to its wire protocol first met a compiler after merge. These legs build it.
+      - 'core/livekit-bridge/**'
+      - 'core/livekit-protocol/**'
+      # Only the GPU build checks the binding against the pinned SAGE headers.
+      # Git reports a submodule update as the path itself, without a trailing slash.
+      - 'core/vendor/llama.cpp'
+      - 'core/llama/**'
+      - 'core/continuum-frame-block/**'
+      - 'core/continuum-pass/**'
   workflow_dispatch:
     inputs:
       build_key:
         description: 'Immutable lifecycle build key selected by publication admission'
         required: true
         type: string
+      platform:
+        description: 'The one platform this run builds and publishes'
+        required: true
+        type: choice
+        options: [macos-arm64, macos-x86_64, windows-x86_64]
 
 # A canary dispatch must never cancel the canary build in progress. Each canary tip's core is what
 # the deploy consumers download (card 50ca737e); the build takes 45-73 min and canary merges land
 # every 15-30 min, so cancel-in-progress cancelled EVERY build after b6ddc0d0e on 2026-10-04 and
 # no node could download anything. Without cancellation GitHub keeps one run going and only the
 # NEWEST dispatch queued behind it (older queued dispatches are dropped), so a build always finishes and
-# the queue cannot grow. Pull requests still cancel their own superseded runs.
+# the queue cannot grow. Pull requests still cancel their own superseded runs. Each platform has a
+# group of its own: with one for all three, a Mac's next build (45-81 min) waited for the Windows
+# leg of the last (113-166 min): 174 and 204 min end to end on 2026-12-27.
 concurrency:
-  group: core-binaries-${{ github.head_ref || github.ref }}
+  group: core-binaries-${{ github.head_ref || github.ref }}-${{ inputs.platform || 'all' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -63,11 +85,13 @@ permissions:
 jobs:
   publication-scope:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: read
     outputs:
       publication: ${{ steps.select.outputs.publication }}
+      matrix: ${{ steps.legs.outputs.matrix }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -109,6 +133,10 @@ jobs:
               core.warning(`Cannot prove publication unchanged; running build: ${error.message}`);
             }
             core.setOutput('publication', String(publication));
+      - id: legs
+        env:
+          PLATFORM: ${{ inputs.platform }}
+        run: node tools/scripts/publication-legs.mjs >> "$GITHUB_OUTPUT"
   build:
     needs: publication-scope
     # Only proven equivalence skips compilation; a failed/missing selector retains it.
@@ -116,23 +144,24 @@ jobs:
     name: core binaries (${{ matrix.platform }})
     runs-on: ${{ matrix.runner }}
     # Run 38995887152: Windows core 85m17 + engine 58m32 + package 2m28
-    # exhausted 150m during upload. Allow 30m for publication and runner variation.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 180 || 150 }}
+    # exhausted 150m during upload. The core build has since grown: run 49189714529
+    # (canary b4633f14, 12-14) took core 112m53 + engine 51m24 and finished at ~171m;
+    # run 49782199952 (12-16) took core 121m14 and was cut 56m into the engine build.
+    # An engine-cache MISS (a new runner image changes the key) must finish, because the
+    # engine is saved only after it is built: a miss that times out never publishes, so
+    # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
+    # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
+    # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
+    # A Mac leg took 54 min at most (9 legs, 2026-12-28). One whose downloads had stalled built for 100 min and held back
+    # its platform's next build, so a Mac's limit is twice the longest seen.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 110 }}
+    permissions:
+      contents: write
+      actions: read
     strategy:
       # Every leg runs even when one fails: a broken Intel leg must not hide a good arm64 one.
       fail-fast: false
-      matrix:
-        include:
-          - platform: macos-arm64
-            runner: macos-latest
-            uname: Darwin arm64
-          - platform: macos-x86_64
-            runner: macos-15-intel
-            uname: Darwin x86_64
-          # VS2022 (14.4x) is nvcc 12.x's host compiler; windows-build-env.sh selects it.
-          - platform: windows-x86_64
-            runner: windows-2022
-            uname: Windows-NVIDIA x86_64
+      matrix: ${{ fromJSON(needs.publication-scope.outputs.matrix) }}
     env:
       # The canary profile: no LTO, for a fast link (#4687). main keeps LTO.
       CARGO_PROFILE_RELEASE_LTO: 'false'
@@ -151,20 +180,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Pin publication to the consumer build key
-        if: github.event_name == 'workflow_dispatch'
-        shell: bash
-        env:
-          BUILD_KEY: ${{ inputs.build_key }}
-        run: |
-          set -euo pipefail
-          node --input-type=module -e 'import {resolveBuildKey} from "./tools/scripts/publication-build-key.mjs"; const key=process.env.BUILD_KEY; if(await resolveBuildKey(key,process.cwd()) !== key) throw new Error("requested revision is not a build key");'
-          git merge-base --is-ancestor "$BUILD_KEY" origin/canary
-          git checkout --detach "$BUILD_KEY"
-          git submodule update --init --recursive
-      - name: Record exact build revision
-        shell: bash
-        run: echo "BUILD_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/build-revision
+        with:
+          build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
 
       - name: Install Rust toolchain from rust-toolchain.toml
         run: |
@@ -210,6 +228,27 @@ jobs:
           key: core-binaries-${{ matrix.platform }}
           cache-on-failure: true
 
+      # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
+      # 2026-12-28), again on every run: the cargo cache keeps no output of a workspace crate. core/llama/native_output.rs
+      # decides whether what is restored is what this build would make; the key only finds it.
+      - name: Restore the compiled engine
+        id: native
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NATIVE_KEY: native-${{ matrix.platform }}-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'core/llama/build.rs', 'core/llama/cpu_target.rs', 'core/llama/msvc_cache.rs', 'core/llama/native_output.rs', 'tools/scripts/lib/cuda-targets.sh', 'tools/scripts/lib/core-features.sh', 'tools/scripts/lib/windows-build-env.sh', 'tools/scripts/generated/manifest.windows.ps1') }}
+        run: |
+          set -uo pipefail
+          source tools/scripts/lib/published-archive.sh
+          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+          tag="native-llama-${{ matrix.platform }}-$(printf '%s' "$NATIVE_KEY-image${ImageVersion:-none}" | sha256sum | cut -c1-16)"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          dir="$RUNNER_TEMP/native-llama"
+          echo "CONTINUUM_NATIVE_LLAMA=$dir" >> "$GITHUB_ENV"
+          published_archive_restore "$tag" native-llama "$dir" || true # a miss is said, and built below
+          if [ -f "$dir/msvc-toolchain.identity" ]; then echo "restored=$(cd "$dir" && sha256sum msvc-toolchain.identity | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"; fi
+
       - name: Build
         shell: bash
         env:
@@ -251,20 +290,42 @@ jobs:
               $CONTINUUM_FEATURES
           else
             # The CLI is a socket client and must never link a GPU runtime (core-features.sh),
-            # so it builds separately with its own set, as start-server.sh does.
+            # so it needs its own feature set, which recompiles the whole continuum-core
+            # library: 30m43s here on run 49782199952. The windows-cli job builds it IN
+            # PARALLEL on its own runner and Package receives it, so this leg compiles only
+            # the GPU bins.
             # shellcheck disable=SC2086
             cargo build --locked --manifest-path "$manifest" --release \
               --bin continuum-core-server --bin continuum-mcp --bin forge-custodian \
               $CONTINUUM_FEATURES
-            # shellcheck disable=SC2086
-            cargo build --locked --manifest-path "$manifest" --release --bin continuum $CONTINUUM_CLI_FEATURES
           fi
-          if [ "$RUNNER_OS" = Windows ]; then
-            # The Windows handoff stages the voice sidecar beside the core and refuses a core
-            # without it (continuum.rs, PreparedCoreService::stage), as start-server.sh's warm
-            # build provides it.
-            cargo build --locked --manifest-path core/livekit-bridge/Cargo.toml --bin livekit-bridge --release
-          fi
+          # The media bridge a core starts beside itself: a node without it has no sound and no picture in a call. Every
+          # package carries its own build's (continuum-host/src/media_bridge.rs); Windows refuses a core without one.
+          cargo build --locked --manifest-path core/livekit-bridge/Cargo.toml --bin livekit-bridge --release
+          cargo test --locked --release -p livekit-bridge --bin livekit-bridge
+
+      # Saved when this build made it: nothing was restored, or what was is not what this build would make.
+      - name: Save the compiled engine
+        if: github.event_name != 'pull_request'
+        continue-on-error: true # it only speeds the next build; the binaries are the product
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          source tools/scripts/lib/published-archive.sh
+          command -v sha256sum >/dev/null || sha256sum() { shasum -a 256 "$@"; }
+          cd "$CONTINUUM_NATIVE_LLAMA"
+          [ -f msvc-toolchain.identity ] || { echo "nothing was kept"; exit 0; }
+          [ "$(sha256sum msvc-toolchain.identity | cut -d' ' -f1)" != "${{ steps.native.outputs.restored }}" ] || { echo "already published"; exit 0; }
+          # what a build links: the installed libraries, and those cmake leaves in its tree
+          kept="$RUNNER_TEMP/native-llama-kept"; mkdir -p "$kept"
+          { echo msvc-toolchain.identity; find lib build/common build/vendor/hash build/tools/mtmd -maxdepth 2 \( -name '*.lib' -o -name '*.a' \); } \
+            | tar -cf - -T - | (cd "$kept" && tar -xf -)
+          du -sh "$kept"
+          published_archive_save "${{ steps.native.outputs.tag }}" native-llama "$kept" \
+            "The fork compiled for this platform's core, built by core-binaries.yml. Its tag is the hash of every input the key names; core/llama/native_output.rs checks the rest."
 
       # The published engine is a pure function of the pinned llama.cpp (core/vendor/LLAMA_CPP_PIN),
       # the scripts that build it, and the CUDA contract the Build step records. Rebuilding it on
@@ -305,34 +366,16 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           ENGINE_KEY: published-engine-windows-${{ hashFiles('core/vendor/LLAMA_CPP_PIN', 'tools/scripts/lib/win-engine.ps1', 'tools/scripts/lib/cuda-targets.ps1', 'tools/scripts/lib/install-common.ps1', 'tools/scripts/lib/cuda-targets.sh', 'core/llama/cpu_target_cli.rs') }}-cuda${{ env.CUDA_VERSION }}-sm${{ env.CUDA_COMPUTE_CAP }}-image${{ steps.runner-image.outputs.version }}-cmake${{ steps.runner-image.outputs.cmake }}
-        # The completion contract: `published-engine.ready` is uploaded LAST and names the archive
-        # by its sha256; a reader trusts nothing else. Any failure here (no release, no marker yet,
-        # a partial download, a checksum mismatch, a release pruned mid-download) is a MISS and the
-        # engine is built below, never a failed job (Astra on #4974).
         run: |
           set -uo pipefail
+          source tools/scripts/lib/published-archive.sh
           tag="engine-windows-$(printf '%s' "$ENGINE_KEY" | sha256sum | cut -c1-16)"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "engine key $ENGINE_KEY -> $tag"
-          miss() { echo "engine not restored: $1"; echo "cache-hit=false" >> "$GITHUB_OUTPUT"; exit 0; }
-          dl="$RUNNER_TEMP/engine-download"
-          mkdir -p "$dl"
-          gh release download "$tag" -D "$dl" -p published-engine.ready || miss "no complete publication for $tag"
-          read -r want archive < "$dl/published-engine.ready" || miss "unreadable marker"
-          gh release download "$tag" -D "$dl" -p "$archive" || miss "archive $archive unavailable"
-          # Relative name from inside the directory: GNU sha256sum (Git for Windows) prefixes
-          # its line with a backslash when the path holds one (D:\a\_temp), which read back as
-          # a "\<hex>" digest in run 38238808902.
-          got="$(cd "$dl" && sha256sum "$archive" | cut -d' ' -f1)"
-          [ "$got" = "$want" ] || miss "checksum mismatch on $archive"
-          mkdir -p "$RUNNER_TEMP/published-engine"
-          # Relative names from inside the directory, as Package does below: GNU tar (Git for
-          # Windows) reads `D:\...` as host:path (canary run 38223974097 failed on exactly that).
-          (cd "$RUNNER_TEMP/published-engine" && tar -xzf "../engine-download/$archive") \
-            || { rm -rf "$RUNNER_TEMP/published-engine"; miss "archive did not unpack"; }
-          echo "restored $archive from $tag"
-          echo "cache-hit=true" >> "$GITHUB_OUTPUT"
+          if published_archive_restore "$tag" published-engine "$RUNNER_TEMP/published-engine"; then hit=true; else hit=false; fi
+          echo "cache-hit=$hit" >> "$GITHUB_OUTPUT"
 
       - name: Build the receipted inference engine (Windows NVIDIA)
         if: runner.os == 'Windows'
@@ -367,31 +410,37 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-        # Archive first, under its own sha256, then the marker that names it: a concurrent publisher
-        # uploads its own archive before replacing the marker, so the marker always names a
-        # complete archive. Any key that did not restore (no marker, or a marker naming a missing
-        # or mismatched archive) is repaired here, never left permanently broken.
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          tag="${{ steps.engine-cache.outputs.tag }}"
-          # Relative names from inside the directory: GNU tar (Git for Windows) reads `D:\...` as
-          # host:path, which failed canary run 38223974097 at exactly this line.
-          (cd "$RUNNER_TEMP/published-engine" && tar -czf ../published-engine.tar.gz .)
-          # Relative name, for the same backslash-escape reason as the restore's check above.
-          sum="$(cd "$RUNNER_TEMP" && sha256sum published-engine.tar.gz | cut -d' ' -f1)"
-          archive="published-engine-${sum:0:16}.tar.gz"
-          mv "$RUNNER_TEMP/published-engine.tar.gz" "$RUNNER_TEMP/$archive"
-          printf '%s %s\n' "$sum" "$archive" > "$RUNNER_TEMP/published-engine.ready"
-          # This step runs only when the restore MISSED, so whatever is published for this key did
-          # not restore (absent, partial, or a marker naming a missing or mismatched archive).
-          # Republish rather than trust the marker's existence: archive first, then the marker
-          # that names it (Astra on #4974).
-          gh release view "$tag" >/dev/null 2>&1 \
-            || gh release create "$tag" --prerelease --target "$BUILD_SHA" --title "$tag" \
-                 --notes "Published Windows NVIDIA engine, built by core-binaries.yml. Its tag is the hash of every input that decides its bytes; published-engine.ready names the complete archive." \
-            || gh release view "$tag" >/dev/null
-          gh release upload "$tag" --clobber "$RUNNER_TEMP/$archive"
-          gh release upload "$tag" --clobber "$RUNNER_TEMP/published-engine.ready"
+          source tools/scripts/lib/published-archive.sh
+          published_archive_save "${{ steps.engine-cache.outputs.tag }}" published-engine "$RUNNER_TEMP/published-engine" \
+            "Published Windows NVIDIA engine, built by core-binaries.yml. Its tag is the hash of every input that decides its bytes; published-engine.ready names the complete archive."
+
+      # The GPU-free CLI comes from the parallel windows-cli job (Build above). It finishes in
+      # ~35 min, long before this leg's ~90 min core build, so this normally finds it at once.
+      # Its job failing, or 30 min with no artifact, fails this leg: no package without its CLI.
+      - name: Wait for the GPU-free CLI (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          api="repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          for _ in $(seq 1 90); do
+            [ "$(gh api "$api/artifacts?name=core-cli-windows-x86_64" --jq .total_count)" -ge 1 ] && exit 0
+            state="$(gh api "$api/jobs?per_page=100" --jq '.jobs[] | select(.name == "core CLI (windows-x86_64)") | "\(.status) \(.conclusion)"')"
+            case "$state" in completed*) echo "::error::the CLI job ended ($state) without its artifact"; exit 1 ;; esac
+            sleep 20
+          done
+          echo "::error::no CLI artifact after 30 min"; exit 1
+      - name: Receive the GPU-free CLI (Windows)
+        if: runner.os == 'Windows'
+        uses: actions/download-artifact@v4
+        with:
+          name: core-cli-windows-x86_64
+          path: ${{ runner.temp }}/cli
 
       - name: Package
         id: package
@@ -406,12 +455,16 @@ jobs:
           stage="$RUNNER_TEMP/$name"
           mkdir -p "$stage"
           for bin in continuum-core-server continuum continuum-mcp forge-custodian; do
-            cp "$target_dir/release/$bin$exe" "$stage/"
+            from="$target_dir/release"
+            # A GPU leg's CLI is built by the windows-cli job (Build above).
+            [ "$RUNNER_OS" = Windows ] && [ "$bin" = continuum ] && from="$RUNNER_TEMP/cli"
+            cp "$from/$bin$exe" "$stage/"
           done
+          cp "$target_dir/release/livekit-bridge$exe" "$stage/"
           runtime_libs=""
           if [ "$RUNNER_OS" = Windows ]; then
             set +u; source tools/scripts/lib/windows-build-env.sh; set -u   # dumpbin and CUDA_PATH (no nounset, as in the Build step)
-            cp "$target_dir/release/livekit-bridge.exe" tools/scripts/start-livekit-windows.ps1 "$stage/"
+            cp tools/scripts/start-livekit-windows.ps1 "$stage/"
             cp -R "$RUNNER_TEMP/published-engine" "$stage/engine"
             # The same dependency owner used by the engine captures every bin,
             # including the first CLI and its non-OS VC/OpenMP redistributables.
@@ -425,7 +478,7 @@ jobs:
             # A downloaded binary must launch on a Mac that has nothing but macOS: every linked
             # library is the system's. Homebrew openssl (/usr/local or /opt/homebrew) was linked
             # until the cloud TTS crate left (card ab567967); this keeps anything like it out.
-            for bin in continuum-core-server continuum continuum-mcp forge-custodian; do
+            for bin in continuum-core-server continuum continuum-mcp forge-custodian livekit-bridge; do
               foreign="$(otool -L "$stage/$bin" | tail -n +2 | awk '{print $1}' | grep -vE '^(/usr/lib/|/System/)' || true)"
               if [ -n "$foreign" ]; then
                 echo "::error::$bin links libraries a plain Mac does not have:"; echo "$foreign"; exit 1
@@ -516,11 +569,85 @@ jobs:
           DIR: ${{ runner.temp }}
         run: GITHUB_SHA="$BUILD_SHA" bash "$GITHUB_WORKSPACE/tools/scripts/lib/publish-core-package.sh" publish "$DIR" "$NAME"
 
+  # The GPU-free `continuum` CLI of the Windows NVIDIA leg, built beside it instead of after it.
+  # The CLI must never link a GPU runtime (core-features.sh), so it has its own feature set,
+  # which recompiles the whole continuum-core library: 30m43s in series on run 49782199952.
+  # On its own runner it overlaps the leg's core build; the leg's Package step receives it.
+  windows-cli:
+    needs: publication-scope
+    if: ${{ !cancelled() && needs.publication-scope.outputs.publication != 'false' && (github.event_name == 'pull_request' || inputs.platform == 'windows-x86_64') }}
+    name: core CLI (windows-x86_64)
+    runs-on: windows-2022
+    # 30m43s of compile on run 49782199952, plus checkout and the CUDA tree restore.
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          submodules: recursive
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: ./.github/actions/build-revision
+        with:
+          build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
+      - name: Install Rust toolchain from rust-toolchain.toml
+        run: rustup show active-toolchain || rustup show
+      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS
+      # from it, so the CLI is compiled in the environment it is packaged with. Only the leg
+      # saves this cache.
+      - name: Restore the CUDA toolkit
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.continuum/cuda-toolkit
+          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
+      - name: Provision the CUDA toolkit
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ProgressPreference = 'SilentlyContinue'
+          . ./tools/scripts/lib/install-common.ps1
+          . ./tools/scripts/lib/win-modules.ps1
+          Mod-CUDA -BuildHost
+      - name: Cache cargo state
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: core-binaries-windows-x86_64-cli
+          cache-on-failure: true
+      - name: Build the CLI
+        shell: bash
+        env:
+          CONTINUUM_PORTABLE_CPU: "1"
+        run: |
+          set -euo pipefail
+          set +u; source tools/scripts/lib/windows-build-env.sh; set -u
+          source tools/scripts/lib/core-features.sh
+          CONTINUUM_NODE_FEATURES="$(published_node_features "Windows-NVIDIA x86_64")"
+          export CONTINUUM_NODE_FEATURES
+          select_core_features "Windows-NVIDIA x86_64"
+          echo "CLI features: '$CONTINUUM_CLI_FEATURES'"
+          # shellcheck disable=SC2086  # the feature string is split on purpose
+          cargo build --locked --manifest-path core/continuum-core/Cargo.toml --release --bin continuum $CONTINUUM_CLI_FEATURES
+          target_dir="$(cargo metadata --manifest-path core/continuum-core/Cargo.toml --format-version 1 --no-deps | python -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')"
+          mkdir -p "$RUNNER_TEMP/cli"
+          cp "$target_dir/release/continuum.exe" "$RUNNER_TEMP/cli/"
+      - name: Hand the CLI to the Windows leg
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-cli-windows-x86_64
+          path: ${{ runner.temp }}/cli/continuum.exe
+          if-no-files-found: error
+          retention-days: 1
+
   # The publish/republish owner's failure paths, proven with a fake gh on every run (PRs too):
   # a clean dispatch can't exercise them (Codex helper on #5043).
   publish-script-test:
     name: publish script failure paths
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -534,6 +661,7 @@ jobs:
     # published (715874db2 still shipped arm64). Only legs that were built have an artifact.
     if: ${{ !cancelled() && github.event_name != 'pull_request' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 30 # 28 s when nothing is owed; a leg it republishes uploads up to a package
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -553,8 +681,10 @@ jobs:
   prune:
     name: prune old canary releases
     needs: publish-check
-    if: ${{ !cancelled() && github.event_name != 'pull_request' }}
+    # One platform's run prunes for all: two at once would each delete what the other just did.
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && inputs.platform == 'macos-arm64' }}
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       GH_TOKEN: ${{ github.token }}
     steps:
@@ -571,28 +701,30 @@ jobs:
       # The engine's drain. A pruned engine is never a failure: a reader that loses it (even
       # mid-download) reads a miss and builds. Keeping the newest 3 keys means the current key
       # and the two before it (a pin bump or a runner-image change) still restore.
-      - name: Keep the newest 3 published engines
+      - name: Keep the newest 3 published engines, and of each platform's compiled ones
         run: |
           set -euo pipefail
-          gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
-            -q '[.[] | select(.tagName | startswith("engine-windows-"))] | sort_by(.createdAt) | reverse | .[3:][] | .tagName' \
-          | while read -r tag; do
+          for kind in engine-windows- native-llama-windows-x86_64- native-llama-macos-arm64- native-llama-macos-x86_64-; do
+            gh release list -R "$GITHUB_REPOSITORY" --limit 200 --json tagName,createdAt \
+              -q "[.[] | select(.tagName | startswith(\"$kind\"))] | sort_by(.createdAt) | reverse | .[3:][] | .tagName"
+          done | while read -r tag; do
               echo "pruning $tag"
               gh release delete "$tag" -R "$GITHUB_REPOSITORY" --yes --cleanup-tag
             done
 
   admit-next:
     name: admit latest canary after publication
-    needs: [build, publish-check, publish-script-test, prune]
+    needs: [build, publish-check, publish-script-test]
     if: >-
       success() && github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/canary' &&
       vars.CORE_BINARIES_HOURLY_ENABLED == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 10 # it holds the one admission: hung, no platform builds again
     permissions:
       contents: read
       actions: write
     # Same admission mutex as cron/check completion. The next build remains queued
-    # behind this workflow's existing canary concurrency group until we finish.
+    # behind this platform's canary concurrency group until we finish.
     concurrency:
       group: core-binaries-hourly-dispatch
       cancel-in-progress: false
@@ -609,3 +741,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           DRY_RUN: 'false'
           PUBLICATION_COMPLETION_KEY: ${{ inputs.build_key }}
+          PUBLICATION_COMPLETION_PLATFORM: ${{ inputs.platform }}

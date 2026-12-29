@@ -74,6 +74,21 @@ pub enum Staged {
     Unmeasured { root: String, why: String },
 }
 
+/// An obligation whose verdict has ALREADY LANDED at the seam: the whole card plus the outcome
+/// and time of the verdict that decided it. A landed verdict never changes a card —
+/// `WorkSubmissionReviewed` only joins the projection's own review list (airc apply.rs) — so this
+/// is read from that list, as whole structs, and never inferred from card state (the BoardSnapshot
+/// rule). Card ded4bd84: an obligation is owed until the verdict lands; after that it is at most
+/// "awaiting merge", said so.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettledObligation {
+    pub card: airc_lib::WorkCard,
+    /// The outcome of the newest accepted verdict on the obligation as it stands — hers when she
+    /// owed the review, anyone's when the verdict was owed to her.
+    pub outcome: airc_work::WorkReviewOutcome,
+    pub at_ms: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Handoff {
     pub written_ms: u64,
@@ -92,6 +107,15 @@ pub struct Handoff {
     pub staged: Option<Staged>,
     /// Review cards she holds (owed by her) and her own cards in Review (owed to her).
     pub obligations: Vec<airc_lib::WorkCard>,
+    /// Obligations whose verdict has already landed at the seam, each with the outcome that decided it
+    /// (a Failed one on her own card renders as the send-back it is — Fable's send-back of 04938ae4).
+    /// The record rides in VolatileSnapshot, which has NO version to bump: its documented compatibility
+    /// is additive `serde(default)` fields — "None on snapshots from before this field" describes every
+    /// field of the snapshot, including `handoff` itself — and the only version-guarded format nearby
+    /// (the checkpoint-adoption plan) guards its own file. An older saved record therefore reads with
+    /// this empty; said in the PR as well.
+    #[serde(default)]
+    pub settled_obligations: Vec<SettledObligation>,
 }
 
 /// What her turns stamp here as they go, so the seam composes from memory in microseconds.
@@ -103,7 +127,10 @@ struct Seed {
     /// acts ran after the note, so `next_test` may be stale (Kimi's #4).
     rooted_at_ms: Option<u64>,
     ledger: Option<CardLedger>,
+    /// The newest ledger she wrote for each card in this life: a note that says the same again publishes nothing.
+    noted: HashMap<Uuid, CardLedger>,
     obligations: Vec<airc_lib::WorkCard>,
+    settled_obligations: Vec<SettledObligation>,
 }
 
 static SEEDS: Mutex<Option<HashMap<Uuid, Seed>>> = Mutex::new(None);
@@ -131,7 +158,15 @@ pub fn note_held(persona: Uuid, room: Option<Uuid>, card: &airc_lib::WorkCard, n
 
 /// She wrote a ledger (`work/note`): kept whole so the seam never re-reads the wall.
 pub fn note_ledger(persona: Uuid, ledger: &CardLedger) {
-    with_seed(persona, |s| s.ledger = Some(ledger.clone()));
+    with_seed(persona, |s| {
+        s.ledger = Some(ledger.clone());
+        s.noted.insert(ledger.card_id, ledger.clone());
+    });
+}
+
+/// When she already wrote a ledger saying the same about the same card in this life, the time she wrote it.
+pub fn noted_already(persona: Uuid, ledger: &CardLedger) -> Option<u64> {
+    with_seed(persona, |s| s.noted.get(&ledger.card_id).filter(|noted| noted.says_the_same(ledger)).map(|noted| noted.at_ms))
 }
 
 /// The focus owner released the card hands; retained notes keep their own identity.
@@ -148,24 +183,49 @@ pub fn note_unbound(persona: Uuid) {
 /// claimable, not settled) — one definition of "held". A walk that no longer finds the
 /// bound claim CLEARS it: a card she released, that merged, or whose lease lapsed
 /// must not ride into the next life as "you were working X" (Cormac on
-/// #4407). Her cards in Review and the review cards she holds are obligations.
-pub fn note_owned(persona: Uuid, owned: &[(airc_lib::Room, airc_lib::WorkCard)], now_ms: u64) {
+/// #4407). Her cards in Review and the review cards she holds are obligations — but an
+/// obligation is owed only until its verdict lands. A landed verdict never changes a card:
+/// `WorkSubmissionReviewed` only joins the projection's own review list, and the review card
+/// stays open until its PR merges (Cormac 3f865484; M5 2026-12-28: her verdict filed at 12:04Z,
+/// seam handoffs at 12:42Z and 13:16Z still listing it as owed — card ded4bd84). So `verdicts` —
+/// the SAME board read's accepted reviews, whole — is consulted here: a landed verdict moves the
+/// obligation to `settled_obligations`, rendered "awaiting merge at most". Never infer a verdict
+/// from card state.
+pub fn note_owned(
+    persona: Uuid,
+    owned: &[(airc_lib::Room, airc_lib::WorkCard)],
+    verdicts: &[airc_work::WorkSubmissionReview],
+    now_ms: u64,
+) {
     use airc_work::model::CardState;
     let held = crate::card_holder::held_of_owned(owned.to_vec(), now_ms);
-    let mut obligations: Vec<airc_lib::WorkCard> = owned
-        .iter()
-        .filter(|(_, card)| matches!(card.state, CardState::Review))
-        .map(|(_, card)| card.clone())
-        .collect();
-    obligations.extend(
-        held.iter()
-            .filter(|(_, card)| card.reviews.is_some())
-            .map(|(_, card)| card.clone()),
-    );
+    let mut obligations: Vec<airc_lib::WorkCard> = Vec::new();
+    let mut settled: Vec<SettledObligation> = Vec::new();
+    // Her cards in Review — owed TO her until a verdict lands on the card's LATEST submission
+    // (a verdict on one anyone has since superseded is never the answer; held_work's rule).
+    for (_, card) in owned.iter().filter(|(_, card)| matches!(card.state, CardState::Review)) {
+        match newest_verdict(verdicts, |review| {
+            review.card_id == card.card_id
+                && card.latest_submission().is_some_and(|latest| review.submission_id == latest.submission_id)
+        }) {
+            Some(review) => settled.push(SettledObligation { card: card.clone(), outcome: review.outcome, at_ms: review.reviewed_at_ms }),
+            None => obligations.push(card.clone()),
+        }
+    }
+    // Review cards she holds — owed BY her until a verdict lands on them. Only THIS review card's
+    // own id settles it: review_card_id names the exact submission's review, while a verdict naming
+    // the work card could belong to an older submission's review card (Fable on 59cd70ed).
+    for (_, card) in held.iter().filter(|(_, card)| card.reviews.is_some()) {
+        match newest_verdict(verdicts, |review| review.review_card_id == card.card_id) {
+            Some(review) => settled.push(SettledObligation { card: card.clone(), outcome: review.outcome, at_ms: review.reviewed_at_ms }),
+            None => obligations.push(card.clone()),
+        }
+    }
     // Dedup by card id across the whole list (a card can be both in Review and held as
-    // a review), not adjacent-only.
+    // a review), not adjacent-only; a decided obligation never rides as owed.
     let mut seen = std::collections::HashSet::new();
     obligations.retain(|card| seen.insert(card.card_id));
+    settled.retain(|entry| seen.insert(entry.card.card_id));
     with_seed(persona, |s| {
         // The board refreshes ownership; it does not root hands. Preserve the exact
         // bound claim or clear it, never pair another held card with this checkout.
@@ -190,7 +250,20 @@ pub fn note_owned(persona: Uuid, owned: &[(airc_lib::Room, airc_lib::WorkCard)],
             }
         }
         s.obligations = obligations;
+        s.settled_obligations = settled;
     });
+}
+
+/// PURE: the newest accepted verdict in `verdicts` matching `on`, equal times ordered by review
+/// id so every read picks the same one (held_work's rule, same board list).
+fn newest_verdict<'a>(
+    verdicts: &'a [airc_work::WorkSubmissionReview],
+    on: impl Fn(&airc_work::WorkSubmissionReview) -> bool,
+) -> Option<&'a airc_work::WorkSubmissionReview> {
+    verdicts
+        .iter()
+        .filter(|review| on(review))
+        .max_by_key(|review| (review.reviewed_at_ms, review.review_id.as_uuid()))
 }
 
 /// On wake: the previous life's record re-seeds this one, so a ledger written before the
@@ -202,6 +275,7 @@ pub fn reload(persona: Uuid, previous: &Handoff) {
         s.rooted_at_ms = None;
         s.ledger = previous.ledger.clone();
         s.obligations = previous.obligations.clone();
+        s.settled_obligations = previous.settled_obligations.clone();
     });
 }
 
@@ -276,6 +350,7 @@ pub fn compose(
             },
         }),
         obligations: seed.obligations,
+        settled_obligations: seed.settled_obligations,
     })
 }
 
@@ -378,24 +453,6 @@ fn git_bounded(
     }
 }
 
-/// PURE: a lease edge as she reads it, relative to now (card 5d447195: twice on 2026-09-28
-/// and again on 09-29 Kimi converted the raw Unix ms in this line to wall time by hand).
-/// The line is PINNED and outlives the moment it was written (Cormac on #4583), so every
-/// relative time carries its absolute anchor: "has ~5 min left (until 14:32Z)".
-fn lease_phrase(expires_at_ms: u64, now_ms: u64) -> String {
-    let until = clock(expires_at_ms);
-    if expires_at_ms > now_ms {
-        let mins = (expires_at_ms - now_ms) / 60_000;
-        if mins == 0 {
-            format!("has under a minute left (until {until})")
-        } else {
-            format!("has ~{mins} min left (until {until})")
-        }
-    } else {
-        format!("lapsed {}", ago_phrase(expires_at_ms, now_ms))
-    }
-}
-
 /// PURE: how long before `now_ms` something happened, in words, with its clock time.
 fn ago_phrase(at_ms: u64, now_ms: u64) -> String {
     let at = clock(at_ms);
@@ -456,13 +513,19 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             let id8 = airc_core::shown_id::shown_form(card.card_id.as_uuid());
             let claim =
                 match (card.claim_id, card.claim_expires_at_ms) {
-                    (Some(c), Some(exp)) => {
-                        format!(
-                    "claim {} whose lease {} — holding is UNVERIFIED until the board answers",
-                    airc_core::shown_id::shown_form(c.as_uuid()),
-                    lease_phrase(exp, now_ms)
-                )
-                    }
+                    // A claim still held at the seam renews itself while she works (the renewal
+                    // pump, `persona_airc_runtime`): a countdown here was one she acted on forever
+                    // (the M5, 2026-12-01 05:30-05:49Z: Atlas, 17 work/heartbeat calls after "~23 min
+                    // left"). Only a lapse is a fact about her lease worth stating.
+                    (Some(c), Some(exp)) if exp > now_ms => format!(
+                        "claim {} held at stop (a held claim renews itself while you work) — holding is UNVERIFIED until the board answers",
+                        airc_core::shown_id::shown_form(c.as_uuid())
+                    ),
+                    (Some(c), Some(exp)) => format!(
+                        "claim {} whose lease lapsed {} — holding is UNVERIFIED until the board answers",
+                        airc_core::shown_id::shown_form(c.as_uuid()),
+                        ago_phrase(exp, now_ms)
+                    ),
                     (Some(c), None) => format!(
                         "claim {} with no lease edge recorded",
                         airc_core::shown_id::shown_form(c.as_uuid())
@@ -543,6 +606,37 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
             out.push_str(&format!("\n   - {who} {id8} ({})", card.title.trim()));
         }
     }
+    // A FAILED verdict on HER card is the one landed verdict that still owes an act — the fix and a
+    // resubmission (Fable's send-back of 04938ae4): it gets its own line, never under "nothing owed".
+    // The review-card half stays settled whatever its outcome: her filed verdict settles what she owed.
+    let decided: Vec<&SettledObligation> = h
+        .settled_obligations
+        .iter()
+        .filter(|s| s.card.reviews.is_some() || s.outcome != airc_work::WorkReviewOutcome::Failed)
+        .collect();
+    let send_backs: Vec<&SettledObligation> = h
+        .settled_obligations
+        .iter()
+        .filter(|s| s.card.reviews.is_none() && s.outcome == airc_work::WorkReviewOutcome::Failed)
+        .collect();
+    if !decided.is_empty() {
+        out.push_str("\n  Obligations already decided at the seam — nothing owed, do not re-act on them:");
+        for settled in decided {
+            let id8 = airc_core::shown_id::shown_form(settled.card.card_id.as_uuid());
+            if settled.card.reviews.is_some() {
+                out.push_str(&format!("\n   - review card {id8} ({}): a {:?} verdict landed {} — it waits on merge or closure at most; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
+            } else {
+                out.push_str(&format!("\n   - your card {id8} ({}): a {:?} verdict landed {} — what follows (merge or resubmission) is the board's to say; you owe nothing more.", settled.card.title.trim(), settled.outcome, ago_phrase(settled.at_ms, now_ms)));
+            }
+        }
+    }
+    if !send_backs.is_empty() {
+        out.push_str("\n  A verdict landed that DOES owe you an act:");
+        for settled in send_backs {
+            let id8 = airc_core::shown_id::shown_form(settled.card.card_id.as_uuid());
+            out.push_str(&format!("\n   - your card {id8} ({}): a Failed verdict landed {} — you owe the fix and a resubmission; re-read the review before acting.", settled.card.title.trim(), ago_phrase(settled.at_ms, now_ms)));
+        }
+    }
     out.push_str(
         "\n  Before ANY resumption act: work/list and check your claim — this record is your \
          state at stop, and the board moved while you were dark.",
@@ -551,363 +645,4 @@ pub fn render_on_wake(h: &Handoff, current_build: &str, now_ms: u64) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use airc_core::PeerId;
-
-    fn card(state: airc_work::model::CardState, reviews: bool) -> airc_lib::WorkCard {
-        airc_lib::WorkCard {
-            card_id: airc_lib::WorkCardId::from_uuid(Uuid::from_u128(7)),
-            repo: airc_work::RepoId::new("acme/repo").expect("repo id"),
-            title: "fix the thing".into(),
-            body: None,
-            priority: airc_work::model::Priority::P1,
-            lane_id: None,
-            state,
-            owner: Some(PeerId::from_u128(1)),
-            claim_id: Some(airc_work::ClaimId::from_uuid(Uuid::from_u128(9))),
-            claim_provenance: None,
-            claim_expires_at_ms: Some(2_000),
-            last_heartbeat_at_ms: Some(1_000),
-            pull_request: None,
-            created_by: PeerId::from_u128(1),
-            created_at_ms: 0,
-            updated_at_ms: 0,
-            reviews: reviews.then(|| airc_lib::WorkCardId::from_uuid(Uuid::from_u128(8))),
-            submissions: vec![],
-            last_submission_rejection: None,
-        }
-    }
-
-    fn ledger(at_ms: u64) -> CardLedger {
-        CardLedger {
-            card_id: Uuid::from_u128(7),
-            known: vec![],
-            hypotheses: vec![],
-            unknown: String::new(),
-            next_test: "run the failing test".into(),
-            decided_fix: None,
-            at_ms,
-            by: Uuid::from_u128(1),
-        }
-    }
-
-    // what this catches: the record carries the WHOLE card and ledger the turn stamped (never a
-    // subset), flags a ledger that acts postdate, and is None for a citizen at home with nothing.
-    #[test]
-    fn the_seam_composes_whole_structs_from_what_the_turn_stamped() {
-        let me = Uuid::from_u128(101);
-        assert!(compose(me, TornBy::Stop, None, None, 5_000).is_none());
-        note_held(
-            me,
-            None,
-            &card(airc_work::model::CardState::InProgress, false),
-            2_500,
-        );
-        note_ledger(me, &ledger(3_000));
-        let fresh = compose(me, TornBy::Stop, None, None, 5_000).expect("held work hands off");
-        assert_eq!(
-            fresh.card.as_ref().map(|c| c.claim_expires_at_ms),
-            Some(Some(2_000))
-        );
-        assert_eq!(
-            fresh.ledger.as_ref().map(|l| l.next_test.as_str()),
-            Some("run the failing test")
-        );
-        assert!(
-            !fresh.acts_after_ledger,
-            "the note at 3000 was written after the rooting at 2500"
-        );
-        note_held(
-            me,
-            None,
-            &card(airc_work::model::CardState::InProgress, false),
-            4_000,
-        );
-        let stale = compose(me, TornBy::Stop, None, None, 5_000).expect("held");
-        assert!(
-            stale.acts_after_ledger,
-            "a work turn rooted at 4000 postdates the note at 3000"
-        );
-    }
-
-    // what this catches: the seam walk partitions whole cards — a live-held work card is
-    // `card`, a review card she holds and her card in Review are obligations, never dropped.
-    #[test]
-    fn owned_cards_partition_into_the_held_card_and_obligations() {
-        let me = Uuid::from_u128(102);
-        let room = airc_lib::Room {
-            version: 1,
-            name: "r".into(),
-            wire: std::path::PathBuf::new(),
-            channel: airc_core::RoomId::from_uuid(Uuid::from_u128(55)),
-            joined_at_ms: 0,
-        };
-        // Three DISTINCT cards: the record dedups obligations by card id.
-        let mut in_progress = card(airc_work::model::CardState::InProgress, false);
-        in_progress.card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(71));
-        let mut in_review = card(airc_work::model::CardState::Review, false);
-        in_review.card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(72));
-        let mut review_held = card(airc_work::model::CardState::Claimed, true);
-        review_held.card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(73));
-        let owned = vec![
-            (room.clone(), in_review),
-            (room.clone(), review_held),
-            (room.clone(), in_progress.clone()),
-        ];
-        note_held(me, None, &in_progress, 1_400);
-        note_owned(me, &owned, 1_500);
-        let h = compose(me, TornBy::Periodic, None, None, 9_000).expect("held");
-        assert_eq!(h.room, Some(Uuid::from_u128(55)));
-        assert_eq!(
-            h.card.map(|c| c.state),
-            Some(airc_work::model::CardState::InProgress)
-        );
-        assert_eq!(h.obligations.len(), 2);
-    }
-
-    // what this catches (81097858): an older held card/ledger replacing the card whose
-    // checkout was bound, and a renewed claim masquerading as the previous hands.
-    #[test]
-    fn renewal_refreshes_bound_claim_without_selecting_another_task() {
-        let me = Uuid::from_u128(110);
-        let room = airc_lib::Room {
-            version: 1,
-            name: "r".into(),
-            wire: std::path::PathBuf::new(),
-            channel: airc_core::RoomId::from_uuid(Uuid::from_u128(56)),
-            joined_at_ms: 0,
-        };
-        let older = card(airc_work::model::CardState::Review, false);
-        let mut current = card(airc_work::model::CardState::InProgress, false);
-        current.card_id = airc_lib::WorkCardId::from_uuid(Uuid::from_u128(74));
-        note_ledger(me, &ledger(1_000));
-        note_held(me, None, &current, 1_200);
-        current.claim_expires_at_ms = Some(3_000);
-        let mut owned = vec![(room.clone(), older), (room, current.clone())];
-        note_owned(me, &owned, 1_500);
-        let root = std::path::Path::new("current-checkout");
-        let h = compose(me, TornBy::Periodic, Some(root), None, 1_600).expect("bound");
-        assert_eq!(h.card, Some(current.clone()));
-        assert_eq!(
-            h.ledger,
-            Some(ledger(1_000)),
-            "retain the note with its own identity"
-        );
-        assert!(render_on_wake(&h, "abc", 1_600).contains("(not the bound card)"));
-        owned[1].1.claim_id = Some(airc_work::ClaimId::from_uuid(Uuid::from_u128(100)));
-        note_owned(me, &owned, 1_700);
-        let h = compose(me, TornBy::Periodic, Some(root), None, 1_800).expect("staged");
-        assert!(
-            h.card.is_none(),
-            "a different claim has not bound these hands"
-        );
-        assert!(
-            h.staged.is_some(),
-            "retain the checkout evidence without inventing a task"
-        );
-        // A failed card bind leaving this intact is persona's to test (card_hands moved up):
-        // `a_failed_bind_keeps_the_bound_card_in_the_handoff`.
-        note_held(me, None, &current, 1_850);
-        assert_eq!(
-            compose(me, TornBy::Periodic, Some(root), None, 1_875)
-                .expect("bound")
-                .card,
-            Some(current)
-        );
-        note_unbound(me);
-        assert!(compose(me, TornBy::Periodic, None, None, 1_900)
-            .expect("ledger retained")
-            .card
-            .is_none());
-    }
-
-    // what this catches (Cormac on #4407): a card she no longer holds must not ride into the
-    // next life. After a rooting stamped it, a seam walk that shows no hold CLEARS it, and
-    // the wake line says she held no card instead of naming finished work.
-    #[test]
-    fn a_walk_with_no_hold_clears_the_card_she_once_rooted_at() {
-        let me = Uuid::from_u128(104);
-        note_held(
-            me,
-            None,
-            &card(airc_work::model::CardState::InProgress, false),
-            1_000,
-        );
-        assert!(compose(me, TornBy::Stop, None, None, 2_000)
-            .expect("held")
-            .card
-            .is_some());
-        note_owned(me, &[], 2_000);
-        note_ledger(me, &ledger(1_500));
-        let h = compose(me, TornBy::Stop, None, None, 3_000).expect("a ledger still hands off");
-        assert!(h.card.is_none(), "the walk is the freshest truth");
-        assert!(!h.acts_after_ledger, "no rooting survives the clear");
-        let line = render_on_wake(&h, "abc", 3_000);
-        assert!(line.contains("You held no card at the seam"), "{line}");
-    }
-
-    // what this catches (Cormac on #4407): a deploy claim abandoned by a reboot that died
-    // must read as a plain STOP at the seam, not as "a deploy did NOT land"; a claim whose
-    // owner is alive is a Deploy, whole; a periodic write is Periodic whatever the file says.
-    #[test]
-    fn a_dead_owners_claim_is_a_stop_and_a_live_owners_claim_is_a_deploy() {
-        let root = std::env::temp_dir().join(format!("handoff-claim-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&root).expect("temp root");
-        let now_ms = 10_000_000;
-        let dead = DeployClaim {
-            pid: 2_147_483_000, // no such process
-            started_ms: now_ms - 1_000,
-            target_sha: "deadbeef00".into(),
-            renewed_ms: 0,
-            progress_ms: 0,
-        };
-        continuum_cli_lifecycle::deploy_claim::write(&root, &dead).expect("claim written");
-        assert_eq!(
-            torn_by_for(SaveReason::Seam, Some(&root), now_ms),
-            TornBy::Stop
-        );
-        assert_eq!(
-            torn_by_for(SaveReason::Periodic, Some(&root), now_ms),
-            TornBy::Periodic
-        );
-        let live = DeployClaim {
-            pid: std::process::id() as i32,
-            started_ms: now_ms - 1_000,
-            target_sha: "cafef00d00".into(),
-            renewed_ms: 0,
-            progress_ms: 0,
-        };
-        continuum_cli_lifecycle::deploy_claim::write(&root, &live).expect("claim written");
-        assert_eq!(
-            torn_by_for(SaveReason::Seam, Some(&root), now_ms),
-            TornBy::Deploy(live)
-        );
-        assert_eq!(torn_by_for(SaveReason::Seam, None, now_ms), TornBy::Stop);
-        let _ = std::fs::remove_dir_all(&root);
-    }
-
-    // what this catches (Kimi's #1, the Aris shape: live work reading as lapsed): the record
-    // carries her claim id and lease edge — on the WHOLE card, never re-picked — and the
-    // wake line names both and says holding is UNVERIFIED until the board answers.
-    #[test]
-    fn the_wake_line_names_the_claim_and_its_lease_edge_and_calls_holding_unverified() {
-        let me = Uuid::from_u128(105);
-        note_held(
-            me,
-            None,
-            &card(airc_work::model::CardState::InProgress, false),
-            1_000,
-        );
-        let h = compose(me, TornBy::Stop, None, None, 2_000).expect("held");
-        let held = h.card.as_ref().expect("the whole card rides in the record");
-        assert_eq!(held.claim_id.map(|c| c.as_uuid()), Some(Uuid::from_u128(9)));
-        assert_eq!(held.claim_expires_at_ms, Some(2_000));
-        let line = render_on_wake(&h, "abc", 2_000);
-        assert!(line.contains("claim 00000000"), "{line}");
-        // The lease edge reads as time relative to now, never raw Unix ms (card 5d447195).
-        assert!(
-            line.contains("lapsed under a minute ago (at 1970-01-01 00:00Z)"),
-            "{line}"
-        );
-        assert!(!line.contains("Unix ms"), "{line}");
-        // Pinned lines outlive their moment (Cormac on #4583): each carries its clock anchor.
-        assert_eq!(
-            super::lease_phrase(2_000 + 5 * 60_000, 2_000),
-            "has ~5 min left (until 1970-01-01 00:05Z)"
-        );
-        assert_eq!(
-            super::ago_phrase(0, 3 * 60 * 60_000),
-            "~3 h ago (at 1970-01-01 00:00Z)"
-        );
-        assert!(
-            line.contains("holding is UNVERIFIED until the board answers"),
-            "{line}"
-        );
-        // Regression f428279d: Kimi woke with the oldest candidate called "latest".
-        // AIRC orders by accepted transcript events, not publisher clocks. Exercise the
-        // same selector used by review consumers with the newer event's clock behind.
-        assert!(
-            !line.contains("Latest submission on it"),
-            "an empty card invents no candidate"
-        );
-        let mut h = h;
-        let held = h.card.as_mut().expect("held card");
-        let newer = airc_work::WorkSubmission {
-            submission_id: airc_work::SubmissionId::from_uuid(Uuid::from_u128(201)),
-            card_id: held.card_id,
-            claim_id: held.claim_id.expect("claim"),
-            instance: "card".into(),
-            base_sha: airc_work::GitObjectId::new("a".repeat(40)).expect("base"),
-            head: airc_work::SubmissionHead::Unrecorded,
-            artifact: airc_blobs::MediaRef {
-                hash: airc_blobs::ContentHash::from_bytes(b"corrected patch"),
-                size_bytes: 15,
-                mime: Some("text/x-patch".into()),
-            },
-            publisher: held.owner.expect("owner"),
-            submitted_at_ms: 1_000,
-        };
-        let mut older = newer.clone();
-        older.submission_id = airc_work::SubmissionId::from_uuid(Uuid::from_u128(202));
-        older.submitted_at_ms = 1_500;
-        held.submissions = vec![newer.clone(), older.clone()];
-        let line = render_on_wake(&h, "abc", 2_000);
-        assert!(
-            line.contains(&format!(
-                "Latest submission on it: {},",
-                newer.submission_id
-            )),
-            "{line}"
-        );
-        assert!(
-            !line.contains(&older.submission_id.to_string()),
-            "the obsolete candidate must not be named latest: {line}"
-        );
-    }
-
-    // what this catches (Kimi's #3 and #5): a deploy that did not land is SAID, a landed one
-    // is said, the age is rendered, and the render ends by mandating the board diff.
-    #[test]
-    fn the_wake_line_says_whether_the_deploy_landed_and_mandates_a_board_read() {
-        let claim = DeployClaim {
-            pid: 1,
-            started_ms: 0,
-            target_sha: "abcdef123456789".into(),
-            renewed_ms: 0,
-            progress_ms: 0,
-        };
-        let h = Handoff {
-            written_ms: 60_000,
-            build_sha: "old".into(),
-            torn_by: TornBy::Deploy(claim),
-            room: None,
-            card: None,
-            ledger: None,
-            acts_after_ledger: false,
-            staged: None,
-            obligations: vec![],
-        };
-        let landed = render_on_wake(&h, "abcdef123", 60_000 + 5 * 60_000);
-        assert!(landed.contains("LANDED"), "{landed}");
-        assert!(landed.contains("~5 min ago"), "{landed}");
-        assert!(
-            landed.ends_with("the board moved while you were dark."),
-            "{landed}"
-        );
-        let missed = render_on_wake(&h, "fffff0000", 60_000);
-        assert!(missed.contains("did NOT land"), "{missed}");
-        assert!(missed.contains("running fffff0000"), "{missed}");
-    }
-
-    // what this catches: a root that is not a git tree renders as UNMEASURED with its reason,
-    // never as a clean tree.
-    #[test]
-    fn a_root_that_cannot_be_read_is_unmeasured_not_clean() {
-        let dir = std::env::temp_dir().join(format!("handoff-not-git-{}", Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).expect("temp dir");
-        let staged = staged_state(&dir, std::time::Instant::now() + STAGED_READ_BOUND);
-        assert!(matches!(staged, Staged::Unmeasured { .. }), "{staged:?}");
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
+mod tests;

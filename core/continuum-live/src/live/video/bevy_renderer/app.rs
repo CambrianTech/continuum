@@ -27,10 +27,16 @@ pub(super) fn run_bevy_app(
     ready_flag: Arc<std::sync::atomic::AtomicBool>,
     memory_stats: Arc<BevyMemoryStats>,
 ) {
-    let asset_base = std::env::current_dir()
-        .unwrap_or_default()
-        .to_string_lossy()
-        .to_string();
+    // Assets are named relative to the working directory. With none there is no place to load
+    // an avatar from: the renderer does not start, `ready` stays false and its starter reports
+    // it not ready (api.rs), where an empty base would have looked for them somewhere else.
+    let asset_base = match std::env::current_dir() {
+        Ok(dir) => dir.to_string_lossy().to_string(),
+        Err(e) => {
+            crate::runtime::logger("bevy").error(&format!("avatar renderer not started: no working directory to load assets from: {e}"));
+            return;
+        }
+    };
 
     let mut app = App::new();
     app.insert_resource(CommandChannel(command_rx))
@@ -65,11 +71,11 @@ pub(super) fn run_bevy_app(
         .add_plugins(ScheduleRunnerPlugin::run_loop(Duration::from_secs_f64(
             1.0 / AVATAR_FPS,
         )));
-    // GPU bridge: Metal compute shader for zero-copy RGBA→NV12 on macOS.
-    #[cfg(all(feature = "livekit-webrtc", target_os = "macos"))]
+    // GPU bridge: Metal compute shader for zero-copy RGBA→NV12, in a build with the `metal` backend.
+    #[cfg(all(feature = "livekit-webrtc", feature = "metal"))]
     app.add_plugins(super::super::metal_gpu_convert::GpuConvertPlugin);
     // wgpu compute shader for GPU RGBA→I420 conversion (cross-platform: Vulkan/DX12/Metal).
-    // On macOS this is a fallback behind the Metal IOSurface path.
+    // In a `metal` build this is a fallback behind the Metal IOSurface path.
     // On Windows/Linux this is the PRIMARY GPU path.
     app.add_plugins(super::super::wgpu_gpu_convert::WgpuGpuConvertPlugin);
     app.register_type::<bevy::transform::components::TransformTreeChanged>()

@@ -13,25 +13,16 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 try {
-    # The service lifecycle serializes launches. Preserve the previous attempt
-    # before Start-Process truncates its redirects (including during rollback).
-    $previousLogs = @('service.out.log', 'service.err.log') | Where-Object {
-        Test-Path -LiteralPath (Join-Path $LogDirectory $_) -PathType Leaf
-    }
-    if ($previousLogs.Count -gt 0) {
-        $attempt = Join-Path $LogDirectory ('service-attempts/' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ') + '-' + [guid]::NewGuid().ToString('N'))
-        New-Item -ItemType Directory -Path $attempt -ErrorAction Stop | Out-Null
-        foreach ($name in $previousLogs) {
-            Move-Item -LiteralPath (Join-Path $LogDirectory $name) -Destination (Join-Path $attempt $name) -ErrorAction Stop
-        }
-        Write-Output "Previous service output preserved at $attempt"
-    }
+    # Warm descendants can retain inherited log handles after the service host exits.
+    # Give each launch its own files so restart and rollback preserve every attempt.
+    $attempt = Join-Path $LogDirectory ('service-attempts/' + [DateTime]::UtcNow.ToString('yyyyMMddTHHmmssfffffffZ') + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $attempt -ErrorAction Stop | Out-Null
+    Write-Output "Service output at $attempt"
     if ($PSCmdlet.ParameterSetName -eq 'Native') {
         # Prebuilt handoff bypasses start-server.sh. Use this release's media
         # artifacts so normal boot and Scheduler recovery start the same rail.
         $mediaScript = Join-Path $PSScriptRoot 'start-livekit-windows.ps1'
-        $mediaBridge = Join-Path $PSScriptRoot 'livekit-bridge.exe'
-        if ((Test-Path -LiteralPath $mediaScript) -and (Test-Path -LiteralPath $mediaBridge)) {
+        if (Test-Path -LiteralPath $mediaScript) {
             try {
                 # Installed slots carry the same payload resolver as the installer.
                 # A source invocation uses its original lib location; neither path
@@ -42,7 +33,7 @@ try {
                 }
                 . $payloadPaths
                 $payloadRoot = Get-ManagedPayloadRoot -HomeRoot (Join-Path $env:USERPROFILE '.continuum')
-                & $mediaScript -BridgeBinary $mediaBridge -LivekitServerBinary (Join-Path $payloadRoot 'bin/livekit-server.exe')
+                & $mediaScript -LivekitServerBinary (Join-Path $payloadRoot 'bin/livekit-server.exe')
             }
             catch { Write-Warning "Live media startup failed: $_" }
         } else {
@@ -58,8 +49,8 @@ try {
     $process = Start-Process -FilePath $program `
         -ArgumentList $childArguments `
         -WindowStyle Hidden -PassThru `
-        -RedirectStandardOutput (Join-Path $LogDirectory 'service.out.log') `
-        -RedirectStandardError (Join-Path $LogDirectory 'service.err.log')
+        -RedirectStandardOutput (Join-Path $attempt 'service.out.log') `
+        -RedirectStandardError (Join-Path $attempt 'service.err.log')
     # Start-Process -Wait waits the entire descendant tree on Windows. Warm
     # inference lanes deliberately survive a core handoff. Wait for this host
     # alone, pinning its handle so PowerShell 5.1 retains the true exit code.

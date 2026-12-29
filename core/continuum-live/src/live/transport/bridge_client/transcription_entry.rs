@@ -31,17 +31,9 @@ pub(super) struct PendingRequest {
 ///   caller behind a 30s control timeout — media must never starve, and stale
 ///   media is garbage anyway.
 pub struct LiveKitAgentManager {
-    /// Shared write access to the bridge socket (control writes + media pump).
-    pub(super) writer: Arc<Mutex<Option<UnixStream>>>,
-    /// Pending command responses keyed by request_id.
-    pub(super) pending: Arc<Mutex<HashMap<u64, Arc<PendingRequest>>>>,
-    /// Media-plane queue head. Replaced on every reconnect; the old pump thread
-    /// exits when its receiver disconnects.
-    pub(super) media_tx: Mutex<Option<std::sync::mpsc::SyncSender<MediaFrame>>>,
-    /// Outbound binary media channels: (call, user, kind) → channel, bound once
-    /// via `OpenMediaOut` — identity leaves the frame path entirely.
-    pub(super) out_channels: Mutex<std::collections::HashMap<(String, String, u8), u16>>,
-    pub(super) next_out_channel: AtomicU64,
+    /// The connection to the bridge, if there is one, and the start of it under way (`one_start`). A connection that
+    /// ended is replaced at the next command; nothing of it is reused (`connection`).
+    pub(super) link: super::one_start::Link,
     /// Frames dropped because the media queue was full (bridge stalled). Loud
     /// via rate-limited warn in [`Self::send_media`]; MUST stay 0 steady-state.
     pub(super) media_dropped: Arc<AtomicU64>,
@@ -49,16 +41,12 @@ pub struct LiveKitAgentManager {
     pub(super) enqueue_tally: Mutex<super::super::pump_tally::PumpTally>,
     /// Drop-side per-second tally (same rule: a summary, never a row per frame).
     pub(super) drop_tally: Mutex<super::super::pump_tally::PumpTally>,
-    /// Bridge socket path.
-    pub(super) bridge_socket_path: String,
-    /// LiveKit URL (for logging only — bridge has the actual connection).
-    pub(super) livekit_url: String,
-    /// Request ID counter.
-    pub(super) next_request_id: AtomicU64,
     /// Transcription buffer (populated by event handler).
     pub(super) transcription_buffer: TranscriptionBuffer,
-    /// Whether the reader thread is running.
-    pub(super) reader_started: Mutex<bool>,
+    /// Said when what the bridge is owed for its listener rooms may have changed (`listener_rooms`).
+    pub(super) changed: Arc<Changed>,
+    /// What was sent to be said and has not been answered (`playout`).
+    pub(super) unheard: Unheard,
 }
 
 /// One queued media-plane frame on the BINARY plane (2026-09-01): a fixed
@@ -107,12 +95,6 @@ impl MediaFrame {
         8 + self.dims.map_or(0, |_| 4) + self.payload.len()
     }
 }
-
-/// Media queue depth. Sized for burst absorption (~a second of mixed PCM chunks
-/// and video frames), small enough that a stalled bridge surfaces as drops
-/// within one breath rather than buffering minutes of stale media.
-pub(super) const MEDIA_QUEUE_DEPTH: usize = 32;
-
 /// i16 PCM → little-endian wire bytes in ONE allocation. The former per-site
 /// `flat_map(to_le_bytes).collect()` has no useful size hint, so `collect`
 /// re-allocates its way up the buffer on the per-turn audio hot path — the

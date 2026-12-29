@@ -124,6 +124,12 @@ impl Trained {
     pub fn unknown(&self) -> usize {
         self.unknown
     }
+
+    /// Whether the record names task `id` of `set` as worked or reviewed. `false` with [`Self::unknown`] examples is not
+    /// proof that it was not.
+    pub fn names(&self, set: &str, id: &str) -> bool {
+        self.reviewed.contains(id) || self.tasks.iter().any(|s| s.set == set && s.task == id)
+    }
 }
 
 /// The tasks a training job's examples worked. Only an explicit record counts: a task field,
@@ -198,11 +204,7 @@ impl<'a> HeldOut<'a> {
 }
 
 pub fn held_out<'a>(set: &str, tasks: &'a [EvalTask], trained: &Trained) -> HeldOut<'a> {
-    let seen = |t: &EvalTask| {
-        trained.reviewed.contains(&t.id)
-            || trained.tasks.iter().any(|s| s.set == set && s.task == t.id)
-    };
-    let kept: Vec<&EvalTask> = tasks.iter().filter(|t| !seen(t)).collect();
+    let kept: Vec<&EvalTask> = tasks.iter().filter(|t| !trained.names(set, &t.id)).collect();
     HeldOut {
         excluded: tasks.len() - kept.len(),
         tasks: kept,

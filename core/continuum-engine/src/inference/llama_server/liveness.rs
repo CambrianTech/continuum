@@ -106,8 +106,9 @@ pub fn classify_real_decode(
         return RealDecodeOutcome::ProofOfLife;
     }
     match finish_reason {
-        // The cap ended it: the lane generated, the allowance ran out. Healthy hardware.
-        FinishReason::Length => RealDecodeOutcome::CappedBeforeOutput,
+        // The cap ended it, or the Core halted a runaway repeat: either way the lane generated.
+        // Healthy hardware.
+        FinishReason::Length | FinishReason::Repeated => RealDecodeOutcome::CappedBeforeOutput,
         // Stop / ToolUse-with-no-call / Error / an unreported end, all empty: nothing was produced.
         FinishReason::Stop | FinishReason::ToolUse | FinishReason::Error | FinishReason::Unreported => {
             RealDecodeOutcome::DeliveredNothing
@@ -344,6 +345,35 @@ pub fn ms_since_real_work() -> Option<u64> {
     match (decode, prefill) {
         (Some(d), Some(p)) => Some(d.min(p)),
         (one, other) => one.or(other),
+    }
+}
+
+/// Milliseconds since the engine that serves this node last did real work, for a caller that drives a mind and does not
+/// know which implementation serves her. One source, chosen by which engine is serving, never the fresher of two: the
+/// in-process engine's own published step when this node has one, the process lane's stamps only when it has none. An
+/// installed engine that is starting or restarting has published nothing and reads as no evidence: a fresh stamp from
+/// an unrelated lane is not hers (Codex on #6731). So neither engine is read as busy because the other moved.
+pub fn ms_since_served_work() -> Option<u64> {
+    use crate::inference::engine_control::{Heartbeat, LlamaServerControl};
+    let heartbeat = match crate::inference::in_process_engine::node_engine() {
+        Some(engine) => engine.heartbeat(),
+        None => Heartbeat::External,
+    };
+    served_work_age_ms(heartbeat, std::time::Instant::now(), ms_since_real_work)
+}
+
+/// PURE: [`ms_since_served_work`] over a heartbeat. The engine stamps nothing here: its latest step that moved work is
+/// read where it publishes it, with the incarnation that made it. Ready with no step yet is no evidence.
+pub(super) fn served_work_age_ms(
+    heartbeat: crate::inference::engine_control::Heartbeat,
+    now: std::time::Instant,
+    process_lane: impl FnOnce() -> Option<u64>,
+) -> Option<u64> {
+    use crate::inference::engine_control::Heartbeat;
+    match heartbeat {
+        Heartbeat::Published { progress, .. } => u64::try_from(progress?.age(now).as_millis()).ok(), // .ok(): past u64 ms is no usable age
+        Heartbeat::Unpublished => None,
+        Heartbeat::External => process_lane(),
     }
 }
 

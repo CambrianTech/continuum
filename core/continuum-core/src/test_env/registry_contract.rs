@@ -18,7 +18,8 @@ mod provided_provider {
     /// A canned in-core eye-node: records how many times it was asked, and
     /// echoes a fixed observation. Stands in for the real Node adapter so the
     /// routing + fail-loud arms are provable without a browser.
-    struct FakeEye {
+    #[derive(Default)]
+    pub(super) struct FakeEye {
         calls: Arc<AtomicUsize>,
     }
 
@@ -168,7 +169,6 @@ mod registry {
 
 mod recording_module {
     use crate::runtime::{CommandResult, Runtime};
-    use async_trait::async_trait;
     use std::sync::Arc;
 
     // what this catches: the SOCKET route (`route_command`, used by uu / IPC / MCP)
@@ -180,23 +180,7 @@ mod recording_module {
     // that let benchmarks take a different command path before.
     #[tokio::test]
     async fn route_command_reaches_the_provider_registry_for_a_provided_command() {
-        use crate::runtime::ProvidedCommandProvider;
         use serde_json::json;
-
-        struct FakeEye;
-        #[async_trait]
-        impl ProvidedCommandProvider for FakeEye {
-            async fn fulfill(
-                &self,
-                command: &str,
-                params: serde_json::Value,
-            ) -> Result<serde_json::Value, String> {
-                Ok(json!({ "success": true, "command": command, "echoedTarget": params["target"] }))
-            }
-            fn label(&self) -> &str {
-                "fake-eye"
-            }
-        }
 
         let runtime = Runtime::new();
 
@@ -216,7 +200,7 @@ mod recording_module {
         // Bind a provider on the SAME registry the IPC layer binds eye-nodes into.
         runtime
             .provider_registry()
-            .register(&["perception/observe"], Arc::new(FakeEye));
+            .register(&["perception/observe"], Arc::new(super::provided_provider::FakeEye::default()));
 
         match runtime
             .route_command("perception/observe", json!({ "target": "https://x" }), None)
@@ -225,7 +209,7 @@ mod recording_module {
             Some(Ok(CommandResult::Json(v))) => {
                 assert_eq!(v["success"], true);
                 assert_eq!(
-                    v["echoedTarget"], "https://x",
+                    v["echoedParams"]["target"], "https://x",
                     "forwarded params reached the eye-node"
                 );
             }

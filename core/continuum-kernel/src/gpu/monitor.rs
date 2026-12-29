@@ -52,6 +52,15 @@ use ts_rs::TS;
 /// and broke for the ResourceGovernor, which must know whether VRAM and RAM are two
 /// pools or one before it can hand out bytes of either — see
 /// [`UnifiedMemoryPool`](crate::resources::UnifiedMemoryPool).
+/// One probe tick's memory reading: free bytes, what THIS process held in that same tick (Unavailable when
+/// the tick did not read it), and the instant the probe began (card c964c4c3: one sample epoch per place).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuFrame {
+    pub free: u64,
+    pub ours: crate::resources::Reading,
+    pub observed: crate::resources::Observed,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MemoryMode {
     /// Apple Silicon — GPU and CPU share one address space and one physical pool.
@@ -103,9 +112,10 @@ pub trait GpuMonitor: Send + Sync {
     /// told directly to the governor. An unreadable sensor is not a full tank.
     fn free_bytes(&self) -> Option<u64>;
 
-    /// The free bytes with the instant the probe that measured them STARTED: a cached reading answers with
-    /// its own frame's instant, never the time it was asked. None until a real reading lands.
-    fn free_reading(&self) -> Option<(u64, crate::resources::Observed)>;
+    /// The last tick that measured free: its free bytes, what THIS process held in that same tick, and the
+    /// instant the probe STARTED (a cached frame answers with its own instant, never the time it was asked).
+    /// None until a real reading lands.
+    fn frame(&self) -> Option<GpuFrame>;
 
     /// Bytes allocated by OUR process specifically. Lets the policy
     /// distinguish "system is tight" from "we are tight" and react
@@ -266,10 +276,11 @@ impl GpuMonitor for MockMonitor {
         // reach for a monitor that models the failure, not a `None` here.
         Some(self.free_bytes.load(std::sync::atomic::Ordering::Relaxed))
     }
-    fn free_reading(&self) -> Option<(u64, crate::resources::Observed)> {
+    fn frame(&self) -> Option<GpuFrame> {
         // the scenario sets the reading as it happens: observed now, taken before the read
         let observed = crate::resources::Observed::now();
-        self.free_bytes().map(|free| (free, observed))
+        let ours = crate::resources::Reading::Measured(self.process_bytes());
+        self.free_bytes().map(|free| GpuFrame { free, ours, observed })
     }
     fn process_bytes(&self) -> u64 {
         self.process_bytes

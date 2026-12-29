@@ -31,12 +31,12 @@ use super::*;
 /// Pure (placement + both capacities + fraction are INPUTS) so the arithmetic is
 /// assertable with no GPU, no daemon and no host, exactly as `host_budget_from` is.
 pub fn physical_usable_bytes(
-    placement: crate::inference::llama_server::LanePlacement,
+    placement: crate::inference::engine_control::LanePlacement,
     total_vram_bytes: u64,
     total_ram_bytes: u64,
     fraction: f64,
 ) -> u64 {
-    use crate::inference::llama_server::LanePlacement;
+    use crate::inference::engine_control::LanePlacement;
     // TOTAL, not available, on both arms — this is the "may never sink below" floor,
     // and the live figure is exactly the teardown transient the wedge-heal law exists
     // to see through (see `physical_budget`'s caller).
@@ -99,29 +99,23 @@ pub(super) fn lane_admission_decision(
 
 pub(super) fn pin_fit_decision(
     mut base: HostBudget,
-    candidate: Option<ModelFootprint>,
+    candidate: Option<&ModelFootprint>,
     incumbent: Option<&ModelFootprint>,
 ) -> PinFit {
     if let Some(inc) = incumbent {
         base.usable_bytes = base.usable_bytes.saturating_add(inc.weights_bytes);
     }
     let budget_bytes = base.usable_bytes;
-    let weights_bytes = candidate.as_ref().map(|f| f.weights_bytes).unwrap_or(0);
-    // Fit verdict at ONE lane — "can this model hold a lane at all"; the live plan
-    // sizes lanes from demand separately. footprint None → not servable (plan None);
-    // footprint Some but over budget → plan_serving degrades with fits_on_gpu=false,
-    // which `serving/pin` reads to refuse loud.
-    let plan = candidate.and_then(|f| {
-        plan_serving(
-            &base,
-            std::slice::from_ref(&f),
-            &ServingDemand::new(1, None),
-        )
-    });
-    PinFit {
-        plan,
-        weights_bytes,
-        budget_bytes,
+    let Some(footprint) = candidate else {
+        return PinFit::NoFootprint { budget_bytes };
+    };
+    let weights_bytes = footprint.weights_bytes;
+    // Fit verdict at ONE lane: "can this model hold a lane at all"; the live plan sizes lanes
+    // from demand separately. Over budget, plan_serving degrades with fits_on_gpu=false, which
+    // `serving/pin` reads to refuse loud.
+    match plan_serving(&base, std::slice::from_ref(footprint), &ServingDemand::new(1, None)) {
+        Some(plan) => PinFit::Evaluated { plan, weights_bytes, budget_bytes },
+        None => PinFit::NoPlan { weights_bytes, budget_bytes },
     }
 }
 
@@ -164,17 +158,15 @@ pub fn governed_host_budget(resource_daemon: &ResourceDaemon) -> HostBudget {
     })
 }
 
-/// Performance-core proxy for the lane cap. `num_cpus::get_physical()` is the
-/// portable floor; on Apple Silicon it over-counts (efficiency cores), but the
-/// `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes,
-/// so this only matters on tiny machines where physical-core count is a fine
-/// proxy. Refined to true P-core detection in a later slice.
+/// Performance-core proxy for the lane cap: the host's physical cores ([`physical_cores`]). On Apple Silicon it
+/// over-counts (efficiency cores), but the `MAX_LANES` ceiling in the classifier is the binding cap on capable boxes.
 ///
-/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the
-/// ephemeral eval lane sizing its `-c` via [`plan_serving`]) derive the lane cap
-/// from the SAME proxy, never a second constant.
+/// `pub` so off-daemon planners that build a one-shot [`HostBudget`] (e.g. the ephemeral eval lane sizing its `-c` via
+/// [`plan_serving`]) derive the lane cap from the SAME proxy, never a second constant.
+///
+/// [`physical_cores`]: crate::capacity::system_profile::physical_cores
 pub fn perf_cores() -> u32 {
-    num_cpus::get_physical().max(1) as u32
+    crate::capacity::system_profile::physical_cores().get().into()
 }
 
 impl ServingDaemonModule {
@@ -276,11 +268,6 @@ impl ServingDaemonModule {
             let m = mode as u8;
             let was = LAST_MODE.swap(m, Ordering::Relaxed);
             if was != m {
-                eprintln!(
-                    "🎛 serving mode → {:?} ({} GiB free)",
-                    mode,
-                    available / (1 << 30)
-                );
                 continuum_base::probe!(
                     target: "continuum_core::modules::serving_daemon", class = "serving.mode.transition",
                     to = ?mode,
@@ -378,7 +365,7 @@ impl ServingDaemonModule {
                 .clone()
                 .and_then(|id| (model_resolver)(&id))
                 .and_then(|m| footprint_for(&m));
-            pin_fit_decision(base, footprint_for(model), incumbent.as_ref())
+            pin_fit_decision(base, footprint_for(model).as_ref(), incumbent.as_ref())
         })
     }
 
@@ -405,7 +392,7 @@ impl ServingDaemonModule {
         let serving_tx = self.serving_tx.clone();
         let model_resolver = self.model_resolver.clone();
         Arc::new(
-            move |target: &crate::inference::llama_server::ServingTarget,
+            move |target: &crate::inference::engine_control::ServingTarget,
                   resident: &[crate::inference::lane_registry::LaneRecord]| {
                 use crate::inference::llama_server::LaneAdmission;
                 let budget = live_host_budget(&system, &resource_daemon).usable_bytes;

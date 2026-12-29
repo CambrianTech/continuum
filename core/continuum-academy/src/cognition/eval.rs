@@ -49,6 +49,7 @@ mod cognition_eval;
 mod format_exam_lesson;
 pub use format_exam_lesson::*;
 mod fork_eval_cycle_waiting;
+mod help_arm;
 pub use fork_eval_cycle_waiting::*;
 mod infra_verdict;
 use infra_verdict::*;
@@ -62,6 +63,9 @@ pub use teacher_serving::{TeacherBatchRequest, TeacherServing};
 mod warm_gate;
 use warm_gate::*;
 mod gene_exam;
+mod exam_seat;
+use exam_seat::{ExamSeat, LaneFaulted};
+mod set_exam;
 pub use gene_exam::MindExamHost;
 pub use teacher_synthesis::*;
 

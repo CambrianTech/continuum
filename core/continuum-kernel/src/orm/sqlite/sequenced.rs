@@ -46,11 +46,13 @@ pub(super) fn append_sequenced(
     // existing rows. Same transaction as the insert, so a rollback returns the number.
     conn.execute_batch("CREATE TABLE IF NOT EXISTS orm_sequence_heads (collection TEXT PRIMARY KEY, high INTEGER NOT NULL)")
         .map_err(|e| format!("append: preparing the sequence heads failed: {e}"))?;
+    // The inserted head takes the schema's append-domain default. Let its declared primary key
+    // identify the conflicting row, including the domain on stores that partition their heads.
     let next: i64 = conn
         .query_row(
             &format!(
                 "INSERT INTO orm_sequence_heads (collection, high) VALUES (?1, (SELECT COALESCE(MAX({seq_col}), 0) + 1 FROM {table})) \
-                 ON CONFLICT(collection) DO UPDATE SET high = high + 1 RETURNING high"
+                 ON CONFLICT DO UPDATE SET high = high + 1 RETURNING high"
             ),
             [&table],
             |row| row.get(0),

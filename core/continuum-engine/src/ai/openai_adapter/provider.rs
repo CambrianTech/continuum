@@ -241,7 +241,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         // Gated on the TYPED capability (#55), never the provider id.
         if self.config.dynamic_model_catalog {
             match self.refresh_runtime_models().await {
-                Ok(count) => clog_info!("DMR live model catalog: {} model(s) available", count),
+                Ok(_) => {}
                 Err(e) => clog_warn!(
                     "DMR model catalog fetch failed at init: {}. DMR will report no models available until a successful refresh.",
                     e
@@ -302,7 +302,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     async fn create_embedding(
         &self,
         request: EmbeddingRequest,
-    ) -> Result<EmbeddingResponse, String> {
+    ) -> Result<EmbeddingResponse, crate::ai::embedding::EmbedUnavailable> {
         let start = Instant::now();
 
         // The model is the embedding SPACE identity — no silent default among
@@ -345,7 +345,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
             return Err(format!(
                 "{} /v1/embeddings {status}: {err_body}",
                 self.config.name
-            ));
+            ).into());
         }
 
         let json: Value = response
@@ -490,6 +490,7 @@ impl crate::ai::adapter::DispatchTermsPolicy for OpenAICompatibleAdapter {
         terms: crate::ai::types::DispatchTerms,
         sink: tokio::sync::mpsc::UnboundedSender<GenerationChunk>,
     ) -> Result<TextGenerationResponse, crate::ai::inference_error::InferenceError> {
+        crate::ai::adapter::refuse_continuation(&terms)?;
         self.stream_checked(request, terms, sink).await
     }
 }

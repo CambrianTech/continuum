@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::inference::engine_control::{AdapterEntry, PromptCacheRefusal};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fake control: scripted probe result + a counter of serve() calls, so the
@@ -150,13 +151,10 @@ impl FakeControl {
 
 #[async_trait]
 impl LlamaServerControl for FakeControl {
-    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
-        self.verified_launch.clone()
-    }
-    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
-        self.verified_launch
-            .as_ref()
-            .map(|launch| launch.identity.clone())
+    fn heartbeat(&self) -> super::Heartbeat { super::Heartbeat::External }
+
+    fn stream_layout(&self) -> crate::inference::engine_control::StreamLayout {
+        crate::inference::engine_control::StreamLayout::Roster
     }
     async fn active_model(&self) -> Result<Option<String>, LlamaServerError> {
         match &self.probe {
@@ -209,6 +207,7 @@ impl LlamaServerControl for FakeControl {
             allocated_tokens: u64::from(self.served_window.saturating_mul(lanes)),
             max_tokens_per_sequence: u64::from(self.served_window),
             sequence_capacity: u64::from(lanes),
+            holding: crate::inference::weight_residency::KvHolding::Shared,
         })
     }
     async fn served_lanes(&self) -> Result<u32, LlamaServerError> {
@@ -220,6 +219,21 @@ impl LlamaServerControl for FakeControl {
     async fn decode_smoke_ok(&self) -> bool {
         self.decode_ok
     }
+    fn owns_child(&self) -> bool {
+        self.owns
+    }
+}
+
+#[async_trait]
+impl ProcessOwner for FakeControl {
+    fn owned_serving_target(&self) -> Option<OwnedServingTarget> {
+        self.verified_launch.clone()
+    }
+    fn owned_engine(&self) -> Option<OwnedEngineIdentity> {
+        self.verified_launch
+            .as_ref()
+            .map(|launch| launch.identity.clone())
+    }
     async fn slots_activity_fingerprint(&self) -> Option<u64> {
         self.slots_busy
             .as_ref()
@@ -230,9 +244,6 @@ impl LlamaServerControl for FakeControl {
     }
     fn pool_launch(&self) -> Option<super::PoolLaunch> {
         self.partitioned.then_some(super::PoolLaunch::FixedSlots)
-    }
-    fn owns_child(&self) -> bool {
-        self.owns
     }
     async fn record_observed_placement(&self) {
         self.placements_recorded.fetch_add(1, Ordering::SeqCst);
@@ -259,6 +270,16 @@ fn target_with_adapters(id: &str, paths: &[&str]) -> ServingTarget {
     t
 }
 
+/// The tests below share the process-wide PAGE_DIR_GUARD: each retirement fixture keeps
+/// a live retiring child in it for its whole run (the reaper's entry carries
+/// reserved_dir=None), and the pages migration test reads that same guard through
+/// has_unknown_retiring_dir — one unknown dir closes the gate and turns its census into
+/// None. cargo runs one process's tests on parallel threads, so these three serialize on
+/// ONE lock for their entire duration instead of resetting shared state: a reset from any
+/// side can kill another test's child or clear its reservations mid-run. Defined here so
+/// both submodules reach it through `use super::*`.
+static PAGE_GUARD_TEST_LOCK: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
+
 mod progress;
 mod engine_install;
 mod genome;
@@ -274,7 +295,7 @@ mod native_checkpoints;
 
 use super::configuration::{DEFAULT_HOST, DEFAULT_PORT, chosen_port};
 
-use super::pages::{migrate_legacy_page_dir_guarded_in};
+use super::pages::migrate_legacy_page_dir_guarded_in;
 
 use super::process::{tail_or_hang_marker};
 
