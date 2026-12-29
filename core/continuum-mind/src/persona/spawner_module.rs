@@ -582,9 +582,11 @@ pub struct MaterializedPersonaPlan {
 /// The seat state a hosting pass draws against (card 55b808b7 fix head): how many of this
 /// node's seats are already filled, and which names are still inside their start backoff.
 /// Bundled per contract_shape — values that travel together are one struct, not two more
-/// positional parameters at every call site.
+/// positional parameters at every call site. `pub` to match `bootstrap_planned`, the only
+/// `pub` item carrying it: a private type behind a public signature is the private_interfaces
+/// warning CI counts (10 -> 11 at 8c890234).
 #[derive(Debug, Clone, Copy)]
-pub(crate) struct SeatState<'a> {
+pub struct SeatState<'a> {
     pub already_hosted: usize,
     pub backed_off: &'a [(String, u64)],
 }
