@@ -162,7 +162,8 @@ pub(super) async fn run_turn_cycle(
     let turn_act_count;
     let mut workspace_burst = workspace_burst;
     let speaker = crate::cognition::workspace::TurnSource { room: msg.room_id, event: msg.event_id, lamport: msg.lamport };
-    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), msg.room_id, &mut workspace_burst, Some(speaker)).await;
+    let looker = crate::cognition::extensions::Looker { persona: ctx.identity.peer_id.as_uuid(), carries: cycle.carries() };
+    let camera = crate::persona::senses::TurnSight::bind(looker, msg.room_id, &mut workspace_burst, Some(speaker)).await;
     let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {
         // A citizen holding a card works at that repo, in a ROOM turn too: the turn
         // is bound to her card claim's hands (card fc9e9fd7), its credit captured on

@@ -215,6 +215,14 @@ impl WorkspaceCycle {
         self.model_binding.as_ref().map(|handle| handle.load_full())
     }
 
+    /// What the lane she deliberates on takes of an open camera now. A cycle with no deliberation faculty takes words.
+    pub fn carries(&self) -> crate::cognition::model_binding::Carries {
+        match self.current_binding() {
+            Some(binding) => binding.carries(),
+            None => crate::cognition::model_binding::Carries::WordsOnly,
+        }
+    }
+
     /// The adapter AND the served-model id it must be asked for, as one read of
     /// the shared binding. Background regions must send BOTH: the model id
     /// selects the route/template on the serving side, and omitting it produced

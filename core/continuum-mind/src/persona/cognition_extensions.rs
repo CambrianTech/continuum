@@ -17,8 +17,8 @@ pub fn install() {
     ext::install_credit_sink(Arc::new(TrainingCredit));
     ext::install_cognition_pulse(crate::persona::cognition_pulse::touch);
     ext::install_mark_perceived(crate::persona::senses::mark_perceived);
-    ext::install_refresh_sight(|persona, burst, source| Box::pin(async move {
-        let sight = crate::persona::senses::TurnSight::bind(persona, burst.room.as_uuid(), burst, source).await?;
+    ext::install_refresh_sight(|looker, burst, source| Box::pin(async move {
+        let sight = crate::persona::senses::TurnSight::bind(looker, burst.room.as_uuid(), burst, source).await?;
         Some(Box::pin(sight.finish()) as SlotFuture<()>)
     }));
     ext::install_remote_binding(|root, name| {
