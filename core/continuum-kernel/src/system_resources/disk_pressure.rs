@@ -817,7 +817,7 @@ impl DiskPressureMonitor {
         // disk had NO field on any command surface, so a monitor reading (0, 0) for
         // months was invisible from every seat — the absence had nowhere to show.
         // The poll, said on the node's bus: disk relief watches it (and starts with the first).
-        super::disk_relief::frame(drives.clone());
+        continuum_machine::disk_relief::frame(drives.clone());
         *CURRENT_DISK_SNAPSHOT.write() = Some((snapshot.clone(), drives));
         self.channel.publish(snapshot);
 

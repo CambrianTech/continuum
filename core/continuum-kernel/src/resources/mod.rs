@@ -181,8 +181,6 @@ pub mod ledger;
 pub mod observed;
 pub mod mode_policy;
 pub mod placement;
-pub mod throughput_class;
-pub mod throughput_lease;
 pub mod topology;
 pub mod disk_capacity;
 
