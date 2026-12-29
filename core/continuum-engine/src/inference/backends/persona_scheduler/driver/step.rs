@@ -101,6 +101,9 @@ impl Driver<'_, '_> {
             turn.spent.prefill += took;
         }
         prefill_rate::observe(turn, prefill_from);
+        if let (Some(_), Phase::Decoding { .. }) = (prefill_from, &turn.phase) {
+            self.say_read_cost(); // her prefill landed: what it measured is readable before her answer ends
+        }
         self.record.send(record::Fact::Busy { started: stepping, ended: stepped, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, frame: self.lane.frame() });
         if turn.spent.milestones.step(advanced.is_ok()) {
             let progress = transition::At::FirstProgress { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), step_ms: record::whole_ms(took), prefill: !decoding };
@@ -244,8 +247,8 @@ impl Driver<'_, '_> {
         // holds is a re-read a stop interrupted, continued from its checkpoint (the M5 04:29-04:46Z, 1178bd3bf1: Atlas
         // held 77,033 of a 346,115-token rebuild at the stop, the rest appended and learned row by row, 365 updates
         // in 17 min at 190 tok/s of prefill while no other turn ended).
-        let lived = turn.owner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
-        let learns = match turn.owner() {
+        let lived = turn.learner().is_some() && turn.spent.start.is_some_and(|start| start.lived(turn.seam.is_some()));
+        let learns = match turn.learner() {
             Some(owner) if lived && !(end - pos == 1 && end == turn.prompt.len()) => self.in_work_learns(turn.id, owner, &turn.genes),
             Some(_) | None => None,
         };

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { runPublication } from '../core-binaries-hourly.mjs';
 import { legs, matrixFor, platforms, runName } from '../publication-legs.mjs';
 
@@ -198,4 +198,46 @@ test('every job that publishes or admits a core ends by its own limit', async ()
     const added = `${text}  test_2: # no limit\n    runs-on: ubuntu-latest\n    steps:\n      - run: 'true'\n`;
     assert.deepEqual(unlimited(added), ['test_2'], file);
   }
+});
+
+// what this catches: a workflow that saves a cache from a pull request. Only that pull request can read it, the repository
+// has 10 GB for all of them, and canary's are evicted for it (2026-12-29: the Windows CLI compiled 723 crates again).
+const savesFromPulls = workflow => {
+  const text = workflow.replace(/\r\n/g, '\n');
+  const on = text.slice(text.search(/^on:/m), text.search(/^jobs:/m));
+  return /^ {2}pull_request(_target)?:/m.test(on) ? unguardedSaves(text) : [];
+};
+const unguardedSaves = source => {
+  const text = source.replace(/\r\n/g, '\n');
+  return text.split(/\n(?= *- (?:name|uses|id|if|run):)/)
+    .filter(step => /^ *(?:- )?uses: *(?:Swatinem\/rust-cache|actions\/cache(?:\/save)?)@/m.test(step))
+    .filter(step => !/^ *(?:- )?(?:save-if|if): .*github\.event_name != 'pull_request'/m.test(step))
+    .map(step => step.trim().split('\n')[0]);
+};
+test('no workflow saves a cache from a pull request', async () => {
+  const dir = new URL('../../../.github/workflows/', import.meta.url);
+  const files = (await readdir(dir)).filter(file => file.endsWith('.yml'));
+  let saving = 0;
+  for (const file of files) {
+    const text = await readFile(new URL(file, dir), 'utf8');
+    assert.deepEqual(savesFromPulls(text), [], file);
+    const unguarded = text.replace(/^ *save-if: .*\r?\n/gm, '');
+    if (unguarded !== text) {
+      saving += 1;
+      assert.notDeepEqual(savesFromPulls(unguarded), [], `${file} without its save-if`);
+    }
+  }
+  assert.ok(saving >= 5, `${saving} workflows carry the guard`);
+});
+// An action cannot see which workflow will call it, so every save in one is guarded (Aris on #6735: an apt archive behind an
+// input no pull request sets today).
+test('no action saves a cache from a pull request', async () => {
+  const dir = new URL('../../../.github/actions/', import.meta.url);
+  let saves = 0;
+  for (const name of await readdir(dir)) {
+    const text = await readFile(new URL(`${name}/action.yml`, dir), 'utf8');
+    assert.deepEqual(unguardedSaves(text), [], name);
+    saves += unguardedSaves(text.replaceAll("github.event_name != 'pull_request'", 'true')).length;
+  }
+  assert.ok(saves >= 1, 'the guard is what keeps them out');
 });

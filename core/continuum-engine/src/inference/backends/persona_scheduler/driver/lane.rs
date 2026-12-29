@@ -244,6 +244,16 @@ impl Lanes {
         }
     }
 
+    /// What a read costs by depth and what a token costs to write, as the lane's history measured them: `None`
+    /// before a prefill step.
+    pub(super) fn read_cost(&self) -> Option<(continuum_sage::decide::DepthCost, Option<Duration>)> {
+        let write = match self.core.write_cost() {
+            Measured::Value(seconds) => Duration::try_from_secs_f64(seconds).ok(), // ok: a mean no Duration holds is no measurement
+            Measured::Unmeasured => None,
+        };
+        Some((self.core.depth_cost()?, write))
+    }
+
     /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
     pub(super) fn frame(&self) -> u64 {
         self.core.frame()

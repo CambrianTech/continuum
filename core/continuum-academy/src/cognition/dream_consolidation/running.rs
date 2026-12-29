@@ -58,7 +58,7 @@ impl Unfinished {
     pub(super) fn name(&self) -> &'static str {
         match self {
             Self::Undistilled(DistillError::NoSources) => "no_sources",
-            Self::Undistilled(DistillError::Inference(_)) => "inference",
+            Self::Undistilled(DistillError::Inference(refused)) => refused.name(),
             Self::Undistilled(DistillError::EmptyDistillation) => "empty",
             Self::Undistilled(DistillError::Unreadable(_)) => "unreadable",
             Self::Undistilled(DistillError::Unmeasured) => "unmeasured",

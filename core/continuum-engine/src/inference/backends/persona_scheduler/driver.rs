@@ -154,10 +154,10 @@ mod lesson_stream;
 mod walk;
 mod in_work;
 mod basis;
-mod divergence;
 use basis::Basis;
 mod on_board;
 mod prefill_rate;
+mod read_cost;
 mod resume;
 mod intake;
 mod step;
@@ -250,6 +250,8 @@ struct Driver<'c, 'm> {
     live: std::path::PathBuf,
     /// The model this engine serves: preserved minds resume only on it.
     model_id: String,
+    /// Where the lane's measured read and write cost is said (inference/read_cost.rs).
+    read_cost: crate::inference::read_cost::Said,
     /// What its streams cost, said to the record the next launch prices from (`stream_cost`).
     cost: crate::inference::stream_cost::Engine,
     /// Which mind's generation runs next, once the Core is free: the SAGE lane (driver/lane.rs).
@@ -346,6 +348,8 @@ pub(super) struct Start {
     pub(super) stop_target: tokio::sync::mpsc::WeakUnboundedSender<Submission>,
     pub(super) emit: StageInput<emit::Out>,
     pub(super) record: StageInput<record::Fact>,
+    /// Where the lane's measured read and write cost is said.
+    pub(super) read_cost: crate::inference::read_cost::Said,
     /// The runtime its stages run on, which a driver with nothing to advance awaits their space on.
     pub(super) stages_on: tokio::runtime::Handle,
 }
@@ -353,7 +357,7 @@ pub(super) struct Start {
 /// Run until every handle is dropped.
 pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
     let log = runtime::logger("persona-scheduler");
-    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, stages_on } = start;
+    let Start { incarnation, state, mut busy, mut requests, wake, stop_target, emit, record, read_cost, stages_on } = start;
     // However this thread ends (its last handle dropped, an early return, or a panic unwinding it),
     // a Starting or Ready it leaves becomes Stopped: serving never grants turns to a gone engine.
     let _stops = StopsOnExit { state: &state, incarnation };
@@ -470,6 +474,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         store: Some(store),
         live,
         model_id: config.model.clone(),
+        read_cost,
         cost,
         stopping: false,
         learning: learning::Learning::default(),

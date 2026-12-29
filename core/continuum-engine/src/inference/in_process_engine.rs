@@ -177,7 +177,7 @@ pub struct InProcessEngine {
     wedge: crate::inference::wedge::WedgeFlag,
     /// The engine serving now (its `engine/state` and `engine/work` topics), readable without awaiting the load lock:
     /// serving's tick reads it through [`LlamaServerControl::wedge_flag`], so a fault needs no task watching it.
-    serving: parking_lot::RwLock<Option<Started>>,
+    serving: parking_lot::RwLock<Option<(Started, Arc<str>)>>,
     /// The newest engine that became ready here. Each publication identifies a replacement
     /// ([`Self::became_ready`]) without reading geometry (a replacement can have the same) or an ended engine's state.
     ready: tokio::sync::watch::Sender<Option<ReadyEngine>>,
@@ -213,9 +213,23 @@ pub fn node_engine() -> Option<Arc<InProcessEngine>> {
 }
 
 impl InProcessEngine {
+    /// What the engine serving now measured a read and a write to cost, asked by the catalog id it serves: `None`
+    /// when none serves, none was measured, or it serves another model.
+    pub fn read_cost(&self, model: &str) -> Option<Arc<crate::inference::read_cost::ReadCost>> {
+        let serving = self.serving.read();
+        let (started, served) = serving.as_ref()?;
+        crate::inference::read_cost::Served { model: served, said: &started.read_cost }.cost_for(model)
+    }
+
+    /// Whether the engine serving now serves `model`, by its catalog id.
+    pub fn serves(&self, model: &str) -> bool {
+        let serving = self.serving.read();
+        serving.as_ref().is_some_and(|(started, served)| crate::inference::read_cost::Served { model: served, said: &started.read_cost }.is(model))
+    }
+
     /// What the engine serving now is doing, and since when: answered while its thread is stuck.
     pub fn work(&self) -> Option<Work> {
-        self.serving.read().as_ref().map(|started| *started.work.now())
+        self.serving.read().as_ref().map(|(started, _)| *started.work.now())
     }
 
     /// The engine, its lanes capturing their decisions through `lane_capture`, every mind's prefill learning into a
@@ -326,7 +340,7 @@ impl LlamaServerControl for InProcessEngine {
     fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat {
         use crate::inference::engine_control::Heartbeat;
         let serving = self.serving.read();
-        let Some(engine) = serving.as_ref() else { return Heartbeat::Unpublished };
+        let Some((engine, _)) = serving.as_ref() else { return Heartbeat::Unpublished };
         let state = engine.state.now();
         if state.ready().is_none() {
             return Heartbeat::Unpublished;
@@ -381,7 +395,7 @@ impl LlamaServerControl for InProcessEngine {
         // (`wedge_flag`) instead of trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine
         // faulted, serving still read ready, and every act for two minutes was refused "the persona scheduler has
         // stopped" until an operator restart.
-        *self.serving.write() = Some(loaded.started.clone());
+        *self.serving.write() = Some((loaded.started.clone(), Arc::from(loaded.model_id.as_str()))); // cold: once, when an engine becomes the served one
         self.ready.send_if_modified(|newest| {
             let later = Some(state.incarnation()) > newest.as_ref().map(|engine| engine.incarnation);
             if later {
@@ -442,7 +456,7 @@ impl LlamaServerControl for InProcessEngine {
     /// Serving's tick reads the engine's state here: a device failure it says raises the wedge, so serving publishes
     /// it not-ready and recreates it. Raised once per incarnation: the slot is cleared with it.
     fn wedge_flag(&self) -> Option<crate::inference::wedge::WedgeFlag> {
-        let faulted = self.serving.read().as_ref().map(|started| started.state.now()).filter(|state| matches!(**state, EngineState::Faulted { .. }));
+        let faulted = self.serving.read().as_ref().map(|(started, _)| started.state.now()).filter(|state| matches!(**state, EngineState::Faulted { .. }));
         if let Some(state) = faulted {
             continuum_base::probe!(class = "serving.in_process.faulted", state = ?*state, "the engine's device failed: serving recreates it");
             *self.serving.write() = None;

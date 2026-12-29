@@ -117,6 +117,9 @@ pub struct LaneHistory<K> {
     turns: Window,
     /// Every mind's prefill steps on this Core, the same line: a mind not yet measured is sized by it.
     chunks: ChunkFit,
+    /// The same prefill steps by depth band (`DepthBands`): what a read costs where the line is the wrong shape.
+    /// Unswitched steps only, in memory only: a restart measures again and answers unmeasured until it has.
+    bands: super::super::depth_cost::DepthBands,
     /// Bytes the moves since the last step copied: what the next step, if it follows a switch, paid for.
     moved: u64,
     /// This Core's switch cost against the bytes a switch copies: what a switched step took beyond her plain steps,
@@ -177,7 +180,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     }
 
     pub fn new(views: Views) -> Self {
-        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
+        Self { views, tracks: Vec::new(), core: [Ewma::new(views.smoothing); 2], turns: Window::new(views.turns), chunks: ChunkFit::new(views.smoothing), bands: Default::default(), moved: 0, switch_fit: Ridge::adapting(super::lane::DECISIONS, [SWITCH_UNIT]), leaving: Ewma::new(views.smoothing), frame: 0 } // cold: built once, with the lane
     }
 
     /// Frames since `mind` last stepped; unmeasured when she has not stepped in this incarnation.
@@ -218,6 +221,16 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         super::lane::StepCost { step, overhead: overhead.value(), depth: depth.value() }
     }
 
+    /// What a read costs by depth on this Core, as measured in this incarnation: `None` before a full prefill step.
+    pub fn depth_cost(&self) -> Option<super::super::depth_cost::DepthCost> {
+        self.bands.measured()
+    }
+
+    /// Seconds this Core takes to write (decode) a token, over every mind's decode steps: unmeasured before one.
+    pub fn write_cost(&self) -> Measured<f64> {
+        self.core[1].mean()
+    }
+
     pub fn observe(&mut self, observation: Observation<K>) {
         match observation {
             Observation::Stepped { mind, took, tokens, at, prefill, switched } => {
@@ -227,6 +240,9 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                     self.core[phase].observe(took.as_secs_f64() / tokens as f64);
                     if prefill {
                         self.chunks.observe(Chunk { tokens, at, took });
+                        if !switched {
+                            self.bands.observe(Chunk { tokens, at, took });
+                        }
                     }
                 }
                 self.frame += 1;

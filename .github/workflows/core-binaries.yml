@@ -152,9 +152,9 @@ jobs:
     # every later run misses too (all 15 runs on 12-16 cancelled, canary included).
     # 240 = core ~121m + engine ~52m + package/upload, with ~60m for growth and variation.
     # A cache hit restores the engine in seconds, so a hit run takes no longer than before.
-    # A Mac leg took 54 min at most (9 legs, 2026-12-28). One whose downloads had stalled built for 100 min and held back
-    # its platform's next build, so a Mac's limit is twice the longest seen.
-    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 110 }}
+    # A Mac leg ends in 54 min on a warm cargo cache and took 107 on an empty one (x86_64, 2026-12-29). The cache is saved
+    # as a job ends, so a limit a cold leg cannot meet would stop that platform for good: 200, and a hung one still ends.
+    timeout-minutes: ${{ matrix.platform == 'windows-x86_64' && 240 || 200 }}
     permissions:
       contents: write
       actions: read
@@ -190,18 +190,9 @@ jobs:
           rustc --version
           cmake --version
 
-      # The installer's own CUDA module, from install-manifest.toml's pinned NVIDIA redist, so
-      # the published build links the CUDA major a user's install provides at launch.
-      # The toolkit is a pure function of the pinned redist in the manifest projection, so it is
-      # cached on that file: assembling it from NVIDIA's archives took 24 min on the first run.
-      - name: Restore the CUDA toolkit (Windows)
-        id: cuda-cache
-        if: runner.os == 'Windows'
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
-
+      # The installer's own CUDA module, from install-manifest.toml's pinned NVIDIA redist, so the published build links
+      # the CUDA major a user's install provides at launch. Never cached: assembling it takes 57 to 77 s, saving it took
+      # 51 to 61, and it held 971 MB of the repository's 10 GB (runs 52436480195 and 52452993802, 2026-12-29).
       - name: Provision the CUDA toolkit (Windows)
         if: runner.os == 'Windows'
         shell: powershell
@@ -213,19 +204,13 @@ jobs:
           . ./tools/scripts/lib/win-modules.ps1
           Mod-CUDA -BuildHost
 
-      # Saved as soon as it is assembled, not at job end, so a later failing step does not
-      # send the next run back to NVIDIA's archives.
-      - name: Save the CUDA toolkit (Windows)
-        if: runner.os == 'Windows' && steps.cuda-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
-
       - name: Cache cargo state
         uses: Swatinem/rust-cache@v2
         with:
           key: core-binaries-${{ matrix.platform }}
+          # A pull request reads canary's caches and saves none: the repository has 10 GB for all of them, and what a
+          # pull request saves only it can read (#6733's 2.7 GB evicted canary's within two hours, 2026-12-29).
+          save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
 
       # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
@@ -596,14 +581,8 @@ jobs:
           build_key: ${{ github.event_name == 'workflow_dispatch' && inputs.build_key || '' }}
       - name: Install Rust toolchain from rust-toolchain.toml
         run: rustup show active-toolchain || rustup show
-      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS
-      # from it, so the CLI is compiled in the environment it is packaged with. Only the leg
-      # saves this cache.
-      - name: Restore the CUDA toolkit
-        uses: actions/cache/restore@v4
-        with:
-          path: ~/.continuum/cuda-toolkit
-          key: cuda-toolkit-${{ hashFiles('tools/scripts/generated/manifest.windows.ps1') }}
+      # The same CUDA tree the leg builds in: windows-build-env.sh decides PATH and RUSTFLAGS from it, so the CLI is
+      # compiled in the environment it is packaged with.
       - name: Provision the CUDA toolkit
         shell: powershell
         run: |
@@ -616,6 +595,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: core-binaries-windows-x86_64-cli
+          save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
       - name: Build the CLI
         shell: bash
