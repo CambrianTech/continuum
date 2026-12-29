@@ -216,7 +216,7 @@ jobs:
       # Saved as soon as it is assembled, not at job end, so a later failing step does not
       # send the next run back to NVIDIA's archives.
       - name: Save the CUDA toolkit (Windows)
-        if: runner.os == 'Windows' && steps.cuda-cache.outputs.cache-hit != 'true'
+        if: runner.os == 'Windows' && steps.cuda-cache.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
         uses: actions/cache/save@v4
         with:
           path: ~/.continuum/cuda-toolkit
@@ -226,6 +226,9 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: core-binaries-${{ matrix.platform }}
+          # A pull request reads canary's caches and saves none: the repository has 10 GB for all of them, and what a
+          # pull request saves only it can read (#6733's 2.7 GB evicted canary's within two hours, 2026-12-29).
+          save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
 
       # The engine linked into the core (core/llama). Compiling it was 52.6 of 82 min of the Windows job (161912882115,
@@ -616,6 +619,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           key: core-binaries-windows-x86_64-cli
+          save-if: ${{ github.event_name != 'pull_request' }}
           cache-on-failure: true
       - name: Build the CLI
         shell: bash
