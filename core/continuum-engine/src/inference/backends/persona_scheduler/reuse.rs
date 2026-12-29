@@ -75,7 +75,10 @@ pub(super) fn choose_with_boundary<'a, B: PartialEq + 'a>(
 ) -> Decision {
     let Pictures { first_held: first_frame, next_brings: visual } = pictures;
     let comparison = held.compare(&next);
-    let shared = first_frame.map_or(comparison.shared,|at|at.min(comparison.shared));
+    let shared = match first_frame {
+        Some(at) => at.min(comparison.shared),
+        None => comparison.shared,
+    };
     let decide = |action| Decision { shared, action };
     let (held, prompt, basis) = (held.tokens, next.tokens, next.basis);
     if let continuum_persona_engine::turn::Prefill::Append { from } = comparison.prefill {
