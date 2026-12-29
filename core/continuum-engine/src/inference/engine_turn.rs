@@ -255,8 +255,9 @@ pub fn say_unanswered(ended: EngineBegan) {
     emit(&NODE, ENGINE_TURN_UNANSWERED, Stamped::now(EngineUnanswered(ended)));
 }
 
-/// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only.
-pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
+/// Say a divergence on the node's bus; `around` is the narration (the words on each side), for the probe only, and
+/// `None` for a private stream: its counts are said, its text is not.
+pub fn say_diverged(diverged: EngineDiverged, around: Option<Around<'_>>) {
     static NODE: OnceLock<Result<Mutex<Emitter<Stamped<EngineDiverged>>>, Taken>> = OnceLock::new();
     continuum_base::probe!(
         class = "persona.engine.diverged",
@@ -265,9 +266,9 @@ pub fn say_diverged(diverged: EngineDiverged, around: Around<'_>) {
         prompt_tokens = diverged.prompt_tokens,
         shared_tokens = diverged.shared_tokens,
         rewritten_tokens = diverged.rewritten_tokens(),
-        before = ?around.before,
-        held_after = ?around.held_after,
-        prompt_after = ?around.prompt_after,
+        before = ?around.as_ref().map(|around| around.before),
+        held_after = ?around.as_ref().map(|around| around.held_after),
+        prompt_after = ?around.as_ref().map(|around| around.prompt_after),
         "her prompt diverged inside what she holds: everything after this point is prefilled again"
     );
     emit(&NODE, ENGINE_DIVERGED, Stamped::now(diverged));
