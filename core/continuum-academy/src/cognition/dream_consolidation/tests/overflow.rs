@@ -37,11 +37,11 @@ struct Marks {
 
 /// One pass over `cluster`, with `beliefs` already hers, each generation reading [`TWO_EPISODES`].
 async fn dreamt(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter) -> Marks {
-    dreamt_in(cluster, beliefs, adapter, TWO_EPISODES, super::super::part::Parts::Window).await
+    dreamt_in(cluster, beliefs, adapter, (TWO_EPISODES, super::super::part::Parts::Window)).await
 }
 
 /// One pass over `cluster` with `beliefs` already hers, each generation reading `parts` of at most `window` bytes.
-async fn dreamt_in(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter, window: usize, parts: super::super::part::Parts) -> Marks {
+async fn dreamt_in(cluster: &[Engram], beliefs: &[Engram], adapter: HeuristicInferenceAdapter, (window, parts): (usize, super::super::part::Parts)) -> Marks {
     let persona = measured(Uuid::new_v4());
     let adapter: Arc<dyn AIProviderAdapter> = Arc::new(adapter);
     let distiller = SemanticDistiller::new(Arc::clone(&adapter), window).in_parts(parts);
@@ -81,10 +81,20 @@ async fn a_cluster_larger_than_one_generation_is_read_to_its_end() {
 async fn a_cluster_is_read_to_its_end_in_the_parts_the_engine_measured() {
     let cluster: Vec<Engram> = (0..40u8).map(|n| episodic(Uuid::new_v4(), &char::from(b'0' + n).to_string().repeat(4_000), &["k"])).collect();
     let asked = Arc::new(AtomicUsize::new(0));
-    let marks = dreamt_in(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked)), 400_000, super::super::part::tests::intel_mac()).await;
+    let marks = dreamt_in(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked)), (400_000, super::super::part::tests::intel_mac())).await;
     assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
     assert!(fresh_episodics(&marks.digested, marks.persona, &marks.admission, &cluster).await.is_empty());
     assert!((3..=8).contains(&asked.load(Ordering::SeqCst)), "40k tokens in parts of 8k to 16k, and the historian's look: {asked:?}");
+}
+
+// what this catches: a small cluster whose part is its own bytes, so the numbers listed beside the episodes push the last
+// one out into a generation of its own.
+#[tokio::test]
+async fn a_cluster_worth_one_part_is_read_in_one() {
+    let (cluster, asked) = (episodes(), Arc::new(AtomicUsize::new(0)));
+    let marks = dreamt_in(&cluster, &[], HeuristicInferenceAdapter::new().with_generate_observer(Arc::clone(&asked)), (400_000, super::super::part::tests::intel_mac())).await;
+    assert!(matches!(marks.end, PassEnd::Finished), "{:?}", marks.end);
+    assert_eq!(asked.load(Ordering::SeqCst), 2, "the cluster once, and the historian's look");
 }
 
 // what this catches: a rotating belief marked reviewed though the list had no room for it.

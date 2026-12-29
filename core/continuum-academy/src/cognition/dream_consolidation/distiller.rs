@@ -1,9 +1,11 @@
 //! The semantic distiller: N related episodic engrams in, one durable fact out.
 
+use std::num::NonZeroU64;
+
 use super::*;
 use crate::ai::types::ResponseFormat;
 use super::lesson_room::LessonRoom;
-use super::part::{next_part, By, PartOverhead, Parts, BYTES_PER_TOKEN};
+use super::part::{next_part, By, PartOverhead, Parts, Unread};
 use crate::cognition::working_set::EmissionStop;
 
 /// One durable fact distilled from a cluster of episodic engrams.
@@ -287,12 +289,12 @@ impl SemanticDistiller {
         };
         let mut room = LessonRoom::for_mind(persona_id)?;
         let instruction = DistilledLesson::instruction();
-        let held: usize = prior_beliefs.iter().map(|belief| belief.content.trim().len()).sum();
-        let head = lens.system_prompt.len() + PRIOR_BELIEFS.len() + held + instruction.len();
-        let overhead = PartOverhead { head_tokens: head.div_ceil(BYTES_PER_TOKEN) as u64, answer_tokens: u64::from(room.max_tokens) };
+        let head = Unread::of([lens.system_prompt, PRIOR_BELIEFS, &instruction].into_iter().chain(prior_beliefs.iter().map(|belief| belief.content.trim())));
+        let head_tokens = NonZeroU64::MIN.saturating_add(head.tokens); // the turn's own opening, and all it carries
+        let overhead = PartOverhead { head_tokens, answer_tokens: u64::from(room.max_tokens) };
         let window = self.max_observation_chars.saturating_sub(belief_floor);
-        let waiting: usize = sources.iter().map(|episode| episode.content.trim().len()).sum();
-        let part = next_part(&self.parts, overhead, waiting, window);
+        let unread = Unread::of(sources.iter().map(|episode| episode.content.trim()));
+        let part = next_part(&self.parts, overhead, unread, window);
         let observation_budget = part.bytes;
         let (mut block, kept_n) = Self::observations_block(sources, observation_budget);
         let observations = &sources[..kept_n];
