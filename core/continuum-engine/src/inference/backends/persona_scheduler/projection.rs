@@ -169,15 +169,16 @@ impl Component for Projection {
         let result = tokio::task::spawn_blocking(move || {
             let start = std::time::Instant::now();
             let result = encoder.project(job);
-            (encoder, result, start.elapsed())
+            let (took, holds) = (start.elapsed(), encoder.eye.compute_bytes());
+            (encoder, result, took, holds)
         })
         .await;
-        let (encoder, result, took) = match result {
+        let (encoder, result, took, holds) = match result {
             Ok(done) => done,
             Err(_panicked) => return error(Unprojected::Worker.into()),
         };
         self.encoder = Some(encoder);
-        continuum_base::probe!(class = "persona.visual.projected", request = %request, took_us = took.as_micros() as u64, ok = result.is_ok(), "native visual projection finished");
+        continuum_base::probe!(class = "persona.visual.projected", request = %request, took_us = took.as_micros() as u64, ok = result.is_ok(), compute_bytes = holds as u64, "native visual projection finished");
         let turn = match result {
             Ok(turn) => turn,
             Err(why) => return error(why),

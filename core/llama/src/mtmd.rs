@@ -52,6 +52,13 @@ impl VisualProjector {
         })))
     }
 
+    /// What the image encoder's compute memory takes now, on every device it uses: it grows with the largest picture
+    /// shown so far, so it is read again after one. Waits for an encode that is running.
+    pub fn compute_bytes(&self) -> usize {
+        // SAFETY: a live projector, borrowed for the call; the engine takes its own encode lock
+        unsafe { sys::mtmd_image_compute_bytes(self.0.ctx.ptr.as_ptr()) }
+    }
+
     pub fn preparer(&self) -> VisualPreparer {
         VisualPreparer(self.0.clone())
     }
