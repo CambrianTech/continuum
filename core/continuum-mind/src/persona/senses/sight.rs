@@ -111,6 +111,38 @@ enum Arrival {
     Frame,
 }
 
+/// What an opening has shown her so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Seen {
+    /// No full view yet.
+    Nothing,
+    /// A change was published whose surface was not ready: the next ready surface is that change, whatever
+    /// notice carries it. A later frame replaces the change's own notice before its surface lands, and must
+    /// not turn the change into a still picture.
+    ChangeOwed,
+    /// She has been offered this scene as it is.
+    Scene,
+}
+
+impl Seen {
+    /// A publication was noticed, before its surface is ready.
+    fn noticed(self, change: Change) -> Self {
+        match (self, change) {
+            (Self::Scene | Self::ChangeOwed, Change::Began(_) | Change::Settled) => Self::ChangeOwed,
+            (seen, _) => seen,
+        }
+    }
+
+    /// What the publication whose surface became ready is to her.
+    fn arrival(self, change: Change) -> Arrival {
+        match (self, change) {
+            (_, Change::Began(_) | Change::Settled) | (Self::ChangeOwed, Change::Frame) => Arrival::Change,
+            (Self::Nothing, Change::Frame) => Arrival::FirstView,
+            (Self::Scene, Change::Frame) => Arrival::Frame,
+        }
+    }
+}
+
 impl Standing {
     fn calls(self) -> bool {
         !matches!(self, Self::Kept(_) | Self::Still)
@@ -294,8 +326,7 @@ struct View {
     channel: Channel,
     change: Publisher<CameraSignal>,
     ready: Publisher<Option<Arc<Offer>>>,
-    /// Whether this opening has shown her a full view yet.
-    shown: bool,
+    seen: Seen,
 }
 
 impl View {
@@ -310,7 +341,7 @@ impl View {
             },
             change,
             ready,
-            shown: false,
+            seen: Seen::Nothing,
         }
     }
 }
@@ -361,8 +392,10 @@ impl Watching {
         let Some(view) = self.views.get_mut(key) else {
             return;
         };
-        // A frame of the same scene adds nothing to an offer that stands: no waiter, no new publication.
-        if matches!(notice.change, Change::Frame) && view.channel.offer().is_some() {
+        view.seen = view.seen.noticed(notice.change);
+        // A frame of a scene she has been offered adds nothing to the offer that stands: no waiter, no new
+        // publication. While a change is owed, the frame is how that change reaches her.
+        if matches!((notice.change, view.seen), (Change::Frame, Seen::Scene)) && view.channel.offer().is_some() {
             return;
         }
         view.change.publish_shared(signal.clone(), ctx.provenance());
@@ -390,12 +423,8 @@ impl Watching {
             return None;
         }
         let id = notice.id;
-        let arrival = match (notice.change, view.shown) {
-            (Change::Began(_) | Change::Settled, _) => Arrival::Change,
-            (Change::Frame, false) => Arrival::FirstView,
-            (Change::Frame, true) => Arrival::Frame,
-        };
-        view.shown = true;
+        let arrival = view.seen.arrival(notice.change);
+        view.seen = Seen::Scene;
         // A camera keeps its place in her queue across its own publications.
         let prior = view.channel.offer();
         let standing = Standing::arriving(prior.as_ref().map(|offer| (offer.id, offer.standing)), id, arrival)?;
@@ -575,6 +604,19 @@ mod tests {
         // and a change after that calls
         room.arrive(0, Uuid::from_u128(302), Arrival::Change);
         assert_eq!(room.calls(), Some(Uuid::from_u128(302)));
+    }
+
+    // what this catches: a change lost to the frame behind it. A change's notice is replaced by the next frame's
+    // before its surface is ready (5090, 2026-12-29); dropping that frame, or taking it as a still picture,
+    // would mean she is never called for what happened.
+    #[test]
+    fn a_frame_that_overtakes_a_change_carries_the_change() {
+        let began = Change::Began(continuum_live::media::noticing::Extent::Shared);
+        let owed = Seen::Scene.noticed(began).noticed(Change::Frame);
+        assert_eq!((owed, owed.arrival(Change::Frame)), (Seen::ChangeOwed, Arrival::Change));
+        assert_eq!(Seen::Scene.noticed(Change::Frame).arrival(Change::Frame), Arrival::Frame, "a still scene stays still");
+        assert_eq!(Seen::Nothing.noticed(Change::Frame).arrival(Change::Frame), Arrival::FirstView);
+        assert_eq!(Seen::Scene.arrival(Change::Settled), Arrival::Change);
     }
 
     // what this catches: a camera that closed and was replaced inheriting the suppression of the publication
