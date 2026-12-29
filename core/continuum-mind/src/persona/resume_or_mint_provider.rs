@@ -362,7 +362,7 @@ async fn scan_personas_dir(
                 source,
             })?
     {
-        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) {
+        if !entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false) { // unwrap_or: an entry whose type cannot be read skips exactly like a non-directory — the scan never resumes or mints from an unknown home, and the warn below names it for the operator.
             // Each direct child of personas/ should be a persona
             // directory; non-dir entries (stray file, .DS_Store, etc.)
             // are operator artifacts, silently ignored.
