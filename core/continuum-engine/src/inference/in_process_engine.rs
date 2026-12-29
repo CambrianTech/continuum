@@ -245,10 +245,13 @@ impl InProcessEngine {
 
     /// The door camera views go through, when `lane` is this engine's own adapter: the very allocation residents
     /// share, compared by address. A lane that is anything else (a peer's, a cloud's, an engine since replaced) has
-    /// no door, and its caller acquires no frame.
+    /// no door, and its caller acquires no frame. Nor has this engine one while it is not serving, or when its
+    /// projector cannot fit a camera frame on this device (it said so as it started): a caller asks here before it
+    /// binds a view, so a lane that cannot show her a picture never ends her turn over one.
     pub fn seeing(&self, lane: &Arc<dyn AIProviderAdapter>) -> Option<Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>> {
         let own = self.published.read().clone()?;
-        std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)).then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
+        let takes = std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)) && self.serving.read().as_ref()?.0.state.now().takes_frames();
+        takes.then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
     }
 
     /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.

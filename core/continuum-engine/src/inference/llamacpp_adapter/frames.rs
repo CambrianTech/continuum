@@ -36,15 +36,16 @@ use std::sync::Arc;
 /// The engine's half of an acquisition. The producer handed over a held range (`continuum_frame_block::Acquired`);
 /// only the projector that consumes it knows its fitted dimensions, device and memory tiers.
 pub fn native_input(view: FrameView, frame: llama::Framed, source: impl llama::FrameHold) -> FrameInput {
-    FrameInput::new(view, move |owner, target| {
-        use continuum_kernel::resources::topology::Topology;
-        // which device fits it is the projector's fact (llama knows what it was built with); the node's tiers are ours
-        let tiers = |tier| match Topology::node(tier) {
-            Ok(regions) => Ok(Arc::new(regions) as Arc<dyn continuum_blocks::Regions>),
-            Err(e) => Err(MediaError::FramePreparation(e.to_string())), // cold: a frame that could not be prepared ends the turn
-        };
-        owner.frame_writer(tiers, llama::HeldFrame { view, frame, source, target })
-    })
+    FrameInput::new(view, move |owner, target| owner.frame_writer(tiers, llama::HeldFrame { view, frame, source, target }))
+}
+
+/// The node's regions of `tier`, for the projector's frame adapter. Which device fits a frame is the projector's
+/// fact (llama knows what it was built with); the node's tiers are ours.
+pub(crate) fn tiers(tier: continuum_blocks::TierKind) -> Result<Arc<dyn continuum_blocks::Regions>, MediaError> {
+    match continuum_kernel::resources::topology::Topology::node(tier) {
+        Ok(regions) => Ok(Arc::new(regions) as Arc<dyn continuum_blocks::Regions>),
+        Err(e) => Err(MediaError::FramePreparation(e.to_string())), // cold: a frame that could not be prepared ends the turn
+    }
 }
 
 #[derive(Clone)]
