@@ -110,7 +110,9 @@ pub enum InferenceError {
     /// The turn carries camera views, and the lane resolved for it is not the engine in this process. Views are
     /// leases on this node's memory and never cross a wire, so the turn is refused before a frame is acquired,
     /// never sent without what she was to see. PERMANENT for this lane: her next act resolves her lane again.
-    SightUncarried,
+    /// A DEFECT wherever it is reached: every lane a mind is served on has a way to see. It names the lane and the
+    /// model so the first one is seen.
+    SightUncarried { lane: String, model: String },
 
     /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
     /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
@@ -172,7 +174,7 @@ impl InferenceError {
             Self::ThinkUnenforceable { .. } => "think_unenforceable",
             Self::FormatUnenforceable { .. } => "format_unenforceable",
             Self::ReadingUncarried => "reading_uncarried",
-            Self::SightUncarried => "sight_uncarried",
+            Self::SightUncarried { .. } => "sight_uncarried",
             Self::ContinuationLost(_) => "continuation_lost",
             Self::Sampler(_) => "sampler",
             Self::NoPlace { .. } => "no_place",
@@ -196,7 +198,7 @@ impl InferenceError {
             Self::ThinkUnenforceable { .. } => false,
             Self::FormatUnenforceable { .. } => false,
             Self::ReadingUncarried => false,
-            Self::SightUncarried => false,
+            Self::SightUncarried { .. } => false,
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
@@ -298,9 +300,10 @@ impl fmt::Display for InferenceError {
             Self::ReadingUncarried => {
                 f.write_str("this adapter sends requests over a wire, and a role's reading of a mind never leaves this process")
             }
-            Self::SightUncarried => {
-                f.write_str("this turn carries camera views, and its lane is not the engine in this process: views never cross a wire")
-            }
+            Self::SightUncarried { lane, model } => write!(
+                f,
+                "this turn carries camera views, and its lane ({lane}, serving {model}) has no way to see: a defect of that lane, never sent without the views"
+            ),
             Self::FormatUnenforceable { model } => write!(
                 f,
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"
