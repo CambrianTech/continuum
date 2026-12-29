@@ -112,7 +112,7 @@ async fn retiring_page_owner_requires_observed_child_exit() {
         std::fs::write(&weights, b"model").unwrap();
         let mut requested = target("relative-receipted-input");
         requested.model.gguf_local_path = Some(weights);
-        requested.adapters.push(AdapterEntry {
+        requested.adapters.push(crate::inference::engine_control::AdapterEntry {
             alias: "relative".into(),
             path: PathBuf::from(relative_root.path().file_name().unwrap()).join("adapter.gguf"),
         });

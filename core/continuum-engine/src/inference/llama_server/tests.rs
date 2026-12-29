@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 use super::*;
+use crate::inference::engine_control::{AdapterEntry, PromptCacheRefusal};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Fake control: scripted probe result + a counter of serve() calls, so the

@@ -21,7 +21,6 @@
 //! contracts inference leases against these snapshots. That layer is deferred
 //! (single-machine first), but the snapshot is the rail it slots onto.
 
-use crate::model_registry::Model;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
@@ -71,7 +70,7 @@ use smoke::{
 mod placement_config;
 pub use placement_config::{main_lane_placement, placement_from_config, serving_pool_kind};
 use crate::inference::engine_control::{
-    cold_expert_offload_ot, AdapterEntry, LanePlacement, LeaseKind, PromptCacheLimit, PromptCacheRefusal, ServingTarget,
+    LanePlacement, LeaseKind, PromptCacheLimit, ServingTarget,
 };
 mod kv_support;
 use kv_support::ensure_engine_kv_support_recorded;
