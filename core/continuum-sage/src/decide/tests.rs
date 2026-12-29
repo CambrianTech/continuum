@@ -315,6 +315,33 @@ fn a_mind_is_unserved_by_the_frames_stepped_since_her_last() {
     assert_eq!(history.mind(seen(3), Fraction::HALF).unserved, Measured::Unmeasured);
 }
 
+// what this catches: the bands fed from switched or decode steps, a hole between measured bands priced by its
+// neighbours, and a history loaded after a restart answering a cost (or a count) it did not measure itself.
+#[test]
+fn a_read_cost_by_depth_is_this_incarnations_unswitched_prefill_steps() {
+    use super::cases::lane_history::{LaneHistory, Observation, Views};
+    let step = |at: u64, prefill: bool, switched: bool| Observation::Stepped { mind: 1u8, took: Duration::from_millis(512), tokens: 512, at, prefill, switched };
+    let mut history = LaneHistory::new(Views::default());
+    assert_eq!(history.depth_cost(), None);
+    history.observe(step(0, false, false));
+    history.observe(step(0, true, true));
+    assert_eq!(history.depth_cost(), None, "a decode step and a switched step are not a read's cost");
+    for at in [1_024, 1_536, 70_000] {
+        history.observe(step(at, true, false));
+    }
+    let Some(cost) = history.depth_cost() else { panic!("three full steps were kept") };
+    assert_eq!((cost.steps, cost.bands.len()), (3, 2));
+    assert_eq!(cost.read(1_024, 2_048), Some(Duration::from_micros(1_024 * 992)), "a token cost 1,000 us, counted at its bucket floor");
+    assert_eq!(cost.read(1_024, 70_000), None, "the bands between were never measured");
+    let mut saved = Vec::new();
+    history.save(&mut saved);
+    let mut resumed = LaneHistory::<u8>::new(Views::default());
+    assert!(resumed.load(&saved).is_ok());
+    assert_eq!(resumed.depth_cost(), None, "a restart measures again");
+    resumed.observe(step(1_024, true, false));
+    assert_eq!(resumed.depth_cost().map(|cost| cost.steps), Some(1), "counted from this incarnation's own steps");
+}
+
 // what this catches: features left unmeasured when the executor reported them, a track kept after its
 // mind left, a step time not per
 // token, a remainder that ignores what she already decoded (or reads a mind past her median as done), and an unseen

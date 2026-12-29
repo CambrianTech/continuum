@@ -20,6 +20,7 @@
 mod algorithms;
 mod capacity;
 mod chunk_curve;
+mod depth_cost;
 pub mod calibration;
 pub mod capture;
 pub mod packed;
@@ -40,6 +41,7 @@ pub use calibration::{Amount, Fits, Linear, Rising};
 pub use capacity::{Capacity, Lease, Price, Rate};
 pub use chunk_curve::ChunkCurve;
 pub use open::Open;
+pub use depth_cost::{DepthBand, DepthBands, DepthCost, Fit};
 pub use measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Window};
 pub use algorithms::{Algorithms, Factory, Unknown};
 pub use linear_ucb::{Estimate, Exploration, Featured, LinearUcb, EXPLORING as LINEAR_UCB_EXPLORING, NAME as LINEAR_UCB};

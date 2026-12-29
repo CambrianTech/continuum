@@ -233,6 +233,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.history.frame()
     }
 
+    /// What a read costs by depth on this Core (`LaneHistory::depth_cost`): `None` until it is measured.
+    pub fn depth_cost(&self) -> Option<crate::decide::DepthCost> {
+        self.history.depth_cost()
+    }
+
     /// Frames since `mind` last stepped (`LaneHistory::unserved`).
     pub fn unserved(&self, mind: &K) -> Measured<u64> {
         self.history.unserved(mind)
