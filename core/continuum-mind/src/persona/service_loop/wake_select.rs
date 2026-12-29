@@ -111,11 +111,11 @@ pub(super) async fn await_wake(
         // the state (never lost, never queued) until then.
         calls = next_calling(&mut mind.calling, deferred_input), if !quiesced => match calls {
             // A picture alone, on a lane that takes none: there is nothing for a turn to be about. The offer is kept.
-            Some((Calls::Perceive { activity, salience }, Some(_)))
+            Some((Calls::Perceive { activity, salience }, Some(offer)))
                 if salience.is_a_picture_alone() && ctx.cycles.for_room(activity).carries() == Carries::WordsOnly =>
             {
                 if let Some(senses) = crate::persona::senses::of(me) {
-                    senses.cannot_look(activity).await;
+                    senses.cannot_look(activity, offer).await;
                 }
                 Wake::Idle
             }

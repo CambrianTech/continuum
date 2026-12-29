@@ -289,7 +289,10 @@ impl TurnSight {
         let Looker { persona, carries } = looker;
         let mind = super::of(persona)?;
         if carries == Carries::WordsOnly {
-            mind.cannot_look(room).await;
+            let calling = mind.cameras().while_open().and_then(|cameras| cameras.value.calling(room));
+            if let Some(offer) = calling {
+                mind.cannot_look(room, offer.id).await;
+            }
             return None;
         }
         let views = mind.glance(room).await?;
@@ -328,13 +331,10 @@ impl super::Handle {
         }
     }
 
-    /// Her lane takes no views now: what calls her in `room` is kept, and stops calling. One already kept is not told
-    /// again, so asking at every act of a turn moves nothing.
-    pub(crate) async fn cannot_look(&self, room: Uuid) {
-        let calling = self.cameras().while_open().and_then(|cameras| cameras.value.calling(room));
-        if let Some(offer) = calling {
-            self.looked(room, offer.id, Looked::Missed(Missed::Uncarried), None).await;
-        }
+    /// Her lane takes no views now: offer `id`, the one that called her, is kept and stops calling. Named by its id, so
+    /// another camera's, or a newer picture that came since, goes on calling.
+    pub(crate) async fn cannot_look(&self, room: Uuid, id: Uuid) {
+        self.looked(room, id, Looked::Missed(Missed::Uncarried), None).await;
     }
 
     /// How her look at offer `id` ended, told to her senses: the one place an offer is settled.
@@ -596,6 +596,19 @@ mod tests {
         assert_eq!((room.calls(), room.next()), (None, Some((Standing::Kept(Missed::Uncarried), OLD))));
         room.arrive(0, NEW, Arrival::Change);
         assert_eq!(room.calls(), Some(NEW));
+    }
+
+    // what this catches (Codex): a picture that came between the wake for an older one and its settling, or another
+    // camera's, silenced in its place.
+    #[test]
+    fn a_wake_her_lane_cannot_carry_settles_only_the_picture_that_woke_her() {
+        let uncarried = Looked::Missed(Missed::Uncarried);
+        let mut replaced = Room(vec![Some((Standing::Calls, 10, OLD))]);
+        let woke = replaced.calls().expect("test: it calls");
+        replaced.arrive(0, NEW, Arrival::Change);
+        assert_eq!((replaced.looked(woke, uncarried), replaced.calls()), (None, Some(NEW)));
+        let mut two = Room(vec![Some((Standing::Calls, 10, OLD)), Some((Standing::Calls, 20, NEW))]);
+        assert_eq!((two.looked(OLD, uncarried), two.calls()), (Some(true), Some(NEW)));
     }
 
     // what this catches: a kept retry of an older camera standing in front of a second camera that still
