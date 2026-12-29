@@ -97,11 +97,6 @@ pub struct Salience {
 impl Salience {
     pub const QUIET: Salience = Salience { level: SalienceLevel::Quiet, reasons: Vec::new() };
 
-    /// Whether a new picture is all that calls: nobody spoke, nothing moved.
-    pub fn is_a_picture_alone(&self) -> bool {
-        !self.reasons.is_empty() && self.reasons.iter().all(|reason| *reason == SalienceReason::CameraChanged)
-    }
-
     /// Fold a newer arrival's salience into what is pending (THE-WHOLE-MIND law 10): the level is
     /// the loudest either reached, and each distinct reason is kept once, the oldest first: distinct
     /// reasons are bounded by who spoke and which cards moved since she last perceived, never by a cap.
@@ -424,15 +419,5 @@ mod tests {
         assert_eq!(level(&[BoardChange::Settled { card_id: CARD, by: PEER }], &held).level, SalienceLevel::Addressed, "her card merged under her");
         let own_words = [SpeechLine { sender: ME, addressed_to_me: false, occurred_at_ms: 1_000 }];
         assert_eq!(salience(&ActivityDelta { speech: &own_words, board: &[] }, &me(&[], &held), None, 0).level, SalienceLevel::Quiet, "her own words never wake her");
-    }
-
-    // what this catches: a person's line dropped with the picture beside it, on a lane that takes no pictures.
-    #[test]
-    fn a_picture_is_alone_only_when_nothing_else_calls() {
-        let called = |reasons| Salience { level: SalienceLevel::Addressed, reasons };
-        let spoke = SalienceReason::HumanSpoke { who: Uuid::from_u128(1) };
-        assert!(called(vec![SalienceReason::CameraChanged]).is_a_picture_alone());
-        assert!(!called(vec![SalienceReason::CameraChanged, spoke]).is_a_picture_alone());
-        assert!(!Salience::QUIET.is_a_picture_alone());
     }
 }
