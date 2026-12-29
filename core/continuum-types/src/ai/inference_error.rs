@@ -147,6 +147,27 @@ impl std::fmt::Display for GeneRefusal {
 }
 
 impl InferenceError {
+    /// Which failure this is, for a receipt: never its text, which can hold what a mind wrote.
+    pub const fn name(&self) -> &'static str {
+        match self {
+            Self::ContextExceeded { .. } => "context_exceeded",
+            Self::Unavailable(_) => "unavailable",
+            Self::Transient(_) => "transient",
+            Self::StreamCut { .. } => "stream_cut",
+            Self::Protocol(_) => "protocol",
+            Self::TailToolsUnreachable { .. } => "tail_tools_unreachable",
+            Self::AdmissionUncounted { .. } => "admission_uncounted",
+            Self::GrantChanged { .. } => "grant_changed",
+            Self::ThinkUnenforceable { .. } => "think_unenforceable",
+            Self::FormatUnenforceable { .. } => "format_unenforceable",
+            Self::ContinuationLost(_) => "continuation_lost",
+            Self::Sampler(_) => "sampler",
+            Self::NoPlace { .. } => "no_place",
+            Self::GeneUnloadable(_) => "gene_unloadable",
+            Self::CallOwed(_) => "call_owed",
+        }
+    }
+
     /// Is retrying the IDENTICAL request capable of succeeding?
     ///
     /// This is the predicate the settle loop needs and could not previously
