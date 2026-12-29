@@ -226,7 +226,7 @@ impl LlmDeliberationFaculty {
         // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
         // engine in this process since her view was bound refuses the turn here, before a lane is asked for, her
         // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
-        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, |lane| {
+        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, binding.requested_model(), |lane| {
             crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
         });
         if ws.attention.requires_priority() {
@@ -484,12 +484,16 @@ impl Lane {
     fn resolved(
         adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,
         frames: Option<FrameInputs>,
+        model: &str,
         door: impl FnOnce(&Arc<dyn crate::ai::adapter::AIProviderAdapter>) -> Option<Arc<dyn SeesFrames>>,
     ) -> Result<Self, crate::ai::inference_error::InferenceError> {
         let Some(frames) = frames else { return Ok(Self::Text(adapter)) };
         match door(&adapter) {
             Some(door) => Ok(Self::Seeing(door, frames)),
-            None => Err(crate::ai::inference_error::InferenceError::SightUncarried),
+            None => Err(crate::ai::inference_error::InferenceError::SightUncarried {
+                lane: adapter.provider_id().to_owned(),
+                model: model.to_owned(),
+            }),
         }
     }
 
@@ -582,7 +586,7 @@ mod tests {
         let (request, frames, wire, sent) = seeing_turn();
         let door = Arc::new(Door { seen: Mutex::default(), answers: HeuristicInferenceAdapter::new() });
         let through: Arc<dyn SeesFrames> = Arc::<Door>::clone(&door);
-        let lane = Lane::resolved(wire, Some(frames), |_| Some(through)).expect("a lane with a door carries her views"); // a failed setup fails the test
+        let lane = Lane::resolved(wire, Some(frames), "a-model", |_| Some(through)).expect("a lane with a door carries her views"); // a failed setup fails the test
         let id = request.request_id;
         let (sink, _chunks) = tokio::sync::mpsc::unbounded_channel();
         lane.generate(request, DispatchTerms::thinking(Think::ModelDefault), sink).await.expect("the door answers"); // a failed setup fails the test
@@ -597,8 +601,8 @@ mod tests {
     #[tokio::test]
     async fn a_lane_with_no_door_refuses_before_a_frame_is_acquired_or_anything_is_sent() {
         let (_request, frames, wire, sent) = seeing_turn();
-        let refused = Lane::resolved(wire, Some(frames), |_| None).err();
-        assert!(matches!(refused, Some(InferenceError::SightUncarried)), "{refused:?}");
+        let refused = Lane::resolved(wire, Some(frames), "a-model", |_| None).err();
+        assert!(matches!(&refused, Some(InferenceError::SightUncarried { model, .. }) if model == "a-model"), "{refused:?}");
         assert!(sent.lock().expect("wire record").is_empty()); // a failed setup fails the test
     }
 
@@ -607,7 +611,7 @@ mod tests {
     #[test]
     fn a_turn_without_views_takes_the_lane_as_it_is() {
         let (_request, _frames, wire, _sent) = seeing_turn();
-        let lane = Lane::resolved(wire, None, |_| panic!("the door was asked for a turn that carries no view"));
+        let lane = Lane::resolved(wire, None, "a-model", |_| panic!("the door was asked for a turn that carries no view"));
         assert!(matches!(lane, Ok(Lane::Text(_))));
     }
 }
