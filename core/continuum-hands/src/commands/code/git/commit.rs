@@ -187,13 +187,10 @@ async fn nothing_staged(root: &Path) -> Result<Option<NothingToCommit>, CommandE
         let (Some(index), Some(tree), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
             return Ok(None); // unparseable rather than empty: let git itself answer
         };
-        if index != ' ' {
-            return Ok(None);
-        }
-        match tree {
-            '?' => untracked.push(chars.as_str().to_string()),
-            ' ' => {} // neither side differs from HEAD; git does not emit these
-            _ => changed.push(chars.as_str().to_string()),
+        match (index, tree) {
+            ('?', '?') => untracked.push(chars.as_str().to_string()), // an untracked line: not staged
+            _ if index == ' ' => changed.push(chars.as_str().to_string()),
+            _ => return Ok(None), // something is staged or unmerged: the real commit runs and tells its own truth
         }
     }
 
@@ -214,7 +211,7 @@ async fn nothing_staged(root: &Path) -> Result<Option<NothingToCommit>, CommandE
         for path in changed {
             match index.get(&path).filter(|(mode, _)| mode.as_str() == "160000") {
                 Some((_, records)) => {
-                    let at = git_bridge::run_git(root.join(&path), &["rev-parse", "HEAD"])
+                    let at = git_bridge::run_git(&root.join(&path), &["rev-parse", "HEAD"])
                         .await
                         .ok()
                         .map(|h| h.trim().to_string());
@@ -305,7 +302,7 @@ mod tests {
         std::fs::write(root.join("f.txt"), "one\n").expect("seed");
         git(root, &["add", "f.txt"]).await;
 
-        let GitCommitResult { hash } = commit(root, &tester(), "first fix").await.expect("commits the staged file") else { unreachable!() };
+        let GitCommitResult { hash } = commit(root, &tester(), "first fix").await.expect("commits the staged file");
         // Her second attempt has nothing to stage: refused typed — and it names her first commit.
         let CommandError::Refused(refusal) = commit(root, &tester(), "again?").await.unwrap_err() else { panic!("an empty commit is a typed refusal, not an internal error") };
         let shown = refusal.to_string();
@@ -391,7 +388,7 @@ mod tests {
         std::fs::write(root.join("f.txt"), "one\n").expect("seed");
         git(root, &["add", "f.txt"]).await; // staged: the pre-check must let this through
 
-        let GitCommitResult { hash } = commit(root, &tester(), "the real one").await.expect("staged work commits") else { unreachable!() };
+        let GitCommitResult { hash } = commit(root, &tester(), "the real one").await.expect("staged work commits");
         assert_eq!(git(root, &["rev-parse", "HEAD"]).await.trim(), hash);
     }
 

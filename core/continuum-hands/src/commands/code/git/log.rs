@@ -38,6 +38,7 @@ crate::action_command! {
     pub struct CodeGitLog { state: Arc<CodeState> }
     name: "code/git/log",
     access: AiSafe,
+    native: true, // a capable citizen's working set; also named in code/git/commit's NothingToCommit refusal (its VerbRef asserts native)
     aliases: &["git_log"],
     effect: Observes,
     params: GitLogParams,
