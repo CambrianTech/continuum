@@ -102,6 +102,7 @@ impl Tracks {
                     frames: 0,
                 },
                 block: None,
+                pictures: super::picture::Pictures::default(),
                 names: Some(names),
                 voice: Some(Voice::Made { want: want.want, reader, per_second, of }),
             },

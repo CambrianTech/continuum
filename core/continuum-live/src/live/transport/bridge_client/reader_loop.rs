@@ -1,5 +1,6 @@
 use super::*;
 
+mod picture;
 mod voice_tracks; // a voice that comes from a call: its ring made here, opened once the bridge has it mapped
 
 pub(super) fn reader_loop(
@@ -58,6 +59,7 @@ pub(super) fn reader_loop(
                         block,
                         names,
                         voice,
+                        pictures,
                     }) => match kind {
                         continuum_bridge_protocol::MediaKind::AudioPcm => {
                             binding.frames += 1;
@@ -104,6 +106,7 @@ pub(super) fn reader_loop(
                             match admitted {
                                 Ok(lease) => {
                                     *names = None; // the bridge writes in them: their names have done their work
+                                    pictures.came(*call, track_sid, lease.frame().desc.size);
                                     crate::media::perception_ingest::try_enqueue(
                                         crate::media::perception_ingest::IngestFrame {
                                             received_at_ms: EpochMs::now().millis(),
@@ -393,6 +396,7 @@ impl Tracks {
                 block: Some(reader),
                 names: Some(names),
                 voice: None,
+                pictures: picture::Pictures::default(),
             },
         );
         crate::media::luma_ring::rings().open(
@@ -415,6 +419,8 @@ struct PublishedTrack {
     names: Option<crate::media::camera_files::Names>,
     /// A voice track's ring. Its listeners keep what they hold of it after the track is gone.
     voice: Option<voice_tracks::Voice>,
+    /// What size a camera's pictures come at.
+    pictures: picture::Pictures,
 }
 
 impl Drop for PublishedTrack {
@@ -490,13 +496,6 @@ fn handle_bridge_event(
             // Identity binds once per publication; every subsequent frame
             // on this channel is header + payload only. The Strings arriving
             // here are the LAST per-speaker identity allocations on this path.
-            clog_info!(
-                "🌉 media in-channel {} bound: {:?} from '{}' in call {}",
-                channel,
-                kind,
-                speaker_name,
-                continuum_base::shown_text::shown_text(&call_id)
-            );
             tracks.bound.insert(
                 channel,
                 PublishedTrack {
@@ -504,6 +503,7 @@ fn handle_bridge_event(
                     block: None,
                     names: None,
                     voice: None,
+                    pictures: picture::Pictures::default(),
                     track_sid: track_sid.into(),
                     binding: InMediaBinding {
                         kind,
