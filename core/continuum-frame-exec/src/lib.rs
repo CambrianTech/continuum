@@ -1,12 +1,14 @@
-//! A planned capture run on this crate's devices: [`Views`] is `frame-graph`'s [`Backend`] over any [`Device`]
+//! A planned capture run on `continuum-pass`'s devices: [`Views`] is `frame-graph`'s [`Backend`] over any device
 //! that queues, so the CPU reference and every GPU adapter run the same plan.
 //!
-//! `frame-graph` decides WHAT is made of a capture (the distinct views its due readers share); this file is where
-//! those views are made. Existing owners used, none copied: each colour view is the [`crate::fit`] of the held
-//! frame (every layout, turn and part the fit already reads), a plan is made once per layout and target and shared,
-//! and the whole batch is ONE queued submission ([`Fit::queue`]): the frame is bound once, nobody waits on the
-//! device, and the frame's hold and every destination stay the submission's until it lands, whoever has stopped
-//! listening by then.
+//! `frame-graph` decides WHAT is made of a capture (the distinct views its due readers share); `continuum-pass`
+//! owns HOW a kernel runs where the bytes lie. This crate is only their meeting, so neither knows the other and a
+//! change to a plan's descriptors rebuilds this crate and no engine.
+//!
+//! Existing owners used, none copied: each colour view is the fit of the held frame (every layout, turn and part
+//! the fit already reads), a plan is made once per layout and target and shared, and the whole batch is ONE queued
+//! submission (`Fit::queue`): the frame is bound once, nobody waits on the device, and the frame's hold and every
+//! destination stay the submission's until it lands, whoever has stopped listening by then.
 //!
 //! What is the caller's: the frame's token ([`Source`]: what keeps it and where its planes lie; anything else it
 //! carries rides with it untouched and comes back at the landing), what each output key means ([`Fitted`]), and
@@ -14,6 +16,8 @@
 //!
 //! Not here yet, and refused by type or by name rather than approximated: filter steps (the batch's filter type is
 //! uninhabited), several tiles on one canvas ([`Unrun::Tiles`]) and one-plane luma outputs ([`Unrun::Luma`]).
+
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
 use std::convert::Infallible;
 use std::num::NonZeroU32;
@@ -23,8 +27,8 @@ use continuum_blocks::Regions;
 use continuum_frame::FrameView;
 use frame_graph::{Backend, Batch, Channels, Input};
 
-use crate::fit::{Fit, FitRefused, Fits, Fitting, Framed, Landed, One, Plan, Plane, Submission, Target};
-use crate::{Hold, Queues, Ran, Refused};
+use continuum_pass::fit::{Fit, FitRefused, Fits, Fitting, Framed, Landed, One, Plan, Plane, Submission, Target};
+use continuum_pass::{Hold, Queues, Ran, Refused};
 
 /// What an output key says of the tensor its reader takes: its normalization, resampling and how its colours lie,
 /// at the size the plan resolved.
@@ -88,13 +92,21 @@ pub struct Views<D: Fits, O> {
     device: D,
     fit: Fit<D>,
     regions: Arc<dyn Regions>,
-    /// Each layout and target fitted in this batch or the one before, with the batch that last used it: a view that
-    /// stops being asked for costs nothing two batches later, and one asked for every capture is planned once.
-    plans: Vec<(u64, Arc<Plan>)>,
-    /// Working rows back from landed submissions, for the next fit of their plan.
+    /// Each layout and target fitted in this batch or the one before: a view that stops being asked for costs
+    /// nothing two batches later, and one asked for every capture is planned once.
+    plans: Vec<Planned>,
+    /// Working rows back from landed submissions, for the next fit of their plan: per plan, never more sets than
+    /// its last batch took, so a burst's rows are let go as soon as captures are serial again.
     idle: Vec<Fitting>,
     batch: u64,
     outputs: O,
+}
+
+/// A plan kept, the batch that last asked for it, and how many sets of its rows that batch took.
+struct Planned {
+    used: u64,
+    took: usize,
+    plan: Arc<Plan>,
 }
 
 impl<D: Fits, O> Views<D, O> {
@@ -110,34 +122,61 @@ impl<D: Fits, O> Views<D, O> {
     /// Rows a landed submission no longer needs: kept for the next fit of their plan, dropped when no view asks for
     /// that plan any more.
     pub fn reuse(&mut self, rows: Fitting) {
-        if self.plans.iter().any(|(_, plan)| rows.uses(plan)) {
+        if self.plans.iter().any(|kept| rows.uses(&kept.plan)) {
             self.idle.push(rows);
         }
     }
 
+    /// For the owner of this node's memory, under pressure: every set of working rows not in flight and every plan
+    /// no submission holds is let go, and made again by the next capture that asks. Returns the bytes of working
+    /// rows released. A submission in flight keeps everything it holds; its rows are dropped when they come back.
+    pub fn relieve(&mut self) -> usize {
+        let released = self.idle.iter().map(Fitting::working_bytes).sum();
+        self.idle.clear();
+        self.plans.clear();
+        released
+    }
+
     fn plan(&mut self, framed: Framed, target: Target) -> Result<Arc<Plan>, FitRefused> {
         let batch = self.batch;
-        if let Some((used, plan)) = self.plans.iter_mut().find(|(_, plan)| plan.is_for(&framed, &target)) {
-            *used = batch;
-            return Ok(Arc::clone(plan));
+        if let Some(kept) = self.plans.iter_mut().find(|kept| kept.plan.is_for(&framed, &target)) {
+            kept.used = batch;
+            return Ok(Arc::clone(&kept.plan));
         }
         let plan = Arc::new(Plan::new(&*self.regions, framed, target)?);
-        self.plans.push((batch, Arc::clone(&plan)));
+        self.plans.push(Planned { used: batch, took: 0, plan: Arc::clone(&plan) });
         Ok(plan)
     }
 
     fn rows(&mut self, plan: &Arc<Plan>) -> Result<Fitting, FitRefused> {
+        if let Some(kept) = self.plans.iter_mut().find(|kept| Arc::ptr_eq(&kept.plan, plan)) {
+            kept.took += 1;
+        }
         match self.idle.iter().position(|rows| rows.uses(plan)) {
             Some(at) => Ok(self.idle.swap_remove(at)),
             None => plan.working(&*self.regions),
         }
     }
 
-    /// The batch is over: plans nobody asked for in it or the one before go, and their idle rows with them.
+    /// The batch is over: plans nobody asked for in it or the one before go, and their idle rows with them; a plan
+    /// this batch asked for keeps at most as many idle sets as the batch took.
     fn turn(&mut self) {
         let Self { plans, idle, batch, .. } = self;
-        plans.retain(|(used, _)| used.saturating_add(1) >= *batch);
-        idle.retain(|rows| plans.iter().any(|(_, plan)| rows.uses(plan)));
+        plans.retain(|kept| kept.used.saturating_add(1) >= *batch);
+        for kept in plans.iter_mut() {
+            if kept.used == *batch {
+                let mut spare = kept.took;
+                idle.retain(|rows| {
+                    let keep = !rows.uses(&kept.plan) || spare > 0;
+                    if rows.uses(&kept.plan) {
+                        spare = spare.saturating_sub(1);
+                    }
+                    keep
+                });
+            }
+            kept.took = 0;
+        }
+        idle.retain(|rows| plans.iter().any(|kept| rows.uses(&kept.plan)));
         *batch = batch.saturating_add(1);
     }
 }
@@ -222,8 +261,8 @@ impl<D: Queues + Fits, O> Views<D, O> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::fit::proof::{self, Ringed, CASES};
-    use crate::Cpu;
+    use continuum_pass::fit::proof::{self, Ringed, CASES};
+    use continuum_pass::Cpu;
     use continuum_blocks::fixtures::Pages;
     use continuum_blocks::TierKind;
     use frame_graph::{FrameGraph, Pipeline, Request, Scale};
@@ -344,7 +383,7 @@ mod tests {
     fn the_views_of_a_capture_are_one_submission_and_each_equals_its_fit_alone() {
         one_submission_on::<Cpu>(|| Ok(Cpu));
         #[cfg(feature = "metal")]
-        one_submission_on(crate::Metal::system);
+        one_submission_on(continuum_pass::Metal::system);
     }
 
     fn one_submission_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
@@ -405,7 +444,7 @@ mod tests {
                 backend.reuse(fitting);
             }
             assert_eq!(backend.idle.len(), backend.plans.len(), "one set of rows per plan kept");
-            backend.plans.last().map(|(_, plan)| Arc::as_ptr(plan))
+            backend.plans.last().map(|kept| Arc::as_ptr(&kept.plan))
         };
         let first = capture(&mut backend, false);
         for _ in 0..2 {
@@ -415,6 +454,48 @@ mod tests {
         let other = capture(&mut backend, true);
         assert_eq!((other != first, backend.plans.len()), (true, 2));
         assert_eq!((capture(&mut backend, true), backend.plans.len()), (other, 1));
+    }
+
+    // what this catches (Codex on #6760): working rows from a burst of overlapping submissions kept for good once
+    // captures are serial again, and idle rows nobody can reclaim on a camera that has gone quiet. Three submissions
+    // land together, then captures come one at a time, then the memory owner asks for relief.
+    #[test]
+    fn a_bursts_rows_go_when_captures_are_serial_and_idle_rows_are_the_owners_to_reclaim() {
+        let (mut backend, told) = views(false);
+        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut capture = |backend: &mut Views<Cpu, Pool<Cpu>>| {
+            let (shot, surface, part) = shot(0);
+            let chain = Pipeline::new(part);
+            let batch = graph.plan(surface, [((), &chain)], |(), _| ());
+            let tile = frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source: shot };
+            assert!(matches!(batch.submit(backend, [tile]), Ok(Some(Queued { views: 1 }))));
+            match told.try_recv() {
+                Ok((made, _)) => made,
+                Err(_) => panic!("test: the capture lands"),
+            }
+        };
+        let burst = [capture(&mut backend), capture(&mut backend), capture(&mut backend)];
+        let mut each = 0;
+        for made in burst {
+            for One { fitting, .. } in made.submission.fits {
+                each = fitting.working_bytes();
+                backend.reuse(fitting);
+            }
+        }
+        assert_eq!(backend.idle.len(), 3, "the burst's three sets are back");
+        for _ in 0..2 {
+            for One { fitting, .. } in capture(&mut backend).submission.fits {
+                backend.reuse(fitting);
+            }
+            assert!(backend.idle.len() <= 2, "serial captures keep the one set a batch takes and the one in flight: {}", backend.idle.len());
+        }
+        let late = capture(&mut backend);
+        let kept = backend.idle.len();
+        assert_eq!((backend.relieve(), backend.idle.len(), backend.plans.len()), (kept * each, 0, 0), "everything idle is released, by its size");
+        for One { fitting, .. } in late.submission.fits {
+            backend.reuse(fitting);
+        }
+        assert_eq!(backend.idle.len(), 0, "rows that were in flight at the relief are dropped when they come back");
     }
 
     // what this catches: a batch refused before any device work that keeps a destination, loses its rows, or tells a

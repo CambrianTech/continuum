@@ -20,8 +20,8 @@
 //! ([`Step`]), behind an entry that has proven the regions hold everything those parameters reach
 //! ([`fit::Fit::run`]). Kernels: [`fit`].
 //!
-//! A capture planned by `frame-graph` (the distinct views its due readers share) is run here by [`graph::Views`]:
-//! its `Backend` over any device that queues, so one plan runs on the reference and on every GPU adapter.
+//! A capture planned by `frame-graph` is run on these devices by `continuum-frame-exec`, one queued submission per
+//! capture ([`fit::Fit::queue`] carries every view of the frame).
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -31,7 +31,6 @@ mod registration_tests;
 pub use registration::{Addressed, Coefficients, OpeningOwner, Registers, Writable};
 pub mod cpu;
 pub mod fit;
-pub mod graph;
 pub mod luma;
 pub mod queued;
 mod read;

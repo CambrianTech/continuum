@@ -72,6 +72,7 @@ members = [
     "core/continuum-pass",
     "core/llama",
     "core/continuum-frame-block",
+    "core/continuum-frame-exec",
     "core/livekit-bridge",
     "core/continuum-persona-llama",
 

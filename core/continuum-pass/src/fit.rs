@@ -381,6 +381,11 @@ impl Fitting {
         self.plan.fitted_bytes()
     }
 
+    /// Bytes of working rows this holds: what letting it go gives back.
+    pub fn working_bytes(&self) -> usize {
+        self.plan.working_bytes
+    }
+
     /// Whether these rows are `plan`'s.
     pub fn uses(&self, plan: &std::sync::Arc<Plan>) -> bool {
         std::sync::Arc::ptr_eq(&self.plan, plan)
