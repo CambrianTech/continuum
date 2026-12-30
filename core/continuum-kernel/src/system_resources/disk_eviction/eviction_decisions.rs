@@ -305,4 +305,17 @@ pub(super) const DEFERRED: &[(&str, &str)] = &[
              tree before recreating it, so no accumulation exists and no sweep is owed; re-creatable \
              by construction if pressure ever clears this class",
         ),
+        // Loose top-level files at the continuum home root (2026-11-14 inventory, card 12ad2a0a):
+        // hand-made `config.env.bak-*` backups and stale `last*.jsonl` captures — twelve and ten at
+        // the M5's root. No writer in this repo produces these shapes (git grep on canary finds none),
+        // so there is no event to evict by; a backup may hold config an operator edited by hand, which
+        // is why nothing here is blind-deleted. The `root-strays` reporter row (disk_reporters::standard)
+        // names them with their bytes on every monitor poll; removal stays the operator's decision until
+        // a lifecycle owner exists. Not a TrackedDir — it weighs files AT a root, not a tree under one —
+        // so `the_runtime_stray_row_names_planted_files_and_carries_a_decision` pins this entry to the row.
+        (
+            "root-strays",
+            "12ad2a0a: hand-made home-root backups and stale captures; no writer exists to bound or \
+              evict by event, the reporter row names them each poll, removal is an operator's decision",
+        ),
 ];
