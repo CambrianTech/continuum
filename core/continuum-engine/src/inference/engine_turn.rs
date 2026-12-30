@@ -298,7 +298,9 @@ mod tests {
         }
     }
 
-    fn served(prompt_tokens: u64, reused_tokens: u64, prefill_ms: u64) -> Served {
+    // The prefill takes a Duration so its unit is in the type: three bare u64s are swappable at every call site
+    // (contract_shape), and a swapped prompt/reused/prefill would silently measure nothing.
+    fn served(prompt_tokens: u64, reused_tokens: u64, prefill: std::time::Duration) -> Served {
         Served {
             persona: Uuid::nil(),
             one_off: false,
@@ -314,7 +316,7 @@ mod tests {
             longest_service_gap_ms: 0,
             switches: 0,
             switch_ms: 0,
-            prefill_ms,
+            prefill_ms: u64::try_from(prefill.as_millis()).expect("a fixture duration fits a u64"),
             decode_ms: 0,
             forward_ms: 0,
             graphs_reused: 0,
@@ -333,9 +335,9 @@ mod tests {
     // step ran.
     #[test]
     fn a_finished_turn_measures_its_lanes_prefill_rate() {
-        let tps = served(1000, 200, 2_000).measured_prefill_tps().expect("a fresh prefill measures");
+        let tps = served(1000, 200, std::time::Duration::from_millis(2_000)).measured_prefill_tps().expect("a fresh prefill measures");
         assert!((tps - 400.0).abs() < 1e-9, "800 fresh tokens over 2 s: {tps} t/s");
-        assert_eq!(served(1000, 1000, 2_000).measured_prefill_tps(), None, "every token reused: nothing was prefilled");
-        assert_eq!(served(1000, 0, 0).measured_prefill_tps(), None, "no prefill step ran");
+        assert_eq!(served(1000, 1000, std::time::Duration::from_millis(2_000)).measured_prefill_tps(), None, "every token reused: nothing was prefilled");
+        assert_eq!(served(1000, 0, std::time::Duration::ZERO).measured_prefill_tps(), None, "no prefill step ran");
     }
 }

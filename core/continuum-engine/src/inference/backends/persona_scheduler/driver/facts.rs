@@ -29,7 +29,7 @@ impl Driver<'_, '_> {
             served: crate::inference::engine_turn::Served {
                 persona: turn.id.0,
                 one_off: !turn.tenure().resident(),
-                model: model.to_string(),
+                model: model.to_string(), // cold: once per answered turn at her ending, not a step; the row must OWN the id it carries into the record
                 prompt_tokens: turn.rows as u64,
                 reused_tokens: turn.spent.reused as u64,
                 shared_prefix_tokens: turn.spent.shared_prefix_tokens as u64,
