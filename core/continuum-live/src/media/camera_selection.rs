@@ -4,7 +4,7 @@ use super::Observation;
 use continuum_frame_block::CameraViews;
 use continuum_types::ai::inference_error::InferenceError;
 use continuum_frame::Region;
-use std::num::NonZeroU32;
+use frame_graph::Scale;
 use uuid::Uuid;
 
 /// Exact evidence and a live glance have different lifetimes. Neither
@@ -15,30 +15,11 @@ pub enum CameraMoment {
     Latest,
 }
 
-/// The model receives either the acquired upright geometry or the exact
-/// output requested by a consumer. A notice can predate a layout change.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewSize {
-    Preview(continuum_frame::Preview),
-    Native,
-    Requested(NonZeroU32, NonZeroU32),
-}
-
-impl ViewSize {
-    pub(super) fn resolve(self, acquired: (NonZeroU32, NonZeroU32)) -> (NonZeroU32, NonZeroU32) {
-        match self {
-            Self::Preview(preview) => preview.fit(acquired),
-            Self::Native => acquired,
-            Self::Requested(width, height) => (width, height),
-        }
-    }
-}
-
 pub struct ChosenView {
     pub moment: CameraMoment,
     pub observation: Observation,
     pub crop: Region,
-    pub size: ViewSize,
+    pub size: Scale,
 }
 
 #[derive(Clone)]
@@ -82,7 +63,7 @@ impl super::noticing::CameraSignal {
             moment: CameraMoment::Latest,
             observation,
             crop: Region::WHOLE,
-            size: ViewSize::Preview(continuum_frame::Preview::default()),
+            size: Scale::Within(continuum_frame::Preview::default()),
         }])
     }
 
@@ -150,21 +131,5 @@ impl CameraSelection {
     /// (`FrameInputs::attach_camera`), and a re-fit binds them again at its own placement.
     pub fn camera(&self) -> &CameraViews {
         &self.camera
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn a_native_glance_follows_the_acquired_layout_while_a_requested_size_stays_fixed() {
-    use std::num::NonZeroU32;
-    let extent = |w, h| (NonZeroU32::new(w).unwrap(), NonZeroU32::new(h).unwrap());
-    let preview = ViewSize::Preview(continuum_frame::Preview::default());
-    assert_eq!(preview.resolve(extent(464, 370)), extent(256, 204));
-    assert_eq!(preview.resolve(extent(370, 464)), extent(204, 256));
-    assert_eq!(preview.resolve(extent(232, 185)), extent(232, 185));
-    let target = ViewSize::Requested(extent(256, 128).0, extent(256, 128).1);
-    for incoming in [extent(464, 370), extent(232, 185), extent(370, 464)] {
-        assert_eq!(ViewSize::Native.resolve(incoming), incoming);
-        assert_eq!(target.resolve(incoming), extent(256, 128));
     }
 }

@@ -3328,6 +3328,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-frame-graph"
+version = "0.1.0"
+dependencies = [
+ "continuum-frame",
+ "futures",
+ "wgpu",
+]
+
+[[package]]
 name = "continuum-gateway"
 version = "0.1.0"
 dependencies = [
@@ -3571,6 +3580,7 @@ dependencies = [
  "continuum-flow",
  "continuum-frame",
  "continuum-frame-block",
+ "continuum-frame-graph",
  "continuum-host",
  "continuum-kernel",
  "continuum-sage",

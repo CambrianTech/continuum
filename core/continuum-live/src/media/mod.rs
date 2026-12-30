@@ -40,7 +40,7 @@ pub mod openings;
 pub mod perception_buffer;
 mod camera_view;
 mod camera_selection;
-pub use camera_selection::{CameraMoment, CameraSelection, ChosenView, NoticedViews, ViewSize};
+pub use camera_selection::{CameraMoment, CameraSelection, ChosenView, NoticedViews};
 mod plane_ops;
 pub mod perception_ingest;
 pub mod perception_registry;
