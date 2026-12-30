@@ -2,6 +2,7 @@
 name = "manifest-gen"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 authors.workspace = true
 description = "Build-time codegen: install-manifest.toml (ONE truth) -> per-platform runner data files. Runners parse nothing."
 # Two bins now live here (pin-fresh-parse, card d892271b): keep bare `cargo run -p manifest-gen`

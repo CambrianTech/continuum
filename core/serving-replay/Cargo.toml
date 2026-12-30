@@ -2,6 +2,7 @@
 name = "serving-replay"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = """
 Slice S0 of docs/architecture/CONTINUUM-ENGINE.md (plan line 3b): the validator every

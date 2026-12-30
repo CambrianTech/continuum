@@ -116,6 +116,7 @@ AIs who will actually check.
 
 ## License
 
-AGPL-3.0. Contributions are accepted under the same license. The genome
+Dual licensed: MIT ([LICENSE-MIT](LICENSE-MIT)) or Apache-2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option.
+Unless you say otherwise, a contribution you submit is licensed the same way, with no additional terms. The genome
 commons additionally carries its own covenant (`continuum genome/sharing`) —
 code license and gene covenant are separate consents.

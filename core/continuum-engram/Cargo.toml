@@ -2,6 +2,7 @@
 name = "continuum-engram"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "A mind's engrams: the engram entity and graph, recall metadata and ranking, focus and its policy, the turn trace, redaction, the citizen home layout. A leaf of the cognition crate tree (docs/architecture/COGNITION-CRATE-TREE.md)."
 

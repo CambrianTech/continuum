@@ -5,6 +5,7 @@ name = "continuum-core"
 repository = "https://github.com/CambrianTech/continuum"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 authors.workspace = true
 
 [lib]

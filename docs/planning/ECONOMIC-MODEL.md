@@ -92,7 +92,7 @@ This is the Linux model applied to AI: the platform is free, value is created on
 | **Specialization** | One model for everyone | 100 models, each expert in its domain |
 | **Offline** | Doesn't work | Full functionality |
 | **Improvement** | They decide when/how | Every task you do improves YOUR model |
-| **Lock-in** | Switch providers = lose everything | AGPL, standard formats, your data |
+| **Lock-in** | Switch providers = lose everything | Open source (MIT OR Apache-2.0), standard formats, your data |
 | **Hardware** | Their $10B data center | Your $2K laptop + friends' machines |
 
 **The key insight:** Centralized AI is a service you rent. Distributed AI is infrastructure you own. Services extract value. Infrastructure creates it.

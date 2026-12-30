@@ -2,6 +2,7 @@
 name = "continuum-capture"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 # Captures stamp the build they ran on (CONTINUUM_BUILD_GIT_SHA): core's build script is the one owner.
 build = "../continuum-core/build.rs"

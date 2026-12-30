@@ -2,6 +2,7 @@
 name = "continuum-client-ffi"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "FFI-clean JSON-boundary facade over continuum-client. The single binding source the per-platform SDKs wrap (uniffi → native/flutter; wasm-bindgen → web). execute(command, params_json)->result_json + subscribe(class, callback)."
 
 # `lib` for Rust consumers (the CLI/tests) + `cdylib` so uniffi can build the

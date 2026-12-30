@@ -2,6 +2,7 @@
 name = "continuum-cli-lifecycle"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 
 # THE CLI's PLATFORM LIFECYCLE, EXTRACTED SO ITS TESTS DO NOT LINK THE CORE.
 #
