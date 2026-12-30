@@ -11,6 +11,10 @@ use futures::FutureExt;
 use parking_lot::Mutex;
 mod record;
 use record::RootRecord;
+mod tree_use;
+pub use tree_use::{BuildStamp, Evicting, TreeHeld};
+#[cfg(any(test, feature = "test-fixtures"))]
+pub use tree_use::admit_fixture_writer;
 
 pub(super) static TRACKED_DIRS: OnceLock<Registry> = OnceLock::new();
 
@@ -66,6 +70,11 @@ struct State {
     consumers: Option<Consumers>,
     active: std::collections::HashMap<std::path::PathBuf, usize>,
     permanent: std::collections::HashSet<std::path::PathBuf>,
+    /// The tree each workspace's builds hold (workspace root -> tree), and the trees an eviction holds (`tree_use`).
+    built: std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,
+    evicting: std::collections::HashSet<std::path::PathBuf>,
+    /// Published when an eviction ends: a writer waiting on that tree rechecks.
+    eviction_ended: Arc<tokio::sync::Notify>,
 }
 #[derive(Clone, Debug)]
 struct Observation {
@@ -100,6 +109,8 @@ struct DurableRoots {
 pub struct CargoAdmission {
     grant: Option<crate::system_resources::confinement::CargoTargetGrant>,
     lease: Arc<RootLease>,
+    /// The tree's build stamp when this command was admitted (`tree_use`).
+    before: BuildStamp,
 }
 impl CargoAdmission {
     pub fn grant(&self) -> Option<&crate::system_resources::confinement::CargoTargetGrant> {
@@ -165,6 +176,9 @@ impl Registry {
                 consumers: None,
                 active: Default::default(),
                 permanent: Default::default(),
+                built: Default::default(),
+                evicting: Default::default(),
+                eviction_ended: Default::default(),
             })),
             tokio::sync::Mutex::new(None),
             Mutex::new(Default::default()),
@@ -490,15 +504,13 @@ impl Registry {
     async fn admit_within(&self, path: &Path, bound: std::time::Duration) -> Result<Arc<RootLease>, String> {
         let observation = self.path_work_within(path, PathWork::Observe, bound).await?;
         let physical = observation.path;
+        // The writer's hold first, before the durable lock: an eviction of this tree in flight is waited out here
+        // without holding up any other tree's admission (`tree_use`).
+        let lease = self.writer(&physical).await;
         let mut durable = self.1.lock().await;
         let records = durable
             .as_mut()
             .ok_or_else(|| "disk root ownership has not restored yet".to_string())?;
-        *self.0.lock().active.entry(physical.clone()).or_default() += 1;
-        let lease = Arc::new(RootLease {
-            state: self.0.clone(),
-            path: physical.clone(),
-        });
         records
             .remember("cargo-target", &physical, observation.volume)
             .await?;
@@ -689,10 +701,27 @@ pub async fn admit_cargo_target(
                 prepared.path,
                 policy,
             )),
+            before: BuildStamp::read(&lease.path).await,
             lease,
         });
     }
-    Ok(CargoAdmission { grant: None, lease })
+    Ok(CargoAdmission { grant: None, before: BuildStamp::read(&lease.path).await, lease })
+}
+
+/// The eviction of the cargo tree at `tree`, or who holds it (`tree_use`). No registry is installed only before
+/// boot binds one, and then no writer has been admitted to anything: `None`, and cargo's locks are the guard.
+pub(crate) fn evict_cargo_tree(tree: &Path) -> Result<Option<Evicting>, TreeHeld> {
+    match writer_registry() {
+        Ok(registry) => registry.evicting(tree).map(Some),
+        Err(_) => Ok(None),
+    }
+}
+
+/// `workspace` is released (its hands ended): its builds hold no cargo tree any more.
+pub fn cargo_workspace_released(workspace: &Path) {
+    if let Ok(registry) = writer_registry() {
+        registry.workspace_released(workspace);
+    }
 }
 
 fn register_pool(broker: &PressureBroker, dir: Arc<TrackedDir>) {

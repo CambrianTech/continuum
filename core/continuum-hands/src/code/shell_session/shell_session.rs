@@ -187,6 +187,7 @@ impl ShellSession {
         let confinement = self.confinement.clone();
         let who = self.persona_id.clone();
         let actor = resident;
+        let workspace = self.workspace_root.clone();
 
         // This task can outlive the command. Release must reach the existing
         // shell kill path before waiting for the task's process/output lifetime.
@@ -226,6 +227,8 @@ impl ShellSession {
                 ChildSpec { confinement: confinement.as_ref(), who: &who, cargo_grant: cargo_grant.grant(), identity: &identity },
             )
             .await;
+            // What it built is its workspace's until the workspace is released (card ab539e70).
+            cargo_grant.finished_for(&workspace).await;
             custody.completed = true;
             })).await;
             if let Err(error) = result {

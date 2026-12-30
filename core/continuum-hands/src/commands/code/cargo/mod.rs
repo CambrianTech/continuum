@@ -109,14 +109,17 @@ pub(crate) async fn run_cargo(
     );
     cmd.env("CARGO_TERM_COLOR", "never");
     cmd.env("CARGO_TARGET_DIR", target);
-    let out = crate::identity::hands_gate::scoped_admitted(continuum_process::holding(
+    let ran = crate::identity::hands_gate::scoped_admitted(continuum_process::holding(
         cargo_grant.kept(),
         continuum_process::run_owned(
             cmd,
             Some(timeout), "cargo", std::sync::Arc::default(),
         ),
     ))
-    .await
+    .await;
+    // What it built is its workspace's until the workspace is released (card ab539e70).
+    cargo_grant.finished_for(root).await;
+    let out = ran
         .map_err(CommandError::Internal)?
     .map_err(|e| {
         CommandError::Internal(format!(
@@ -165,7 +168,7 @@ pub(crate) fn parse_diagnostics(stdout: &str) -> Vec<CargoDiagnostic> {
         let level = msg
             .get("level")
             .and_then(|l| l.as_str())
-            .unwrap_or("")
+            .unwrap_or("") // unwrap_or: a message with no level is neither an error nor a warning, and is skipped below
             .to_string();
         if level != "error" && level != "warning" {
             continue;
@@ -173,12 +176,12 @@ pub(crate) fn parse_diagnostics(stdout: &str) -> Vec<CargoDiagnostic> {
         let message = msg
             .get("message")
             .and_then(|m| m.as_str())
-            .unwrap_or_default()
+            .unwrap_or_default() // unwrap_or_default: cargo's adapter edge; a diagnostic with no message text still carries its rendering
             .to_string();
         let rendered = msg
             .get("rendered")
             .and_then(|m| m.as_str())
-            .unwrap_or_default()
+            .unwrap_or_default() // unwrap_or_default: cargo renders only some messages; none is none
             .to_string();
         let (file, line_no) = msg
             .get("spans")
@@ -189,7 +192,7 @@ pub(crate) fn parse_diagnostics(stdout: &str) -> Vec<CargoDiagnostic> {
                     .find(|sp| {
                         sp.get("is_primary")
                             .and_then(|b| b.as_bool())
-                            .unwrap_or(false)
+                            .unwrap_or(false) // unwrap_or: a span that does not say it is primary is not
                     })
                     .or_else(|| spans.first())
             })
@@ -203,7 +206,7 @@ pub(crate) fn parse_diagnostics(stdout: &str) -> Vec<CargoDiagnostic> {
                         .map(|n| n as u32),
                 )
             })
-            .unwrap_or((None, None));
+            .unwrap_or((None, None)); // unwrap_or: a diagnostic with no span has no file or line, typed None
         diags.push(CargoDiagnostic {
             level,
             message,

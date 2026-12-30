@@ -532,6 +532,32 @@
         assert!(tmp.path().join(".cargo-lock").exists(), "lock inode retained");
     }
 
+    // what this catches (card ab539e70; the M5, 2026-12-30, three times in an hour): relief freeing a tree in the
+    // gap after a build, when cargo's locks are free and the build's owner has not yet used it. The pool takes the
+    // registry's exclusive eviction first: a command or a workspace of this core holds every file, and a tree
+    // nobody holds is cut by the same pass.
+    #[tokio::test]
+    async fn relief_racing_a_build_and_its_workspace_frees_nothing_until_both_let_go() {
+        crate::system_resources::disk_reporters::prepare_writer_fixture().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let pool = fixture_pool(seeded_target(tmp.path()), 1);
+        let decline = || pool.last_decline.load(std::sync::atomic::Ordering::Relaxed);
+        let holds = DeclinedEviction::WriterHolds { commands: 0, workspaces: 0 }.discriminant();
+
+        let command = crate::system_resources::disk_reporters::admit_fixture_writer(tmp.path()).await;
+        assert_eq!(pool.evict_at_least(u64::MAX), 0, "a running command: nothing is freed");
+        assert_eq!(decline(), holds);
+        std::fs::create_dir_all(tmp.path().join("dev-fast/deps")).unwrap();
+        let workspace = tmp.path().join("her-workspace");
+        command.finished_for(&workspace).await;
+        drop(command);
+        assert_eq!(pool.evict_at_least(u64::MAX), 0, "the command ended, cargo's locks are free: its workspace still holds the tree");
+        assert_eq!(decline(), holds);
+        assert!(tmp.path().join("debug/incremental").exists(), "every file of the held tree is still there");
+        crate::system_resources::disk_reporters::cargo_workspace_released(&workspace);
+        assert!(past_spawn_windows(&pool, |f| *f, || pool.evict_at_least(1)) > 0, "the last holder left: the next pass cuts, with no new measurement");
+    }
+
     // what this catches: the real broker must reach release incremental after
     // compiler custody ends, even when the pool uses a measured volume instead
     // of its fallback budget (3d4a push CI previously depended on global timing).
