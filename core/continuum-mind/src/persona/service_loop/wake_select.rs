@@ -36,31 +36,44 @@ async fn camera_rotation_preserves_work_and_consumes_only_a_live_selection() {
     assert!(!mind.rotate(work, &pending));
     publish(3, Some(Uuid::from_u128(4)));
     assert!(mind.rotate(work, &pending));
-    mind.resume(work);
+    mind.resume(Some(work));
     assert!(matches!(mind.visit_if_live(&pending), Some(Wake::Mind { room: Some(id), .. }) if id == room));
     assert!(mind.camera_call().is_none());
     // A camera visit may do several acts. The queued return is a destination,
     // not a new request to interrupt every act on either side.
     assert!(!mind.rotate(room, &pending));
     assert!(!mind.rotate(room, &pending));
-    mind.resume(room);
-    assert_eq!(mind.continuing.pop_front(), Some(work));
+    mind.resume(Some(room));
+    assert_eq!(mind.continuing.pop_front().flatten(), Some(work));
     assert!(!mind.rotate(work, &pending));
-    assert_eq!(mind.continuing.pop_front(), Some(room));
+    assert_eq!(mind.continuing.pop_front().flatten(), Some(room));
     assert!(!mind.rotate(room, &pending));
     publish(4, Some(Uuid::from_u128(5)));
     assert!(mind.rotate(work, &pending));
     let other = Uuid::from_u128(6);
-    mind.resume(other);
+    mind.resume(Some(other));
     assert!(mind.rotate(work, &pending));
     assert!(matches!(mind.visit_if_live(&pending), Some(Wake::Mind { room: Some(id), .. }) if id == room));
     assert!(!mind.rotate(work, &pending));
-    mind.resume(room);
+    mind.resume(Some(room));
     publish(5, Some(Uuid::from_u128(7)));
     assert!(!mind.rotate(work, &pending));
-    assert_eq!(mind.continuing.pop_front(), Some(other));
-    assert_eq!(mind.continuing.pop_front(), Some(room));
-    publish(6, None);
+    assert_eq!(mind.continuing.pop_front().flatten(), Some(other));
+    assert_eq!(mind.continuing.pop_front().flatten(), Some(room));
+    // A queued continuation consumed the frame before any separate camera visit.
+    mind.record_view((room, Uuid::from_u128(7)));
+    assert!(!mind.rotate(work, &pending));
+    publish(6, Some(Uuid::from_u128(8)));
+    assert!(mind.rotate(work, &pending));
+    assert_eq!(mind.return_room(None, work), Some(work));
+    publish(7, None);
+    assert!(mind.visit_if_live(&pending).is_none());
+    // Ordinary momentum re-resolves focus after both acquiring and releasing a claim.
+    for current in [work, room] {
+        mind.resume(mind.return_room(None, current));
+        assert_eq!(mind.continuing.pop_front(), Some(None));
+    }
+    assert_eq!(mind.return_room(Some(room), room), Some(room));
     assert!(!mind.rotate(work, &pending));
 }
 
@@ -77,7 +90,7 @@ pub(super) struct MindWakeState {
     woke_since_retry: bool,
     /// Her own momentum: her last turn moved her work (`Momentum::Continue`), so she
     /// continues at once (in this room, if one) unless a line is already waiting for her.
-    continuing: std::collections::VecDeque<uuid::Uuid>,
+    continuing: std::collections::VecDeque<Option<uuid::Uuid>>,
     visit: Option<uuid::Uuid>,
     visited: Option<(uuid::Uuid, uuid::Uuid)>,
 }
@@ -93,11 +106,21 @@ enum CameraBoundary {
 }
 
 impl MindWakeState {
-    pub(super) fn next_continuation(&self) -> Option<uuid::Uuid> {
-        self.continuing.front().copied()
+    // A self-tick with no requested room follows her current claim on each wake.
+    // Only a detour needs to retain the actual room she left.
+    pub(super) fn return_room(&self, requested: Option<uuid::Uuid>, current: uuid::Uuid) -> Option<uuid::Uuid> {
+        if self.visit.is_some() { Some(current) } else { requested }
     }
 
-    pub(super) fn resume(&mut self, room: uuid::Uuid) {
+    pub(super) fn record_view(&mut self, view: (uuid::Uuid, uuid::Uuid)) {
+        self.visited = Some(view);
+    }
+
+    pub(super) fn next_continuation(&self) -> Option<uuid::Uuid> {
+        self.continuing.front().copied().flatten()
+    }
+
+    pub(super) fn resume(&mut self, room: Option<uuid::Uuid>) {
         if !self.continuing.contains(&room) {
             self.continuing.push_back(room);
         }
@@ -116,7 +139,7 @@ impl MindWakeState {
             None => CameraBoundary::Quiet,
             Some(view) if Some(view) == self.visited => CameraBoundary::Visited,
             Some((room, _)) if room == current => CameraBoundary::Current,
-            Some((room, _)) if self.continuing.contains(&room) => CameraBoundary::Queued,
+            Some((room, _)) if self.continuing.contains(&Some(room)) => CameraBoundary::Queued,
             Some((room, _)) if !pending.permits_perception(room) => CameraBoundary::PendingInput,
             Some((room, _)) => CameraBoundary::Visit(room),
         };
@@ -220,7 +243,7 @@ pub(super) async fn await_wake(
     // shows it as one line of her dashboard), never an interruption: before this any peer's line won the next wake and
     // pulled her off her thread (the M5, 2026-12-02: Aiko served every agent status line in #general).
     if !mind.continuing.is_empty() && deferred_input.permits_self_tick() && !quiesced && !crate::cognition::directed_pending::is_pending(me) {
-        let room = mind.continuing.pop_front();
+        let room = mind.continuing.pop_front().flatten();
         mind.woke_since_retry = true;
         return (Wake::Mind { why: "continuing", room }, pending_before_wake);
     }
@@ -233,7 +256,7 @@ pub(super) async fn await_wake(
         room = deferred_input.ready_self_room(), if !quiesced => Wake::Mind { why: "capacity", room: Some(room) },
         // Her momentum with a line addressed to her waiting: that line goes first (biased above), then her thread.
         _ = std::future::ready(()), if !mind.continuing.is_empty() && deferred_input.permits_self_tick() && !quiesced => {
-            Wake::Mind { why: "continuing", room: mind.continuing.pop_front() }
+            Wake::Mind { why: "continuing", room: mind.continuing.pop_front().flatten() }
         },
         // An input refused for capacity is retried when its capacity owner frees.
         message = deferred_input.when_capacity_frees() => Wake::Retry(message),

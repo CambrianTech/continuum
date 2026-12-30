@@ -54,7 +54,7 @@ impl ChatSendWireParams {
     // concurrently, so the transport's current room cannot stand in for the activity.
     fn destination(&self, activity: Option<Uuid>) -> Result<Uuid, CommandError> {
         self.room_id.or(activity).filter(|id| !id.is_nil()).ok_or_else(|| {
-            CommandError::Invalid("chat/send requires a roomId outside an activity".into())
+            CommandError::Invalid("A valid roomId is required outside an activity".into())
         })
     }
 }

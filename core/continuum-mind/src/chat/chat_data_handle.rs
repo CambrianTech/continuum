@@ -215,6 +215,7 @@ impl ChatModule {
         match wire {
             WireLeg::Envelope => self.broadcast_envelope(message_id, &params, now_ms).await,
             WireLeg::CallerSpeaks => Ok(ChatSendResult {
+                room_id: params.room_id,
                 message_id,
                 event_id: None,
                 warning: None,
@@ -305,12 +306,14 @@ impl ChatModule {
                     .and_then(|v| v.as_str())
                     .map(String::from);
                 Ok(ChatSendResult {
+                    room_id: params.room_id,
                     message_id,
                     event_id,
                     warning: None,
                 })
             }
             Err(airc_err) => Ok(ChatSendResult {
+                room_id: params.room_id,
                 message_id,
                 event_id: None,
                 warning: Some(format!(

@@ -299,6 +299,10 @@ impl TurnSight {
         Some(Self { mind, room, id, receipt })
     }
 
+    pub(crate) fn observed_view(&self) -> Option<(Uuid, Uuid)> {
+        self.receipt.observed().then_some((self.room, self.id))
+    }
+
     pub(crate) async fn finish(self) {
         let Self { mind, room, id, receipt } = self;
         let looked = if receipt.observed() { Looked::Read } else { Looked::Missed(Missed::Unfinished) };

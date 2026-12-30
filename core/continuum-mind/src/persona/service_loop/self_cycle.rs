@@ -146,7 +146,7 @@ async fn publish(citizen: &dyn crate::persona::airc_citizen::AircCitizen, person
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Momentum {
     /// Her turn ended acting, on an act she had not already made since she last answered.
-    Continue(uuid::Uuid),
+    Continue(Option<uuid::Uuid>),
     /// Anything else: she rests until her senses call her (`Calling`), the one owner of what wakes her.
     Rest,
     /// She passed, her own choice (no gate made it for her): she sleeps until something new reaches her, as a pass on
@@ -477,6 +477,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     };
     cycle.set_token_sink(None);
     if let Some(camera) = camera {
+        if let Some(view) = camera.observed_view() { mind.record_view(view); }
         camera.finish().await;
     }
     if let Err(lost) = forwarder.await {
@@ -490,7 +491,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .and_then(|runs| runs.repeating)
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
-        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue(tick_room),
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue(mind.return_room(wake_room, tick_room)),
         (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her | crate::cognition::workspace::PassBy::Empty, .. }, _) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(

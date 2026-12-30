@@ -186,6 +186,10 @@ impl ChatSendParams {
 )]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendResult {
+    /// Destination of the stored message, including replies scoped by the activity.
+    #[ts(type = "string")]
+    pub room_id: Uuid,
+
     /// The stored message's UUID. Always present on success. Callers
     /// thread this when they need to follow up (edit, reply,
     /// delete) — it's the canonical id for the message regardless of
