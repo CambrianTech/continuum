@@ -794,8 +794,11 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // `OnDemand`. 19313 is CI's measure of the pair as first worded (a2d35a62d6, job 161091718251); their text is cut since.
     // 19313 -> 19375 (PR #6734, card 4ab3fddf): code/git/log joined her command index as a native Core hand —
     // commit's NothingToCommit refusal names it as her next call via VerbRef; the +62 is its schema.
-    // Measured in CI at 8b1de033 (run 52674126343); this resubmission adds no tool text, so the measure holds.
-    const AGENTIC_SURFACE_CEILING: u32 = 19375;
+    // Measured in CI at 8b1de033 (run 52674126343).
+    // 19375 -> 19376: canary drift between the two runs, not this diff — run 52721522826 measured 19376 at
+    // 7a5462b1ab on the base merged with a moved canary; this tree adds no tool text in between. Re-measured
+    // locally at 6cabd9afa (this head merged with canary tip a3193b30): 19376, tools 18152, framing 1224.
+    const AGENTIC_SURFACE_CEILING: u32 = 19376;
     let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
     let surface = tools + framing;
     // its two parts apart, so a growth names whether her tools or her framing grew
