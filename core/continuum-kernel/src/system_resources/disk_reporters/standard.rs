@@ -288,25 +288,115 @@ fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
     TrackedDir::derived(name, continuum.join("cache").join(name))
 }
 
-/// Loose top-level files at a home root that match an observed stray shape and belong to no
+/// Loose top-level files at the CONTINUUM home root that match an observed stray shape and belong to no
 /// tracked class. The 2026-11-14 inventory (card 12ad2a0a) measured twelve `config.env.bak-*`
-/// and ten `last*.jsonl` at the M5's home root: hand-made backups and stale captures, written by
-/// no code in this repo (git grep on canary finds no writer), invisible to every TrackedDir row
-/// because those track directories UNDER a home. The scan is pure over `home`, so its verdict
-/// comes from what it is given and never from whichever host runs it — the unit test that read
-/// the real home was red on every used node and green on CI whatever the code said (Fable on
-/// 5210d414); a reporter row measured at run time is the shape that surfaces these. Extending
-/// the rule is one pattern here plus its fixture in disk_eviction's tests.
-pub fn root_level_stray_files(home: &std::path::Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(home) else { return Vec::new() };
-    let mut found: Vec<String> = entries
-        .filter_map(|entry| entry.ok())
-        .map(|entry| entry.file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("config.env.bak-") || (name.starts_with("last") && name.ends_with(".jsonl")))
-        .collect();
+/// and ten `last*.jsonl` at the M5's home root: hand-made backups of the continuum config
+/// (`~/.continuum/config.env`) and stale captures, written by no code in this repo (git grep on canary
+/// finds no writer), invisible to every TrackedDir row because those track directories UNDER a home.
+/// The scan is pure over `home`, so its verdict comes from what it is given and never from whichever
+/// host runs it — the unit test that read the real home was red on every used node and green on CI
+/// whatever the code said (Fable on 5210d414). Extending the rule is one pattern in [`is_stray_shape`]
+/// plus its fixture in disk_eviction's tests.
+///
+/// A missing root is a real empty (a fresh runner has no `~/.continuum` yet); ANY OTHER read error is
+/// returned, never read as "no strays" — a scan that could not see the root says so instead of reporting
+/// a reassuring zero (review of 36a700fe). Only regular files are named: a directory or symlink wearing
+/// the shape holds no loose bytes and belongs to whatever owns that name.
+pub fn root_level_stray_files(home: &std::path::Path) -> Result<Vec<String>, String> {
+    let entries = match std::fs::read_dir(home) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("cannot read {}: {error}", home.display())),
+    };
+    let mut found = Vec::new();
+    for entry in entries {
+        // An unreadable entry says the same as an unreadable root: name nothing, claim nothing.
+        let entry = entry.map_err(|error| format!("cannot scan within {}: {error}", home.display()))?;
+        let file_type =
+            entry.file_type().map_err(|error| format!("cannot stat an entry within {}: {error}", home.display()))?;
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if is_stray_shape(&name) {
+            found.push(name);
+        }
+    }
     // read_dir yields filesystem-native order; sorted so a reporter row and a test see one order.
     found.sort();
-    found
+    Ok(found)
+}
+
+/// The two measured stray shapes, nothing more: `config.env.bak-*` (hand-made backups of the continuum
+/// config) and `last*.jsonl` (stale captures). The open `last*` prefix is deliberate even though no
+/// writer in this repo produces it: the scan runs at the CONTINUUM HOME ROOT, where every class lives in
+/// a named subdirectory — a loose top-level file belongs to NO class by construction, so naming anything
+/// capture-shaped there cannot charge bytes to a writer that owns them. If a legitimate root-level writer
+/// ever appears with such a name, this row over-names it visibly (a report, never a deletion) and the
+/// pattern narrows here — versus today, where these bytes are named by nobody at all.
+fn is_stray_shape(name: &str) -> bool {
+    name.starts_with("config.env.bak-") || (name.starts_with("last") && name.ends_with(".jsonl"))
+}
+
+/// The runtime half of card 12ad2a0a's stray rule (review of 36a700fe: a scan with no caller outside its
+/// tests is not kept): one [`DiskReporter`] row, registered beside `standard_tracked_dirs` in the core's
+/// boot reporter list, weighs every loose top-level file at the continuum home root matching an observed
+/// stray shape — so these bytes are NAMED on every monitor poll instead of accumulating unseen. The row
+/// removes nothing: removal stays an operator's decision, recorded as a deferred entry in disk_eviction's
+/// decided list, because a hand-made backup may hold config edited by hand. Cost is one `read_dir` of a
+/// root holding tens of entries per 30 s poll — far inside the reporter budget — and no scanner walk:
+/// a stray is a file AT the root, not a tree under it.
+pub struct RootStrayFilesReporter {
+    home: std::path::PathBuf,
+}
+
+impl RootStrayFilesReporter {
+    pub fn new(home: &std::path::Path) -> Arc<Self> {
+        Arc::new(Self { home: home.to_path_buf() })
+    }
+}
+
+/// The class name the row reports under and disk_eviction's decided list carries.
+const ROOT_STRAY_CLASS: &str = "root-strays";
+
+impl DiskReporter for RootStrayFilesReporter {
+    fn name(&self) -> &'static str {
+        ROOT_STRAY_CLASS
+    }
+
+    fn report(&self) -> DiskPathReport {
+        match root_level_stray_files(&self.home) {
+            // A scan that could not see the root says so; bytes 0 here is labeled, never a clean bill.
+            Err(error) => DiskPathReport {
+                name: ROOT_STRAY_CLASS.to_string(),
+                path: self.home.clone(),
+                bytes: 0,
+                detail: format!("stray scan failed — strays NOT ruled out: {error}"),
+            },
+            Ok(names) => {
+                let mut bytes = 0u64;
+                let mut named = Vec::new();
+                for name in &names {
+                    // Weighed from what is on disk now; a stray that vanished between scan and weigh is
+                    // simply gone, which the row does not pretend otherwise about.
+                    if let Ok(meta) = std::fs::symlink_metadata(self.home.join(name)) {
+                        bytes = bytes.saturating_add(meta.len());
+                        named.push(format!("{name} ({} B)", meta.len()));
+                    }
+                }
+                DiskPathReport {
+                    name: ROOT_STRAY_CLASS.to_string(),
+                    path: self.home.clone(),
+                    bytes,
+                    detail: if names.is_empty() {
+                        "no loose top-level stray files at the home root".to_string()
+                    } else {
+                        format!("loose top-level strays no class owns: {}", named.join("; "))
+                    },
+                }
+            }
+        }
+    }
 }
 
 /// Where build trees no writer announced are found: continuum's cache, and airc's own (an airc
