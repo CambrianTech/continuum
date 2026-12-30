@@ -61,6 +61,8 @@ impl Samples {
         let (wide, rows) = (self.across.length.div_ceil(square), self.down.length.div_ceil(square));
         let stride = wide.checked_mul(self.bytes as u32).ok_or(FitRefused::TooLarge)?;
         let span = PlaneSpan { offset: (out.len() - start) as u64, stride, rows };
+        out.reserve(stride as usize * rows as usize);
+        let mut sums = vec![0u64; if square == 1 { 0 } else { stride as usize }]; // one row, for every row
         for row in 0..rows {
             if square == 1 {
                 let place = self.across.place as usize * self.bytes;
@@ -74,16 +76,16 @@ impl Samples {
             }
             let first = row * square;
             let last = (first + square).min(self.down.length);
-            let mut sums = vec![0u32; stride as usize];
+            sums.fill(0);
             for line in first..last {
                 for (at, sample) in self.row(frame, line)?.chunks_exact(self.bytes).enumerate() {
                     let into = at / square as usize * self.bytes;
-                    sums[into..].iter_mut().zip(sample).for_each(|(sum, value)| *sum += u32::from(*value));
+                    sums[into..].iter_mut().zip(sample).for_each(|(sum, value)| *sum += u64::from(*value));
                 }
             }
             for (at, sum) in sums.iter().enumerate() {
                 let across = (self.across.length - (at / self.bytes) as u32 * square).min(square);
-                let count = across * (last - first);
+                let count = u64::from(across) * u64::from(last - first);
                 out.push(((sum + count / 2) / count) as u8); // the mean of bytes is a byte
             }
         }
@@ -222,6 +224,19 @@ mod tests {
                 assert!(packed(case, whole.as_slice(), asked) == packed(case, &other, asked), "{}: a pixel she did not ask for", case.name);
             }
         }
+    }
+
+    // what this catches: a sum that no longer fits its integer (white, 4320 x 4320 to one pixel, is past 32 bits), so a
+    // bright picture arrives dark.
+    #[test]
+    fn a_large_white_picture_averages_to_white() {
+        let side = NonZeroU32::new(4320).expect("test: a size");
+        let surface = crate::fit::proof::surface((side, side), Pixels::Bgra8);
+        let stride = NonZeroU32::new(4 * 4320).expect("test: a stride");
+        let framed = Framed::of(&surface, &[Plane { offset: 0, stride }], Region::WHOLE).expect("test: a layout");
+        let mut out = Vec::new();
+        framed.pack_into(&surface, &vec![255; 4 * 4320 * 4320], (NonZeroU32::MIN, NonZeroU32::MIN), &mut out).expect("test: it packs");
+        assert_eq!(out, [255; 4]);
     }
 
     // what this catches: a small look at a large picture sent at the picture's size, or a picture that averaging moved

@@ -46,28 +46,38 @@ pub enum Unarrived {
 }
 
 impl Acquired {
-    /// Append this frame to `out`. The permit is read here, last: a frame withdrawn since it was acquired stays here.
+    /// Append this frame to `out`, its pixels written there once. Refused, `out` is as it was. The permit is read last:
+    /// a frame withdrawn since it was acquired stays here.
     pub fn carry_into(&self, out: &mut Vec<u8>) -> Result<(), Uncarried> {
-        let mut bytes = Vec::new();
-        let packed = self.framed.pack_into(&self.view.surface, self.hold.view().bytes(), self.view.size, &mut bytes)?;
+        let start = out.len();
+        let carried = self.write(out, start);
+        if carried.is_err() {
+            out.truncate(start);
+        }
+        carried
+    }
+
+    fn write(&self, out: &mut Vec<u8>, start: usize) -> Result<(), Uncarried> {
+        // the head is written after the pixels it describes, in the place kept for it
+        let kept = FIXED + header::frame_len(self.view.surface.pixels);
+        out.resize(start + kept, 0);
+        let packed = self.framed.pack_into(&self.view.surface, self.hold.view().bytes(), self.view.size, out)?;
+        let bytes = (out.len() - start - kept) as u64;
         let frame = BlockFrame::new(packed.surface, Slot(0), packed.spans()).ok_or(Uncarried::Planes)?;
-        let mut head = Vec::new();
+        let mut head = Vec::with_capacity(kept);
         header::encode_frame_into(&mut head, &frame);
-        let edges = packed.part.edges();
+        head.insert(0, head.len() as u8); // a header is under 100 bytes: `header::frame_len`
+        let Edges { left, top, right, bottom } = packed.part.edges();
+        head.extend_from_slice(&packed.surface.id.source.0.to_le_bytes());
+        [left, top, right, bottom].iter().for_each(|edge| head.extend_from_slice(&edge.to_le_bytes()));
+        head.extend_from_slice(&self.view.size.0.get().to_le_bytes());
+        head.extend_from_slice(&self.view.size.1.get().to_le_bytes());
+        head.extend_from_slice(&bytes.to_le_bytes());
+        let place = out.get_mut(start..start + head.len()).filter(|_| head.len() == kept).ok_or(Uncarried::Planes)?;
+        place.copy_from_slice(&head);
         if !self.permit.current() {
             return Err(Uncarried::Withdrawn);
         }
-        out.reserve(FIXED + head.len() + bytes.len());
-        out.push(head.len() as u8); // a header is under 100 bytes: `header::FRAME_HEAD` and three spans
-        out.extend_from_slice(&head);
-        out.extend_from_slice(&packed.surface.id.source.0.to_le_bytes());
-        for edge in [edges.left, edges.top, edges.right, edges.bottom] {
-            out.extend_from_slice(&edge.to_le_bytes());
-        }
-        out.extend_from_slice(&self.view.size.0.get().to_le_bytes());
-        out.extend_from_slice(&self.view.size.1.get().to_le_bytes());
-        out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(&bytes);
         Ok(())
     }
 }
@@ -231,9 +241,9 @@ mod tests {
         let audience = Binding::new(());
         let frame = seen(40, &audience);
         drop(audience);
-        let mut wire = Vec::new();
+        let mut wire = vec![1, 2, 3]; // what an earlier view wrote
         assert!(matches!(frame.carry_into(&mut wire), Err(Uncarried::Withdrawn)));
-        assert!(wire.is_empty());
+        assert_eq!(wire, [1, 2, 3]);
     }
 
     // what this catches: a peer's bytes that end early, or name planes outside what arrived, read past their end.
