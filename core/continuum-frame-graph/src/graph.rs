@@ -52,27 +52,42 @@ pub enum Port {
     Filter(usize),
 }
 
-/// A single application of a filter to specific predecessors: read them with
-/// [`Batch::inputs`], in the filter's port order.
+/// Where one step's inputs lie in its plan's edge list. Never leaves this file: a reader gets [`Applied`].
 #[derive(Clone, Copy, Debug)]
-pub struct Step<F> {
-    pub filter: F,
+struct Step<F> {
+    filter: F,
     at: usize,
     count: usize,
 }
 
+/// One application of a filter in a batch: what it reads, in the filter's port
+/// order. Every port is a view or an EARLIER step of the same batch.
+#[derive(Debug)]
+pub struct Applied<'a, F> {
+    pub filter: &'a F,
+    pub inputs: &'a [Port],
+}
+
 /// Each step reads views or earlier steps. No branch requires a CPU wait.
-/// Each emitted reader port refers to `views` or `steps`.
+/// Each emitted reader port refers to `views` or to a step by its position.
 pub struct Batch<'a, K, F> {
     pub views: &'a [View<K>],
-    pub steps: &'a [Step<F>],
+    steps: &'a [Step<F>],
     edges: &'a [Port],
 }
 
-impl<K, F> Batch<'_, K, F> {
-    /// What a step reads, in its filter's port order; every port is a view or an EARLIER step.
-    pub fn inputs(&self, step: &Step<F>) -> &[Port] {
-        &self.edges[step.at..step.at + step.count]
+impl<'a, K, F> Batch<'a, K, F> {
+    /// The steps in the order they can run; `Port::Filter(n)` is the n-th.
+    pub fn steps(&self) -> impl ExactSizeIterator<Item = Applied<'a, F>> + '_ {
+        let (steps, edges) = (self.steps, self.edges);
+        steps.iter().map(move |step| Applied { filter: &step.filter, inputs: &edges[step.at..step.at + step.count] })
+    }
+
+    /// The step a `Port::Filter(index)` of this batch names.
+    pub fn step(&self, index: usize) -> Option<Applied<'a, F>> {
+        let (steps, edges) = (self.steps, self.edges);
+        let step = steps.get(index)?;
+        Some(Applied { filter: &step.filter, inputs: &edges[step.at..step.at + step.count] })
     }
 }
 
@@ -82,9 +97,10 @@ pub struct FrameGraph<K, F> {
     planner: Planner<K>,
     steps: Vec<Step<F>>,
     edges: Vec<Port>,
-    leaves: Vec<Request<K>>,
-    slots: Vec<usize>,
+    pub(crate) leaves: Vec<Request<K>>,
+    pub(crate) slots: Vec<usize>,
     joined: Vec<Port>,
+    pub(crate) met: Vec<(usize, Option<Port>)>,
 }
 
 impl<K, F> Default for FrameGraph<K, F> {
@@ -96,6 +112,7 @@ impl<K, F> Default for FrameGraph<K, F> {
             leaves: Vec::new(),
             slots: Vec::new(),
             joined: Vec::new(),
+            met: Vec::new(),
         }
     }
 }
@@ -117,25 +134,44 @@ fn step<F: Copy + Eq>(steps: &mut Vec<Step<F>>, edges: &mut Vec<Port>, at: usize
     }
 }
 
-impl<K: Copy, F> Pipeline<K, F> {
-    /// The views this chain starts from, depth first: the order `lower` takes their slots back in.
-    fn leaves(&self, into: &mut Vec<Request<K>>) {
-        match &self.root {
-            Root::View(request) => into.push(*request),
-            Root::Join(_, inputs) => inputs.iter().for_each(|chain| chain.leaves(into)),
-        }
-    }
-}
-
-/// One plan's growing descriptors, and the scratch its joins gather their inputs on (no allocation per capture).
+/// One plan's growing descriptors and its scratch (reused, so no allocation per capture): where joins gather their
+/// inputs, and every chain already met in this plan. A chain reached by several paths is walked ONCE: without that a
+/// chain joined with itself n times deep is walked 2^n times before any step is shared (Codex on #6761).
 struct Lowering<'a, F> {
     steps: &'a mut Vec<Step<F>>,
     edges: &'a mut Vec<Port>,
     joined: &'a mut Vec<Port>,
+    met: &'a mut Vec<(usize, Option<Port>)>,
+}
+
+impl<K, F> Pipeline<K, F> {
+    /// Which chain this is, for one plan: its address, valid while the plan borrows it.
+    fn identity(&self) -> usize {
+        std::ptr::from_ref(self) as usize
+    }
+}
+
+impl<K: Copy, F> Pipeline<K, F> {
+    /// The views this plan's chains start from, each chain once, depth first: the order `lower` takes slots back in.
+    fn leaves(&self, into: &mut Vec<Request<K>>, met: &mut Vec<(usize, Option<Port>)>) {
+        let me = self.identity();
+        if met.iter().any(|(chain, _)| *chain == me) {
+            return;
+        }
+        met.push((me, None));
+        match &self.root {
+            Root::View(request) => into.push(*request),
+            Root::Join(_, inputs) => inputs.iter().for_each(|chain| chain.leaves(into, met)),
+        }
+    }
 }
 
 impl<K, F: Copy + Eq> Pipeline<K, F> {
     fn lower(&self, slots: &mut impl Iterator<Item = usize>, to: &mut Lowering<'_, F>) -> Option<Port> {
+        let me = self.identity();
+        if let Some((_, port)) = to.met.iter().find(|(chain, _)| *chain == me) {
+            return *port;
+        }
         let mut port = match &self.root {
             Root::View(_) => Port::View(slots.next()?),
             Root::Join(filter, inputs) => {
@@ -155,6 +191,7 @@ impl<K, F: Copy + Eq> Pipeline<K, F> {
             to.edges.push(port);
             port = step(to.steps, to.edges, at, filter);
         }
+        to.met.push((me, Some(port)));
         Some(port)
     }
 }
@@ -173,18 +210,20 @@ impl<K: Copy + Eq, F: Copy + Eq> FrameGraph<K, F> {
         K: 'a,
         F: 'a,
     {
-        let Self { planner, steps, edges, leaves, slots, joined } = self;
+        let Self { planner, steps, edges, leaves, slots, joined, met } = self;
         steps.clear();
         edges.clear();
         leaves.clear();
         slots.clear();
         joined.clear();
+        met.clear();
         for (_, chain) in due.clone() {
-            chain.leaves(leaves);
+            chain.leaves(leaves, met);
         }
+        met.clear();
         let views = planner.plan(source, leaves.iter().map(|request| ((), *request)), |(), slot| slots.push(slot));
         let mut slots = slots.iter().copied();
-        let mut to = Lowering { steps, edges, joined };
+        let mut to = Lowering { steps, edges, joined, met };
         for (reader, chain) in due {
             if let Some(port) = chain.lower(&mut slots, &mut to) {
                 bind(reader, port);

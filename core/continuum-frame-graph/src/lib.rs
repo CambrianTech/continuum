@@ -10,7 +10,7 @@
 mod backend;
 pub use backend::{Backend, Input, Tile};
 mod graph;
-pub use graph::{Batch, FrameGraph, Pipeline, Port, Step};
+pub use graph::{Applied, Batch, FrameGraph, Pipeline, Port};
 
 use continuum_frame::{FrameView, PixelCrop, Pixels, Preview, Region, SurfaceDesc};
 use std::num::NonZeroU32;

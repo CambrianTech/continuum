@@ -198,14 +198,14 @@ fn branching_filters_share_only_the_same_input_and_parameters() {
         outputs[r] = Some(port)
     });
     assert_eq!(batch.views.len(), 2);
-    assert_eq!(batch.steps.len(), 6);
+    assert_eq!(batch.steps().len(), 6);
     assert_eq!(outputs, [0, 1, 2, 4, 5, 1].map(|i| Some(Port::Filter(i))));
-    assert_eq!(batch.inputs(&batch.steps[1]), [Port::Filter(0)]);
-    assert_eq!(batch.inputs(&batch.steps[2]), [Port::Filter(0)]);
-    assert_eq!(batch.inputs(&batch.steps[4]), [Port::Filter(3)]);
-    assert_eq!(batch.inputs(&batch.steps[5]), [Port::View(1)]);
+    assert_eq!(batch.step(1).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
+    assert_eq!(batch.step(2).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
+    assert_eq!(batch.step(4).map(|step| step.inputs), Some(&[Port::Filter(3)][..]));
+    assert_eq!(batch.step(5).map(|step| step.inputs), Some(&[Port::View(1)][..]));
     let idle = graph.plan(camera(), [], |_: usize, _| {});
-    assert!(idle.views.is_empty() && idle.steps.is_empty());
+    assert!(idle.views.is_empty() && idle.steps().len() == 0);
 }
 
 // what this catches: a two-input filter whose inputs are stored in the wrong order (a mask applied the wrong way
@@ -230,18 +230,38 @@ fn a_join_reads_its_chains_in_port_order_and_a_shared_chain_is_one_step() {
     let due = [&masked, &swapped, &again];
     let batch = graph.plan(camera(), due.into_iter().enumerate(), |r, port| outputs[r] = Some(port));
     // One view; Blur and Edge once each (the diamond); Mask twice (two orders); the third chain's own Edge.
-    assert_eq!((batch.views.len(), batch.steps.len()), (1, 5));
+    assert_eq!((batch.views.len(), batch.steps().len()), (1, 5));
     let [Some(Port::Filter(first)), Some(Port::Filter(second)), Some(Port::Filter(third))] = outputs else {
         panic!("test: every reader is bound to a step");
     };
     assert_ne!(first, second, "a swapped port order is other work");
-    assert_eq!(batch.inputs(&batch.steps[first]), [Port::Filter(0), Port::Filter(1)]);
-    assert_eq!(batch.inputs(&batch.steps[second]), [Port::Filter(1), Port::Filter(0)]);
-    assert_eq!(batch.inputs(&batch.steps[third]), [Port::Filter(first)], "an equal join is the same step");
-    for (index, step) in batch.steps.iter().enumerate() {
+    assert_eq!(batch.step(first).map(|step| step.inputs), Some(&[Port::Filter(0), Port::Filter(1)][..]));
+    assert_eq!(batch.step(second).map(|step| step.inputs), Some(&[Port::Filter(1), Port::Filter(0)][..]));
+    assert_eq!(batch.step(third).map(|step| step.inputs), Some(&[Port::Filter(first)][..]), "an equal join is the same step");
+    for (index, step) in batch.steps().enumerate() {
         let earlier = |port: &Port| matches!(port, Port::View(_)) || matches!(port, Port::Filter(at) if *at < index);
-        assert!(batch.inputs(step).iter().all(earlier), "step {index} reads only what is made before it");
+        assert!(step.inputs.iter().all(earlier), "step {index} reads only what is made before it");
     }
+}
+
+// what this catches (Codex on #6761): a chain reached by several paths walked once per PATH. A chain joined with
+// itself twenty deep is 21 distinct chains and 2^20 paths; planned per path it made a million leaf requests for one view.
+#[test]
+fn a_chain_joined_with_itself_twenty_deep_is_planned_once_per_chain() {
+    use std::sync::Arc;
+    let mut chain = Arc::new(Pipeline::new(preview()));
+    for depth in 0..20u8 {
+        chain = Arc::new(Pipeline::join(depth, [Arc::clone(&chain), Arc::clone(&chain)]));
+    }
+    let mut graph = FrameGraph::default();
+    let mut bound = None;
+    let batch = graph.plan(camera(), [((), &*chain)], |(), port| bound = Some(port));
+    assert_eq!((batch.views.len(), batch.steps().len(), bound), (1, 20, Some(Port::Filter(19))));
+    assert_eq!(batch.step(0).map(|step| step.inputs), Some(&[Port::View(0), Port::View(0)][..]));
+    assert_eq!(batch.step(19).map(|step| step.inputs), Some(&[Port::Filter(18), Port::Filter(18)][..]));
+    assert!(batch.step(20).is_none(), "a position past the batch names no step");
+    let (leaves, slots, met) = (graph.leaves.len(), graph.slots.len(), graph.met.len());
+    assert_eq!((leaves, slots, met), (1, 1, 21), "scratch is linear in distinct chains, not in paths");
 }
 
 // what this catches: materializing color, or keeping the previous filter chain
@@ -256,13 +276,13 @@ fn unsubscribed_branch_disappears_even_when_another_reader_stays() {
     .then(42_u8);
     let mut graph = FrameGraph::default();
     let active = graph.plan(camera(), [(0, &plain), (1, &detail)], |_, _| {});
-    assert_eq!((active.views.len(), active.steps.len()), (2, 1));
+    assert_eq!((active.views.len(), active.steps().len()), (2, 1));
     let next = graph.plan(camera(), [(0, &plain)], |_, port| {
         assert_eq!(port, Port::View(0))
     });
     assert_eq!(next.views.len(), 1);
     assert_eq!(next.views[0].planes(), 1);
-    assert!(next.steps.is_empty());
+    assert!(next.steps().len() == 0);
 }
 
 // what this catches: a narrow inspection importing unrelated cameras, a
