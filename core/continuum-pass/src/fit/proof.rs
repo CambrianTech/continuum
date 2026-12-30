@@ -372,8 +372,13 @@ pub trait Queued: Fits + Queues {
     /// A permit over `len` bytes of memory the device's stand-in owner holds.
     fn permit(&self, regions: &dyn Regions, len: usize) -> Result<Self::Permit, Unproven>;
 
-    /// The floats a landed submission left in its permit's first `len` bytes.
-    fn floats(permit: &Self::Permit, len: usize) -> Vec<u32>;
+    /// What a landed submission left in its permit's first `len` bytes.
+    fn bytes(permit: &Self::Permit, len: usize) -> Vec<u8>;
+
+    /// Those bytes as floats, by their bits: the whole floats among them.
+    fn floats(permit: &Self::Permit, len: usize) -> Vec<u32> {
+        bits(&Self::bytes(permit, len))
+    }
 }
 
 impl Queued for Cpu {
@@ -381,8 +386,8 @@ impl Queued for Cpu {
         Ok(regions.region(len)?)
     }
 
-    fn floats(permit: &Region, len: usize) -> Vec<u32> {
-        bits(&permit.as_slice()[..len])
+    fn bytes(permit: &Region, len: usize) -> Vec<u8> {
+        permit.as_slice()[..len].to_vec()
     }
 }
 

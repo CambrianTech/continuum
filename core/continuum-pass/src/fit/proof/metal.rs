@@ -34,10 +34,10 @@ impl Queued for Metal {
         Ok(unsafe { <Metal as crate::Queues>::Permit::new(&self.owned(at + len), at as u64, len) }?) // usize to u64: lossless on every target Metal runs on
     }
 
-    fn floats(permit: &<Metal as crate::Queues>::Permit, len: usize) -> Vec<u32> {
+    fn bytes(permit: &<Metal as crate::Queues>::Permit, len: usize) -> Vec<u8> {
         // SAFETY: a shared-storage buffer's contents are `length` bytes of host memory, the permit's range is
         // inside them (`Permit::new`), and the submission that wrote it has landed
-        bits(unsafe { std::slice::from_raw_parts(permit.buffer().contents().cast::<u8>().add(permit.offset() as usize), len) }) // within the buffer's length
+        unsafe { std::slice::from_raw_parts(permit.buffer().contents().cast::<u8>().add(permit.offset() as usize), len) }.to_vec() // within the buffer's length
     }
 }
 

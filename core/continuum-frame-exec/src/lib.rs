@@ -50,8 +50,11 @@ pub trait Source {
 pub trait Outputs<D: Queues, H: Hold, K> {
     type Landing: Arrives<D, H, K>;
     type Refused;
-    /// The range one view is written to, `bytes` long, leased from its owner for one submission.
-    fn lease(&mut self, key: K, view: FrameView, bytes: usize) -> Result<D::Permit, Self::Refused>;
+    /// The range one view is written to, `bytes` long, leased from its owner for one submission. What is written
+    /// there is `viewed.channels`' to say: a colour view's floats, or a luma view's bytes (one a pixel of
+    /// `viewed.view.size`, in a range that ends on a whole word: up to three bytes past the plane are never
+    /// written). Never the length's.
+    fn lease(&mut self, viewed: Viewed<K>, bytes: usize) -> Result<D::Permit, Self::Refused>;
     /// Where the submission made by this batch is handed when the device reports its work's final status.
     fn landing(&mut self) -> Self::Landing;
 }
@@ -61,11 +64,21 @@ pub trait Arrives<D: Queues, H: Hold, K>: Send + 'static {
     fn arrived(self, made: Made<D, H, K>, ran: Result<Ran, Refused>);
 }
 
+/// One view as its output's owner is told of it: the key it was asked under, what of the capture it shows, and
+/// whether it is the luma plane (one upright full-range byte a pixel) or colour (the key's floats). Two views that
+/// differ only in `channels` are two outputs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewed<K> {
+    pub key: K,
+    pub view: FrameView,
+    pub channels: Channels,
+}
+
 /// Everything one batch touched, whole: the frame's hold, each view's plan, rows and destination, and beside each
-/// fit the key and view it was made for, in the same order.
+/// fit the view it was made for, in the same order.
 pub struct Made<D: Queues, H: Hold, K> {
     pub submission: Submission<D, H>,
-    pub views: Vec<(K, FrameView)>,
+    pub views: Vec<Viewed<K>>,
 }
 
 /// How many views one submission carries to the device. Dropping it waits for nothing and releases nothing.
@@ -198,7 +211,7 @@ impl<D: Fits, O> Views<D, O> {
 /// A batch's landing: the views it was planned for travel beside the submission to its owner.
 struct Landing<L, K> {
     arrives: L,
-    views: Vec<(K, FrameView)>,
+    views: Vec<Viewed<K>>,
 }
 
 impl<D: Queues, H: Hold, K: Send + 'static, L: Arrives<D, H, K>> Landed<D, H> for Landing<L, K> {
@@ -249,7 +262,8 @@ impl<D: Queues + Fits, O> Views<D, O> {
             };
             let plan = self.plan(framed, wanted)?;
             let fitting = self.rows(&plan)?;
-            let into = match self.outputs.lease(view.output, view.input, plan.fitted_bytes()) {
+            let viewed = Viewed { key: view.output, view: view.input, channels: view.channels };
+            let into = match self.outputs.lease(viewed, plan.leased_bytes()) {
                 Ok(into) => into,
                 Err(refused) => {
                     self.idle.push(fitting);
@@ -258,7 +272,7 @@ impl<D: Queues + Fits, O> Views<D, O> {
                 }
             };
             fits.push(One { fitting, into });
-            views.push((view.output, view.input));
+            views.push(viewed);
         }
         let queued = Queued { views: fits.len() };
         let landing = Landing { arrives: self.outputs.landing(), views };
@@ -339,17 +353,20 @@ mod tests {
         owner: D,
         tell: Sender<Back<D>>,
         leased: usize,
+        /// What each lease was told it holds, in the order asked.
+        told: Vec<Channels>,
         refuse: bool,
     }
 
     impl<D: proof::Queued> Outputs<D, Ringed, Projector> for Pool<D> {
         type Landing = Told<D>;
         type Refused = Unleased;
-        fn lease(&mut self, _: Projector, _: FrameView, bytes: usize) -> Result<D::Permit, Unleased> {
+        fn lease(&mut self, viewed: Viewed<Projector>, bytes: usize) -> Result<D::Permit, Unleased> {
             if self.refuse {
                 return Err(Unleased::Spent);
             }
             self.leased += 1;
+            self.told.push(viewed.channels);
             Ok(self.owner.permit(&PAGES, bytes)?)
         }
         fn landing(&mut self) -> Told<D> {
@@ -362,7 +379,7 @@ mod tests {
     fn views_on<D: proof::Queued>(make: fn() -> Result<D, Refused>, refuse: bool) -> (Views<D, Pool<D>>, Receiver<Back<D>>) {
         let (tell, told) = channel();
         let (Ok(device), Ok(owner)) = (make(), make()) else { panic!("test: this node has the device it was built for") };
-        match Views::new(device, Arc::new(PAGES), Pool { owner, tell, leased: 0, refuse }) {
+        match Views::new(device, Arc::new(PAGES), Pool { owner, tell, leased: 0, told: Vec::new(), refuse }) {
             Ok(views) => (views, told),
             Err(refused) => panic!("test: the device fits: {refused}"),
         }
@@ -420,7 +437,8 @@ mod tests {
         let Ok(alone) = Cpu.fit() else { panic!("test: the reference device fits") };
         let Ok(frame) = CASES[6].frame(&PAGES) else { panic!("test: the case's frame") };
         let (planes, given) = tile_planes(6);
-        for (One { fitting, into }, (key, view)) in submission.fits.iter().zip(&views) {
+        for (One { fitting, into }, Viewed { key, view, channels }) in submission.fits.iter().zip(&views) {
+            assert_eq!(*channels, Channels::Color);
             let Ok(framed) = Framed::of(&view.surface, &planes[..given], view.region) else { panic!("test: the view lays out") };
             let Ok(mut by_itself) = Fitting::new(&PAGES, framed, key.target(view.size)) else { panic!("test: the view plans") };
             let Ok(mut reference) = PAGES.region(by_itself.fitted_bytes()) else { panic!("test: a page") };
@@ -513,36 +531,59 @@ mod tests {
         assert_eq!(backend.idle.len(), 0, "rows that were in flight at the relief are dropped when they come back");
     }
 
-    // what this catches: a luma view refused or sent to the device on its own, its bytes differing from the CPU
-    // reduction it replaces (the reference device's are that reduction's, `continuum_pass::luma::tests`), or its plan mistaken for the colour view's of the same part. A camera frame's colour
-    // view and its luma thumbnail are ONE landing of two fits; the luma's bytes are the reduction's. On every device
-    // this node was built with.
+    // what this catches: a luma view refused or sent to the device on its own; a luma and a colour view of the SAME
+    // key, part and size taken for one view, or told apart only by their order or their byte count, so an owner
+    // files luma bytes as a projector's floats; and a luma plane whose pixel count is no whole number of words
+    // losing its last bytes. One camera frame, two readers asking for the same 37x53 of it under one key, one in
+    // colour and one in luma: ONE landing of two fits, each lease told what it holds, the colour view equal to its
+    // fit alone and every one of the luma view's 1,961 bytes equal to the reference device's (which are the CPU
+    // reduction's, `continuum_pass::luma::tests`). On every device this node was built with.
     #[test]
-    fn a_luma_view_rides_the_captures_submission_and_is_the_reductions_bytes() {
-        luma_on::<Cpu>(|| Ok(Cpu));
+    fn a_luma_and_a_colour_view_of_one_key_part_and_size_arrive_as_two_typed_outputs() {
+        typed_on::<Cpu>(|| Ok(Cpu));
         #[cfg(feature = "metal")]
-        luma_on(continuum_pass::Metal::system);
+        typed_on(continuum_pass::Metal::system);
     }
 
-    fn luma_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
+    fn typed_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
         let case_at = 5; // a camera frame: limited-range luma, chroma beside it in one plane
         let (shot, surface, part) = shot(case_at);
-        let to = (part_size(64), part_size(36));
-        let small = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), channels: Channels::Luma, ..part };
-        let (colour, luma) = (Pipeline::new(part), Pipeline::new(small));
+        let to = (part_size(37), part_size(53));
+        let colour = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), ..part };
+        let (in_colour, in_luma) = (Pipeline::new(colour), Pipeline::new(Request { channels: Channels::Luma, ..colour }));
         let (mut backend, told) = views_on(make, false);
         let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
-        let batch = graph.plan(surface, [(0, &colour), (1, &luma)], |_: usize, _| ());
+        let mut ports = [None; 2];
+        let batch = graph.plan(surface, [(0, &in_luma), (1, &in_colour)], |reader: usize, port| ports[reader] = Some(port));
+        assert!(ports[0].is_some() && ports[0] != ports[1], "the same key, part and size in luma and in colour are two views");
         let tile = frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source: shot };
         let Ok(Some(queued)) = batch.submit(&mut backend, [tile]) else { panic!("test: the batch queues") };
         assert_eq!(queued, Queued { views: 2 });
-        let Ok((made, ran)) = told.recv() else { panic!("test: the submission lands") };
+        let Ok((Made { submission, views }, ran)) = told.recv() else { panic!("test: the submission lands") };
         assert!(ran.is_ok() && told.try_recv().is_err(), "one landing: {ran:?}");
-        let Some(One { fitting, into }) = made.submission.fits.get(1) else { panic!("test: the second fit is the luma view's") };
-        let Ok(Some(proof::Luma { made: reduced, .. })) = proof::luma_of(&Cpu, &PAGES, &CASES[case_at], to) else { panic!("test: the reference device's luma") };
-        assert_eq!(fitting.fitted_bytes(), reduced.len(), "one byte a pixel");
-        let words = reduced.chunks_exact(4).map(|word| u32::from_ne_bytes([word[0], word[1], word[2], word[3]]));
-        assert!(D::floats(into, reduced.len()).into_iter().eq(words), "the luma view's bytes are the reduction's");
+        assert!(backend.outputs().told.iter().eq(views.iter().map(|viewed| &viewed.channels)), "each lease is told what its view holds");
+        let of = |channels: Channels| {
+            let mut found = submission.fits.iter().zip(&views).filter(|(_, viewed)| viewed.channels == channels);
+            match (found.next(), found.next()) {
+                (Some(only), None) => only,
+                _ => panic!("test: exactly one {channels:?} view"),
+            }
+        };
+        let ((luma, lit), (colour, coloured)) = (of(Channels::Luma), of(Channels::Color));
+        assert_eq!((lit.key, lit.view), (coloured.key, coloured.view), "nothing but their channels tells the two apart");
+        let Ok(Some(proof::Luma { made: reference, .. })) = proof::luma_of(&Cpu, &PAGES, &CASES[case_at], to) else { panic!("test: the reference device's luma") };
+        assert_eq!((luma.fitting.fitted_bytes(), reference.len() % 4), (37 * 53, 1), "one byte a pixel, and no whole number of words");
+        assert!(D::bytes(&luma.into, reference.len()) == reference, "every byte of the luma view is the reference device's");
+        let (planes, given) = tile_planes(case_at);
+        let (Ok(framed), Ok(frame), Ok(alone)) = (Framed::of(&coloured.view.surface, &planes[..given], coloured.view.region), CASES[case_at].frame(&PAGES), Cpu.fit()) else {
+            panic!("test: the colour view lays out")
+        };
+        let Ok(mut by_itself) = Fitting::new(&PAGES, framed, coloured.key.target(coloured.view.size)) else { panic!("test: the colour view plans") };
+        let Ok(mut fitted) = PAGES.region(by_itself.fitted_bytes()) else { panic!("test: a page") };
+        assert!(alone.run(&Cpu, &frame, &mut by_itself, &mut fitted).is_ok());
+        let len = by_itself.fitted_bytes();
+        assert_eq!((colour.fitting.fitted_bytes(), len), (len, 37 * 53 * 3 * 4));
+        assert!(D::bytes(&colour.into, len) == <Cpu as proof::Queued>::bytes(&fitted, len), "the colour view is its fit alone");
     }
 
     // what this catches: a batch refused before any device work that keeps a destination, loses its rows, or tells a

@@ -366,6 +366,14 @@ impl Plan {
         self.writes
     }
 
+    /// How many bytes to lease for what this plan writes: [`fitted_bytes`](Self::fitted_bytes) up to a whole
+    /// 4-byte word. A range lent to a device starts and ends on a word (Metal binds a range by words and leaves
+    /// one that splits a word undefined), and a luma plane of an odd pixel count ends inside one: its lease is at
+    /// most three bytes longer than the plane, and those are never written.
+    pub fn leased_bytes(&self) -> usize {
+        self.fitted_bytes().next_multiple_of(std::mem::size_of::<u32>())
+    }
+
     /// Whether this is the plan of `framed` fitted to `target`: what an owner that keeps plans finds one by.
     pub fn is_for(&self, framed: &Framed, target: &Target) -> bool {
         self.framed == *framed && self.makes == Makes::Colour(*target)
