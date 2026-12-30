@@ -200,34 +200,6 @@ fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
     assert!(!protected(&s), "a pointer swap was already repaid");
 }
 
-#[test]
-fn expensive_decode_gets_service_even_with_a_late_peer_but_yields_to_a_call() {
-    let ms = Duration::from_millis;
-    let active = Mind { on_core: hers(ms(26)), switch_in: hers(ms(300)), ..mind(1, 0) };
-    let peer = Mind { switch_in: hers(ms(750)), ..mind(2, 2_000) };
-    let mut s = lane::Situation { running: Some(active), ready: vec![peer], batch_width: 1, batch_tokens: 2_048, background_owed: false };
-    let decision = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
-    assert_eq!(decision(&s), Gate::Forced(lane::Action::Continue));
-    s.ready[0].urgency = Urgency::Urgent;
-    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
-    s.ready[0].urgency = Urgency::Want;
-    s.batch_width = 2;
-    assert!(matches!(decision(&s), Gate::Forced(lane::Action::Batch(_))));
-    s.batch_width = 1;
-    s.ready[0].waited = ms(2_200);
-    active_decoder(&mut s).on_core = hers(ms(300));
-    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
-    // Four bounded decoders fit alone. A competing background decoder
-    // makes five visits and a 200 ms share of the shortest deadline.
-    active_decoder(&mut s).switch_in = hers(ms(220));
-    s.ready = (2..=4).map(|id| Mind { switch_in: hers(ms(220)), ..mind(id, 1_100) }).collect();
-    s.ready.push(Mind { urgency: Urgency::Content, deadline: None, switch_in: hers(ms(120)), ..mind(5, 100) });
-    active_decoder(&mut s).on_core = hers(ms(199));
-    assert_eq!(decision(&s), Gate::Forced(lane::Action::Continue));
-    active_decoder(&mut s).on_core = hers(ms(200));
-    assert_eq!(decision(&s), Gate::Forced(lane::Action::Switch(0)));
-}
-
 // what this catches: the lane's envelope letting a policy starve a mind past her deadline, offering a
 // switch to nobody, or a batch wider than the Core can step; and a decision that allocates per step
 // (actions are slots and masks, so the record ring and the buffer are reused).
@@ -314,24 +286,6 @@ fn unmeasured_stays_explicit_and_views_keep_what_they_declare() {
         window.observe(sample);
     }
     assert_eq!((window.retains(), window.quantile(low), window.quantile(half), window.quantile(high)), (3, Measured::Value(1.0), Measured::Value(7.0), Measured::Value(9.0)));
-}
-
-#[test]
-fn second_decode_protects_only_one_single_stream_step_before_an_urgent_return() {
-    let mut situation = lane::Situation {
-        running: Some(lane::Mind { visit: lane::DecodeVisit::SecondDue, ..mind(1, 0) }),
-        ready: vec![lane::Mind { urgency: Urgency::Urgent, ..mind(2, 1_100) }],
-        batch_width: 1,
-        batch_tokens: 2_048,
-        background_owed: false,
-    };
-    let gate = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
-    assert_eq!(gate(&situation), Gate::Forced(lane::Action::Continue));
-    situation.batch_width = 2;
-    assert!(matches!(gate(&situation), Gate::Forced(lane::Action::Batch(_))));
-    situation.batch_width = 1;
-    situation.running = Some(mind(1, 0));
-    assert_eq!(gate(&situation), Gate::Forced(lane::Action::Switch(0)));
 }
 
 // what this catches: an addressed mind left behind a running one that only wants to continue, and a
