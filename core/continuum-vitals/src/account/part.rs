@@ -463,6 +463,7 @@ mod tests {
             served: Served {
                 persona: her,
                 one_off: false,
+                model: "fixture".to_string(),
                 prompt_tokens: 27_364,
                 reused_tokens: 26_432,
                 shared_prefix_tokens: 26_432,
