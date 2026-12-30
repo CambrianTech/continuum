@@ -299,3 +299,42 @@ fn mixed_resolution_and_seam_leases() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(ring.each_ref().map(Arc::strong_count), [1, 1, 1]);
     Ok(())
 }
+
+// what this catches: a native crop expanded to the full frame, a preview
+// fitted to an earlier layout, or an exact consumer losing its fixed size.
+#[test]
+fn a_native_glance_follows_the_acquired_layout_while_a_requested_size_stays_fixed(
+) -> Result<(), continuum_frame::RegionError> {
+    let mut surface = camera();
+    let preview = Scale::Within(Preview::default());
+    let size = |w: u32, h: u32| {
+        (
+            NonZeroU32::MIN.saturating_add(w - 1),
+            NonZeroU32::MIN.saturating_add(h - 1),
+        )
+    };
+    let target = Scale::Requested(size(256, 128).0, size(256, 128).1);
+    for (incoming, expected) in [
+        (size(464, 370), size(256, 204)),
+        (size(370, 464), size(204, 256)),
+        (size(232, 185), size(232, 185)),
+    ] {
+        surface.size = incoming;
+        assert_eq!(preview.view(surface, Region::WHOLE).size, expected);
+        assert_eq!(Scale::Native.view(surface, Region::WHOLE).size, incoming);
+        assert_eq!(target.view(surface, Region::WHOLE).size, size(256, 128));
+    }
+    surface.size = size(1920, 1080);
+    surface.rotation = Rotation::R90;
+    let crop = Region::new(Edges {
+        left: 0.,
+        top: 0.,
+        right: 0.125,
+        bottom: 0.125,
+    })?;
+    for scale in [preview, Scale::Native] {
+        assert_eq!(scale.view(surface, crop).size, size(135, 240));
+    }
+    assert_eq!(target.view(surface, crop).size, size(256, 128));
+    Ok(())
+}

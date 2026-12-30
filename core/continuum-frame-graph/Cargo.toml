@@ -10,6 +10,10 @@ description = "Plan shared camera and renderer views with branching filter chain
 name = "edges"
 required-features = ["gpu-example"]
 
+[[example]]
+name = "detector"
+required-features = ["gpu-example"]
+
 [dependencies]
 continuum-frame.workspace = true
 wgpu = { workspace = true, optional = true }

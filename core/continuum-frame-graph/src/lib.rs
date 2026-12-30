@@ -13,12 +13,40 @@ mod graph;
 pub use graph::{Batch, FrameGraph, Pipeline, Port, Step};
 
 use continuum_frame::{FrameView, PixelCrop, Pixels, Preview, Region, SurfaceDesc};
+use std::num::NonZeroU32;
 
 /// Limit the upright crop before a transfer. Native resolution is explicit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scale {
     Within(Preview),
     Native,
+    /// A caller with an exact output contract, independent of layout changes.
+    Requested(NonZeroU32, NonZeroU32),
+}
+
+impl Scale {
+    /// Single-view path. Resolve only after acquiring the current surface.
+    pub fn view(self, surface: SurfaceDesc, region: Region) -> FrameView {
+        self.resolve(surface, region).0
+    }
+
+    fn resolve(self, surface: SurfaceDesc, region: Region) -> (FrameView, PixelCrop) {
+        let crop = region.pixels(surface.upright_size());
+        let native = (crop.width, crop.height);
+        let size = match self {
+            Self::Within(limit) => limit.fit(native),
+            Self::Native => native,
+            Self::Requested(width, height) => (width, height),
+        };
+        (
+            FrameView {
+                surface,
+                region,
+                size,
+            },
+            crop,
+        )
+    }
 }
 
 /// Source planes required by a pass. Packed sources need a shader for luma.
@@ -97,15 +125,10 @@ impl<K: Eq> Planner<K> {
     {
         self.views.clear();
         for (reader, request) in due {
-            let crop = request.region.pixels(source.upright_size());
-            let native = (crop.width, crop.height);
-            let size = match request.scale {
-                Scale::Within(limit) => limit.fit(native),
-                Scale::Native => native,
-            };
+            let (input, crop) = request.scale.resolve(source, request.region);
             let existing = self.views.iter().position(|view| {
                 view.crop == crop
-                    && view.input.size == size
+                    && view.input.size == input.size
                     && view.channels == request.channels
                     && view.output == request.output
             });
@@ -114,11 +137,7 @@ impl<K: Eq> Planner<K> {
                 None => {
                     let slot = self.views.len();
                     self.views.push(View {
-                        input: FrameView {
-                            surface: source,
-                            region: request.region,
-                            size,
-                        },
+                        input,
                         crop,
                         channels: request.channels,
                         output: request.output,

@@ -75,3 +75,13 @@ cargo run -p continuum-frame-graph --features gpu-example --example edges
 Two GPU-generated 128×144 luminance textures meet at the center of a 256×144 virtual canvas. A Gaussian convolution samples directly across their seam. One reader takes the blur and two share its Sobel edges. Four dispatches (two fixtures and two filters) share one submission. Only four samples (16 bytes) return to the CPU for verification.
 
 The fixture uses 8-bit values in writable R32Uint textures. A streaming backend would import native planes, cache pipelines and reuse leased surfaces across captures.
+
+## Check detector input on the GPU
+
+```sh
+cargo run -p continuum-frame-graph --features gpu-example --example detector
+```
+
+Four readers request a 960×720 region of a synthetic 1280×720 RGBA camera. Two request the same 256×256 preview. The others request 640×640 and 640×384. The graph resolves three outputs. Each uses one compute dispatch to sample the crop with bilinear filtering, preserve aspect ratio with centered padding, and write normalized RGB channels directly into a planar NCHW float buffer.
+
+The fixture uses magenta outside the crop and checks padding, corners and center on every channel (144 bytes of diagnostic readback). This tests one detector input convention. It does not run a detector or exercise camera DMA. Match layout, color order, normalization and padding to the deployed model before sharing its input.

@@ -3580,6 +3580,7 @@ dependencies = [
  "continuum-flow",
  "continuum-frame",
  "continuum-frame-block",
+ "continuum-frame-graph",
  "continuum-host",
  "continuum-kernel",
  "continuum-sage",
