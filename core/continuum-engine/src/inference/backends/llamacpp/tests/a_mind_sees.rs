@@ -25,6 +25,21 @@ fn projector_beside(path: &Path) -> PathBuf {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs on real weights (test_model, and its projector mmproj.gguf beside it); run explicitly"]
 async fn a_mind_says_what_the_camera_shows_on_this_nodes_device() {
+    started_with_its_eye().await;
+}
+
+// what this catches (card 4b7d1845): an engine recreated in a living process whose turns wait on a part that went with
+// the engine before. One runtime for both, as a core has: the node's KV pager is started once and lives on it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs on real weights (test_model, and its projector mmproj.gguf beside it); run explicitly"]
+async fn a_second_engine_in_the_same_process_sees_too() {
+    started_with_its_eye().await;
+    let left = tokio::task::block_in_place(crate::inference::backends::persona_scheduler::engines_left);
+    left.expect("test: the first engine ended whole");
+    handed_its_eye_while_it_serves().await;
+}
+
+async fn started_with_its_eye() {
     let path = test_model();
     let eye = projector_beside(&path);
     let (backend, allocation, _started) = serving_as(config(path, Some(eye)), 4096, NonZeroU32::MIN).await;
@@ -36,6 +51,10 @@ async fn a_mind_says_what_the_camera_shows_on_this_nodes_device() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "runs on real weights (test_model, and its projector mmproj.gguf beside it); run explicitly"]
 async fn a_projector_that_comes_while_an_engine_serves_gives_it_sight() {
+    handed_its_eye_while_it_serves().await;
+}
+
+async fn handed_its_eye_while_it_serves() {
     let path = test_model();
     let eye = projector_beside(&path);
     let (backend, allocation, mut started) = serving_as(config(path, None), 4096, NonZeroU32::MIN).await;
