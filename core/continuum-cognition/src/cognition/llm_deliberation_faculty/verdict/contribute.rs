@@ -1,4 +1,5 @@
 use super::*;
+use crate::ai::adapter::Brings;
 
 impl LlmDeliberationFaculty {
     pub(in super::super) async fn contribute_with_receipts(
@@ -22,7 +23,7 @@ impl LlmDeliberationFaculty {
         // Repair a cold remote route before sampling its window or building the
         // prompt. The same act then acquires its selected home lane's admission;
         // no remote-sized request is replayed on a smaller local window. A lane that cannot show her a camera is left too.
-        let brings = if matches!(ws.stimulus_camera(), Ok(Some(_))) { crate::ai::adapter::Brings::Views } else { crate::ai::adapter::Brings::Words };
+        let brings = if matches!(ws.stimulus_camera(), Ok(Some(_))) { Brings::Views } else { Brings::Words };
         loaded.adapter.prepare_generation(brings).await;
         // RESTORE-AHEAD (compression-ladder rung 1): tell the serving adapter
         // this page generates NEXT, so her KV page pages in DURING the
@@ -164,7 +165,7 @@ impl LlmDeliberationFaculty {
         let capacity_readiness = Arc::new(
             capacity_readiness.as_ref().clone().with_fit_window(fit_window),
         );
-        let camera = match ws.stimulus_camera() {
+        let mut camera = match ws.stimulus_camera() {
             Ok(choice) => choice,
             Err(error) => return Some(Contribution::deliberation_fault(error.to_string())), // cold: a fault ends this deliberation
         };
@@ -333,6 +334,8 @@ impl LlmDeliberationFaculty {
                         room=%ws.activity_room_id, event=?root.source.map(|s| s.event), notice=?root.notice,
                         slot=at as u64, "a camera selection survived this fit");
                 }
+            } else if brings == Brings::Views {
+                super::super::request::camera_closed(&mut request, view.refit.stimulus_index(&view.messages));
             }
             // Where her next act stops matching THIS prompt: the engine checkpoints there and her
             // page keeps it, so the next act resumes past everything she already read.
@@ -544,6 +547,7 @@ impl LlmDeliberationFaculty {
                     request_template = None;
                     view = self.prompt_view_with_visual_feedback(ws, fit_window, calibration, visual.as_ref());
                 }
+                Err(crate::ai::inference_error::InferenceError::ViewWithdrawn) if camera.is_some() => camera = None, // sent again without it
                 Err(crate::ai::inference_error::InferenceError::ContinuationLost(lost)) if following => {
                     continuum_base::probe!(class = "delib.act.follow_lost", persona = %self.persona_name, lost = %lost, "her stream no longer ends with her last turn: her whole prompt is sent");
                     self.generated_lost(crate::cognition::context_streams::activity::of_step(ws));

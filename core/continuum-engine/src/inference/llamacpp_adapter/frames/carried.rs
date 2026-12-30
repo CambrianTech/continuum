@@ -5,7 +5,7 @@
 use super::{CameraScope, FrameInputs, Inputs};
 use crate::ai::inference_error::InferenceError;
 use crate::ai::types::TextGenerationRequest;
-use continuum_frame_block::{carried::{arrived, Arrived}, delivery::{Consumption, Delivery}};
+use continuum_frame_block::{carried::{arrived, Arrived, Uncarried}, delivery::{Consumption, Delivery}};
 
 /// Her views as bytes, and the permits they were read under.
 pub struct Sent {
@@ -53,8 +53,11 @@ impl FrameInputs {
         beside.extend_from_slice(&[u8::from(self.blank), count]);
         let mut permits = Vec::with_capacity(views.len());
         for source in views.iter() {
-            let acquired = source.acquire(scope.viewer, scope.room).map_err(protocol)?;
-            acquired.carry_into(&mut beside).map_err(protocol)?;
+            let acquired = source.acquire(scope.viewer, scope.room).map_err(super::unacquired)?;
+            acquired.carry_into(&mut beside).map_err(|refused| match refused {
+                Uncarried::Withdrawn => InferenceError::ViewWithdrawn,
+                refused => protocol(refused),
+            })?;
             permits.push(acquired.permit);
         }
         Ok(Sent { beside, permits })

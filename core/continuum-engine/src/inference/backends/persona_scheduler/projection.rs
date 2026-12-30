@@ -43,7 +43,10 @@ pub enum Unprojected {
 
 impl From<Unprojected> for InferenceError {
     fn from(why: Unprojected) -> Self {
-        Self::Transient(why.to_string()) // cold: a refused projection ends the turn
+        match why {
+            Unprojected::Media(llama::MediaError::DeliveryRetired) => Self::ViewWithdrawn,
+            why => Self::Transient(why.to_string()), // cold: a refused projection ends the turn
+        }
     }
 }
 

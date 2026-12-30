@@ -114,6 +114,11 @@ pub enum InferenceError {
     /// model so the first one is seen.
     SightUncarried { lane: String, model: String },
 
+    /// The camera she was to see closed, or left her audience, before her turn had read its picture. No picture was
+    /// shown and no word of hers was made. PERMANENT for the unchanged request: the caller sends the turn again
+    /// without the view and says the camera closed. The closing costs her the picture, never the turn.
+    ViewWithdrawn,
+
     /// The request followed a generation of hers (`after_generation`) her stream no longer ends with: a restart, a
     /// fold or another act moved it. Nothing was prefilled. PERMANENT for the unchanged request: the caller sends
     /// her whole prompt once.
@@ -175,6 +180,7 @@ impl InferenceError {
             Self::FormatUnenforceable { .. } => "format_unenforceable",
             Self::ReadingUncarried => "reading_uncarried",
             Self::SightUncarried { .. } => "sight_uncarried",
+            Self::ViewWithdrawn => "view_withdrawn",
             Self::ContinuationLost(_) => "continuation_lost",
             Self::Sampler(_) => "sampler",
             Self::NoPlace { .. } => "no_place",
@@ -198,7 +204,7 @@ impl InferenceError {
             Self::ThinkUnenforceable { .. } => false,
             Self::FormatUnenforceable { .. } => false,
             Self::ReadingUncarried => false,
-            Self::SightUncarried { .. } => false,
+            Self::SightUncarried { .. } | Self::ViewWithdrawn => false,
             Self::Sampler(_) => false,
             Self::ContinuationLost(_) => false,
             Self::NoPlace { .. } => false, // succeeds only once the board has room: parked, never resent
@@ -304,6 +310,7 @@ impl fmt::Display for InferenceError {
                 f,
                 "this turn carries camera views, and its lane ({lane}, serving {model}) has no way to see: a defect of that lane, never sent without the views"
             ),
+            Self::ViewWithdrawn => f.write_str("the camera closed before this turn had read its picture"),
             Self::FormatUnenforceable { model } => write!(
                 f,
                 "the adapter serving {model} cannot enforce this request's JSON schema: refused rather than answered unconstrained"

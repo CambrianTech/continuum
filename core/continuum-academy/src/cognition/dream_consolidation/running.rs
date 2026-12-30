@@ -145,6 +145,7 @@ impl Until {
             | InferenceError::FormatUnenforceable { .. }
             | InferenceError::ReadingUncarried
             | InferenceError::SightUncarried { .. }
+            | InferenceError::ViewWithdrawn
             | InferenceError::ContinuationLost(_)
             | InferenceError::Sampler(_)
             | InferenceError::GeneUnloadable(_)

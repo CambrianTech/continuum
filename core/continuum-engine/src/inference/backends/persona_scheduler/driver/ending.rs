@@ -5,6 +5,8 @@
 
 use continuum_base::probe_writes::Reading;
 use continuum_flow::Outbox;
+use continuum_persona_llama::SightError;
+use continuum_types::ai::inference_error::InferenceError;
 use tokio::sync::oneshot;
 
 use super::super::Records;
@@ -73,6 +75,7 @@ impl Driver<'_, '_> {
                 self.transition(&turn, transition::At::Refused { since_admit_ms: record::whole_ms(turn.submitted.elapsed()), reason: reason.clone() }); // cold: a refused turn
                 match unanswered {
                     Ending::Refused(TurnError::ContinuationLost(lost)) => TokenEvent::ContinuationLost(lost),
+                    Ending::Refused(TurnError::Sight(SightError::Media(llama::MediaError::DeliveryRetired))) => TokenEvent::Error(InferenceError::ViewWithdrawn),
                     _ => TokenEvent::Error(reason.into()),
                 }
             }

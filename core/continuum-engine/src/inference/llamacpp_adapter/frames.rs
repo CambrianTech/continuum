@@ -32,7 +32,7 @@ pub(crate) mod carried_proof; // a test's own: the file is one
 pub mod seeing;
 pub use llama::{FrameInput, FramePermit, FrameWriter, MediaError};
 use continuum_frame::FrameView;
-use continuum_frame_block::{Acquired, CameraViews, FrameSource};
+use continuum_frame_block::{Acquired, CameraViews, FrameSource, Unacquired};
 use std::sync::Arc;
 
 /// The engine's half of an acquisition. The producer handed over a held range (`continuum_frame_block::Acquired`);
@@ -47,6 +47,15 @@ pub(crate) fn tiers(tier: continuum_blocks::TierKind) -> Result<Arc<dyn continuu
     match continuum_kernel::resources::topology::Topology::node(tier) {
         Ok(regions) => Ok(Arc::new(regions) as Arc<dyn continuum_blocks::Regions>),
         Err(e) => Err(MediaError::FramePreparation(e.to_string())), // cold: a frame that could not be prepared ends the turn
+    }
+}
+
+/// A view that is no longer hers to see costs her the picture ([`InferenceError::ViewWithdrawn`]); one that cannot be
+/// read as it was asked for is a fault.
+fn unacquired(refused: Unacquired) -> InferenceError {
+    match refused {
+        Unacquired::Withdrawn | Unacquired::Audience | Unacquired::Retired => InferenceError::ViewWithdrawn,
+        Unacquired::Unfit => InferenceError::Protocol(refused.to_string()), // cold: a view refused at acquisition
     }
 }
 
@@ -271,7 +280,7 @@ impl FrameInputs {
                 for source in views.iter() {
                     let Acquired { view, framed, hold, permit } = source
                         .acquire(scope.viewer, scope.room)
-                        .map_err(|refused| InferenceError::Protocol(refused.to_string()))?; // cold: a view refused at acquisition
+                        .map_err(unacquired)?;
                     let input = native_input(view, framed, hold);
                     permits.push(permit);
                     if input.descriptor() != view {
@@ -340,6 +349,19 @@ impl FrameInputs {
 #[cfg(test)]
 mod wire_tests {
     use super::*;
+
+    // what this catches: a camera that closed read as a fault that ends her turn, or a frame that cannot be read as it
+    // was asked for read as a closed camera, which would hide it.
+    #[test]
+    fn a_view_no_longer_hers_is_withdrawn_and_an_unfit_one_is_a_fault() {
+        for gone in [Unacquired::Withdrawn, Unacquired::Audience, Unacquired::Retired] {
+            assert_eq!(unacquired(gone), InferenceError::ViewWithdrawn);
+        }
+        assert!(matches!(unacquired(Unacquired::Unfit), InferenceError::Protocol(_)));
+        let retired = crate::inference::backends::persona_scheduler::Unprojected::Media(llama::MediaError::DeliveryRetired);
+        assert_eq!(InferenceError::from(retired), InferenceError::ViewWithdrawn);
+        assert!(!InferenceError::ViewWithdrawn.is_retryable_unchanged(), "she is sent again without the view, never the same");
+    }
     use crate::ai::{types::ImageInput, ChatMessage};
 
     #[test]

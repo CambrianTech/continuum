@@ -508,6 +508,19 @@ impl Lane {
     }
 }
 
+/// The camera her turn was to look at closed before she saw it: the turn goes on, and the message that called her to look
+/// says so. All she has read before that message is the engine's still.
+pub(super) fn camera_closed(request: &mut TextGenerationRequest, at: Option<usize>) {
+    const CLOSED: &str = "\n[the camera closed before you saw it]";
+    let message = at.and_then(|at| request.messages.get_mut(at));
+    continuum_base::probe!(class = "mind.sight.closed", request = %request.request_id, said = message.is_some(), "her camera closed before she saw it: the turn goes on without the picture");
+    match message.map(|message| &mut message.content) {
+        Some(MessageContent::Text(text)) => text.push_str(CLOSED),
+        Some(MessageContent::Parts(parts)) => parts.push(ContentPart::Text { text: CLOSED.trim_start().to_owned() }),
+        None => {}
+    }
+}
+
 /// Lift the speed/latency cost of one generation off the adapter response — the
 /// measured wall-clock + the prompt/completion token counts. The brain stamps this
 /// onto its verdict [`Contribution`] so latency and throughput leave the mind on
@@ -602,6 +615,19 @@ mod tests {
         let refused = Lane::resolved(wire, Some(frames), "a-model", |_| None).err();
         assert!(matches!(&refused, Some(InferenceError::SightUncarried { model, .. }) if model == "a-model"), "{refused:?}");
         assert!(sent.lock().expect("wire record").is_empty()); // a failed setup fails the test
+    }
+
+    // what this catches: a turn sent again after her camera closed that still reads as if she had been shown it, or
+    // whose words before the look changed, so the engine reads her whole prompt again.
+    #[test]
+    fn a_closed_camera_is_said_where_she_was_called_to_look() {
+        let words = vec![ChatMessage::text("system", "who she is"), ChatMessage::text("user", "what moved?")];
+        let mut request = TextGenerationRequest::mint(words.clone()); // cold: a test compares with what it sent
+        camera_closed(&mut request, Some(1));
+        assert_eq!(request.messages[0], words[0]);
+        assert_eq!(request.messages[1], ChatMessage::text("user", "what moved?\n[the camera closed before you saw it]"));
+        camera_closed(&mut request, None);
+        assert_eq!(request.messages.len(), 2);
     }
 
     // what this catches: a text turn asking the engine for a door it has no use for, or being refused for
