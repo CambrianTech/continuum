@@ -763,6 +763,11 @@ pub struct RoutingInfo {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub remote: Option<RemoteInferenceReceipt>,
+    /// How many of the camera views that came with the request its turn read, said by the seat that ran it: her node
+    /// counts a view as seen on this, never on an answer. Absent when none came.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub views_read: Option<u32>,
 }
 
 impl RoutingInfo {
@@ -782,6 +787,7 @@ impl RoutingInfo {
             model_requested: None,
             served_context_window: None,
             remote: None,
+            views_read: None,
         });
         if route.provider != provider {
             route.provider.clear();

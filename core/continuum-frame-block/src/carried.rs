@@ -2,28 +2,30 @@
 //! the message that asks a peer to look, and read there from memory that peer claimed for it.
 //!
 //! The sender acquires as any consumer does ([`FrameSource::acquire`]: the newest frame, its audience checked then),
-//! writes the held range as it lies, and keeps nothing. The receiver's [`Arrived`] is a [`FrameSource`] like a camera
+//! writes the part her view covers and no other pixel of the frame (`Framed::pack_into`), and keeps nothing. The receiver's [`Arrived`] is a [`FrameSource`] like a camera
 //! of its own, so nothing past it knows the frame crossed a wire. Bytes only: no JSON, no image encoding.
 //!
 //! Everything read here came from another node: the header is parsed by name (`header::parse_frame`), the planes are
 //! proven inside the bytes that arrived (`HostPlanes::new`), and no memory is claimed before both.
 
 use continuum_blocks::{Region as Memory, RegionRefusal, Regions};
-use continuum_frame::{Edges, FrameView, HostPlanes, PlaneSpan, PlanesError, Region, RegionError, SourceId};
-use continuum_pass::{fit::Framed, Addressed, Hold, Kept, OpeningOwner};
+use continuum_frame::{Edges, FrameView, HostPlanes, PlanesError, Region, RegionError, SourceId};
+use continuum_pass::{fit::{FitRefused, Framed}, Addressed, Hold, Kept, OpeningOwner};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 use uuid::Uuid;
 
-use crate::{delivery::Binding, header, hold, Acquired, BlockError, BlockFrame, CameraViews, FrameSource, Slot, Unacquired};
+use crate::{delivery::{Binding, Consumption}, header, hold, Acquired, BlockError, BlockFrame, CameraViews, FrameSource, Slot, Unacquired};
 
 /// Why a frame was not written for a peer.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum Uncarried {
     #[error("the viewer may no longer see this camera")]
     Withdrawn,
     #[error("the frame's planes are not the ones its layout has")]
     Planes,
+    #[error(transparent)]
+    Part(#[from] FitRefused),
 }
 
 /// Why bytes from a peer are not a frame, or could not be held here.
@@ -46,34 +48,26 @@ pub enum Unarrived {
 impl Acquired {
     /// Append this frame to `out`. The permit is read here, last: a frame withdrawn since it was acquired stays here.
     pub fn carry_into(&self, out: &mut Vec<u8>) -> Result<(), Uncarried> {
-        let surface = self.view.surface;
-        let size = (surface.size.0.get(), surface.size.1.get());
-        let mut spans = [PlaneSpan { offset: 0, stride: 0, rows: 0 }; 3];
-        let planes = self.framed.planes();
-        for (index, (span, plane)) in spans.iter_mut().zip(planes.iter().flatten()).enumerate() {
-            let shape = surface.pixels.plane_shape(index, size).ok_or(Uncarried::Planes)?;
-            *span = PlaneSpan { offset: u64::from(plane.offset), stride: plane.stride.get(), rows: shape.rows };
-        }
-        let spans = spans.get(..surface.pixels.planes()).ok_or(Uncarried::Planes)?;
-        let frame = BlockFrame::new(surface, Slot(0), spans).ok_or(Uncarried::Planes)?;
+        let mut bytes = Vec::new();
+        let packed = self.framed.pack_into(&self.view.surface, self.hold.view().bytes(), self.view.size, &mut bytes)?;
+        let frame = BlockFrame::new(packed.surface, Slot(0), packed.spans()).ok_or(Uncarried::Planes)?;
         let mut head = Vec::new();
         header::encode_frame_into(&mut head, &frame);
-        let held = self.hold.view();
-        let (bytes, edges) = (held.bytes(), self.view.region.edges());
+        let edges = packed.part.edges();
         if !self.permit.current() {
             return Err(Uncarried::Withdrawn);
         }
         out.reserve(FIXED + head.len() + bytes.len());
         out.push(head.len() as u8); // a header is under 100 bytes: `header::FRAME_HEAD` and three spans
         out.extend_from_slice(&head);
-        out.extend_from_slice(&surface.id.source.0.to_le_bytes());
+        out.extend_from_slice(&packed.surface.id.source.0.to_le_bytes());
         for edge in [edges.left, edges.top, edges.right, edges.bottom] {
             out.extend_from_slice(&edge.to_le_bytes());
         }
         out.extend_from_slice(&self.view.size.0.get().to_le_bytes());
         out.extend_from_slice(&self.view.size.1.get().to_le_bytes());
         out.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
-        out.extend_from_slice(bytes);
+        out.extend_from_slice(&bytes);
         Ok(())
     }
 }
@@ -111,22 +105,26 @@ impl Arrived {
     }
 }
 
-/// Frames a peer sent for one viewer in one room, as the views of that viewer's turn here. Its permits hold while a
-/// clone of what this returns does: a turn that ends, or is cancelled, ends them.
-pub fn arrived(viewer: Uuid, room: Uuid, frames: Vec<Arrived>) -> CameraViews {
+/// Frames a peer sent for one viewer in one room, as the views of that viewer's turn here, and the notice of each: told
+/// when her turn has read it. The permits hold while a clone of the views does: a turn that ends, or is cancelled, ends
+/// them.
+pub fn arrived(viewer: Uuid, room: Uuid, frames: Vec<Arrived>) -> (CameraViews, Vec<Consumption>) {
     let audience = Arc::new(Binding::new((viewer, room)));
-    let shown = |frame| Box::new(Shown { frame, audience: Arc::clone(&audience) }) as Box<dyn FrameSource>;
-    CameraViews::new(viewer, room, frames.into_iter().map(shown).collect())
+    let read: Vec<Consumption> = frames.iter().map(|_| Consumption::default()).collect();
+    let shown = |(frame, read): (Arrived, &Consumption)| Box::new(Shown { frame, audience: Arc::clone(&audience), read: read.clone() }) as Box<dyn FrameSource>;
+    let views = frames.into_iter().zip(&read).map(shown).collect();
+    (CameraViews::new(viewer, room, views), read)
 }
 
 struct Shown {
     frame: Arrived,
     audience: Arc<Binding<(Uuid, Uuid)>>,
+    read: Consumption,
 }
 
 impl FrameSource for Shown {
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired> {
-        let permit = self.audience.permit(&(viewer, room)).ok_or(Unacquired::Audience)?;
+        let permit = self.audience.permit(&(viewer, room)).ok_or(Unacquired::Audience)?.tracked(&self.read);
         let Arrived { view, framed, memory, bytes } = &self.frame;
         // SAFETY: the opening is the region this keeper holds, at one address for its life, and nobody writes it:
         // `Arrived::read` filled it before it was shared, and an `Arc` lends no exclusive borrow.
@@ -159,6 +157,7 @@ mod tests {
     use super::*;
     use crate::fixture::Camera;
     use continuum_blocks::{fixtures::Pages, TierKind};
+    use continuum_pass::{fit::{Channels, Fits, Fitting, Norm, Target}, resample::Filter, Cpu};
 
     const VIEWER: Uuid = Uuid::from_u128(5);
     const ROOM: Uuid = Uuid::from_u128(9);
@@ -174,6 +173,15 @@ mod tests {
         Acquired { view, framed, hold: Box::new(hold), permit: audience.permit(&()).expect("test: allowed") }
     }
 
+    fn fitted(shown: &Acquired) -> Vec<u8> {
+        let (width, height) = shown.view.size;
+        let target = Target { width, height, channels: Channels::Interleaved, filter: Filter::Bicubic, norm: Norm { mean: [0.5; 3], std: [0.5; 3] } };
+        let mut fitting = Fitting::new(&Pages(TierKind::Ram), shown.framed, target).expect("test: a plan");
+        let mut out = Pages(TierKind::Ram).region(fitting.fitted_bytes()).expect("test: memory");
+        Cpu.fit().expect("test: the CPU fits").run(&Cpu, shown.hold.view(), &mut fitting, &mut out).expect("test: it fits");
+        out.as_slice()[..fitting.fitted_bytes()].to_vec()
+    }
+
     // what this catches: a peer shown another picture than the one she chose: other bytes, planes, part or size, or a
     // second view read from where the first did not end.
     #[test]
@@ -185,11 +193,14 @@ mod tests {
         let mut rest = wire.as_slice();
         let frames = sent.iter().map(|_| Arrived::read(&mut rest, &Pages(TierKind::Ram)).expect("test: it arrives")).collect();
         assert!(rest.is_empty());
-        let views = arrived(VIEWER, ROOM, frames);
-        for (sent, shown) in sent.iter().zip(views.views().iter()) {
+        let (views, read) = arrived(VIEWER, ROOM, frames);
+        for (index, (sent, shown)) in sent.iter().zip(views.views().iter()).enumerate() {
             let got = shown.acquire(VIEWER, ROOM).expect("test: she sees it");
-            assert_eq!((got.view, got.framed), (sent.view, sent.framed));
-            assert!(got.hold.view().bytes() == sent.hold.view().bytes(), "other pixels arrived");
+            assert_eq!((got.view.surface.id, got.view.size), (sent.view.surface.id, sent.view.size));
+            assert!(fitted(&got) == fitted(sent), "another picture arrived");
+            assert!(!read[index].observed(), "a view nobody has read yet");
+            got.permit.consumed();
+            assert!(read[index].observed());
         }
     }
 
@@ -200,7 +211,7 @@ mod tests {
         let mut wire = Vec::new();
         seen(40, &audience).carry_into(&mut wire).expect("test: it is carried");
         let frame = Arrived::read(&mut wire.as_slice(), &Pages(TierKind::Ram)).expect("test: it arrives");
-        let views = arrived(VIEWER, ROOM, vec![frame]);
+        let (views, _) = arrived(VIEWER, ROOM, vec![frame]);
         let shown = &views.views()[0];
         assert_eq!(shown.acquire(ROOM, ROOM).err(), Some(Unacquired::Audience));
         assert_eq!(shown.acquire(VIEWER, VIEWER).err(), Some(Unacquired::Audience));
@@ -217,7 +228,7 @@ mod tests {
         let frame = seen(40, &audience);
         drop(audience);
         let mut wire = Vec::new();
-        assert_eq!(frame.carry_into(&mut wire), Err(Uncarried::Withdrawn));
+        assert!(matches!(frame.carry_into(&mut wire), Err(Uncarried::Withdrawn)));
         assert!(wire.is_empty());
     }
 

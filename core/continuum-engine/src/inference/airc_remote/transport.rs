@@ -25,6 +25,7 @@ use airc_core::{Body, MentionTarget, PeerId};
 use airc_lib::{Airc, CommandEvent};
 
 mod progress;
+use continuum_airc_protocol::beside::Carrying;
 use continuum_airc_protocol::{AircCommandRequest, AircCommandResponse, KIND_PEER};
 use uuid::Uuid;
 
@@ -388,16 +389,14 @@ impl AircLiveTransport {
             params,
         );
 
-        let body_value =
-            serde_json::to_value(&envelope).map_err(|e| RemoteInferenceError::Transport { // airc wire to the serving peer: the command body
-                message: format!("serialize AircCommandRequest: {e}"),
-            })?;
-        let body = Body::Json(body_value);
         // Reuse the substrate's canonical command-header stamper per
         // R2-N1 on round 1 review: one logical decision lives in one
         // place. `AircTransport::build_headers` covers path + kind;
         // env is None on our envelopes so the env-header branch is a no-op.
         let mut headers = AircTransport::build_headers(&envelope);
+        let body = Carrying { request: envelope, beside: request.beside }
+            .into_body()
+            .map_err(|e| RemoteInferenceError::Transport { message: e.to_string() })?;
         // The requester's own id for this generation, on the wire BEFORE publication: the
         // seat keys the served work by it, so a cancel can name it even if this turn is
         // dropped while airc is still publishing (card 83f774fb).
@@ -556,4 +555,4 @@ impl AircLiveTransport {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

@@ -223,12 +223,10 @@ impl LlmDeliberationFaculty {
             Some(target) => target,
             None => Arc::clone(&binding.adapter),
         };
-        // Her camera views go through the door of THIS resolved lane, or nowhere: a placement that moved her off the
-        // engine in this process since her view was bound refuses the turn here, before a lane is asked for, her
+        // Her camera views go through the door of THIS resolved lane, or nowhere: one that cannot show them refuses
+        // the turn here, before a lane is asked for, her
         // pulse is touched or a frame is acquired. The refusal is accounted below like any failed generation.
-        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, binding.requested_model(), |lane| {
-            crate::inference::in_process_engine::node_engine().and_then(|engine| engine.seeing(lane))
-        });
+        let lane = Lane::resolved(Arc::clone(&adapter), planned.frames, binding.requested_model(), seeing::door);
         if ws.attention.requires_priority() {
             // #2561: foreground engagement marks the organism ACTIVE (with linger).
             // Human opportunity remains active without asserting a literal address.
@@ -468,18 +466,18 @@ pub(super) struct Planned<'p> {
     pub(super) frames: Option<FrameInputs>,
 }
 
-use continuum_engine::inference::llamacpp_adapter::frames::{seeing::SeesFrames, FrameInputs};
+use continuum_engine::inference::llamacpp_adapter::frames::{seeing::{self, SeesFrames}, FrameInputs};
 
 /// The lane one generation runs on, resolved once: the same handle admits it and dispatches it.
 enum Lane {
     /// No camera view rides this turn: the adapter's own admitted verb.
     Text(Arc<dyn crate::ai::adapter::AIProviderAdapter>),
-    /// Her views and the door of the in-process engine they go through.
+    /// Her views and the door of the lane they go through: this node's engine, or a peer that sees.
     Seeing(Arc<dyn SeesFrames>, FrameInputs),
 }
 
 impl Lane {
-    /// `door` answers for the engine in this process (`InProcessEngine::seeing`). A turn that carries views on a
+    /// `door` answers for the lane ([`seeing::door`]). A turn that carries views on a
     /// lane with no door is `SightUncarried`: nothing is sent without what she was to see, and no frame is acquired.
     fn resolved(
         adapter: Arc<dyn crate::ai::adapter::AIProviderAdapter>,

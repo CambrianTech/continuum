@@ -395,6 +395,14 @@ pub enum GenerationAdmissionOwner {
     Adapter,
 }
 
+/// What a turn brings its lane beside its words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Brings {
+    Words,
+    /// She looks at a camera: her views go through the lane's door.
+    Views,
+}
+
 /// Where a request's prompt stays after it is served: what makes prefilling a prompt AHEAD of the
 /// request that needs it worth anything (prefill during the tool, card 377d4afa).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -427,11 +435,18 @@ pub trait AIProviderAdapter: super::DispatchTermsPolicy + Send + Sync {
         None
     }
 
+    /// This lane as its own type, for a crate above this one that gives it what this trait cannot name (a turn's
+    /// camera views). `None`: nothing travels beside a request here.
+    fn beside(self: Arc<Self>) -> Option<Arc<dyn std::any::Any + Send + Sync>> {
+        None
+    }
+
     /// Refresh routing before reading the served window and assembling a prompt.
     /// A placement adapter may materialize its home lane here when its remote
     /// circuit breaker is cold. No generation or admission is held across this
     /// transition; the eventual concrete target owns admission as usual.
-    async fn prepare_generation(&self) {}
+    /// `brings` is what her next turn carries: a lane that cannot show her a camera view is left before the turn is fitted.
+    async fn prepare_generation(&self, _brings: Brings) {}
 
     /// Admission for the concrete target, independent of API protocol or model name.
     /// Remote, dedicated and in-process adapters own their own capacity. Only the

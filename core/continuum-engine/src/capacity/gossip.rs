@@ -174,6 +174,9 @@ pub enum CapabilityId {
     /// her think with it on its own engine. A grid lane forwards a turn with a think budget only to
     /// a seat advertising this; absence means a core that would generate it unbounded.
     RemoteThinkBudget,
+    /// The seat's `ai/generate` takes a turn's camera views beside the request, and its engine shows them to her now. A
+    /// grid lane acquires and sends a view only to a seat advertising this.
+    RemoteSight,
     /// Parse-only: a name THIS build does not know (a newer core advertising a capability we
     /// predate). It never grants — membership of this list is exact-name, so an unknown name
     /// cannot stand in for another — but its presence must not drop the rest of the beacon,
@@ -181,6 +184,16 @@ pub enum CapabilityId {
     /// name as unknown rather than refusing to parse.
     #[serde(other)]
     Unknown,
+}
+
+/// What this node advertises now: what its build knows, and sight while its engine can show a turn a camera view.
+pub fn advertised_capabilities() -> Vec<CapabilityId> {
+    use crate::inference::engine_control::LlamaServerControl;
+    let mut names = this_build_capabilities();
+    if crate::inference::in_process_engine::node_engine().is_some_and(|engine| engine.native_projection().is_some()) {
+        names.push(CapabilityId::RemoteSight);
+    }
+    names
 }
 
 /// What THIS build advertises — the one emission source (every beacon builder calls it), so

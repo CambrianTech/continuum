@@ -50,6 +50,11 @@ pub struct RemoteInferenceRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub think: Option<crate::ai::types::ThinkBudget>,
+    /// Her camera views for this turn, as bytes: beside the request in the airc body, never in its JSON. Sent only to
+    /// a seat advertising `CapabilityId::RemoteSight`.
+    #[serde(skip)]
+    #[ts(skip)]
+    pub beside: Vec<u8>,
 }
 
 impl RemoteInferenceRequest {
@@ -62,7 +67,14 @@ impl RemoteInferenceRequest {
             text_request,
             target_peer: None,
             think: None,
+            beside: Vec::new(),
         }
+    }
+
+    /// Carry her camera views beside the request.
+    pub fn with_beside(mut self, beside: Vec<u8>) -> Self {
+        self.beside = beside;
+        self
     }
 
     /// Carry the requester's think budget to the seat.
