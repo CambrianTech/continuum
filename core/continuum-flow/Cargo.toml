@@ -2,6 +2,7 @@
 name = "continuum-flow"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "The substrate SAGE flows on: quality-of-service classes, stages with their queues, an outbox, the one clock, and dataflow (topics, latest-state snapshots, ordered streams, artifacts). Work flows through queues, never locks. CONTINUUM-ENGINE.md 4.1c."
 
 [dependencies]

@@ -2,6 +2,7 @@
 name = "continuum-grounding"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "Grounding sources and their delivery contract: the flex RAG budget, cached sources, grounding invalidation. A leaf of the cognition crate tree (docs/architecture/COGNITION-CRATE-TREE.md)."
 

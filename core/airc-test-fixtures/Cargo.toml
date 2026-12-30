@@ -2,6 +2,7 @@
 name = "airc-test-fixtures"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Shared airc test fixtures — TwoAircLoopback, mock peer registries, etc. Consumed by continuum-core and continuum-client integration tests as [dev-dependencies]. Not shipped in any production binary."
 
 [dependencies]

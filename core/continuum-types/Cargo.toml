@@ -2,6 +2,7 @@
 name = "continuum-types"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "What everything says to everything: a request, an answer, a model, an adapter (MODULE-ARCHITECTURE.md 9.0). No http, no airc, no llama."
 
 [dependencies]

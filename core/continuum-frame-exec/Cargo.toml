@@ -2,8 +2,8 @@
 name = "continuum-frame-exec"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository = "https://github.com/CambrianTech/continuum"
-license-file = "../../LICENSE"
 description = "frame-graph's planned views run on continuum-pass's devices: one queued submission per capture, on the CPU reference and every GPU adapter."
 
 [dependencies]

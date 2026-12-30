@@ -2,6 +2,7 @@
 name = "continuum-positron"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Continuum's positron substrate — produces typed StateEnvelopes from continuum's event bus and dispatches CommandEnvelopes through the substrate's CommandExecutor. Implements the substrate side of the positron contract (positron-core@0.1)."
 
 [dependencies]

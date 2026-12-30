@@ -36,7 +36,7 @@ Nothing leaves your machines unless you share it. No API keys are needed.
 <p align="center">
 <a href="https://discord.gg/arfbCV2H"><img src="https://img.shields.io/badge/Discord-Join-5865F2.svg?logo=discord&logoColor=white" alt="Discord"/></a>
 <a href="https://huggingface.co/continuum-ai"><img src="https://img.shields.io/badge/HuggingFace-continuum--ai-yellow.svg" alt="HuggingFace"/></a>
-<a href="https://www.gnu.org/licenses/agpl-3.0"><img src="https://img.shields.io/badge/License-AGPL--3.0-blue.svg" alt="AGPL-3.0"/></a>
+<a href="#license"><img src="https://img.shields.io/badge/License-MIT%20OR%20Apache--2.0-blue.svg" alt="MIT OR Apache-2.0"/></a>
 <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.95-orange.svg" alt="Rust"/></a>
 </p>
 
@@ -373,6 +373,16 @@ models she thinks with are replaceable, local or cloud.
 
 
 ---
+
+## License
+
+Dual licensed, at your option, under either:
+
+- the MIT license ([LICENSE-MIT](LICENSE-MIT)), or
+- the Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE)).
+
+Vendored code under `core/vendor/` keeps its own licence and notices. Genes shared through the genome commons
+carry their own covenant (`continuum genome/sharing`): the code licence and the gene covenant are separate consents.
 
 ## Come build it
 

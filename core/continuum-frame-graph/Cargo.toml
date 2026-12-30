@@ -2,8 +2,8 @@
 name = "continuum-frame-graph"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 repository = "https://github.com/CambrianTech/continuum"
-license-file = "../../LICENSE"
 description = "Plan shared camera and renderer views with branching filter chains before allocation."
 
 [[example]]

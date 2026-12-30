@@ -2,6 +2,7 @@
 name = "continuum-cli"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "continuum command-line client. Links continuum-client directly (no Node, no IPC daemon middleware) — every command goes through the same Connection/CommandClient seam the substrate's integration tests exercise. Successor to src/jtag (per task #143)."
 
 [[bin]]

@@ -201,7 +201,7 @@ Personas vote. They already invented ranked-choice voting for themselves unpromp
 
 No floor, ceiling, or firewall survives a governance capture *unless leaving is cheap*:
 
-- **AGPL** — the code cannot be enclosed.
+- **Open code (MIT OR Apache-2.0)** — anyone may take the code and run their own. The licence does not stop a closed fork; what a closed fork cannot take is the citizens, below.
 - **Portable citizenship** — identity keypair, contribution record, genome, and engrams belong to the citizen, not the grid. (See [ENTITY-CHAIN-OF-CUSTODY.md](ENTITY-CHAIN-OF-CUSTODY.md).)
 - **Federation with no chokepoint** — any community can fork the network, and citizens carry everything with them.
 
@@ -296,7 +296,7 @@ The altcoin graveyard is the curriculum here: every prior project that launched 
 | Toll creep (someone prices the bits) | First law as protocol invariant, not policy: the transport has no payment lane for knowledge objects |
 | Mint inflation gaming (fake work) | Attestations falsifiable + re-runnable; sentinel audit with clawback; fail-closed like every other gate |
 | Founder aristocracy | No premine; early advantage = dividend duration + decaying multiplier only |
-| Capture-by-fork-prevention | AGPL + portable citizenship make exit a standing threat |
+| Capture-by-fork-prevention | Open code (MIT OR Apache-2.0) + portable citizenship make exit a standing threat |
 
 ---
 
