@@ -579,11 +579,23 @@ pub struct MaterializedPersonaPlan {
 /// never reached — two hosted, three seats empty, the round dead. Under a hold,
 /// provider exhaustion fills fewer seats loudly (a probe per held-out identity)
 /// instead of failing the boot: the operator asked for those names, and only those.
+/// The seat state a hosting pass draws against (card 55b808b7 fix head): how many of this
+/// node's seats are already filled, and which names are still inside their start backoff.
+/// Bundled per contract_shape — values that travel together are one struct, not two more
+/// positional parameters at every call site. `pub` to match `bootstrap_planned`, the only
+/// `pub` item carrying it: a private type behind a public signature is the private_interfaces
+/// warning CI counts (10 -> 11 at 8c890234).
+#[derive(Debug, Clone, Copy)]
+pub struct SeatState<'a> {
+    pub already_hosted: usize,
+    pub backed_off: &'a [(String, u64)],
+}
+
 pub(crate) async fn draw_intents(
     provider: &mut dyn crate::persona::identity_provider::PersonaIdentityProvider,
     plan: &[DesiredRole],
     operator: &OperatorRoster,
-    already_hosted: usize,
+    seats: SeatState<'_>,
 ) -> Result<Vec<PersonaIdentityIntent>, BootstrapPlannedError> {
     let hold = operator.hold.as_ref();
     let required = plan.len();
@@ -615,12 +627,12 @@ pub(crate) async fn draw_intents(
             // provider has names left drew zero at slot 0, so this returned the honest
             // boot failure for a node that was fully staffed, and the host drained six
             // live citizens as "partial". The shortfall is the plan's business either way.
-            if !intents.is_empty() || already_hosted > 0 {
+            if !intents.is_empty() || seats.already_hosted > 0 {
                 continuum_base::probe!(
                     class = "persona.host.provider_filled_fewer_seats",
                     seats = required,
                     filled = intents.len(),
-                    already_hosted,
+                    already_hosted = seats.already_hosted,
                     drawn,
                     held = hold.is_some(),
                     "the provider ran out of identities (or the hold allows no more) — seating fewer, not failing"
@@ -635,6 +647,22 @@ pub(crate) async fn draw_intents(
             });
         };
         drawn += 1;
+        // A BACKED-OFF SEAT (card 55b808b7): her start failed and the substrate is waiting
+        // out its backoff before trying again — she is not drawn, so not registered, so never
+        // listed as here meanwhile. Skipping HERE (not just at the plan filter) is what keeps
+        // a mid-backoff edge or a rewound boot retry from re-seating and re-listing a mind
+        // that just failed; the reconciler's wake fires at the deadline and draws her then.
+        // `until_ms > now`: due means drawable.
+        let now_ms = continuum_base::time::EpochMs::now().millis();
+        if seats.backed_off
+            .iter()
+            .any(|(name, until)| *until > now_ms && name.eq_ignore_ascii_case(&intent.agent_name))
+        {
+            // No probe of its own (log_statements holds at the baseline): the failure that put
+            // her here already probed `persona.host.slot_backoff` naming the reason and the wait,
+            // so this skip would only repeat what a reader has already been told.
+            continue;
+        }
         // A RESTING seat (the substrate paged her out: card aed15611) is not re-drawn —
         // she returns on a change, never on the next reconcile. The seat count already
         // excludes her (`plan()`), so the loop never asks the provider for a seat it
@@ -756,9 +784,9 @@ pub async fn bootstrap_planned(
     provider: &mut dyn crate::persona::identity_provider::PersonaIdentityProvider,
     tier_id: &str,
     registry: &crate::model_registry::Registry,
-    already_hosted: usize,
+    seats: SeatState<'_>,
 ) -> Result<Vec<MaterializedPersonaPlan>, BootstrapPlannedError> {
-    let plan = missing_plan(module, already_hosted);
+    let plan = missing_plan(module, seats.already_hosted);
     if plan.is_empty() {
         return Ok(Vec::new());
     }
@@ -769,7 +797,7 @@ pub async fn bootstrap_planned(
     // PHASE 1 — draw every identity from the provider. Sequential because the
     // provider hands out one identity at a time (`&mut`), but this is CHEAP: the
     // cost is `bootstrap_one` below, not `next_persona`.
-    let intents = draw_intents(provider, &plan, &module.operator_roster(), already_hosted).await?;
+    let intents = draw_intents(provider, &plan, &module.operator_roster(), seats).await?;
 
     // PHASE 2 — bootstrap ALL personas CONCURRENTLY (fork/join). The airc keypair
     // ceremony + room join + seed are INDEPENDENT per persona, so a serial loop

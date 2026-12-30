@@ -130,6 +130,12 @@ pub(super) async fn run_persona_host(
     // seats are drawn on that edge, not on the next plan edge.
     let mut alloc_rx = crate::modules::grid_allocator::subscribe();
     let mut alloc_closed = false;
+    // "And so does a despawn" (card 55b808b7): the roster's own change edge. Every register
+    // and removal — a despawn command, a failed start's shutdown — bumps it, and this loop's
+    // select has an arm for it: the freed seat is re-filled at once, not on the next serving
+    // tick that may never come.
+    let mut roster_rx = supervisor.registry().roster_change_receiver();
+    let mut roster_closed = false;
     let mut serving_rx = crate::inference::llama_server::serving_state_receiver();
     loop {
         pass += 1;
@@ -167,6 +173,22 @@ pub(super) async fn run_persona_host(
                         "hosting reconciler pass — will enter host body on planned, external or already applied serving; a row = a change or one heartbeat per 60 passes"
                     );
             last_pass_row = Some((plan_ready, external_lane, booted, snapshot_live, pass));
+        }
+        // A failed start's backoff is an edge of THIS loop (card 55b808b7): identities whose
+        // deadline has passed re-enter the provider's draw order, so the next hosting pass
+        // seats them again. This sits OUTSIDE the serving-ready gate on purpose: the wake-timer
+        // arm guarantees a pass at the deadline even when no serving edge ever comes — the
+        // four-silent-minutes shape of the IntelMac incident (2026-12-27), where "retried after
+        // its backoff" meant "retried never" on a node whose plan stopped republishing. If the
+        // admission lived inside the gate, a pass fired by the timer with no serving state would
+        // skip it and then park (a past-deadline entry is not a FUTURE wake), stranding her until
+        // some unrelated edge — exactly the silence this card ends. Admission is harmless when
+        // serving is not ready: she simply waits in the draw order for the pass that can host.
+        let due = supervisor.backoff_due_identities();
+        if !due.is_empty() {
+            // No probe of its own (log_statements): the seat's slot_backoff probe already named this
+            // failure when it was recorded, and her re-host publishes a boot summary like any other.
+            provider.admit_backed_off(due);
         }
         if plan_ready || external_lane || snapshot_live {
             // `fits_on_gpu` is a RESOURCE decision (the model fits VRAM) — it does
@@ -300,6 +322,11 @@ pub(super) async fn run_persona_host(
         if serving_rx.is_none() {
             serving_rx = crate::inference::llama_server::serving_state_receiver();
         }
+        // The backoff wake (card 55b808b7): the earliest FUTURE failed-seat deadline as a
+        // sleep — re-read after every pass, so attempts noted during THIS pass set the next
+        // wake and a success clears its entry (no wake). `None` parks this arm forever; the
+        // other edges drive, exactly as before.
+        let wake_after = supervisor.backoff_wake_after();
         let plan_edge = tokio::select! {
             changed = async {
                 match serving_rx.as_mut() {
@@ -317,6 +344,22 @@ pub(super) async fn run_persona_host(
                 }
                 None
             }
+            // "And so does a despawn" (card 55b808b7): the roster's own change edge — every
+            // register and removal bumps it, and the pass below re-fills the freed seat at
+            // once instead of waiting for a serving tick.
+            changed = roster_rx.changed(), if !roster_closed => {
+                if changed.is_err() {
+                    roster_closed = true; // the registry's sender is gone — never in practice: the supervisor holds it for the loop's life
+                }
+                None
+            }
+            _ = async {
+                match wake_after {
+                    // A timeout on a future that cannot complete early IS the seat's clock: no owner publishes "deadline landed", every edge that could (roster, serving, plan) is watched first, and this arm ends only when the failed start's own deadline does.
+                    Some(delay) => { let _seat_deadline_landed = tokio::time::timeout(delay, std::future::pending::<()>()).await; } // event-exempt: no owner publishes a failed seat's backoff deadline — the roster, serving and plan edges are all watched first, and this wait ends only when the seat's own clock lands (the IntelMac 2026-12-27 shape had NO edge at all)
+                    None => std::future::pending().await, // no seat waiting on a clock
+                }
+            } => None, // a failed seat's deadline landed — fall through to another pass; she is due and re-drawn there
         };
         if matches!(plan_edge, Some(Err(_))) {
             if booted {

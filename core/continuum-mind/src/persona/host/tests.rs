@@ -1,5 +1,6 @@
 #![cfg(test)]
     use super::*;
+    use crate::persona::slot_backoff::{backoff_delay, filter_by_backoff_with, SlotBackoff};
 
     // what this catches: a refused seat re-attempted at pass rate (the 2026-09-12
     // storm: 34 attempts/min, 24 leaked daemon streams each), a backoff that never
@@ -13,10 +14,10 @@
         let plan = plan_named("Atlas");
         let pid = plan.instance.peer_id.as_uuid();
         let mut map = std::collections::HashMap::new();
-        map.insert(pid, SlotBackoff { attempts: 3, until_ms: 10_000 });
+        map.insert(pid, SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 , announced_until_ms: 0 });
         assert!(filter_by_backoff_with(9_999, &map, vec![plan]).is_empty(), "inside the backoff: skipped");
         let plan = plan_named("Atlas");
-        map.insert(plan.instance.peer_id.as_uuid(), SlotBackoff { attempts: 3, until_ms: 10_000 });
+        map.insert(plan.instance.peer_id.as_uuid(), SlotBackoff { attempts: 3, agent_name: "Atlas".to_string(), until_ms: 10_000 , announced_until_ms: 0 });
         assert_eq!(filter_by_backoff_with(10_000, &map, vec![plan]).len(), 1, "at expiry: tried again");
         assert_eq!(filter_by_backoff_with(0, &map, vec![plan_named("Demetri")]).len(), 1, "another persona is untouched");
     }
@@ -185,4 +186,42 @@
         now.push(newcomer);
         assert_eq!(super::partially_registered(&live, &now), vec![newcomer], "only the id this pass registered");
         assert!(super::partially_registered(&[], &now).len() == 7, "at boot the registry is all this pass's");
+    }
+
+    // what this catches (card 55b808b7): the wake timer that names a FUTURE deadline, or
+    // nothing at all. A past-deadline entry must NOT read as "wake now" — one lapsed entry
+    // would spin the reconciler at full rate for the life of the process; the due-name path
+    // owns re-drawing her. No entries → no wake (the loop parks on its other edges, exactly
+    // as before this card).
+    #[test]
+    fn the_backoff_wake_is_the_earliest_future_deadline_or_nothing() {
+        let mut map = std::collections::HashMap::new();
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), None, "no failed seat: no wake");
+        let pid_a = Uuid::new_v4();
+        let pid_b = Uuid::new_v4();
+        map.insert(pid_a, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 9_000 , announced_until_ms: 0 });
+        map.insert(pid_b, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 5_000 , announced_until_ms: 0 });
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), Some(4_000), "the EARLIEST future deadline");
+        map.insert(pid_a, SlotBackoff { attempts: 2, agent_name: "Delia".into(), until_ms: 500 , announced_until_ms: 0 });
+        assert_eq!(crate::persona::slot_backoff::backoff_wake_after_with(1_000, &map), Some(4_000), "a lapsed entry is DUE, never a wake-now");
+    }
+
+    // what this catches (card 55b808b7): the IDENTITIES handed back to the provider's draw order —
+    // only the EXPIRED and NAMED ones, each with her persona id (review e3307845): a mind born after
+    // boot was never in the scan that filled `resumed`, and a name alone would make the provider drop
+    // her. An unnamed failure (registry lookup came up empty) has nothing to hand the provider; a
+    // future deadline is not yet due. This is the half that makes "prime fails once, no edge comes,
+    // the mind is hosted" true on a node whose serving plan stopped republishing: the wake fires at
+    // the deadline, this names her and her id, the draw seats her again.
+    #[test]
+    fn due_identities_are_the_expired_and_named_only() {
+        let mut map = std::collections::HashMap::new();
+        let expired = Uuid::new_v4();
+        let future = Uuid::new_v4();
+        let unnamed = Uuid::new_v4();
+        map.insert(expired, SlotBackoff { attempts: 1, agent_name: "Delia".into(), until_ms: 900 , announced_until_ms: 0 });
+        map.insert(future, SlotBackoff { attempts: 1, agent_name: "Atlas".into(), until_ms: 9_000 , announced_until_ms: 0 });
+        map.insert(unnamed, SlotBackoff { attempts: 1, agent_name: String::new(), until_ms: 100 , announced_until_ms: 0 });
+        let due = crate::persona::slot_backoff::due_return_identities_with(1_000, &map);
+        assert_eq!(due, vec![(expired, "Delia".to_string())], "expired+named only, by her id — at expiry itself (until == now) she is due");
     }

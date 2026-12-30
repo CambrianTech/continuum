@@ -17,8 +17,8 @@ use continuum_sage::component::{Component, Ctx, Key, Wiring};
 
 use super::{drive_holding, DriveInfo, Relief, Volumes, DISK, POOLS, RELIEF};
 use crate::paging::pool::{FreesBy, ResourcePool};
-use crate::runtime::daemon::paced_delay;
-use crate::system_resources::disk_pressure::DiskPressureLevel;
+use crate::duty_cycle::paced_delay;
+use crate::disk_pressure::DiskPressureLevel;
 
 pub(super) enum Heard {
     Disk(Arc<Volumes>),
@@ -132,7 +132,7 @@ fn pressured(drive: &DriveInfo) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_resources::drives::{DriveKind, DriveRole};
+    use crate::drives::{DriveKind, DriveRole};
 
     // what this catches: a drain started while it already runs or rests, or for a volume relief already brought
     // back: the loop that ran airc's drain 4 times in 31 minutes for nothing (the M5, 2026-12-17).

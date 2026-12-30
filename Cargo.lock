@@ -2815,6 +2815,7 @@ dependencies = [
  "continuum-flow",
  "continuum-genome",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-persona-engine",
  "continuum-rooms",
  "continuum-sage",
@@ -2931,6 +2932,7 @@ dependencies = [
  "continuum-host",
  "continuum-kernel",
  "continuum-live",
+ "continuum-machine",
  "continuum-memory",
  "continuum-perception",
  "continuum-persona-engine",
@@ -3036,6 +3038,7 @@ dependencies = [
  "continuum-host",
  "continuum-kernel",
  "continuum-live",
+ "continuum-machine",
  "continuum-memory",
  "continuum-mind",
  "continuum-models",
@@ -3136,6 +3139,7 @@ dependencies = [
  "continuum-genome",
  "continuum-host",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-mind",
  "continuum-sage",
  "csv",
@@ -3164,6 +3168,7 @@ dependencies = [
  "continuum-base",
  "continuum-host",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-types",
  "futures",
  "inventory",
@@ -3201,6 +3206,7 @@ dependencies = [
  "continuum-frame-block",
  "continuum-host",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-persona-engine",
  "continuum-persona-llama",
  "continuum-process",
@@ -3456,6 +3462,7 @@ dependencies = [
  "continuum-git",
  "continuum-host",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-process",
  "dashmap",
  "fs2",
@@ -3520,6 +3527,7 @@ dependencies = [
  "continuum-client",
  "continuum-flow",
  "continuum-host",
+ "continuum-machine",
  "continuum-orm-derive",
  "continuum-sage",
  "continuum-saved-state",
@@ -3583,6 +3591,7 @@ dependencies = [
  "continuum-frame-graph",
  "continuum-host",
  "continuum-kernel",
+ "continuum-machine",
  "continuum-sage",
  "continuum-types",
  "crossbeam-channel",
@@ -3642,6 +3651,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-machine"
+version = "0.1.0"
+dependencies = [
+ "arc-swap",
+ "continuum-base",
+ "continuum-blocks",
+ "continuum-flow",
+ "continuum-host",
+ "continuum-sage",
+ "futures",
+ "notify",
+ "parking_lot",
+ "schemars",
+ "serde",
+ "serde_json",
+ "sysinfo",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
+ "toml 0.8.23",
+ "tracing",
+ "ts-rs 12.0.1",
+ "uuid",
+]
+
+[[package]]
 name = "continuum-memory"
 version = "0.1.0"
 dependencies = [
@@ -3650,6 +3685,7 @@ dependencies = [
  "continuum-base",
  "continuum-embedding",
  "continuum-kernel",
+ "continuum-machine",
  "dashmap",
  "inventory",
  "parking_lot",
@@ -3696,6 +3732,7 @@ dependencies = [
  "continuum-host",
  "continuum-kernel",
  "continuum-live",
+ "continuum-machine",
  "continuum-memory",
  "continuum-perception",
  "continuum-positron",

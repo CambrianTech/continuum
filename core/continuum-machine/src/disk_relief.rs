@@ -294,7 +294,7 @@ mod tests {
 
     use super::*;
     use crate::paging::pool::ResourcePoolEntry;
-    use crate::system_resources::drives::{DriveKind, DriveRole};
+    use crate::drives::{DriveKind, DriveRole};
 
     struct Pool {
         name: &'static str,

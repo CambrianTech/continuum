@@ -18,7 +18,7 @@
 //! layer will later connect these admitted jobs to FootprintRegistry and
 //! PressureBroker ownership; this module intentionally stays pure.
 
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
+use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use ts_rs::TS;

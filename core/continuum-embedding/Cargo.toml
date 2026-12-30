@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-kernel = { workspace = true }
 continuum-types = { workspace = true }
 continuum-base = { workspace = true }

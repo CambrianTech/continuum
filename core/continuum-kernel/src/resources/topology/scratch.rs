@@ -19,7 +19,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
-use crate::system_resources::drives::{detect_drives, DriveRole};
+use continuum_machine::drives::{detect_drives, DriveRole};
 use crate::system_resources::volume::Volume;
 
 /// One volume's scratch directory.

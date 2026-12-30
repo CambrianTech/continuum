@@ -1,7 +1,7 @@
 //! The hard resource-admission gate and its lease-backed guard.
 
-use crate::resources::throughput_class::{ResourceClass, TargetSilicon};
-use crate::resources::throughput_lease::{
+use continuum_machine::throughput_class::{ResourceClass, TargetSilicon};
+use continuum_machine::throughput_lease::{
     ThroughputLease, ThroughputLeaseError, ThroughputLeaseRegistry, ThroughputLeaseRevocationPolicy,
 };
 use serde::{Deserialize, Serialize};

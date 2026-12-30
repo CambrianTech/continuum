@@ -30,7 +30,7 @@
 //! per-algorithm bodies, L0-4a motor cortex, L0-4b attention, L0-4c
 //! governor yield-learning integration.
 
-use crate::governor::types::PressureSignal;
+use continuum_machine::governor::types::PressureSignal;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;

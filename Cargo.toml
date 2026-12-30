@@ -75,6 +75,9 @@ members = [
     "core/livekit-bridge",
     "core/continuum-persona-llama",
 
+    # Below the kernel — cut 4 memory layer (card 8c8508cf): what this machine has.
+    "core/continuum-machine",
+
     # On the kernel, below the engine.
     "core/continuum-kernel",
     "core/continuum-lived",
@@ -156,6 +159,7 @@ continuum-pass = { path = "core/continuum-pass" }
 continuum-persona-llama = { path = "core/continuum-persona-llama" }
 
 # On the kernel, below the engine.
+continuum-machine = { path = "core/continuum-machine" }
 continuum-kernel = { path = "core/continuum-kernel" }
 continuum-experience = { path = "core/continuum-experience" }
 continuum-grounding = { path = "core/continuum-grounding" }

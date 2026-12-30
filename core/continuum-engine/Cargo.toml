@@ -5,6 +5,7 @@ edition = "2021"
 publish = false
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-persona-engine = { workspace = true }
 continuum-persona-llama = { workspace = true }
 continuum-flow = { workspace = true }
