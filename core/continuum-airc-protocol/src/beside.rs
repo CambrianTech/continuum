@@ -13,6 +13,13 @@ pub struct Carrying {
     pub beside: Vec<u8>,
 }
 
+/// A command as its body holds it: the bytes beside it are read where they arrived.
+#[derive(Debug, PartialEq)]
+pub struct Carried<'body> {
+    pub request: AircCommandRequest,
+    pub beside: &'body [u8],
+}
+
 /// Why an airc body is not a command.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NotACommand(String);
@@ -29,37 +36,39 @@ fn why(error: impl std::fmt::Display) -> NotACommand {
     NotACommand(error.to_string())
 }
 
-/// The length of the command's JSON, before it.
+/// The length of the command's JSON, which ends the body.
 const LENGTH: usize = 4;
 
 impl Carrying {
-    /// A command alone is the JSON body it has always been; with bytes it is binary: a length, the command, the bytes.
+    /// A command alone is the JSON body it has always been; with bytes it is binary: the bytes, the command, its
+    /// length. The bytes come first, so the buffer they were written in is the body and nothing copies them.
     pub fn into_body(self) -> Result<Body, NotACommand> {
         if self.beside.is_empty() {
             return serde_json::to_value(&self.request).map(Body::Json).map_err(why); // BOUNDARY: the airc wire, a command's request body
         }
         let command = serde_json::to_vec(&self.request).map_err(why)?; // BOUNDARY: the airc wire, a command's request body
         let length = u32::try_from(command.len()).map_err(why)?;
-        let mut bytes = Vec::with_capacity(LENGTH + command.len() + self.beside.len());
-        bytes.extend_from_slice(&length.to_le_bytes());
+        let mut bytes = self.beside;
         bytes.extend_from_slice(&command);
-        bytes.extend_from_slice(&self.beside);
+        bytes.extend_from_slice(&length.to_le_bytes());
         Ok(Body::Binary(bytes))
     }
+}
 
-    pub fn from_body(body: &Body) -> Result<Self, NotACommand> {
+impl<'body> Carried<'body> {
+    pub fn from_body(body: &'body Body) -> Result<Self, NotACommand> {
         let bytes = match body {
             Body::Json(value) => {
-                return serde::Deserialize::deserialize(value).map(|request| Self { request, beside: Vec::new() }).map_err(why);
+                return serde::Deserialize::deserialize(value).map(|request| Self { request, beside: &[] }).map_err(why);
             }
             Body::Binary(bytes) => bytes,
         };
         let short = || why("it ends early");
-        let (length, rest) = bytes.split_first_chunk::<LENGTH>().ok_or_else(short)?;
+        let (rest, length) = bytes.split_last_chunk::<LENGTH>().ok_or_else(short)?;
         let length = usize::try_from(u32::from_le_bytes(*length)).map_err(why)?;
-        let (command, beside) = rest.split_at_checked(length).ok_or_else(short)?;
+        let (beside, command) = rest.len().checked_sub(length).and_then(|at| rest.split_at_checked(at)).ok_or_else(short)?;
         let request = serde_json::from_slice(command).map_err(why)?; // BOUNDARY: the airc wire, a command's request body
-        Ok(Self { request, beside: beside.to_vec() })
+        Ok(Self { request, beside })
     }
 }
 
@@ -68,21 +77,25 @@ mod tests {
     use super::*;
 
     // what this catches: a command and its bytes parted or mixed; a plain command no longer the JSON an older node
-    // reads; and a body cut short read past its end.
+    // reads; a body cut short read as a command; and the bytes copied on either side of the wire.
     #[test]
     fn a_command_and_the_bytes_beside_it_arrive_together_or_not_at_all() {
-        let request = AircCommandRequest::new("ai/generate".into(), "peer".into(), None, serde_json::json!({ "request": "look" }));
-        let plain = Carrying { request: request.clone(), beside: Vec::new() };
-        let body = plain.clone().into_body().expect("test: it encodes");
-        assert_eq!(body, Body::Json(serde_json::to_value(&request).expect("test: it encodes")));
-        assert_eq!(Carrying::from_body(&body), Ok(plain));
+        let request = || AircCommandRequest::new("ai/generate".into(), "peer".into(), None, serde_json::json!({ "request": "look" }));
+        let body = Carrying { request: request(), beside: Vec::new() }.into_body().expect("test: it encodes");
+        assert_eq!(body, Body::Json(serde_json::to_value(request()).expect("test: it encodes")));
+        assert_eq!(Carried::from_body(&body), Ok(Carried { request: request(), beside: &[] }));
 
-        let seeing = Carrying { request, beside: vec![0, 123, 255] };
-        let body = seeing.clone().into_body().expect("test: it encodes");
-        assert_eq!(Carrying::from_body(&body).as_ref(), Ok(&seeing));
-        let Body::Binary(bytes) = body else { panic!("test: bytes make it binary") };
-        for cut in 0..bytes.len() - seeing.beside.len() {
-            assert!(Carrying::from_body(&Body::Binary(bytes[..cut].to_vec())).is_err(), "{cut} bytes were a command");
+        let mut beside = Vec::with_capacity(4096);
+        beside.extend_from_slice(&[0, 123, 255]);
+        let written = beside.as_ptr();
+        let body = Carrying { request: request(), beside }.into_body().expect("test: it encodes");
+        let Body::Binary(bytes) = &body else { panic!("test: bytes make it binary") };
+        assert_eq!(bytes.as_ptr(), written, "the buffer they were written in is the body");
+        let carried = Carried::from_body(&body).expect("test: it decodes");
+        assert_eq!((carried.request, carried.beside), (request(), &[0, 123, 255][..]));
+        assert_eq!(carried.beside.as_ptr(), written, "read where they arrived");
+        for cut in 0..bytes.len() {
+            assert!(Carried::from_body(&Body::Binary(bytes[..cut].to_vec())).is_err(), "{cut} bytes were a command");
         }
     }
 }
