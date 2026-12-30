@@ -28,6 +28,8 @@ pub struct Landed<'a> {
 }
 
 impl VisualTurn {
+    pub(super) fn plan(&self) -> &super::visual_input::VisualPlan { self.history.plan() }
+
     pub(super) fn consumed(&self) -> Result<(), MediaError> {
         self.history.consumed()
     }

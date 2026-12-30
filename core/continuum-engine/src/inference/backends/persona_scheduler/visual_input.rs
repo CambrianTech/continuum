@@ -61,6 +61,17 @@ impl Layout<FrameView> {
     }
 }
 impl VisualPlan {
+    /// A camera publication may retire while a resident waits for her prompt.
+    /// Only a wanted turn borrows urgency, and only until the visual walk ends.
+    /// No permit callback or device access belongs in the scheduler's hot path.
+    pub(super) fn service_need(&self, need: continuum_sage::component::Urgency) -> continuum_sage::component::Urgency {
+        use continuum_sage::component::Urgency;
+        match need {
+            Urgency::Want if !self.permits.is_empty() => Urgency::Urgent,
+            other => other,
+        }
+    }
+
     fn validate(&self) -> Result<(), MediaError> {
         if self.permits.iter().all(|permit| permit.current()) {
             Ok(())
@@ -145,6 +156,8 @@ impl VisualInput {
 }
 
 impl<T> VisualInput<T> {
+    pub(super) fn plan(&self) -> &VisualPlan { &self.plan }
+
     pub fn images(&self) -> &Layout<FrameView> {
         &self.images
     }
@@ -181,6 +194,8 @@ pub struct VisualCursor {
 }
 
 impl VisualCursor {
+    pub(super) fn plan(&self) -> &VisualPlan { &self.plan }
+
     /// The driver calls this after the last span has landed on the active stream.
     pub(super) fn consumed(&self) -> Result<(), MediaError> {
         if self.next == 0 || self.next != self.plan.segments.len() {
@@ -253,10 +268,21 @@ mod tests {
             segments: Vec::new(),
             text: Vec::new(),
         };
+        use continuum_sage::component::Urgency;
+        assert_eq!(plan.service_need(Urgency::Want), Urgency::Urgent);
+        assert_eq!(plan.service_need(Urgency::Content), Urgency::Content);
+        assert_eq!(plan.service_need(Urgency::Urgent), Urgency::Urgent);
         assert_eq!(plan.validate(), Ok(()));
         binding.replace(2);
         assert_eq!(plan.validate(), Err(MediaError::DeliveryRetired));
         assert!(!receipt.observed());
+    }
+
+    #[test]
+    fn an_attachment_without_a_publication_keeps_its_priority() {
+        use continuum_sage::component::Urgency;
+        let plan = VisualPlan { permits: Vec::new(), segments: Vec::new(), text: Vec::new() };
+        assert_eq!(plan.service_need(Urgency::Want), Urgency::Want);
     }
 
     #[test]

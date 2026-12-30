@@ -38,6 +38,17 @@ pub(super) struct Turn {
 }
 
 impl Turn {
+    /// Fold the pending view into today's need without overwriting the resident's
+    /// next decision. The walk takes the view out when it lands, before decode.
+    pub(super) fn service_need(&self) -> continuum_sage::component::Urgency {
+        let plan = match self.visual.as_deref() {
+            Some(Visual::Ready(input)) => input.plan(),
+            Some(Visual::Running(walk)) => walk.plan(),
+            None => return self.req.urgency,
+        };
+        plan.service_need(self.req.urgency)
+    }
+
     /// Whose turn this is, whichever stream of hers it continues: her learning is hers, not a stream's. `None` for
     /// a one-off.
     pub(super) fn owner(&self) -> Option<PersonaId> {

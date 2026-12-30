@@ -295,7 +295,8 @@ fn seen(turn: &Turn, holding: Option<(PersonaId, Duration)>) -> Seen<PersonaId> 
         Some((holder, held)) if holder == turn.id => held,
         Some(_) | None => Duration::ZERO, // another holds the Core, or nobody: she has held it for none of it
     };
-    Seen { mind: turn.id, urgency: turn.req.urgency, waited: turn.ready_since.elapsed(), deadline: turn.req.urgency.wait_bound(), phase, held }
+    let urgency = turn.service_need();
+    Seen { mind: turn.id, urgency, waited: turn.ready_since.elapsed(), deadline: urgency.wait_bound(), phase, held }
 }
 
 /// The turn that holds the Core: the oldest turn of the mind on it, once that turn has begun (prefilling
@@ -328,10 +329,10 @@ impl Driver<'_, '_> {
         let holding = self.engine.holding();
         let (arrival, engine) = (&self.arrival, &self.engine);
         // a turn whose mind waits for room is not offered until the room changes (driver/arrival.rs)
-        let offered = arrival.offers(turns.iter().map(|turn| (turn.id, turn.req.urgency)));
+        let offered = arrival.offers(turns.iter().map(|turn| (turn.id, turn.service_need())));
         let waits_for_room = |turn: &Turn| {
             let bound = engine.active() == Some(turn.id) || engine.beside().any(|bound| bound == turn.id);
-            !bound && !offered(turn.id, turn.req.urgency)
+            !bound && !offered(turn.id, turn.service_need())
         };
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it

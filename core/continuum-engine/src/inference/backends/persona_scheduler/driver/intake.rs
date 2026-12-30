@@ -278,7 +278,7 @@ impl Driver<'_, '_> {
             request: req.request,
             persona: id.0,
             one_off,
-            at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: req.urgency, prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
+            at: transition::At::Admitted { queue_depth: turns.len() + 1, urgency: visual.as_ref().map_or(req.urgency, |input| input.plan().service_need(req.urgency)), prompt_tokens: prompt.len(), since_submit_ms: record::whole_ms(req.submitted.elapsed()) },
         };
         turns.push(Turn { rows, visual: visual.map(|input| Box::new(super::turn::Visual::Ready(*input))), req, id, prompt: prompt.into(), seam, basis, genes, phase: Phase::Waiting, submitted, ready_since, spent: Spent::default(), boundaries: Boundaries { view: seams.view, settled: seams.settled, learned: None }, answer, halt, emitted_before: 0 });
         self.record.send(record::Fact::Transition(admitted));
