@@ -118,6 +118,7 @@ impl<F: Filter> Sealed for Body<F> {}
 impl<F: Filter> Kernel for Body<F> {
     const NAME: &'static str = F::NAME;
     const BINDS: &'static [Access] = BINDS_ALL.split_at(INPUTS_MOST - F::INPUTS.len()).1; // more inputs than INPUTS_MOST does not compile
+    const GRID: bool = true; // a filter's parameters are its own: the plane's size is the grid
     type Params = F::Params;
 }
 

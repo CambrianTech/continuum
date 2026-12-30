@@ -162,6 +162,7 @@ impl Sealed for Across {}
 impl Kernel for Across {
     const NAME: &'static str = "fit_across";
     const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // frame, tables, working rows
+    const GRID: bool = false; // its parameters say every size it reads and writes
     type Params = FitParams;
 }
 
@@ -173,6 +174,7 @@ impl Sealed for Down {}
 impl Kernel for Down {
     const NAME: &'static str = "fit_down";
     const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // working rows, tables, fitted
+    const GRID: bool = false; // its parameters say every size it reads and writes
     type Params = FitParams;
 }
 

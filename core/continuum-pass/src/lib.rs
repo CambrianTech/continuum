@@ -79,6 +79,7 @@ pub(crate) use sealed::Sealed;
 /// impl Kernel for Mine { // not this crate's to declare
 ///     const NAME: &'static str = "mine";
 ///     const BINDS: &'static [Access] = &[Access::Write];
+///     const GRID: bool = false;
 ///     type Params = u32;
 /// }
 /// ```
@@ -87,6 +88,11 @@ pub trait Kernel: Sealed + 'static {
     const NAME: &'static str;
     /// What it does with each region it binds, in binding order. Its parameters bind after the last.
     const BINDS: &'static [Access];
+    /// Whether its source is handed the grid it runs over, bound after its parameters as two `u32`, width then
+    /// height. That is the extent the kernel is run over (one invocation a cell), never a region's stride or the
+    /// size of a source: a kernel that reads something of another size is told so in its own parameters. A device
+    /// binds the grid only for a kernel that says so here, and holds the kernel's source to it.
+    const GRID: bool;
     /// Its parameters, passed as their own bytes.
     type Params: bytemuck::Pod;
 }
@@ -364,6 +370,8 @@ pub struct Step<'a, D: Device> {
     pub(crate) slots: &'a [Slot],
     pub(crate) params: &'a [u8],
     pub(crate) grid: Grid,
+    /// Whether the kernel's source is handed `grid` after its parameters ([`Kernel::GRID`]).
+    pub(crate) told_grid: bool,
 }
 
 // A step borrows everything it names, so a copy of one names the same kernel over the same slots: several fits'
@@ -420,7 +428,7 @@ impl<K: Kernel, D: Device> Pass<K, D> {
         };
         match (0..slots.len()).find_map(aliased) {
             Some(bind) => Err(Refused::Aliased { kernel: K::NAME, bind }),
-            None => Ok(Step { kernel: K::NAME, compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid }),
+            None => Ok(Step { kernel: K::NAME, compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid, told_grid: K::GRID }),
         }
     }
 }

@@ -57,6 +57,7 @@ impl Sealed for DownPlanes {}
 impl Kernel for DownPlanes {
     const NAME: &'static str = "fit_down_planes";
     const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // working rows, tables, fitted
+    const GRID: bool = false; // its parameters say every size it reads and writes
     type Params = PlaneParams;
 }
 
@@ -134,6 +135,7 @@ impl Sealed for DownLuma {}
 impl Kernel for DownLuma {
     const NAME: &'static str = "fit_down_luma";
     const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // working rows, tables, plane
+    const GRID: bool = false; // its parameters say every size it reads and writes
     type Params = LumaParams;
 }
 
