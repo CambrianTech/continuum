@@ -81,6 +81,11 @@ pub struct Addressed<M> {
 }
 
 impl<M: Mapping> Addressed<M> {
+    /// How many bytes the mapping holds.
+    pub fn bytes(&self) -> usize {
+        self.mapping.mapped_len()
+    }
+
     pub fn new(mapping: M) -> Self {
         Self {
             devices: Bindings::default(),

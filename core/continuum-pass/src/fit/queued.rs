@@ -1,8 +1,12 @@
 //! The fit as an owned submission: everything it touches, kept through the device's work (see [`crate::queued`]).
 
+use std::sync::Arc;
+
 use super::{At, Fit, FitRefused, Fitting, Plan};
+use crate::filter::stage::Stage;
+use crate::filter::INPUTS_MOST;
 use crate::queued::{Hold, Lands, Queues};
-use crate::{Addressed, Ran, Read, Refused, Scope, Slot};
+use crate::{Addressed, Grid, Ran, Read, Refused, Scope, Slot, Writable};
 use continuum_blocks::Region;
 use continuum_host::mapped_region::Mapping;
 
@@ -37,17 +41,56 @@ pub struct One<D: Queues> {
     pub into: D::Permit,
 }
 
-/// Everything a submission touches, owned: the frame it reads, and each fit of that frame (its plan, its scratch and
-/// its destination). Several views of one frame are one submission: one hold, one round trip to the device.
+/// A fit whose plane only later stages of the same submission read: it is written to memory the submission holds,
+/// never lent to an owner outside it.
+pub struct Within {
+    pub fitting: Fitting,
+    pub plane: Addressed<Region>,
+}
+
+/// What a stage reads: the plane of one of its submission's [`Within`] fits, or what an earlier stage made.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Feed {
+    Fit(usize),
+    Stage(usize),
+}
+
+/// Where a stage writes: a range its reader's owner lent (nothing later in the submission reads it), or a plane the
+/// submission holds for the stages after it.
+pub enum Dest<D: Queues> {
+    Lent(D::Permit),
+    Held(Addressed<Region>),
+}
+
+/// One filter run of a submission: the stage (its filter and the parameters this run has, held until the
+/// submission lands), what it reads in port order, where it writes, and the grid all of them have.
+pub struct Applied<D: Queues> {
+    pub stage: Arc<dyn Stage<D>>,
+    pub reads: [Feed; INPUTS_MOST],
+    pub read: usize,
+    pub into: Dest<D>,
+    pub grid: Grid,
+}
+
+/// Everything a submission touches, owned: the frame it reads, each fit of that frame (its plan, its scratch and
+/// its destination), and each filter run over what the fits made. Several views of one frame and the filters over
+/// them are one submission: one hold, one round trip to the device. Stages run in order, after every fit.
 pub struct Submission<D: Queues, H: Hold> {
     pub source: H,
     pub fits: Vec<One<D>>,
+    pub within: Vec<Within>,
+    pub stages: Vec<Applied<D>>,
 }
 
 impl<D: Queues, H: Hold> Submission<D, H> {
     /// One fit of `source`.
     pub fn one(source: H, fitting: Fitting, into: D::Permit) -> Self {
-        Self { source, fits: vec![One { fitting, into }] } // one small list per submission, beside a device round trip
+        Self { fits: vec![One { fitting, into }], ..Self::of(source) } // one small list per submission, beside a device round trip
+    }
+
+    /// A submission over `source` with nothing to make yet.
+    pub fn of(source: H) -> Self {
+        Self { source, fits: Vec::new(), within: Vec::new(), stages: Vec::new() }
     }
 }
 
@@ -126,13 +169,9 @@ impl<D: Queues> Fit<D> {
     /// destinations, and comes back through `landed` when the device reports the work's final status (see
     /// [`crate::queued`]). Refused before any device work, everything comes back here.
     pub fn queue<H: Hold, L: Landed<D, H>>(&self, device: &D, mut submission: Submission<D, H>, landed: L) -> Result<(), Box<Unqueued<D, H, L>>> {
-        // every borrow of the submission ends with this block: what it gives back borrows nothing
-        let begun = {
-            let Submission { source, fits } = &mut submission;
-            let fits = fits.iter_mut().map(|One { fitting, into }| (fitting.rows(), D::lend(into)));
-            // SAFETY: the submission owns the frame and every fit's ranges through Landing::land.
-            unsafe { self.begin_all(device, &*source, fits) }
-        };
+        // SAFETY: the submission owns the frame, every fit's ranges, and every stage with its parameters and planes
+        // through Landing::land; every borrow of it ends with this call, and what that gives back borrows nothing.
+        let begun = unsafe { self.begin_staged(device, &mut submission) };
         match begun {
             Ok(begun) => {
                 device.finish(begun, Landing { submission, landed });
@@ -140,5 +179,97 @@ impl<D: Queues> Fit<D> {
             }
             Err(refused) => Err(Box::new(Unqueued { refused, submission, landed })),
         }
+    }
+
+    /// Every fit of `submission` and then every stage, encoded as one submission. The scope is laid out as it is
+    /// read: the frame shared first and each fit's tables after it; each fit's rows held, a [`Within`] fit's plane
+    /// beside its rows, a stage's held plane after those; lent ranges in the order they are met.
+    ///
+    /// # Safety
+    /// As [`Queues::begin`], for everything `submission` owns.
+    unsafe fn begin_staged<H: Hold>(&self, device: &D, submission: &mut Submission<D, H>) -> Result<D::Begun, FitRefused> {
+        let Submission { source, fits, within, stages } = submission;
+        let frame = source.view();
+        // a few descriptors per submission (one per fit and per stage), beside a device round trip
+        let (mut shared, mut held, mut lent) = (vec![Read::View(frame)], Vec::new(), Vec::new());
+        let (mut plans, mut ats, mut planes) = (Vec::new(), Vec::new(), Vec::new());
+        for One { fitting, into } in fits.iter_mut() {
+            let (Rows { plan, working }, fitted) = (fitting.rows(), D::lend(into));
+            plan.holds(frame.len(), D::lent_len(&fitted))?;
+            ats.push(At::of(shared.len(), held.len(), Slot::Lent(lent.len())));
+            shared.push(Read::Tables(&plan.tables));
+            held.push(Writable::Scratch(working));
+            lent.push(fitted);
+            plans.push(plan);
+        }
+        for Within { fitting, plane } in within.iter_mut() {
+            let Rows { plan, working } = fitting.rows();
+            plan.holds(frame.len(), plane.mapped_len())?;
+            ats.push(At::of(shared.len(), held.len(), Slot::Held(held.len() + 1)));
+            planes.push((Slot::Held(held.len() + 1), plane.mapped_len()));
+            shared.push(Read::Tables(&plan.tables));
+            held.push(Writable::Scratch(working));
+            held.push(Writable::Scratch(plane));
+            plans.push(plan);
+        }
+        if plans.is_empty() {
+            return Err(FitRefused::NoFits);
+        }
+        // each stage's slots, one after another: its inputs in port order, then its output
+        let (mut slots, mut runs, mut made) = (Vec::new(), Vec::new(), Vec::new());
+        for (nth, Applied { stage, reads, read, into, grid }) in stages.iter_mut().enumerate() {
+            let filter: &dyn Stage<D> = &**stage;
+            let cells = (grid.width as usize).checked_mul(grid.height as usize).ok_or(FitRefused::TooLarge)?;
+            let bytes = |channels: u32| cells.checked_mul(channels as usize).ok_or(FitRefused::TooLarge);
+            let reads = reads.get(..*read).ok_or(Refused::Arity { kernel: filter.name(), binds: filter.inputs().len(), given: *read })?;
+            if reads.len() != filter.inputs().len() {
+                return Err(Refused::Arity { kernel: filter.name(), binds: filter.inputs().len(), given: reads.len() }.into());
+            }
+            let at = slots.len();
+            for (port, from) in filter.inputs().iter().zip(reads) {
+                let found: Option<&(Slot, usize)> = match *from {
+                    Feed::Fit(fit) => planes.get(fit),
+                    Feed::Stage(earlier) => made.get(earlier).and_then(Option::as_ref),
+                };
+                let (slot, holds) = *found.ok_or(FitRefused::NotHeld { stage: nth, from: *from })?;
+                match bytes(port.channels)? {
+                    needs if needs > holds => return Err(FitRefused::PlaneShort { stage: nth, needs, holds }),
+                    _ => slots.push(slot),
+                }
+            }
+            let needs = bytes(filter.output_channels())?;
+            let (slot, holds, kept) = match into {
+                Dest::Lent(permit) => {
+                    let range = D::lend(permit);
+                    let holds = D::lent_len(&range);
+                    lent.push(range);
+                    (Slot::Lent(lent.len() - 1), holds, None)
+                }
+                Dest::Held(plane) => {
+                    let holds = plane.mapped_len();
+                    held.push(Writable::Scratch(plane));
+                    (Slot::Held(held.len() - 1), holds, Some((Slot::Held(held.len() - 1), holds)))
+                }
+            };
+            if needs > holds {
+                return Err(FitRefused::PlaneShort { stage: nth, needs, holds });
+            }
+            slots.push(slot);
+            made.push(kept);
+            runs.push((filter, at, *grid));
+        }
+        let mut steps = Vec::new();
+        for (plan, at) in plans.iter().zip(&ats) {
+            self.steps_at(&plan.steps, at, |made| {
+                steps.extend_from_slice(made);
+                Ok(())
+            })?;
+        }
+        for (filter, at, grid) in &runs {
+            steps.push(filter.step(&slots[*at..*at + filter.inputs().len() + 1], *grid)?);
+        }
+        let mut scope = Scope { shared: &shared, held: &mut held, lent: &mut lent };
+        // SAFETY: the caller's promise is `Queues::begin`'s
+        unsafe { device.begin(&mut scope, &steps) }.map_err(FitRefused::from)
     }
 }

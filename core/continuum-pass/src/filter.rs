@@ -10,16 +10,18 @@
 //! trusted registration and is not here yet. Parameters are passed at each run, so changing them rebuilds and
 //! recompiles nothing.
 //!
+//! Several filters over one capture, in one submission with its fits: [`stage`] and `fit::queued`.
+//!
 //! Filters here: [`convolve`]. One declared outside this crate: `tests/outside_filter.rs`.
 
 use std::marker::PhantomData;
 
 use continuum_blocks::Region;
 
-use crate::cpu::Bound;
-use crate::{Access, Cpu, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, Sealed, Slot, Writable};
+use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, Sealed, Slot, Writable};
 
 pub mod convolve;
+pub mod stage;
 
 /// How far from its own cell a filter reads one input, in cells: what a tiled source must overlap by.
 ///
@@ -47,9 +49,9 @@ pub struct Port {
 /// One input plane as a filter reads it: `channels` bytes to a cell, rows one after another.
 #[derive(Clone, Copy)]
 pub struct Plane<'a> {
-    bytes: &'a [u8],
-    grid: Grid,
-    channels: usize,
+    pub(crate) bytes: &'a [u8],
+    pub(crate) grid: Grid,
+    pub(crate) channels: usize,
 }
 
 impl Plane<'_> {
@@ -70,9 +72,9 @@ impl Plane<'_> {
 
 /// The plane a filter writes: every cell, once.
 pub struct Written<'a> {
-    bytes: &'a mut [u8],
-    grid: Grid,
-    channels: usize,
+    pub(crate) bytes: &'a mut [u8],
+    pub(crate) grid: Grid,
+    pub(crate) channels: usize,
 }
 
 impl Written<'_> {
@@ -107,8 +109,9 @@ pub trait Filter: 'static {
 pub const INPUTS_MOST: usize = BINDS_ALL.len() - 1;
 const BINDS_ALL: [Access; 9] = [Access::Read, Access::Read, Access::Read, Access::Read, Access::Read, Access::Read, Access::Read, Access::Read, Access::Write];
 
-/// A filter's CPU body as this crate's kernel: its inputs read, then its output written.
-struct Body<F>(PhantomData<F>);
+/// A filter's CPU body as this crate's kernel: its inputs read, then its output written. Named in public only so a
+/// bound can say which devices have a source for a filter; nothing outside this crate makes one.
+pub struct Body<F>(PhantomData<F>);
 
 impl<F: Filter> Sealed for Body<F> {}
 
@@ -118,36 +121,15 @@ impl<F: Filter> Kernel for Body<F> {
     type Params = F::Params;
 }
 
-impl<F: Filter> On<Cpu> for Body<F> {
-    const SOURCE: fn(Bound<'_>) -> Result<(), Refused> = body::<F>;
-}
-
 /// Bytes a plane of `channels` over `grid` holds, when that can be said.
-fn plane_bytes(grid: Grid, channels: u32) -> Option<usize> {
+pub(crate) fn plane_bytes(grid: Grid, channels: u32) -> Option<usize> {
     (grid.width as usize).checked_mul(grid.height as usize)?.checked_mul(channels as usize)
 }
 
 /// `bytes` as one port's plane over `grid`, when they hold all of it.
-fn plane<'a>(grid: Grid, port: &Port, bytes: &'a [u8]) -> Option<Plane<'a>> {
+pub(crate) fn plane<'a>(grid: Grid, port: &Port, bytes: &'a [u8]) -> Option<Plane<'a>> {
     let len = plane_bytes(grid, port.channels).filter(|len| port.channels > 0 && *len <= bytes.len())?;
     Some(Plane { bytes: &bytes[..len], grid, channels: port.channels as usize })
-}
-
-fn body<F: Filter>(bound: Bound<'_>) -> Result<(), Refused> {
-    let malformed = Refused::Malformed { kernel: F::NAME };
-    if bound.reads.len() != F::INPUTS.len() {
-        return Err(malformed);
-    }
-    let mut inputs = [Plane { bytes: &[], grid: bound.grid, channels: 1 }; INPUTS_MOST];
-    for (slot, read) in inputs.iter_mut().zip(F::INPUTS.iter().zip(bound.reads)) {
-        *slot = plane(bound.grid, read.0, read.1).ok_or(Refused::Malformed { kernel: F::NAME })?;
-    }
-    let [out] = bound.writes else { return Err(malformed) };
-    let len = plane_bytes(bound.grid, F::OUTPUT_CHANNELS).filter(|len| F::OUTPUT_CHANNELS > 0 && *len <= out.len()).ok_or(Refused::Malformed { kernel: F::NAME })?;
-    let params: F::Params = bytemuck::try_pod_read_unaligned(bound.params).map_err(|_| Refused::Malformed { kernel: F::NAME })?;
-    let mut output = Written { bytes: &mut out[..len], grid: bound.grid, channels: F::OUTPUT_CHANNELS as usize };
-    F::cpu(&inputs[..F::INPUTS.len()], &mut output, &params);
-    Ok(())
 }
 
 /// One run of a filter: its inputs in port order, each read where it lies; the region written in place; the grid
@@ -164,13 +146,16 @@ pub struct Filtered<F: Filter, D: Device> {
     pass: Pass<Body<F>, D>,
 }
 
-impl<F: Filter> Filtered<F, Cpu> {
-    pub fn on(device: &Cpu) -> Result<Self, Refused> {
+impl<F: Filter, D: Device> Filtered<F, D> {
+    /// Compiled for any device that has a source for this filter: the reference device has one for every filter
+    /// (its CPU body, `cpu::filter`).
+    pub fn on(device: &D) -> Result<Self, Refused>
+    where
+        Body<F>: On<D>,
+    {
         Ok(Self { pass: Pass::compile(device)? })
     }
-}
 
-impl<F: Filter, D: Device> Filtered<F, D> {
     /// Run the filter once. Refused before the device is called unless every region holds its whole plane.
     pub fn run(&self, device: &D, over: Over<'_, F::Params>) -> Result<Ran, Refused> {
         let Over { inputs, output, grid, params } = over;

@@ -40,7 +40,7 @@ mod queued; // the fit as an owned submission that nobody waits on
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Landed, One, Rows, Submission, Unqueued};
+pub use queued::{Applied, Dest, Feed, Landed, One, Rows, Submission, Unqueued, Within};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownLuma, DownPlanes, LumaParams, PlaneParams};
 
@@ -201,6 +201,10 @@ pub enum FitRefused {
     LumaOfPacked,
     #[error("a native graph takes a projector's fit, and this plan makes a luma plane")]
     LumaNotNative,
+    #[error("stage {stage} reads an output that is not held in its submission before it: {from:?}")]
+    NotHeld { stage: usize, from: queued::Feed },
+    #[error("stage {stage} needs {needs} bytes of a plane that holds {holds}")]
+    PlaneShort { stage: usize, needs: usize, holds: usize },
 }
 
 /// The words every kernel of a fitting reads, built once: each table appended, its place returned.
@@ -554,7 +558,13 @@ impl At {
     /// Fit `nth` of a submission over one frame: the frame shared first, each fit's tables after it in order, each
     /// fit's working rows held in order, and its fitted frame at `fitted`.
     fn nth(nth: usize, fitted: Slot) -> Self {
-        let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(nth + 1), Slot::Held(nth));
+        Self::of(nth + 1, nth, fitted)
+    }
+
+    /// A fit over the frame shared first, its tables shared at `tables`, its working rows held at `working`, and
+    /// its fitted frame at `fitted`.
+    fn of(tables: usize, working: usize, fitted: Slot) -> Self {
+        let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(tables), Slot::Held(working));
         Self { reads: [frame, tables, working], makes: [working, tables, fitted] }
     }
 }

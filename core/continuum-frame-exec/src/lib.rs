@@ -15,22 +15,33 @@
 //! carries rides with it untouched and comes back at the landing), what each output key means ([`Fitted`]), and
 //! where outputs are written and where they return ([`Outputs`]).
 //!
-//! Not here yet, and refused by type or by name rather than approximated: filter steps (the batch's filter type is
-//! uninhabited) and several tiles on one canvas ([`Unrun::Tiles`]). The luma of a packed colour surface is refused by
-//! the fit ([`FitRefused::LumaOfPacked`]): it has no luma plane.
+//! Filter steps ride the same submission. A plan's filter type is a [`FilterId`] this backend gave for one immutable
+//! stage (`continuum-pass`'s compiled filter with its parameters; see [`filters`]). A view or a filter output that
+//! only later steps read is written to a plane the submission holds, never leased: those planes come back at the
+//! landing ([`Views::reuse_plane`]) and are taken again by the next capture. Only what a reader was bound to is
+//! leased from [`Outputs`].
+//!
+//! Not here yet, and refused by name rather than approximated: several tiles on one canvas ([`Unrun::Tiles`]); a
+//! port that is both bound to a reader and read by a filter ([`Unrun::Shared`]); a filter over a colour view's
+//! floats ([`Unrun::FilterOfColour`]); a filter with no input ([`Unrun::NoInput`]). The luma of a packed colour
+//! surface is refused by the fit ([`FitRefused::LumaOfPacked`]): it has no luma plane.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
-use std::convert::Infallible;
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use continuum_blocks::Regions;
+use continuum_blocks::{Region, Regions};
 use continuum_frame::FrameView;
-use frame_graph::{Backend, Batch, Channels, Input};
+use frame_graph::{Backend, Batch, Channels, Input, Port};
 
-use continuum_pass::fit::{Fit, FitRefused, Fits, Fitting, Framed, Landed, One, Plan, Plane, Submission, Target};
-use continuum_pass::{Hold, Queues, Ran, Refused};
+use continuum_pass::filter::stage::Stage;
+use continuum_pass::filter::INPUTS_MOST;
+use continuum_pass::fit::{Applied, Dest, Fit, FitRefused, Fits, Fitting, Framed, Feed, Landed, One, Plan, Plane, Submission, Target, Within};
+use continuum_pass::{Addressed, Grid, Hold, Queues, Ran, Refused};
+
+pub mod filters;
+pub use filters::{FilterId, Untuned};
 
 /// What an output key says of the tensor its reader takes: its normalization, resampling and how its colours lie,
 /// at the size the plan resolved.
@@ -55,6 +66,8 @@ pub trait Outputs<D: Queues, H: Hold, K> {
     /// `viewed.view.size`, in a range that ends on a whole word: up to three bytes past the plane are never
     /// written). Never the length's.
     fn lease(&mut self, viewed: Viewed<K>, bytes: usize) -> Result<D::Permit, Self::Refused>;
+    /// The range a filter's output is written to, when a reader was bound to it: `filtered.bytes` long.
+    fn lease_filtered(&mut self, filtered: Filtered) -> Result<D::Permit, Self::Refused>;
     /// Where the submission made by this batch is handed when the device reports its work's final status.
     fn landing(&mut self) -> Self::Landing;
 }
@@ -74,8 +87,19 @@ pub struct Viewed<K> {
     pub channels: Channels,
 }
 
+/// A filter output a reader was bound to: which step of the batch made it (`Port::Filter(step)`), the grid of
+/// cells it has, how many bytes a cell is, and how long its lease must be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Filtered {
+    pub step: usize,
+    pub grid: Grid,
+    pub channels: u32,
+    pub bytes: usize,
+}
+
 /// Everything one batch touched, whole: the frame's hold, each view's plan, rows and destination, and beside each
-/// fit the view it was made for, in the same order.
+/// leased fit the view it was made for, in the same order. The submission's stages are the batch's steps, in the
+/// batch's order: stage `n` is `Port::Filter(n)`.
 pub struct Made<D: Queues, H: Hold, K> {
     pub submission: Submission<D, H>,
     pub views: Vec<Viewed<K>>,
@@ -98,6 +122,16 @@ pub enum Unrun<R> {
     Fit(#[from] FitRefused),
     #[error("no destination for a view")]
     Lease(R),
+    #[error("{0:?} is bound to a reader and read by a filter of the same batch: not run here yet")]
+    Shared(Port),
+    #[error("a filter reads a colour view's floats: filters here read byte planes")]
+    FilterOfColour,
+    #[error("a filter with no input has no grid to run over")]
+    NoInput,
+    #[error("a filter's inputs are {0:?} and {1:?}: one run has one grid")]
+    Grids(Grid, Grid),
+    #[error("{0:?} names no filter of this backend")]
+    NoFilter(FilterId),
 }
 
 /// The views of each capture, made on `D`.
@@ -111,8 +145,22 @@ pub struct Views<D: Fits, O> {
     /// Working rows back from landed submissions, for the next fit of their plan: per plan, never more sets than
     /// its last batch took, so a burst's rows are let go as soon as captures are serial again.
     idle: Vec<Fitting>,
+    /// The filters a plan may name.
+    filters: filters::Filters<D>,
+    /// Planes back from landed submissions, for the next capture's intermediates: never more than the last batch
+    /// took.
+    planes: Vec<Addressed<Region>>,
+    took: usize,
     batch: u64,
     outputs: O,
+}
+
+/// What one batch has gathered so far: handed to the device whole, or given back whole.
+struct Work<D: Queues, K> {
+    fits: Vec<One<D>>,
+    views: Vec<Viewed<K>>,
+    within: Vec<Within>,
+    stages: Vec<Applied<D>>,
 }
 
 /// What a view is made into: a projector's floats, or the luma plane alone at the size the plan resolved.
@@ -132,7 +180,29 @@ struct Planned {
 impl<D: Fits, O> Views<D, O> {
     pub fn new(device: D, regions: Arc<dyn Regions>, outputs: O) -> Result<Self, Refused> {
         let fit = device.fit()?;
-        Ok(Self { device, fit, regions, plans: Vec::new(), idle: Vec::new(), batch: 0, outputs })
+        Ok(Self { device, fit, regions, plans: Vec::new(), idle: Vec::new(), filters: filters::Filters::default(), planes: Vec::new(), took: 0, batch: 0, outputs })
+    }
+
+    /// A stage a plan may name from now on, by the id this returns.
+    pub fn filter(&mut self, stage: Arc<dyn Stage<D>>) -> FilterId {
+        self.filters.add(stage)
+    }
+
+    /// The filter `id` names with other parameters (its own parameter bytes, whole), under a new id. `id` keeps
+    /// naming the parameters it always did, until it is retired: a chain is moved to new parameters by naming the
+    /// new id, so work planned or in flight under the old one is never changed under it.
+    pub fn tuned(&mut self, id: FilterId, params: &[u8]) -> Result<FilterId, Untuned> {
+        self.filters.tuned(id, params)
+    }
+
+    /// `id` names nothing from now on. Whether it did. A submission in flight keeps the stage it holds.
+    pub fn retire(&mut self, id: FilterId) -> bool {
+        self.filters.retire(id)
+    }
+
+    /// A plane a landed submission held for its own stages: kept for the next capture's.
+    pub fn reuse_plane(&mut self, plane: Addressed<Region>) {
+        self.planes.push(plane);
     }
 
     pub fn outputs(&mut self) -> &mut O {
@@ -151,8 +221,9 @@ impl<D: Fits, O> Views<D, O> {
     /// no submission holds is let go, and made again by the next capture that asks. Returns the bytes of working
     /// rows released. A submission in flight keeps everything it holds; its rows are dropped when they come back.
     pub fn relieve(&mut self) -> usize {
-        let released = self.idle.iter().map(Fitting::working_bytes).sum();
+        let released = self.idle.iter().map(Fitting::working_bytes).chain(self.planes.iter().map(Addressed::bytes)).sum();
         self.idle.clear();
+        self.planes.clear();
         self.plans.clear();
         released
     }
@@ -188,6 +259,8 @@ impl<D: Fits, O> Views<D, O> {
     /// The batch is over: plans nobody asked for in it or the one before go, and their idle rows with them; a plan
     /// this batch asked for keeps at most as many idle sets as the batch took.
     fn turn(&mut self) {
+        self.planes.truncate(self.took);
+        self.took = 0;
         let Self { plans, idle, batch, .. } = self;
         plans.retain(|kept| kept.used.saturating_add(1) >= *batch);
         for kept in plans.iter_mut() {
@@ -221,7 +294,7 @@ impl<D: Queues, H: Hold, K: Send + 'static, L: Arrives<D, H, K>> Landed<D, H> fo
     }
 }
 
-impl<D, O, K, T> Backend<K, Infallible, T> for Views<D, O>
+impl<D, O, K, T> Backend<K, FilterId, T> for Views<D, O>
 where
     D: Queues + Fits,
     K: Fitted,
@@ -231,7 +304,7 @@ where
     type Ticket = Queued;
     type Error = Unrun<O::Refused>;
 
-    fn submit(&mut self, batch: &Batch<'_, K, Infallible>, mut inputs: impl Iterator<Item = Input<T>>) -> Result<Queued, Self::Error> {
+    fn submit(&mut self, batch: &Batch<'_, K, FilterId>, mut inputs: impl Iterator<Item = Input<T>>) -> Result<Queued, Self::Error> {
         let made = self.queue(batch, (inputs.next(), inputs.next()));
         self.turn();
         made
@@ -239,7 +312,7 @@ where
 }
 
 impl<D: Queues + Fits, O> Views<D, O> {
-    fn queue<K: Fitted, T: Source>(&mut self, batch: &Batch<'_, K, Infallible>, inputs: (Option<Input<T>>, Option<Input<T>>)) -> Result<Queued, Unrun<O::Refused>>
+    fn queue<K: Fitted, T: Source>(&mut self, batch: &Batch<'_, K, FilterId>, inputs: (Option<Input<T>>, Option<Input<T>>)) -> Result<Queued, Unrun<O::Refused>>
     where
         O: Outputs<D, T::Hold, K>,
     {
@@ -252,36 +325,130 @@ impl<D: Queues + Fits, O> Views<D, O> {
         if placed.left != 0 || placed.top != 0 || whole != Some((placed.width, placed.height)) {
             return Err(Unrun::Tiles);
         }
-        // a few descriptors per batch (one per distinct view), beside a device round trip
-        let (mut fits, mut views) = (Vec::with_capacity(batch.views.len()), Vec::with_capacity(batch.views.len()));
-        for view in batch.views {
+        // a few descriptors per batch (one per distinct view and step), beside a device round trip
+        let mut work = Work { fits: Vec::with_capacity(batch.views.len()), views: Vec::with_capacity(batch.views.len()), within: Vec::new(), stages: Vec::new() };
+        if let Err(unrun) = self.gather(batch, &source, &mut work) {
+            self.keep(work.fits, work.within, work.stages);
+            return Err(unrun);
+        }
+        let Work { fits, views, within, stages } = work;
+        let queued = Queued { views: fits.len() + within.len() };
+        let landing = Landing { arrives: self.outputs.landing(), views };
+        match self.fit.queue(&self.device, Submission { source: source.hold(), fits, within, stages }, landing) {
+            Ok(()) => Ok(queued),
+            Err(unqueued) => {
+                let Submission { fits, within, stages, .. } = unqueued.submission;
+                self.keep(fits, within, stages);
+                Err(Unrun::Fit(unqueued.refused))
+            }
+        }
+    }
+
+    /// Everything `batch` makes of `source`, each port placed: what a reader was bound to is leased, what only later
+    /// steps read is held. On a refusal, what `work` holds so far is its caller's to give back.
+    fn gather<K: Fitted, T: Source>(&mut self, batch: &Batch<'_, K, FilterId>, source: &T, work: &mut Work<D, K>) -> Result<(), Unrun<O::Refused>>
+    where
+        O: Outputs<D, T::Hold, K>,
+    {
+        let placed = |port: Port| -> Result<bool, Unrun<O::Refused>> {
+            match (batch.bound().contains(&port), batch.feeds(port)) {
+                (true, true) => Err(Unrun::Shared(port)),
+                (_, feeds) => Ok(feeds),
+            }
+        };
+        // where each view and each step left a plane the batch's later steps may read, and its grid
+        let mut held: Vec<Option<(Feed, Grid)>> = Vec::with_capacity(batch.views.len());
+        for (at, view) in batch.views.iter().enumerate() {
+            let feeds = placed(Port::View(at))?;
             let framed = Framed::of(&view.input.surface, source.planes(), view.input.region)?;
             let wanted = match view.channels {
                 Channels::Luma => Wanted::Luma(view.input.size),
+                Channels::Color if feeds => return Err(Unrun::FilterOfColour),
                 Channels::Color => Wanted::Colour(view.output.target(view.input.size)),
             };
             let plan = self.plan(framed, wanted)?;
             let fitting = self.rows(&plan)?;
+            if feeds {
+                let (wide, tall) = view.input.size;
+                held.push(Some((Feed::Fit(work.within.len()), Grid { width: wide.get(), height: tall.get() })));
+                match self.plane(plan.fitted_bytes()) {
+                    Ok(plane) => work.within.push(Within { fitting, plane }),
+                    Err(refused) => {
+                        self.idle.push(fitting);
+                        return Err(refused.into());
+                    }
+                }
+                continue;
+            }
             let viewed = Viewed { key: view.output, view: view.input, channels: view.channels };
-            let into = match self.outputs.lease(viewed, plan.leased_bytes()) {
-                Ok(into) => into,
+            match self.outputs.lease(viewed, plan.leased_bytes()) {
+                Ok(into) => work.fits.push(One { fitting, into }),
                 Err(refused) => {
                     self.idle.push(fitting);
-                    self.idle.extend(fits.drain(..).map(|one: One<D>| one.fitting));
                     return Err(Unrun::Lease(refused));
                 }
-            };
-            fits.push(One { fitting, into });
-            views.push(viewed);
+            }
+            work.views.push(viewed);
+            held.push(None);
         }
-        let queued = Queued { views: fits.len() };
-        let landing = Landing { arrives: self.outputs.landing(), views };
-        match self.fit.queue(&self.device, Submission { source: source.hold(), fits }, landing) {
-            Ok(()) => Ok(queued),
-            Err(unqueued) => {
-                let unqueued = *unqueued;
-                self.idle.extend(unqueued.submission.fits.into_iter().map(|one| one.fitting));
-                Err(Unrun::Fit(unqueued.refused))
+        let mut made: Vec<Option<(Feed, Grid)>> = Vec::with_capacity(batch.steps().len());
+        for (step, applied) in batch.steps().enumerate() {
+            let feeds = placed(Port::Filter(step))?;
+            let stage = Arc::clone(self.filters.get(*applied.filter).ok_or(Unrun::NoFilter(*applied.filter))?);
+            let (mut reads, mut over) = ([Feed::Fit(0); INPUTS_MOST], None);
+            if applied.inputs.len() > INPUTS_MOST {
+                return Err(FitRefused::from(Refused::Arity { kernel: stage.name(), binds: stage.inputs().len(), given: applied.inputs.len() }).into());
+            }
+            for (read, input) in reads.iter_mut().zip(applied.inputs) {
+                let found = match *input {
+                    Port::View(view) => held.get(view),
+                    Port::Filter(earlier) => made.get(earlier),
+                };
+                // an input that is not held was leased: it is bound to a reader as well
+                let (from, grid) = found.copied().flatten().ok_or(Unrun::Shared(*input))?;
+                match over {
+                    Some(other) if other != grid => return Err(Unrun::Grids(other, grid)),
+                    _ => over = Some(grid),
+                }
+                *read = from;
+            }
+            let grid = over.ok_or(Unrun::NoInput)?;
+            let channels = stage.output_channels();
+            let cells = (grid.width as usize).checked_mul(grid.height as usize);
+            let bytes = cells.and_then(|cells| cells.checked_mul(channels as usize)).ok_or(FitRefused::TooLarge)?;
+            let into = match feeds {
+                true => Dest::Held(self.plane(bytes)?),
+                false => {
+                    let filtered = Filtered { step, grid, channels, bytes: bytes.next_multiple_of(std::mem::size_of::<u32>()) };
+                    Dest::Lent(self.outputs.lease_filtered(filtered).map_err(Unrun::Lease)?)
+                }
+            };
+            made.push(feeds.then_some((Feed::Stage(step), grid)));
+            work.stages.push(Applied { stage, reads, read: applied.inputs.len(), into, grid });
+        }
+        Ok(())
+    }
+
+    /// A plane of `bytes` for one submission's own stages: one a landed submission gave back when it holds enough,
+    /// otherwise a new one.
+    fn plane(&mut self, bytes: usize) -> Result<Addressed<Region>, FitRefused> {
+        self.took += 1;
+        match self.planes.iter().position(|plane| plane.bytes() >= bytes) {
+            Some(at) => Ok(self.planes.swap_remove(at)),
+            None => Ok(Addressed::new(self.regions.region(bytes)?)),
+        }
+    }
+
+    /// What a batch that did not run had taken: its rows and planes are kept for the next; its leases are let go.
+    fn keep(&mut self, fits: Vec<One<D>>, within: Vec<Within>, stages: Vec<Applied<D>>) {
+        self.idle.extend(fits.into_iter().map(|one| one.fitting));
+        for Within { fitting, plane } in within {
+            self.idle.push(fitting);
+            self.planes.push(plane);
+        }
+        for applied in stages {
+            if let Dest::Held(plane) = applied.into {
+                self.planes.push(plane);
             }
         }
     }
@@ -355,6 +522,8 @@ mod tests {
         leased: usize,
         /// What each lease was told it holds, in the order asked.
         told: Vec<Channels>,
+        /// Each filter output a reader was bound to, in the order asked.
+        filtered: Vec<Filtered>,
         refuse: bool,
     }
 
@@ -369,6 +538,10 @@ mod tests {
             self.told.push(viewed.channels);
             Ok(self.owner.permit(&PAGES, bytes)?)
         }
+        fn lease_filtered(&mut self, filtered: Filtered) -> Result<D::Permit, Unleased> {
+            self.filtered.push(filtered);
+            Ok(self.owner.permit(&PAGES, filtered.bytes)?)
+        }
         fn landing(&mut self) -> Told<D> {
             let tell = Sender::clone(&self.tell);
             Told(tell)
@@ -379,7 +552,7 @@ mod tests {
     fn views_on<D: proof::Queued>(make: fn() -> Result<D, Refused>, refuse: bool) -> (Views<D, Pool<D>>, Receiver<Back<D>>) {
         let (tell, told) = channel();
         let (Ok(device), Ok(owner)) = (make(), make()) else { panic!("test: this node has the device it was built for") };
-        match Views::new(device, Arc::new(PAGES), Pool { owner, tell, leased: 0, told: Vec::new(), refuse }) {
+        match Views::new(device, Arc::new(PAGES), Pool { owner, tell, leased: 0, told: Vec::new(), filtered: Vec::new(), refuse }) {
             Ok(views) => (views, told),
             Err(refused) => panic!("test: the device fits: {refused}"),
         }
@@ -423,7 +596,7 @@ mod tests {
         let small = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(part_size(28), part_size(28)), ..part };
         let (close, wide) = (Pipeline::new(part), Pipeline::new(small));
         let (mut backend, told) = views_on(make, false);
-        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let mut ports = [None; 3];
         let batch = graph.plan(surface, [(0, &close), (1, &close), (2, &wide)], |reader: usize, port| ports[reader] = Some(port));
         assert_eq!((batch.views.len(), ports[0], ports[0] == ports[1], ports[1] == ports[2]), (2, Some(frame_graph::Port::View(0)), true, false));
@@ -464,7 +637,7 @@ mod tests {
     #[test]
     fn a_view_asked_every_capture_is_planned_once_and_its_rows_come_back() {
         let (mut backend, told) = views(false);
-        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let mut capture = |backend: &mut Views<Cpu, Pool<Cpu>>, thumbnail: bool| {
             let (shot, surface, part) = shot(0);
             let asked = if thumbnail { Request { scale: Scale::Requested(part_size(28), part_size(28)), ..part } } else { part };
@@ -495,7 +668,7 @@ mod tests {
     #[test]
     fn a_bursts_rows_go_when_captures_are_serial_and_idle_rows_are_the_owners_to_reclaim() {
         let (mut backend, told) = views(false);
-        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let mut capture = |backend: &mut Views<Cpu, Pool<Cpu>>| {
             let (shot, surface, part) = shot(0);
             let chain = Pipeline::new(part);
@@ -552,7 +725,7 @@ mod tests {
         let colour = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), ..part };
         let (in_colour, in_luma) = (Pipeline::new(colour), Pipeline::new(Request { channels: Channels::Luma, ..colour }));
         let (mut backend, told) = views_on(make, false);
-        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let mut ports = [None; 2];
         let batch = graph.plan(surface, [(0, &in_luma), (1, &in_colour)], |reader: usize, port| ports[reader] = Some(port));
         assert!(ports[0].is_some() && ports[0] != ports[1], "the same key, part and size in luma and in colour are two views");
@@ -586,13 +759,140 @@ mod tests {
         assert!(D::bytes(&colour.into, len) == <Cpu as proof::Queued>::bytes(&fitted, len), "the colour view is its fit alone");
     }
 
+    /// A two-input filter declared here, outside the pass crate: how far apart its inputs are, times a gain.
+    struct Apart;
+
+    impl continuum_pass::filter::Filter for Apart {
+        const NAME: &'static str = "test_apart";
+        const REVISION: u32 = 1;
+        const INPUTS: &'static [continuum_pass::filter::Port] = &[continuum_pass::filter::Port { channels: 1, reach: continuum_pass::filter::Reach::CELL }; 2];
+        const OUTPUT_CHANNELS: u32 = 1;
+        type Params = u32;
+
+        fn cpu(inputs: &[continuum_pass::filter::Plane<'_>], output: &mut continuum_pass::filter::Written<'_>, gain: &u32) {
+            let [one, other] = inputs else { return };
+            for (down, row) in output.rows().enumerate() {
+                for (across, sample) in row.iter_mut().enumerate() {
+                    let (x, y) = (across as i64, down as i64);
+                    *sample = (u32::from(one.at(x, y, 0).abs_diff(other.at(x, y, 0))) * gain).min(255) as u8;
+                }
+            }
+        }
+    }
+
+    // what this catches: filter steps leaving the capture's one submission; a step two chains share run twice; an
+    // intermediate leased from an outside owner or a bound output written to a held plane; a stage reading the
+    // wrong plane of a diamond; held planes not coming back for the next capture; a reader that stops asking
+    // leaving its steps in the batch; new parameters changing a chain that still names the old id, or an old id's
+    // result being reused for the new one; and a retired filter still running. One camera frame: a luma view only
+    // filters read, softened (A) and passed through (B), their difference (C, two readers) and B softened again
+    // (D, one reader), beside a colour view. C and D are compared byte for byte with the same filters run alone.
+    #[test]
+    fn a_diamond_of_filters_over_a_held_luma_view_is_one_submission_with_its_fits() -> Result<(), Box<dyn std::error::Error>> {
+        use continuum_pass::filter::convolve::{Convolve3, Weights};
+        use continuum_pass::filter::stage::Tuned;
+        use continuum_pass::filter::{Filtered as Compiled, Over};
+        let case_at = 5;
+        let (_, surface, part) = shot(case_at);
+        let to = (part_size(37), part_size(53));
+        let colour = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), ..part };
+        let (mut backend, told) = views(false);
+        let soft = backend.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Convolve3, Cpu>::on(&Cpu)?), Weights::SOFT)));
+        let same = backend.tuned(soft, bytemuck::bytes_of(&Weights::SAME))?;
+        let apart = backend.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Apart, Cpu>::on(&Cpu)?), 3u32)));
+        assert!(soft != same && matches!(backend.tuned(soft, &[0u8; 3]), Err(Untuned::Params(Refused::Malformed { kernel: "convolve3" }))));
+        let luma = Arc::new(Pipeline::new(Request { channels: Channels::Luma, ..colour }));
+        let chains = |first: FilterId| {
+            let (a, b) = (Arc::new(Pipeline::join(first, [Arc::clone(&luma)])), Arc::new(Pipeline::join(same, [Arc::clone(&luma)])));
+            (Pipeline::join(soft, [Arc::clone(&b)]), Pipeline::join(apart, [a, b]))
+        };
+        let ((d, c), in_colour) = (chains(soft), Pipeline::new(colour));
+
+        // what the same filters make alone, on the reference device
+        let Some(proof::Luma { made: plane, .. }) = proof::luma_of(&Cpu, &PAGES, &CASES[case_at], to)? else { panic!("test: the reference device's luma") };
+        let grid = Grid { width: 37, height: 53 };
+        let (mut read, mut softened) = (PAGES.region(plane.len())?, PAGES.region(plane.len())?);
+        read.as_mut_slice()[..plane.len()].copy_from_slice(&plane);
+        Compiled::<Convolve3, Cpu>::on(&Cpu)?.run(&Cpu, Over { inputs: &[&read], output: &mut softened, grid, params: &Weights::SOFT })?;
+        let softened = &softened.as_slice()[..plane.len()];
+        let differs = |gain: u32| softened.iter().zip(&plane).map(move |(soft, same)| (u32::from(soft.abs_diff(*same)) * gain).min(255) as u8);
+        assert!(differs(3).any(|apart| apart != 0), "a softened plane that equals its source proves nothing");
+
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+        let whole = |source| frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source };
+        let mut capture = |backend: &mut Views<Cpu, Pool<Cpu>>, due: &[(usize, &Pipeline<Projector, FilterId>)]| {
+            let mut ports = [None; 4];
+            let batch = graph.plan(surface, due.iter().copied(), |reader: usize, port| ports[reader] = Some(port));
+            let queued = batch.submit(backend, [whole(shot(case_at).0)]);
+            (ports, queued, told.try_recv())
+        };
+        let lent = |applied: &Applied<Cpu>| match &applied.into {
+            Dest::Lent(permit) => <Cpu as proof::Queued>::bytes(permit, plane.len()),
+            Dest::Held(_) => panic!("test: a bound output is leased"),
+        };
+        let back = |backend: &mut Views<Cpu, Pool<Cpu>>, made: Made<Cpu, Ringed, Projector>| {
+            let Submission { fits, within, stages, .. } = made.submission;
+            fits.into_iter().for_each(|one| backend.reuse(one.fitting));
+            for Within { fitting, plane } in within {
+                backend.reuse(fitting);
+                backend.reuse_plane(plane);
+            }
+            for applied in stages {
+                if let Dest::Held(plane) = applied.into {
+                    backend.reuse_plane(plane);
+                }
+            }
+        };
+
+        // two readers of C, one of D, one of the colour view: one landing
+        let (ports, queued, landed) = capture(&mut backend, &[(0, &c), (1, &c), (2, &in_colour), (3, &d)]);
+        let (Ok(Some(Queued { views: 2 })), Ok((made, Ok(_)))) = (queued, landed) else { panic!("test: the diamond queues and lands once") };
+        assert!(told.try_recv().is_err(), "one landing");
+        assert_eq!((ports[0], ports[1], ports[3]), (Some(Port::Filter(2)), Some(Port::Filter(2)), Some(Port::Filter(3))), "A and B are steps 0 and 1; C is shared by its two readers");
+        assert_eq!((made.submission.fits.len(), made.submission.within.len(), made.submission.stages.len()), (1, 1, 4));
+        assert_eq!((backend.outputs().leased, backend.outputs().told.as_slice()), (1, [Channels::Color].as_slice()), "the luma view is held, never leased");
+        let asked = |step: usize| Filtered { step, grid, channels: 1, bytes: plane.len().next_multiple_of(4) };
+        assert_eq!(backend.outputs().filtered, [asked(2), asked(3)], "only the bound outputs are leased");
+        assert!(matches!((&made.submission.stages[0].into, &made.submission.stages[1].into), (Dest::Held(_), Dest::Held(_))));
+        assert!(lent(&made.submission.stages[2]).into_iter().eq(differs(3)), "C is how far the softened plane is from its source");
+        assert!(lent(&made.submission.stages[3]) == softened, "D is B softened, and B is the source");
+        back(&mut backend, made);
+        assert_eq!(backend.planes.len(), 3, "the luma plane, A and B come back");
+
+        // D's reader stops asking: its step leaves the batch, and the planes that came back are the ones taken
+        let (_, queued, landed) = capture(&mut backend, &[(0, &c), (2, &in_colour)]);
+        let (Ok(Some(_)), Ok((made, Ok(_)))) = (queued, landed) else { panic!("test: the smaller batch lands") };
+        assert_eq!((made.submission.stages.len(), backend.planes.len(), backend.outputs().filtered.len()), (3, 0, 3));
+        assert!(lent(&made.submission.stages[2]).into_iter().eq(differs(3)));
+        back(&mut backend, made);
+
+        // new parameters are a new id: a chain naming it softens nothing, so C is nothing; the chain that still
+        // names the old id is unchanged
+        let unsoft = backend.tuned(soft, bytemuck::bytes_of(&Weights::SAME))?;
+        let (_, flat) = chains(unsoft);
+        let (_, queued, landed) = capture(&mut backend, &[(0, &flat), (1, &c)]);
+        let (Ok(Some(_)), Ok((made, Ok(_)))) = (queued, landed) else { panic!("test: both chains land") };
+        let mut outputs = made.submission.stages.iter().filter(|applied| matches!(applied.into, Dest::Lent(_)));
+        let (Some(first), Some(second), None) = (outputs.next(), outputs.next(), outputs.next()) else { panic!("test: two bound outputs") };
+        assert!(lent(first).iter().all(|apart| *apart == 0) && lent(second).into_iter().eq(differs(3)), "the new parameters reach only the chain that names them");
+        back(&mut backend, made);
+
+        // a retired filter runs nowhere, and nothing was leased or kept for the batch that named it
+        let (leased, planes) = (backend.outputs().filtered.len(), backend.planes.len());
+        assert!(backend.retire(apart) && !backend.retire(apart));
+        let (_, queued, landed) = capture(&mut backend, &[(0, &c)]);
+        assert!(matches!(queued, Err(Unrun::NoFilter(gone)) if gone == apart) && landed.is_err());
+        assert_eq!((backend.outputs().filtered.len(), planes, backend.planes.len()), (leased, 4, 3), "no lease; the planes it took are kept, as many as it took");
+        Ok(())
+    }
+
     // what this catches: a batch refused before any device work that keeps a destination, loses its rows, or tells a
     // landing; and the shapes this backend does not run yet being approximated instead of refused by name.
     #[test]
     fn a_batch_that_cannot_run_is_refused_whole_and_untold() {
         let (shot_a, surface, part) = shot(0);
         let chain = Pipeline::new(part);
-        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let (mut backend, told) = views(true);
         let batch = graph.plan(surface, [((), &chain)], |(), _| ());
         let whole = |source| frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source };
@@ -604,7 +904,7 @@ mod tests {
         assert!(matches!(batch.submit(&mut backend, [frame_graph::Tile { bounds: half, source: shot(0).0 }]), Err(Unrun::Tiles)));
         assert!(matches!(batch.submit(&mut backend, [whole(shot(0).0), whole(shot(0).0)]), Err(Unrun::Tiles)));
         let luma = Pipeline::new(Request { channels: Channels::Luma, ..part });
-        let mut other: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let mut other: FrameGraph<Projector, FilterId> = FrameGraph::default();
         let batch = other.plan(surface, [((), &luma)], |(), _| ());
         assert!(matches!(batch.submit(&mut backend, [whole(shot(0).0)]), Err(Unrun::Fit(FitRefused::LumaOfPacked))), "a packed surface has no luma plane");
         assert!(told.try_recv().is_err(), "a refused batch tells no landing");

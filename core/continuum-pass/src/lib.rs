@@ -301,7 +301,7 @@ impl<D: Device> Scope<'_, '_, D> {
 }
 
 /// What a device adapter provides. Only calls: no kernel logic, no decisions.
-pub trait Device: Sized {
+pub trait Device: Sized + 'static {
     /// What a kernel's source is on this device (shader text, a function).
     type Source: Copy;
     /// A kernel compiled for this device.

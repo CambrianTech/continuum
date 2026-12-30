@@ -242,6 +242,11 @@ fn a_join_reads_its_chains_in_port_order_and_a_shared_chain_is_one_step() {
         let earlier = |port: &Port| matches!(port, Port::View(_)) || matches!(port, Port::Filter(at) if *at < index);
         assert!(step.inputs.iter().all(earlier), "step {index} reads only what is made before it");
     }
+    // Also caught here: a backend told the wrong ports leave the batch, so it leases an intermediate or holds an
+    // output. The first join is bound to a reader AND read by the third chain; the others are only bound.
+    assert_eq!(batch.bound(), [Port::Filter(first), Port::Filter(second), Port::Filter(third)]);
+    assert!(batch.feeds(Port::View(0)) && batch.feeds(Port::Filter(first)));
+    assert!(!batch.feeds(Port::Filter(second)) && !batch.feeds(Port::Filter(third)));
 }
 
 // what this catches (Codex on #6761): a chain reached by several paths walked once per PATH. A chain joined with
