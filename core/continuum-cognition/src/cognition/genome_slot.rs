@@ -9,7 +9,7 @@
 //! the start adopts the proposal in the same prefill. A mind holding no blocks has nothing to keep,
 //! so her proposal applies at once.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arc_swap::ArcSwap;
@@ -17,7 +17,7 @@ use continuum_base::mind_room::Stream;
 use parking_lot::Mutex;
 
 use crate::ai::types::ActiveAdapterRequest;
-use crate::genome::composer::{Composed, Unread};
+use crate::genome::composer::{Composed, Matched, Unread};
 
 /// The shared slot: the cycle proposes into it and pages genes in for exams; the faculty reads what
 /// a request carries and adopts the proposal at her view's start.
@@ -50,6 +50,9 @@ struct Waiting {
     /// nothing is adopted: what waits may have been retired since.
     turn: Option<Stream>,
     sets: HashMap<Stream, Vec<ActiveAdapterRequest>>,
+    /// The streams whose genes were chosen, none among them included: a view of one asks nothing again, and a stream
+    /// that is not here was never chosen for.
+    chosen: HashSet<Stream>,
     /// Why this turn's genes are not known, when they could not be read: what the slot carries is another turn's.
     unread: Option<Unread>,
 }
@@ -61,7 +64,8 @@ struct Waiting {
 pub enum Asked {
     /// Chosen by the line her mind is on.
     By(String),
-    /// Nothing said to choose by: they stay as the blocks her turn continues hold them.
+    /// Nothing said to choose by: they stay as the blocks her turn continues hold them; for a stream never chosen for,
+    /// its activity is what they are chosen by.
     Kept,
 }
 
@@ -109,7 +113,17 @@ impl GenomeSlot {
 
     /// The composer's choice for this turn (see the module docs).
     pub fn propose(&self, composed: Composed) -> Proposed {
-        self.settle(&mut self.pending.lock(), composed)
+        let mut guard = self.pending.lock();
+        if composed.matched == Matched::Weighed {
+            guard.chosen.insert(composed.blocks);
+        }
+        self.settle(&mut guard, composed)
+    }
+
+    /// Whether genes were ever chosen for `blocks`. A turn nobody spoke in chooses by its activity only while they were
+    /// not: a second view of a scene swaps nothing, and is not weighed again when none fitted.
+    pub fn chosen(&self, blocks: Stream) -> bool {
+        self.pending.lock().chosen.contains(&blocks)
     }
 
     /// Her genes could not be read for this turn, for `why`: it is not sent ([`Self::why_unread`]), and adopts nothing.
@@ -130,7 +144,9 @@ impl GenomeSlot {
         guard.turn = Some(blocks);
         guard.unread = None;
         match held {
-            Some(held) if !same_basis(&held.genes, &proposed.genes) => {
+            // A cached base-only stream must not postpone its first runnable genes.
+            // The engine reconciles the changed basis before it reuses any rows.
+            Some(held) if !held.genes.is_empty() && !same_basis(&held.genes, &proposed.genes) => {
                 guard.sets.insert(blocks, proposed.genes);
                 self.publish(guard, Arc::new(held.genes));
                 Proposed::Deferred

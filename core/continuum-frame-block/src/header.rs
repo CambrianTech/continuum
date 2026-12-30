@@ -82,6 +82,11 @@ const FRAME_HEAD: usize = 4 + 8 + 8 + 4 + 4 + 7;
 const SPAN: usize = 8 + 4 + 4;
 const RELEASE: usize = 4 + 8 + 1;
 
+/// How long the payload of a frame in `pixels` is.
+pub(crate) fn frame_len(pixels: Pixels) -> usize {
+    FRAME_HEAD + SPAN * pixels.planes()
+}
+
 /// The payload of a block-frame message for `frame`, into `buf` (cleared first, capacity reused).
 pub fn encode_frame_into(buf: &mut Vec<u8>, frame: &BlockFrame) {
     let desc = &frame.desc;

@@ -40,6 +40,7 @@ members = [
     "core/livekit-protocol",
     "core/continuum-contest",
     "core/continuum-frame",
+    "core/continuum-frame-graph",
     "core/continuum-host",
     "core/continuum-fetch",
     "core/continuum-orm-derive",
@@ -66,10 +67,10 @@ members = [
     "client/continuum-client-ffi",
     "core/continuum-sage",
     "core/continuum-blocks",
-    "core/llama",
     "core/continuum-context",
     "core/continuum-types",
     "core/continuum-pass",
+    "core/llama",
     "core/continuum-frame-block",
     "core/livekit-bridge",
     "core/continuum-persona-llama",
@@ -127,7 +128,8 @@ continuum-airc-protocol = { path = "core/continuum-airc-protocol" }
 continuum-base = { path = "core/continuum-base" }
 continuum-bridge-protocol = { path = "core/livekit-protocol" }
 continuum-contest = { path = "core/continuum-contest" }
-continuum-frame = { path = "core/continuum-frame" }
+continuum-frame = { path = "core/continuum-frame", version = "0.1.0" }
+frame-graph = { package = "continuum-frame-graph", path = "core/continuum-frame-graph" }
 continuum-frame-block = { path = "core/continuum-frame-block" }
 continuum-host = { path = "core/continuum-host" }
 continuum-fetch = { path = "core/continuum-fetch" }
@@ -215,6 +217,7 @@ airc-work = { git = "https://github.com/CambrianTech/airc", rev = "b264f60fa6cfb
 tokio = { version = "1", features = ["full"] }
 tokio-stream = "0.1"
 futures = "0.3"
+wgpu = { version = "27", default-features = false, features = ["std", "wgsl", "dx12", "metal", "vulkan"] }
 futures-util = "0.3"
 async-trait = "0.1"
 rayon = "1.11"

@@ -202,7 +202,7 @@ impl Learns for UnifiedTier<'_, '_> {
             Ok(Progress::More) => {
                 let (decoded, trained) = learner.last_unit();
                 if profiled {
-                    super::Profiled { mind, work: "learn", nth_after_bind: 0, tokens: u64::from(decoded), from: u64::from(trained) }.say(self.ctx);
+                    super::Profiled { mind, work: "learn", nth_after_bind: None, minds: 1, tokens: u64::from(decoded), from: u64::from(trained) }.say(self.ctx);
                 }
                 self.learning = Some(open);
                 Ok(Unit::More { decoded, trained })

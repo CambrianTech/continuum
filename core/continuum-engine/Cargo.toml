@@ -24,6 +24,8 @@ expert-pager-policy = { workspace = true }
 serde.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
+continuum-frame = { workspace = true } # FrameView: which part of a surface a turn is shown
+continuum-frame-block = { workspace = true } # FrameSource, Acquired, delivery: what a camera's producer hands the projector
 continuum-base = { workspace = true }
 continuum-service = { workspace = true }  # the resident alarm a node beacons (card 1c157668)
 continuum-host = { workspace = true }
@@ -78,6 +80,7 @@ windows-sys = { workspace = true, features = ["Win32_Globalization", "Win32_Secu
 [dev-dependencies]
 continuum-embedding = { workspace = true, features = ["test-fixtures"] }
 continuum-types = { workspace = true, features = ["test-fixtures"] }
+continuum-frame-block = { workspace = true, features = ["test-fixtures"] } # fixture::Camera: a frame as a camera's producer leaves it
 continuum-blocks = { workspace = true, features = ["test-fixtures"] } # fixtures::Pages: host memory for a test's blocks
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)
 tokio = { workspace = true, features = ["test-util"] }
@@ -91,7 +94,7 @@ futures = { workspace = true }
 default = []
 # Device backends (root Cargo.toml, "Features"): what this node's hardware runs. The engine owns them for llama
 # and for reading model files; ONNX Runtime and the voices' are continuum-live's; from any crate, `--features continuum-engine/<backend>` selects one.
-metal = ["candle-core/metal", "llama/metal"] # Apple GPU
+metal = ["candle-core/metal", "llama/metal", "continuum-frame-block/metal"] # Apple GPU
 cuda = ["candle-core/cuda", "llama/cuda", "continuum-kernel/cuda"] # NVIDIA
 vulkan = ["llama/vulkan", "continuum-kernel/vulkan"] # llama only: candle has no Vulkan backend
 accelerate = ["candle-core/accelerate"] # Apple's BLAS for candle on the CPU

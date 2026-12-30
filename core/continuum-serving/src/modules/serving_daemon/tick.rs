@@ -82,6 +82,7 @@ impl ServiceModule for ServingDaemonModule {
         // not-ready when the reconcile reads the snapshot — otherwise the escalation waits a
         // full tick behind the very guard it exists to defeat.
         self.take_reported_wedge();
+        self.publish_sight();
         self.seed_reconcile_pages().await;
         self.observe_host_settle().await;
         let _ = self.reconcile_to_plan();

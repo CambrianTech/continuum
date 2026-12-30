@@ -186,7 +186,7 @@ mod tests {
         [asha, benchy].map(|mind| audience::enters(room, mind));
         let (ashas, of) = voice(rings, room, asha, "asha");
         let turns_to = |since: CaptureTime| {
-            let (hears, heard) = tokio::sync::watch::channel(HeardVoice::of(&of, ChannelGrant::begins()));
+            let (hears, heard) = tokio::sync::watch::channel(HeardVoice::of(&of, ChannelGrant::begins(crate::media::openings::Attendance::native(of.activity))));
             let listen = rings.listen(Ask { reader: benchy, of: of.clone() }, since).expect("test: she may listen");
             (start(Listening { listen, heeded: move |heeded| hears.send_modify(|voice| voice.heeds(&heeded)) }, node(), OwnerId(benchy), 0), heard)
         };

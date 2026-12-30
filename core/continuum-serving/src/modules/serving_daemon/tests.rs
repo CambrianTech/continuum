@@ -551,6 +551,7 @@ pub(super) fn ready_snapshot() -> ServingSnapshot {
         lanes: 4,
         host_prompt_cache_mib: 0,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,

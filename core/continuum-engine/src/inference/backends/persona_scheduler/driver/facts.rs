@@ -11,7 +11,7 @@ impl Driver<'_, '_> {
     /// records, so the response never estimates a count the Core already has.
     pub(super) fn facts(turn: &Turn, generated: usize, end: super::super::TurnEnd, held: usize) -> super::super::TurnFacts {
         super::super::TurnFacts {
-            prompt_tokens: turn.prompt.len(),
+            prompt_tokens: turn.rows,
             held,
             reused_tokens: turn.spent.reused,
             generated,
@@ -29,7 +29,7 @@ impl Driver<'_, '_> {
             served: crate::inference::engine_turn::Served {
                 persona: turn.id.0,
                 one_off: !turn.tenure().resident(),
-                prompt_tokens: turn.prompt.len() as u64,
+                prompt_tokens: turn.rows as u64,
                 reused_tokens: turn.spent.reused as u64,
                 shared_prefix_tokens: turn.spent.shared_prefix_tokens as u64,
                 start: turn.spent.start,

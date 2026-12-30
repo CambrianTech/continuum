@@ -21,12 +21,12 @@ unsafe impl Sync for RowLayout {}
 
 impl VisualProjector {
     /// Called on the lane once, before handing the projector to its worker.
-    pub fn row_layout(&self, ctx: &mut Context<'_>) -> Result<RowLayout, MediaError> {
+    pub fn row_layout(&self, ctx: &Context<'_>) -> Result<RowLayout, MediaError> {
         let eye = &self.0.ctx;
-        if unsafe { sys::llama_get_model(ctx.as_ptr()) } != eye.model.as_ptr().cast_const() {
+        if unsafe { sys::llama_get_model(ctx.as_const_ptr()) } != eye.model.as_ptr().cast_const() {
             return Err(MediaError::BindingChanged);
         }
-        let shape = unsafe { sys::llama_device_rows_shape_for(ctx.as_ptr(), 1) };
+        let shape = unsafe { sys::llama_device_rows_shape_for(ctx.as_const_ptr(), 1) };
         if shape.dev.is_null() || shape.n_embd <= 0 {
             return Err(MediaError::InvalidRows);
         }
@@ -89,7 +89,8 @@ impl VisualProjector {
                 )
             };
             let frame = writer.as_mut().map(|w| sys::mtmd_frame {
-                write: Some(fill),
+                write: Some(super::permit::fill),
+                landed: Some(super::permit::landed),
                 user: std::ptr::from_mut(w).cast(),
             });
             // SAFETY: synchronous encode borrows this writer and the chunk until
@@ -202,41 +203,5 @@ pub(crate) fn retire(ctx: NonNull<sys::llama_context>, rows: &mut Option<Rows>) 
         } {
             *rows = None;
         }
-    }
-}
-
-unsafe extern "C" fn fill(
-    user: *mut std::ffi::c_void,
-    into: *const sys::mtmd_frame_target,
-) -> bool {
-    let Some(into) = (unsafe { into.as_ref() }) else {
-        return false;
-    };
-    let Some(backend) = NonNull::new(into.backend) else {
-        return false;
-    };
-    let Some(target) = NonNull::new(into.input) else {
-        return false;
-    };
-    if user.is_null() || into.mean.is_null() || into.stddev.is_null() {
-        return false;
-    }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let writer = &mut *user.cast::<Box<dyn super::FrameWriter>>();
-        writer.write(
-            backend,
-            target,
-            *into.mean.cast::<[f32; 3]>(),
-            *into.stddev.cast::<[f32; 3]>(),
-        )
-    }))
-    .unwrap_or(false)
-}
-
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn missing_target_refuses_before_touching_the_writer() {
-        assert!(!unsafe { super::fill(std::ptr::null_mut(), std::ptr::null()) });
     }
 }

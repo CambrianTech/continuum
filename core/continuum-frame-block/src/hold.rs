@@ -2,6 +2,7 @@
 //! until the device's work on it has landed (`continuum_pass::Kept`). No bytes move and nothing is bound twice: the
 //! pass reads the planes where the producer wrote them.
 
+use continuum_frame::{PlaneSpan, Region, SurfaceDesc};
 use continuum_host::mapped_region::Mapping;
 use continuum_pass::Kept;
 use continuum_pass::fit::{FitRefused, Framed, Plane};
@@ -21,21 +22,25 @@ pub enum Unheld {
     Fit(#[from] FitRefused),
 }
 
+/// `part` of a frame whose planes lie at `spans` of a mapping, as a fit reads them in the range that starts at `start`.
+pub(crate) fn framed(desc: &SurfaceDesc, spans: &[PlaneSpan], start: u64, part: Region) -> Result<Framed, Unheld> {
+    let mut planes = [Plane { offset: 0, stride: NonZeroU32::MIN }; 3];
+    let given = planes.get_mut(..spans.len()).ok_or(Unheld::Unbound)?;
+    for (plane, span) in given.iter_mut().zip(spans) {
+        let offset = span.offset.checked_sub(start).ok_or(Unheld::Unbound)?;
+        plane.offset = u32::try_from(offset).map_err(|_| Unheld::Unbound)?;
+        plane.stride = NonZeroU32::new(span.stride).ok_or(Unheld::Unbound)?;
+    }
+    Ok(Framed::of(desc, given, part)?)
+}
+
 impl<M: Mapping + 'static> Lease<M> {
-    /// This frame held for a fit (Codex): the fit indexes the leased range, not the base of the mapping, so a camera
-    /// moving between slots keeps the very same fitting geometry. The planes are rebased once, here, for every device.
-    pub fn for_fit(self, part: continuum_frame::Region) -> Result<(Kept<Self>, Framed), Unheld> {
+    /// The fit indexes the leased range, not the base of the mapping. A
+    /// camera moving between slots keeps the very same fitting geometry.
+    pub fn for_fit(self, part: Region) -> Result<(Kept<Self>, Framed), Unheld> {
         self.keep_with(|lease, start| {
             let frame = lease.frame();
-            let spans = frame.planes.spans();
-            let mut planes = [Plane { offset: 0, stride: NonZeroU32::MIN }; 3];
-            let given = planes.get_mut(..spans.len()).ok_or(Unheld::Unbound)?;
-            for (plane, span) in given.iter_mut().zip(spans) {
-                let offset = span.offset.checked_sub(start).ok_or(Unheld::Unbound)?;
-                plane.offset = u32::try_from(offset).map_err(|_| Unheld::Unbound)?;
-                plane.stride = NonZeroU32::new(span.stride).ok_or(Unheld::Unbound)?;
-            }
-            Ok(Framed::of(&frame.desc, given, part)?)
+            framed(&frame.desc, frame.planes.spans(), start, part)
         })
     }
 

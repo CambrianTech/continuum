@@ -232,7 +232,7 @@ impl AircPersonaConversation {
     /// owned the previous receiver is replaced with it).
     pub(super) async fn feed_events(
         &mut self,
-        rooms: &[Uuid],
+        initial: Option<Vec<(Uuid, String)>>,
     ) -> Option<
         impl futures::Stream<Item = Result<Arc<TranscriptEvent>, airc_lib::LiveLag>> + Send + 'static,
     > {
@@ -246,15 +246,12 @@ impl AircPersonaConversation {
         if !senses.tell(crate::persona::senses::Sensed::Admit(tx)).await {
             return None;
         }
-        let mut named = Vec::with_capacity(rooms.len());
-        for room in rooms {
-            let name = crate::persona::airc_citizen::room_name_by_id(*room)
-                .await
-                .unwrap_or_else(|| room.to_string()); // unwrap_or: an unnamed room is perceived under its id, never dropped
-            named.push((*room, name));
-        }
-        if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
-            return None;
+        // Only the prime belongs to this pump. Subsequent durable edges
+        // reach her thread and senses through the running membership watcher.
+        if let Some(named) = initial {
+            if !senses.tell(crate::persona::senses::Sensed::Joined(named)).await {
+                return None;
+            }
         }
         // Her standing board: her cards, so a verdict, a move or a review on one is perceived as
         // about her work, and the reviews that opened while she was away. Read BESIDE her join, never
@@ -286,11 +283,23 @@ impl AircPersonaConversation {
     /// attaches any new one, and her inbox is fed from the one feed alone (object model 5.7).
     /// An empty membership parks here. The existing epoch is also how this state resumes.
     pub(super) async fn refresh_membership(&mut self) -> Result<bool, String> {
-        let rooms = self
-            .runtime
-            .subscribed_rooms()
-            .await
-            .map_err(|e| format!("subscription set read failed: {e}"))?;
+        // Subscribe before reading. The chooser follows this independently of inbox demand.
+        let watch = self.mind.as_ref().filter(|_| self.rooms.is_none()).map(|mind| {
+            (mind.handle().clone(), self.runtime.membership_epoch())
+        });
+        let (rooms, initial) = if self.rooms.is_none() {
+            self.runtime.subscribed_activities().await.map(|named| {
+                let ids: Vec<_> = named.iter().map(|(id, _)| *id).collect();
+                (ids, Some(named))
+            })
+        } else {
+            self.runtime.subscribed_rooms().await.map(|ids| (ids, None))
+        }.map_err(|e| format!("subscription set read failed: {e}"))?;
+        if let Some((handle, epoch)) = watch {
+            if !handle.follow_channels(&self.runtime, epoch, &rooms).await {
+                return Err("channel chooser stopped during prime".into());
+            }
+        }
         let active = !rooms.is_empty();
         if active {
             // THE ONE FEED: the core's single attach per room, with its persisted cursor and
@@ -298,7 +307,7 @@ impl AircPersonaConversation {
             // beside it, and the 60 s store catch-up and timed re-open that patched that
             // subscription's silent deaths, retired with this (Cormac, 2026-10-04: "retire
             // together once this path is proven live").
-            match self.feed_events(&rooms).await {
+            match self.feed_events(initial).await {
                 Some(feed) => self.install_stream(feed),
                 None => self.stop_stream(),
             }

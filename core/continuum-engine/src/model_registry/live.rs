@@ -64,6 +64,21 @@ pub enum Availability {
     NotDownloaded,
 }
 
+/// A projector this node owes a model it serves, while it is not here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS, JsonSchema)]
+#[ts(
+    export,
+    export_to = "../../../protocol/typescript/model_registry/ProjectorOwed.ts"
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ProjectorOwed {
+    /// Being fetched: the model serves meanwhile, and sees when it comes.
+    Fetching,
+    /// The host answered that none is published for it, nor for the model it was made from: not asked again while this
+    /// core runs.
+    Unpublished,
+}
+
 /// What `models/try` learned by actually loading a model and running a smoke
 /// inference against it. Absent until verification runs; attached to the live
 /// status once it does. This is the "can we actually handle it?" record.
@@ -93,6 +108,8 @@ pub struct ModelStatus {
     pub availability: Availability,
     /// Last verification result, if `models/try` has run against this model.
     pub verified: Option<VerifyReport>,
+    /// `None`: its projector is here, or none was looked for.
+    pub projector: Option<ProjectorOwed>,
 }
 
 /// One model in the live universe: its static facts plus its runtime status.
@@ -156,6 +173,7 @@ impl ModelCatalog {
                     status: ModelStatus {
                         availability,
                         verified: None,
+                        projector: None,
                     },
                 },
             );
@@ -305,6 +323,15 @@ impl ModelCatalog {
         present
     }
 
+    /// Say what is owed of `id`'s projector (`None`: nothing).
+    pub fn projector_owed(&self, id: &str, owed: Option<ProjectorOwed>) {
+        self.mutate(|snap| {
+            if let Some(live) = snap.models.get_mut(id) {
+                live.status.projector = owed;
+            }
+        });
+    }
+
     /// Attach a verification result after `models/try` runs. Returns whether the
     /// model was present.
     pub fn attach_verification(&self, id: &str, report: VerifyReport) -> bool {
@@ -328,16 +355,11 @@ fn seed_availability(model: &Model, reg: &Registry) -> Availability {
     let kind = reg
         .provider(&model.provider)
         .map(|p| p.kind)
-        .unwrap_or_default();
+        .unwrap_or_default(); // unwrap_or_default: a row whose provider is not declared is judged as the default kind
     match kind {
         ProviderKind::Cloud => Availability::Ready,
         ProviderKind::Local => {
-            let on_disk = model
-                .gguf_local_path
-                .as_ref()
-                .map(|p| p.exists())
-                .unwrap_or(false);
-            if on_disk {
+            if model.gguf_local_path.as_ref().is_some_and(|path| path.exists()) {
                 Availability::Ready
             } else {
                 Availability::NotDownloaded
@@ -400,6 +422,7 @@ mod tests {
             ModelStatus {
                 availability: Availability::Ready,
                 verified: None,
+                projector: None,
             },
         );
 

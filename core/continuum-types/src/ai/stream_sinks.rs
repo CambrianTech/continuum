@@ -49,8 +49,38 @@ where
     }
 }
 
-fn sinks() -> &'static DashMap<Uuid, UnboundedSender<GenerationChunk>> {
-    static SINKS: OnceLock<DashMap<Uuid, UnboundedSender<GenerationChunk>>> = OnceLock::new();
+/// Bytes that came with a request, read where whoever received them still holds them.
+#[derive(Clone)]
+pub struct Beside(std::sync::Arc<dyn AsRef<[u8]> + Send + Sync>);
+
+impl Beside {
+    pub fn held(by: impl AsRef<[u8]> + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(by))
+    }
+}
+
+impl std::ops::Deref for Beside {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        (*self.0).as_ref()
+    }
+}
+
+impl std::fmt::Debug for Beside {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.len())
+    }
+}
+
+/// What a wire hop hands the command that generates, beside its params.
+pub struct Hop {
+    pub sink: UnboundedSender<GenerationChunk>,
+    /// Bytes that came beside the request (a turn's camera views), whole and unread. Most requests bring none.
+    pub beside: Beside,
+}
+
+fn sinks() -> &'static DashMap<Uuid, Hop> {
+    static SINKS: OnceLock<DashMap<Uuid, Hop>> = OnceLock::new();
     SINKS.get_or_init(DashMap::new)
 }
 
@@ -66,16 +96,16 @@ impl Drop for StreamSinkGuard {
     }
 }
 
-/// Register the sink a command should stream into when its params carry
+/// Register what a command should stream into, and what came beside it, when its params carry
 /// `streamId == stream_id`. Held for the life of the call.
-pub fn register(stream_id: Uuid, sink: UnboundedSender<GenerationChunk>) -> StreamSinkGuard {
-    sinks().insert(stream_id, sink);
+pub fn register(stream_id: Uuid, hop: Hop) -> StreamSinkGuard {
+    sinks().insert(stream_id, hop);
     StreamSinkGuard { stream_id }
 }
 
-/// The sink registered for `stream_id`, taken exactly once — the command that
+/// The hop registered for `stream_id`, taken exactly once — the command that
 /// generates is the one consumer. `None` when no hop registered (a plain call).
-pub fn take(stream_id: Uuid) -> Option<UnboundedSender<GenerationChunk>> {
+pub fn take(stream_id: Uuid) -> Option<Hop> {
     sinks().remove(&stream_id).map(|(_, s)| s)
 }
 
@@ -171,10 +201,11 @@ mod tests {
     fn a_registered_sink_is_taken_once_and_a_dropped_guard_clears_it() {
         let id = Uuid::new_v4();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-        let guard = register(id, tx);
+        let guard = register(id, Hop { sink: tx, beside: Beside::held([7]) });
         assert_eq!(stream_id_of(&serde_json::json!({ "streamId": id.to_string() })), Some(id));
         assert_eq!(stream_id_of(&serde_json::json!({ "model": "qwen" })), None);
-        let taken = take(id).expect("registered"); // JUSTIFIED: the invariant under test
+        let Hop { sink: taken, beside } = take(id).expect("registered"); // JUSTIFIED: the invariant under test
+        assert_eq!(beside[..], [7], "what came beside the request reaches the command that runs it");
         assert!(take(id).is_none(), "taken exactly once");
         taken.send(GenerationChunk::Token("hi".into())).expect("receiver open"); // JUSTIFIED: the invariant under test
         drop(taken);
@@ -183,7 +214,7 @@ mod tests {
 
         let id2 = Uuid::new_v4();
         let (tx2, mut rx2) = tokio::sync::mpsc::unbounded_channel::<GenerationChunk>();
-        let guard2 = register(id2, tx2);
+        let guard2 = register(id2, Hop { sink: tx2, beside: Beside::held([]) });
         drop(guard2);
         assert!(take(id2).is_none(), "the guard cleared the untaken entry");
         assert!(

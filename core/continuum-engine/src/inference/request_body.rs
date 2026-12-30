@@ -295,12 +295,49 @@ pub(crate) fn wire_messages_marking(
     provider: &str,
     mark: Option<usize>,
 ) -> (Vec<Value>, Option<usize>) {
+    wire_with_origins(messages, system_prompt, Served { vision: vision_native.into(), audio: audio_native.into(), provider, mark }, |_, _| {})
+}
+
+/// Whether a served model takes what a sense brings itself, or is told of it in words.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Takes {
+    Itself,
+    Told,
+}
+
+impl From<bool> for Takes {
+    fn from(native: bool) -> Self {
+        if native { Self::Itself } else { Self::Told }
+    }
+}
+
+/// Who the messages are laid out for: what the model takes itself, the provider it is asked through, and the input
+/// message whose place on the wire is wanted (`mark`, [`wire_messages_marking`]).
+#[derive(Clone, Copy)]
+pub(crate) struct Served<'p> {
+    pub vision: Takes,
+    pub audio: Takes,
+    pub provider: &'p str,
+    pub mark: Option<usize>,
+}
+
+/// Report (input index, wire index) at emission, including observations that
+/// follow a group of tool results. A system prompt has no input occurrence.
+/// No provenance enters JSON. Callers without a consumer allocate no index.
+pub(crate) fn wire_with_origins(
+    messages: &[ChatMessage],
+    system_prompt: Option<&str>,
+    served: Served<'_>,
+    mut emitted: impl FnMut(usize, usize),
+) -> (Vec<Value>, Option<usize>) {
+    let Served { vision, audio, provider, mark } = served;
+    let (vision_native, audio_native) = (vision == Takes::Itself, audio == Takes::Itself);
     // Pre-size: one wire message per input message + the optional system
     // prompt. The common text path lands exactly; tool-result turns push a
     // few extra and realloc once. Runs on every inference call — no
     // grow-from-zero reallocation on the hot path.
     let mut result = Vec::with_capacity(messages.len() + usize::from(system_prompt.is_some()));
-    let mut observations = Vec::new();
+    let mut observations: Vec<(usize, Value)> = Vec::new();
 
     // Add system prompt if provided
     if let Some(sys) = system_prompt {
@@ -321,10 +358,14 @@ pub(crate) fn wire_messages_marking(
             if parts.iter().any(|p| matches!(p, ContentPart::ToolResult { .. }))
                 && !parts.iter().any(|p| matches!(p, ContentPart::ToolUse { .. })));
         if !is_tool_reply {
-            result.append(&mut observations);
+            for (source, observation) in observations.drain(..) {
+                emitted(source, result.len());
+                result.push(observation);
+            }
         }
         match &msg.content {
             MessageContent::Text(text) => {
+                emitted(index, result.len());
                 result.push(json!({
                     "role": msg.role,
                     "content": text
@@ -358,6 +399,7 @@ pub(crate) fn wire_messages_marking(
                         })
                         .collect();
 
+                    emitted(index, result.len());
                     result.push(json!({
                         "role": "assistant",
                         "content": if text_content.is_empty() { Value::Null } else { Value::String(text_content) },
@@ -372,6 +414,7 @@ pub(crate) fn wire_messages_marking(
                             ..
                         } = part
                         {
+                            emitted(index, result.len());
                             result.push(json!({
                                 "role": "tool",
                                 "tool_call_id": tool_use_id,
@@ -411,11 +454,11 @@ pub(crate) fn wire_messages_marking(
                                         "image_url": { "url": url }
                                     }))
                                 } else {
-                                    image.base64.as_ref().map(|b64| json!({
+                                    image.data.as_ref().map(|b64| json!({
                                         "type": "image_url",
                                         "image_url": {
                                             "url": format!("data:{};base64,{}",
-                                                image.mime_type.as_deref().unwrap_or("image/png"), b64) // unwrap_or: an image that declares no MIME type is labeled image/png, as this path always has
+                                                image.mime_type.as_deref().unwrap_or("image/png"), b64.for_wire()) // unwrap_or: an image that declares no MIME type is labeled image/png, as this path always has
                                         }
                                     }))
                                 }
@@ -435,8 +478,9 @@ pub(crate) fn wire_messages_marking(
                             "content": content
                         });
                         if has_tool_result {
-                            observations.push(observation);
+                            observations.push((index, observation));
                         } else {
+                            emitted(index, result.len());
                             result.push(observation);
                         }
                     }
@@ -448,7 +492,10 @@ pub(crate) fn wire_messages_marking(
     if mark == Some(messages.len()) {
         marked = Some(result.len());
     }
-    result.append(&mut observations);
+    for (source, observation) in observations.drain(..) {
+        emitted(source, result.len());
+        result.push(observation);
+    }
     (result, marked)
 }
 
@@ -715,6 +762,15 @@ mod tests {
         // The next act's view appends another reply to the same group, then a new tail.
         let next_act = [text("user", "note"), reply("call-1"), reply("call-2"), text("user", "ask again")];
         let (next, _) = wire_messages_marking(&next_act, Some("system"), true, true, "test", Some(3));
+        // The second reply moves ahead of the first observation. Identical
+        // observation text cannot tell us which occurrence each belongs to.
+        let mut origins = Vec::new();
+        let (traced, boundary) = wire_with_origins(&next_act, Some("system"), Served { vision: Takes::Itself, audio: Takes::Itself, provider: "test", mark: Some(3) }, |input, wire| {
+            origins.push((input, wire));
+        });
+        assert_eq!(traced, next);
+        assert_eq!(boundary, Some(4));
+        assert_eq!(origins, [(0, 1), (1, 2), (2, 3), (1, 4), (2, 5), (3, 6)]);
         assert_eq!(wire[..3], next[..3], "the prefix the view end names is resent byte for byte");
         assert_ne!(wire[3], next[3], "the held observation is not part of it");
         assert_eq!(wire_messages_marking(&this_act, None, true, true, "test", Some(3)).1, Some(4), "every message is view");

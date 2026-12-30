@@ -22,6 +22,8 @@ pub enum RegionRefusal {
     /// The node's one grant owner has no room for `bytes` on `tier` now: a claim it refused, never an allocator's.
     #[error("the board has no room for {bytes} bytes on {tier:?}")]
     NoRoom { bytes: usize, tier: TierKind },
+    #[error("{tier:?} is a device's own memory: no host bytes are charged to it")]
+    NotHost { tier: TierKind },
     #[error("the mapping was refused: {0}")]
     Mapping(#[from] std::io::Error),
 }
@@ -78,6 +80,34 @@ pub trait Regions: Send + Sync {
     /// allocates itself ([`crate::Hold`]). Asked before the allocation: `NoRoom` means nothing was allocated
     /// and nothing is held. `Empty` for zero bytes.
     fn held(&self, bytes: usize) -> Result<crate::Hold, RegionRefusal>;
+
+    /// Working memory: at least `bytes`, page-aligned and whole pages, charged to this tier like any region, and with
+    /// nothing on the drive, because what is in it is made again rather than kept (a frame's rows, a layout's tables): a
+    /// full drive takes nobody's sight. When the tier has no room now, the same bytes lie on the drive as a region's
+    /// do, pageable, so tight memory does not take it either.
+    fn working(&self, bytes: usize) -> Result<Region, RegionRefusal> {
+        let page = continuum_host::page::size()?;
+        let bytes = bytes.checked_next_multiple_of(page).ok_or(RegionRefusal::Layout { bytes, align: page })?;
+        match self.held(bytes) {
+            // host bytes are charged where they lie, never to a device's own memory
+            Ok(hold) if hold.tier() == TierKind::Vram => Err(RegionRefusal::NotHost { tier: hold.tier() }),
+            Ok(hold) => Ok(Region::host(hold.tier(), bytes, page)?.claimed(Box::new(hold))),
+            Err(RegionRefusal::NoRoom { .. }) => self.region(bytes),
+            Err(refused) => Err(refused),
+        }
+    }
+}
+
+/// A hold's bytes stay on the tier it was taken on.
+impl Claim for crate::Hold {
+    fn reserve(&mut self, to: crate::Placement) -> Result<(), ClaimRefused> {
+        match to == crate::Placement::Resident(self.tier()) {
+            true => Ok(()),
+            false => Err(ClaimRefused { to }),
+        }
+    }
+    fn moved(&mut self, _: crate::Placement) {}
+    fn unreserved(&mut self, _: crate::Placement) {}
 }
 
 // SAFETY: a region's memory is at one address and of one length from the day it is made until it drops

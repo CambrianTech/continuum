@@ -17,6 +17,37 @@ pub(super) struct MindWakeState {
     pub(super) continuing: Option<Option<uuid::Uuid>>,
 }
 
+impl MindWakeState {
+    /// Only a line which can also arrive via the inbox needs its recheck.
+    /// A view is already available, and was selected by her own senses.
+    fn perceive(&mut self, activity: uuid::Uuid, camera: Option<uuid::Uuid>) -> Wake {
+        if camera.is_some() {
+            if self.perceive_recheck.is_some_and(|(_, room)| room == activity) {
+                self.perceive_recheck = None;
+            }
+            return Wake::Mind { why: "perceive", room: Some(activity) };
+        }
+        self.perceive_recheck = Some((tokio::time::Instant::now() + PERCEIVE_SETTLE, activity));
+        Wake::Idle
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_ready_camera_never_waits_for_a_chat_echo_or_erases_another_rooms_recheck() {
+    let mut mind = MindWakeState::default();
+    let room = uuid::Uuid::from_u128(3);
+    let studio = uuid::Uuid::from_u128(4);
+    let notice = uuid::Uuid::from_u128(5);
+    assert!(matches!(mind.perceive(room, None), Wake::Idle));
+    let pending = mind.perceive_recheck;
+    assert!(pending.is_some());
+    assert!(matches!(mind.perceive(studio, Some(notice)), Wake::Mind { room: Some(id), .. } if id == studio));
+    assert_eq!(mind.perceive_recheck, pending);
+    assert!(matches!(mind.perceive(room, Some(uuid::Uuid::from_u128(6))), Wake::Mind { room: Some(id), .. } if id == room));
+    assert!(mind.perceive_recheck.is_none());
+}
+
 /// What a per-iteration step tells the loop to do next.
 pub(super) enum LoopStep {
     Continue,
@@ -73,23 +104,22 @@ pub(super) async fn await_wake(
         _ = std::future::ready(()), if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced => {
             Wake::Mind { why: "continuing", room: mind.continuing.take().flatten() }
         },
+        // An input refused for capacity is retried when its capacity owner frees.
+        message = deferred_input.when_capacity_frees() => Wake::Retry(message),
         // Her mind's wake is read when she is free and not quiesced: an unread change waits in
         // the state (never lost, never queued) until then.
-        calls = next_calling(&mut mind.calling), if deferred_input.permits_self_tick() && !quiesced => match calls {
-            Some(Calls::Perceive { activity, .. }) => {
-                mind.perceive_recheck = Some((tokio::time::Instant::now() + PERCEIVE_SETTLE, activity));
-                Wake::Idle
-            }
-            Some(taken @ (Calls::Continuation { .. } | Calls::Resume)) => {
+        calls = next_calling(&mut mind.calling, deferred_input), if !quiesced => match calls {
+            Some((Calls::Perceive { activity, .. }, camera)) => mind.perceive(activity, camera),
+            Some((taken @ (Calls::Continuation { .. } | Calls::Resume), _)) => {
                 let why = if taken == Calls::Resume { "resume" } else { "continuation" };
                 her_senses_took(me, taken).await;
                 Wake::Mind { why, room: her_continuation_room(me, (opts.now_ms)()) }
             }
             // Her own time: no room is implied; the turn starts from her whole view.
-            Some(Calls::Own) => Wake::Mind { why: "own", room: None },
+            Some((Calls::Own, _)) => Wake::Mind { why: "own", room: None },
             None => Wake::Idle,
         },
-        _ = sleep_until_some(mind.perceive_recheck.map(|(at, _)| at)), if deferred_input.permits_self_tick() && !quiesced => {
+        _ = sleep_until_some(mind.perceive_recheck.filter(|(_, room)| deferred_input.permits_perception(*room)).map(|(at, _)| at)), if !quiesced => {
             let activity = mind.perceive_recheck.take().map(|(_, a)| a);
             let still_pending = |a| mind.calling.as_ref().and_then(|c| c.latest()).is_some_and(|c| c.value.pending.contains(&a));
             match activity {
@@ -97,8 +127,6 @@ pub(super) async fn await_wake(
                 _ => Wake::Idle,
             }
         },
-        // An input refused for capacity is retried when its capacity owner frees.
-        message = deferred_input.when_capacity_frees() => Wake::Retry(message),
     };
     mind.woke_since_retry = !matches!(wake, Wake::Retry(_));
     (wake, pending_before_wake)

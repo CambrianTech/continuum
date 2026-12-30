@@ -3,17 +3,14 @@ import type { ImageArtifact } from "../media/ImageArtifact";
 
 export type VisionLookParams = { 
 /**
- * Path to the image file to look at (png/jpg/gif/webp/bmp), as you would
- * pass it to code/read.
+ * Workspace path (PNG, JPEG, GIF, WebP or BMP).
  */
 file_path: string, 
 /**
- * A retained capture reference, usable after its pixels leave the transcript.
- * Supply this OR file_path. Reads verify digest and byte length.
+ * Retained capture, verified by digest and size.
  */
 artifact?: ImageArtifact, 
 /**
- * Optional: what to focus on ("count the shapes", "read the chart title").
- * Omit for a general description.
+ * Optional question, e.g. "What is the chart title?"
  */
 focus?: string, };

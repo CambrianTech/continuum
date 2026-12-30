@@ -31,13 +31,15 @@ use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, S
 
 pub(crate) mod frame; // where a frame's planes lie, and the samples a part covers
 pub mod native;
+mod packed; // a part of a frame on its own, for one that leaves its node
+pub use packed::Packed;
 pub mod planes; // luma and chroma made colour at the projector's size
 mod queued; // the fit as an owned submission that nobody waits on
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Landed, Submission, Unqueued};
+pub use queued::{Landed, Rows, Submission, Unqueued};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
@@ -46,6 +48,20 @@ use planes::{DownPlanes, PlaneParams};
 pub struct Norm {
     pub mean: [f32; 3],
     pub std: [f32; 3],
+}
+
+impl Norm {
+    /// Both the projector descriptor and the plan use this test before
+    /// comparing a cache key or constructing a normalization table.
+    pub fn validate(self) -> Result<(), FitRefused> {
+        if self.mean.iter().all(|v| v.is_finite())
+            && self.std.iter().all(|v| v.is_finite() && *v > 0.0)
+        {
+            Ok(())
+        } else {
+            Err(FitRefused::Normalization)
+        }
+    }
 }
 
 /// How a fitted frame's three colours lie.
@@ -162,6 +178,8 @@ impl Kernel for Down {
 /// Why a frame was not fitted.
 #[derive(Debug, thiserror::Error)]
 pub enum FitRefused {
+    #[error("frame normalization requires finite means and positive finite deviations")]
+    Normalization,
     #[error("no region for the fitting: {0}")]
     Region(#[from] RegionRefusal),
     #[error(transparent)]
@@ -245,6 +263,7 @@ pub struct Plan {
 
 impl Plan {
     pub fn new(regions: &dyn Regions, framed: Framed, target: Target) -> Result<Self, FitRefused> {
+        target.norm.validate()?;
         let (part, turn) = (framed.covered(), framed.rotation);
         let (wide, tall) = (target.width.get(), target.height.get());
         let fitted = target.channels.lies(wide, tall)?;
@@ -300,7 +319,7 @@ impl Plan {
         };
         let bytes = |count: u64| usize::try_from(count).map_err(|_| FitRefused::TooLarge);
         let table_bytes = words.0.len().checked_mul(4).ok_or(FitRefused::TooLarge)?;
-        let mut tables = regions.region(table_bytes)?;
+        let mut tables = regions.working(table_bytes)?;
         // made once per layout, a few kilobytes
         for (stored, word) in tables.as_mut_slice().chunks_exact_mut(4).zip(&words.0) {
             stored.copy_from_slice(&word.to_ne_bytes());
@@ -342,7 +361,7 @@ impl Plan {
 
     /// The resource owner supplies the working tier for this submission.
     pub fn working(self: &std::sync::Arc<Self>, regions: &dyn Regions) -> Result<Fitting, FitRefused> {
-        Ok(Fitting { plan: self.clone(), working: crate::Addressed::new(regions.region(self.working_bytes)?) })
+        Ok(Fitting { plan: self.clone(), working: crate::Addressed::new(regions.working(self.working_bytes)?) })
     }
 }
 
@@ -927,7 +946,3 @@ mod tests {
         assert!(matches!(made(start..end), Err(Refused::NotAddressable(crate::NotAddressable::PastItsMapping))), "a range that ends before it starts");
     }
 }
-
-
-
-

@@ -375,6 +375,11 @@ impl crate::persona::airc_citizen::AircCitizen for PersonaAircRuntime {
             .collect())
     }
 
+    async fn subscribed_activities(&self) -> Result<Vec<(Uuid, String)>, AircError> {
+        let set = self.airc.subscription_set().await?;
+        Ok(set.all().map(|sub| (sub.as_room().channel.as_uuid(), sub.name.to_string())).collect())
+    }
+
     async fn subscribed_tip(&self) -> Result<Option<u64>, AircError> {
         Ok(self.airc.latest_subscribed_cursor().await?.map(|cursor| cursor.lamport))
     }

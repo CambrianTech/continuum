@@ -60,9 +60,9 @@ impl MediaPerceptionSource {
             // A source announcement is not a claim that a model saw the pixels.
             return Some(RagItem::whole(
                 format!("{}/{}", source.call, source.track),
-                format!("[camera available: {who}]"),
+                format!("[camera available: {who} — activity/open kind=camera channel={}]", continuum_base::shown_text::shown_text(&source.track)),
                 serde_json::json!({"participant":source.participant.as_ref(), "track":source.track.as_ref(), "call":source.call}),
-            ).with_pointer(format!("[{who} — {LOOK_COMMAND}]")));
+            ).with_pointer(format!("[{who} — activity/open kind=camera]")));
         }
         let has_ok_thumbnail = matches!(p.thumbnail.as_deref(), Some(Ok(_)));
         let content = match p.description.as_deref() {
@@ -235,6 +235,7 @@ mod tests {
         assert_eq!(a.metadata, b.metadata);
         assert_eq!(a.pointer, b.pointer);
         assert!(!a.content.contains("seeing"));
+        assert!(a.content.contains("activity/open kind=camera channel=camera"));
     }
     // what this catches: a resolved percept becomes one "[seeing …] <desc>" item keyed by
     // participant with a summary and a pointer; wrong persona gets nothing. The core

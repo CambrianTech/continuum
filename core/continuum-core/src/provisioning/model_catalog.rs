@@ -165,6 +165,9 @@ pub enum CatalogError {
     /// be pinned to it. An abbreviated one is refused too: it does not name one commit for good.
     #[error("{repo} reported a head that is not a whole 40-digit commit id")]
     NoRevision { repo: RepoName },
+    /// Neither the repo, nor any published quantization of the model it was made from, carries a projector.
+    #[error("no projector is published for {repo} or for the model it was made from")]
+    NoProjector { repo: RepoName },
 }
 
 /// The resolved decision of what to download for a model repo on this machine: the exact
@@ -325,13 +328,91 @@ pub async fn plan_model_fetch(
         repo: snapshot.repo.clone(),
         budget,
     })?;
-    Ok(ModelFetchPlan {
-        url: resolve_file_url(&snapshot.repo, &snapshot.revision, &pick.filename),
-        filename: pick.filename.clone(),
-        size_bytes: pick.size_bytes,
-        sha256: pick.sha256,
-        quant: pick.quant(),
-    })
+    Ok(ModelFetchPlan::of(&snapshot, pick))
+}
+
+impl ModelFetchPlan {
+    /// `pick` of `snapshot`, at the revision that listed it.
+    fn of(snapshot: &RepoSnapshot, pick: &GgufCandidate) -> Self {
+        Self {
+            url: resolve_file_url(&snapshot.repo, &snapshot.revision, &pick.filename),
+            filename: pick.filename.clone(),
+            size_bytes: pick.size_bytes,
+            sha256: pick.sha256,
+            quant: pick.quant(),
+        }
+    }
+}
+
+/// The projector a listing carries: the smallest, since every form of one projector gives a mind the same picture to
+/// within its rounding, and it is held beside the weights for as long as they serve.
+fn projector_in(ggufs: &[GgufCandidate]) -> Option<&GgufCandidate> {
+    ggufs.iter().filter(|file| file.filename.to_lowercase().contains("mmproj")).min_by_key(|file| file.size_bytes)
+}
+
+#[derive(serde::Deserialize)]
+struct HfModel {
+    id: String,
+}
+
+#[derive(serde::Deserialize)]
+struct HfCard {
+    #[serde(rename = "cardData")]
+    card: Option<HfCardData>,
+}
+
+#[derive(serde::Deserialize)]
+struct HfCardData {
+    base_model: Option<OneOrMany>,
+}
+
+/// A card names the model it was made from as one name, or as a list for a merge.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum OneOrMany {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl OneOrMany {
+    /// The one model it was made from: a merge of several has no projector of its own to name.
+    fn only(self) -> Option<String> {
+        match self {
+            Self::One(name) => Some(name),
+            Self::Many(names) => match names.as_slice() {
+                [only] => Some(only.clone()),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// The projector for the model `repo` publishes: its own, or that of the model it was made from, whose image encoder and
+/// width a fine-tune keeps. A forged or pruned model publishes its language weights alone (the IntelMac, 2026-12-29:
+/// two minds with no sight beside `Qwen3.5-4B`'s projector, published by others).
+pub async fn plan_projector_fetch(client: &reqwest::Client, repo: &str) -> Result<ModelFetchPlan, CatalogError> {
+    let own = list_repo_ggufs(client, repo).await?;
+    if let Some(pick) = projector_in(&own.ggufs) {
+        return Ok(ModelFetchPlan::of(&own, pick));
+    }
+    let nothing = || CatalogError::NoProjector { repo: RepoName::of(repo) };
+    let card: HfCard = hf_api_json(client, &own.repo, &format!("https://huggingface.co/api/models/{}", own.repo)).await?;
+    let base = card.card.and_then(|card| card.base_model).and_then(OneOrMany::only).ok_or_else(nothing)?;
+    let base = normalize_repo(&base);
+    // every published quantization of the base, the most used first, as the host lists them
+    let made_from = format!("https://huggingface.co/api/models?filter=base_model:quantized:{base}&sort=downloads&direction=-1");
+    let siblings: Vec<HfModel> = hf_api_json(client, &base, &made_from).await?;
+    for sibling in siblings {
+        let listed = match list_repo_ggufs(client, &sibling.id).await {
+            Ok(listed) => listed,
+            Err(wait @ CatalogError::RateLimited { .. }) => return Err(wait),
+            Err(_unreadable) => continue, // a gated or malformed repository is not the only publisher
+        };
+        if let Some(pick) = projector_in(&listed.ggufs) {
+            return Ok(ModelFetchPlan::of(&listed, pick));
+        }
+    }
+    Err(nothing())
 }
 
 /// A capability served by a LADDER of model sizes (coder 7B → 14B → 32B). The gas pedal
@@ -450,8 +531,35 @@ pub async fn provision_model(
 ) -> Result<std::path::PathBuf, ProvisionModelError> {
     let plan = plan_model_fetch(client, repo, total_memory_bytes, mode).await?;
     let dest = dest_dir.join(&plan.filename);
+    place(downloader, plan, Placed { repo, dest }, progress).await
+}
+
+/// Fetch the projector of the model `repo` publishes to `dest` ([`plan_projector_fetch`]).
+pub async fn provision_projector(
+    client: &reqwest::Client,
+    downloader: &continuum_fetch::Downloader,
+    projector: Placed<'_>,
+    progress: &dyn continuum_fetch::ProgressSink,
+) -> Result<std::path::PathBuf, ProvisionModelError> {
+    let plan = plan_projector_fetch(client, projector.repo).await?;
+    place(downloader, plan, projector, progress).await
+}
+
+/// What is fetched for which repository, and the file it becomes.
+pub struct Placed<'a> {
+    pub repo: &'a str,
+    pub dest: std::path::PathBuf,
+}
+
+/// Download, verify and place `plan`, where its volume keeps room.
+async fn place(
+    downloader: &continuum_fetch::Downloader,
+    plan: ModelFetchPlan,
+    Placed { repo, dest }: Placed<'_>,
+    progress: &dyn continuum_fetch::ProgressSink,
+) -> Result<std::path::PathBuf, ProvisionModelError> {
     if !dest.exists() {
-        let Some(volume) = crate::system_resources::DiskPressureMonitor::volume_for(dest_dir) else {
+        let Some(volume) = dest.parent().and_then(crate::system_resources::DiskPressureMonitor::volume_for) else {
             return Err(ProvisionModelError::DiskUnmeasured { dest });
         };
         if !has_room(volume.total_bytes.saturating_sub(volume.available_bytes), volume.total_bytes, plan.size_bytes) {
@@ -538,6 +646,39 @@ mod tests {
             select_best_fit(&float_only, 20_000).unwrap().filename,
             "m-f16.gguf"
         );
+    }
+
+    // what this catches: a model served beside a projector file it holds for as long as it serves, taken in the largest
+    // form published; or its weights taken for one.
+    #[test]
+    fn a_projector_is_the_smallest_form_published_and_never_the_weights() {
+        let files = [
+            GgufCandidate::new("Qwen3.5-4B-Q2_K.gguf", 10, digest()),
+            GgufCandidate::new("mmproj-F32.gguf", 1_334, digest()),
+            GgufCandidate::new("mmproj-F16.gguf", 672, digest()),
+            GgufCandidate::new("mmproj-BF16.gguf", 675, digest()),
+        ];
+        assert_eq!(projector_in(&files).map(|file| file.filename.as_str()), Some("mmproj-F16.gguf"));
+        assert_eq!(projector_in(&files[..1]), None);
+    }
+
+    // what this catches: a merge of several models given the projector of one of them.
+    #[test]
+    fn a_projector_is_looked_for_through_the_one_model_it_was_made_from() {
+        let base = |card: &str| serde_json::from_str::<HfCard>(card).expect("test: a card").card.and_then(|card| card.base_model).and_then(OneOrMany::only);
+        assert_eq!(base(r#"{"cardData":{"base_model":"Qwen/Qwen3.5-4B"}}"#).as_deref(), Some("Qwen/Qwen3.5-4B"));
+        assert_eq!(base(r#"{"cardData":{"base_model":["Qwen/Qwen3.5-4B"]}}"#).as_deref(), Some("Qwen/Qwen3.5-4B"));
+        assert_eq!(base(r#"{"cardData":{"base_model":["a/x","b/y"]}}"#), None);
+        assert_eq!(base(r#"{"cardData":{}}"#), None);
+    }
+
+    // The forged model this Mac serves, against the live host: the plan alone, nothing downloaded.
+    #[tokio::test]
+    #[ignore = "asks huggingface.co; run explicitly"]
+    async fn a_forged_model_finds_the_projector_of_the_model_it_was_made_from() {
+        let plan = plan_projector_fetch(&reqwest::Client::new(), "continuum-ai/qwen3.5-4b-code-forged-GGUF").await.expect("test: a projector is published");
+        eprintln!("{} {} bytes from {}", plan.filename, plan.size_bytes, plan.url);
+        assert!(plan.filename.to_lowercase().contains("mmproj") && plan.url.contains("Qwen3.5-4B"));
     }
 
     // what this catches: the gguf_hint → repo → file-URL derivation (host/scheme stripped,

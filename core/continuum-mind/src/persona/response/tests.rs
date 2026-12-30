@@ -134,7 +134,7 @@ fn vision_model_receives_native_image_part() {
     }
     match &parts[1] {
         ContentPart::Image { image } => {
-            assert_eq!(image.base64.as_deref(), Some("PNG_BASE64_DATA"));
+            assert_eq!(image.data.as_ref().map(|data| data.for_wire()).as_deref(), Some("PNG_BASE64_DATA"));
             assert_eq!(image.mime_type.as_deref(), Some("image/png"));
         }
         _ => panic!("second part should be the image"),

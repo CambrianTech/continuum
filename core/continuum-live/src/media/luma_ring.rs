@@ -20,11 +20,38 @@ use super::rings::{Ask, Kind, Publication, RingEdge, RingRefused, Rings};
 /// The kind of ring a camera's recent luma is.
 pub struct Luma;
 
+/// A single rendezvous per publication, only while a look awaits full planes.
+/// No reader owns a frame, and closing the ring closes the outstanding edge.
+#[derive(Default)]
+pub struct Full(Option<continuum_sage::component::Source<continuum_frame::FrameId>>);
+
+impl Rings<Luma> {
+    pub(super) fn next_surface(&self, of: &Publication, opening: Opening) -> Option<continuum_flow::dataflow::Reader<continuum_frame::FrameId>> {
+        let rings = self.rings.lock();
+        let recent = rings.get(of).filter(|r| r.ring.opened_by == opening)?;
+        let mut full = recent.beside.lock();
+        let source = full.0.get_or_insert_with(|| continuum_sage::component::Source::unnamed(
+            continuum_flow::dataflow::TopicName("live/camera/surface"), "live.camera.surface",
+        ));
+        Some(source.reader())
+    }
+
+    /// Only after every offered viewer can acquire it. Notify outside the index lock.
+    pub(super) fn delivered(&self, of: &Publication, opening: Opening, id: continuum_frame::FrameId) {
+        let waiting = self.rings.lock().get(of)
+            .filter(|r| r.ring.opened_by == opening)
+            .and_then(|r| r.beside.lock().0.take());
+        if let Some(mut edge) = waiting {
+            edge.say(id);
+        }
+    }
+}
+
 impl Kind for Luma {
     type Note = LumaNote;
     type Reader = LumaReader;
     type Held = LumaHeld;
-    type Beside = ();
+    type Beside = Full;
     type Clock = ();
     const CHANNEL: ChannelKind = ChannelKind::Camera;
 

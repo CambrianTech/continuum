@@ -48,6 +48,8 @@ use crate::routing::{
     AircCommandRequest, AircCommandResponse, CallerIdentity, CommandUri, HEADER_COMMAND_STATUS,
 };
 use crate::runtime::{CommandExecutor, CommandResult};
+use continuum_airc_protocol::beside::Carried;
+use crate::ai::stream_sinks::Beside;
 
 mod ingress_contract;
 mod served_generations;
@@ -85,6 +87,8 @@ pub struct CommandRequestHandler {
 pub struct AdmittedCommand {
     pub frame: Arc<dyn AddressedFrame>,
     pub request: AircCommandRequest,
+    /// The bytes that came beside the request, for the command that runs it (`stream_sinks::Hop`).
+    pub beside: Beside,
     /// The capability tags a presented grant was VERIFIED to confer (against the
     /// authenticated sender key), threaded into the gate.
     pub verified_capabilities: Vec<String>,
@@ -149,11 +153,23 @@ fn presented_grant(
 }
 
 /// The payload, decoded only after the contract admitted the frame.
-fn decode_request(frame: &dyn AddressedFrame) -> Result<AircCommandRequest, IngressRefusal> {
-    let Body::Json(value) = frame.body() else {
-        return Err(IngressRefusal::MalformedRequest);
-    };
-    serde::Deserialize::deserialize(value).map_err(|_| IngressRefusal::MalformedRequest)
+fn decode_request(frame: &dyn AddressedFrame) -> Result<Carried<'_>, IngressRefusal> {
+    Carried::from_body(frame.body()).map_err(|_| IngressRefusal::MalformedRequest)
+}
+
+/// The first `len` bytes of a frame's body, which the frame keeps: where a request's bytes lie.
+struct InFrame {
+    frame: Arc<dyn AddressedFrame>,
+    len: usize,
+}
+
+impl AsRef<[u8]> for InFrame {
+    fn as_ref(&self) -> &[u8] {
+        match self.frame.body() {
+            Body::Binary(bytes) => bytes.get(..self.len).unwrap_or(&[]), // unwrap_or: `len` was read from this very body, which nothing changes
+            Body::Json(_) => &[],
+        }
+    }
 }
 
 impl CommandRequestHandler {
@@ -215,7 +231,7 @@ impl CommandRequestHandler {
         admit_caller(tier, &path, !granted.is_empty()).map_err(|r| (path.clone(), tier_seen, r))?;
         // Only now is the payload decoded, by its one consumer; it must name the command
         // the decision was made on.
-        let request = decode_request(frame.as_ref()).map_err(|r| (path.clone(), tier_seen, r))?;
+        let Carried { request, beside } = decode_request(frame.as_ref()).map_err(|r| (path.clone(), tier_seen, r))?;
         if request.path != path {
             return Err((path, tier_seen, IngressRefusal::PathMismatch));
         }
@@ -230,6 +246,7 @@ impl CommandRequestHandler {
         let admitted = AdmittedCommand {
             frame: Arc::clone(frame),
             request,
+            beside: Beside::held(InFrame { frame: Arc::clone(frame), len: beside.len() }),
             verified_capabilities: granted,
             generation,
         };
@@ -268,7 +285,7 @@ impl CommandRequestHandler {
         }
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let stream_id = parsed.correlation();
-        let guard = crate::ai::stream_sinks::register(stream_id, tx);
+        let guard = crate::ai::stream_sinks::register(stream_id, crate::ai::stream_sinks::Hop { sink: tx, beside: parsed.beside.clone() });
         let mut streamed = parsed.clone();
         if let Some(obj) = streamed.request.params.as_object_mut() {
             obj.insert(

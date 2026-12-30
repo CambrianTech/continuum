@@ -118,7 +118,7 @@ fn req(text: &str) -> RemoteInferenceRequest {
     })
 }
 
-fn canned_text_response(text: &str) -> TextGenerationResponse {
+pub(in crate::inference::airc_remote) fn canned_text_response(text: &str) -> TextGenerationResponse {
     TextGenerationResponse {
         text: text.to_string(),
         finish_reason: FinishReason::Stop,

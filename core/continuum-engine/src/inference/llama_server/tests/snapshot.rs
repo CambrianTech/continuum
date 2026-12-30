@@ -161,3 +161,24 @@ async fn the_pool_is_the_engines_allocated_tokens_never_the_capped_slot_window()
     assert_eq!(process.served_geometry().await.expect("test: geometry").pool_tokens(), Some(65_536));
     server.abort();
 }
+
+#[test]
+fn retiring_a_lane_withdraws_its_native_and_http_inputs() {
+    let mut snapshot = ServingSnapshot::empty();
+    snapshot.ready = true;
+    snapshot.ready_verified_at_ms = Some(1);
+    snapshot.native_projection_incarnation = Some(7);
+    snapshot.withdraw_readiness();
+    assert_eq!(snapshot.native_projection_incarnation, None);
+    assert!(!snapshot.ready);
+    assert_eq!(snapshot.ready_verified_at_ms, None);
+    snapshot.ready = true;
+    snapshot.vision_ready = true;
+    snapshot.vision_model = Some("vision".into());
+    snapshot.vision_base_url = Some("http://localhost".into());
+    snapshot.vision_sidecar_window = Some(512);
+    snapshot.withdraw_readiness();
+    assert!(!snapshot.vision_ready);
+    assert!(snapshot.vision_base_url.is_none() && snapshot.vision_model.is_none());
+    assert_eq!(snapshot.vision_sidecar_window, None);
+}

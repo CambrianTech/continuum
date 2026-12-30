@@ -279,7 +279,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     // about her claim's room and then acted in a different one.
     let tick_room = work_room.as_uuid(); // the cycle's one room, resolved and refused-if-nil above
     append_ring_anchor_if_starved(&mut selftick_turns, &deliveries, &said);
-    let burst = crate::cognition::workspace::Burst::from_turns_at(
+    let mut burst = crate::cognition::workspace::Burst::from_turns_at(
         work_room,
         selftick_turns,
         Some(now_ms),
@@ -356,7 +356,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             return Momentum::Rest;
         };
         focus.prune_expired(now_ms); // drop lapsed snoozes while we hold it (bounded list)
-        focus.wakes_on(ctx.identity.default_room, addressed, now_ms)
+        focus.wakes_on(tick_room, addressed, now_ms)
     };
     if !wakes {
         return Momentum::Rest;
@@ -403,21 +403,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     // then yanked the turn — glass-boxed the same day: Casper's read_file on his
     // own claimed card executed cleanly and the chain died next tick under chat
     // pressure. She keeps her hands until SHE settles (Speak/Pass); no act cap.
-    // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
-    // hand this turn a token sink so the deliberation faculty forwards each decoded
-    // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards
-    // Token chunks to the room/TTS/avatar. Cleared after the turn (byte-identical
-    // when unused).
-    let (tok_tx, tok_rx) =
-        tokio::sync::mpsc::unbounded_channel::<crate::ai::adapter::GenerationChunk>();
-    cycle.set_token_sink(Some(tok_tx));
-    // #169/#170: self-tick (autonomic) turns do NOT broadcast a live typing stream —
-    // a room doesn't need every persona's idle musing streamed token-by-token (that
-    // was most of the flood that killed subscribers). `None` citizen → first_token
-    // probe still fires (observability), but no chunks publish. The durable utterance
-    // still `say`s once. Only message-driven turns (real conversation) stream live.
-    // Idle self-tick: no citizen AND no rail tee (room/sender None) — an idle mind
-    // musing isn't addressing anyone, so nothing streams to the browser (#170).
     // #350: don't spend a whole deliberation on a turn the serving guard is CERTAIN to
     // refuse. When no lane is live, the single-resident guard rejects every generation —
     // so the tick can only end in a loud `inference_failed` naming a serving fault that
@@ -456,6 +441,22 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         );
         return Momentum::Rest;
     }
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), tick_room, &mut burst, None).await;
+    // #169 STREAMING on the SELF-TICK path too (mirrors the message path ~882):
+    // hand this turn a token sink so the deliberation faculty forwards each decoded
+    // chunk as it generates. Slice 1 stamps time-to-first-token; slice 2 forwards
+    // Token chunks to the room/TTS/avatar. Cleared after the turn (byte-identical
+    // when unused).
+    let (tok_tx, tok_rx) =
+        tokio::sync::mpsc::unbounded_channel::<crate::ai::adapter::GenerationChunk>();
+    cycle.set_token_sink(Some(tok_tx));
+    // #169/#170: self-tick (autonomic) turns do NOT broadcast a live typing stream —
+    // a room doesn't need every persona's idle musing streamed token-by-token (that
+    // was most of the flood that killed subscribers). `None` citizen → first_token
+    // probe still fires (observability), but no chunks publish. The durable utterance
+    // still `say`s once. Only message-driven turns (real conversation) stream live.
+    // Idle self-tick: no citizen AND no rail tee (room/sender None) — an idle mind
+    // musing isn't addressing anyone, so nothing streams to the browser (#170).
     let forwarder = spawn_token_forwarder(tok_rx, TokenRail::unaddressed(&ctx.identity.agent_name));
     // HER HANDS ARE HER HELD CARD'S, on this turn as on every other (cards c8546b52, 566e390e).
     // This musing turn drove with no hands bound, so it acted in her home workspace while her
@@ -481,6 +482,9 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         crate::cognition::act_observe::SettleStep::from_settled(outcome)
     };
     cycle.set_token_sink(None);
+    if let Some(camera) = camera {
+        camera.finish().await;
+    }
     if let Err(lost) = forwarder.await {
         continuum_base::probe!(class = "persona.selftick.forwarder_lost", persona = %ctx.identity.agent_name, error = %lost, "the self-tick's token forwarder ended abnormally");
     }

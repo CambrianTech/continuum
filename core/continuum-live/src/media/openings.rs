@@ -49,14 +49,46 @@ pub struct Offered {
     pub newest: Option<CaptureTime>,
 }
 
+/// The roster's part of an opening. A call can lose and regain a viewer
+/// between two reads of the roster. Room-native channels already use the
+/// room stay in Wants, so only calls have this additional identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attendance {
+    pub room: Uuid,
+    visit: Option<Stay>,
+}
+
+impl Attendance {
+    pub(crate) fn joined(room: Uuid) -> Self {
+        Self { room, visit: Some(Stay::begins()) }
+    }
+
+    #[cfg(any(test, feature = "test-fixtures"))]
+    pub(crate) fn room_only(room: Uuid) -> Option<Self> {
+        Some(Self::native(room))
+    }
+
+    pub(crate) fn native(room: Uuid) -> Self {
+        Self { room, visit: None }
+    }
+}
+
 /// One continuous choice to hear or see a publication: another each time she opens it. Closing and opening again can leave its
 /// producer and its clock as they were, so this is what tells what still comes of the first from what comes of the second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ChannelGrant(Stay);
+pub struct ChannelGrant {
+    pub(crate) attendance: Attendance,
+    choice: Stay,
+}
 
 impl ChannelGrant {
-    pub(crate) fn begins() -> Self {
-        Self(Stay::begins())
+    pub(crate) fn begins(attendance: Attendance) -> Self {
+        Self { attendance, choice: Stay::begins() }
+    }
+
+    /// The room she chose. The publication itself retains the transport id.
+    pub fn room(self) -> Uuid {
+        self.attendance.room
     }
 }
 
@@ -78,6 +110,18 @@ pub struct Opened {
 pub struct Openings(pub Vec<Opened>);
 
 impl Openings {
+    /// A camera's audience and a mind's own continuous choice are distinct.
+    pub(super) fn camera_at(&self, of: &Publication, opening: Opening, at: CaptureTime) -> Option<ChannelGrant> {
+        self.0.iter().find(|item| {
+            item.kind == ChannelKind::Camera && item.of == *of && item.opening == opening
+                && item.after.is_none_or(|time| at.0 > time.0)
+        }).map(|item| item.grant)
+    }
+
+    pub(super) fn keeps_camera(&self, grant: ChannelGrant) -> bool {
+        self.0.iter().any(|item| item.kind == ChannelKind::Camera && item.grant == grant)
+    }
+
     /// Whether what `opening` of `of` shows or says is hers to have. Its reader checks the audience too, at each delivery.
     pub fn holds(&self, of: &Publication, opening: Opening) -> bool {
         self.0.iter().any(|open| open.of == *of && open.opening == opening)
@@ -128,10 +172,19 @@ impl Chosen {
 
 /// What she asks of one activity: the one answer to whether a channel there is wanted, for what she is given
 /// ([`Wants::of`]) and for what is made at all (`channels::Asked`).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Asks {
     voices: Chosen,
     cameras: Chosen,
+    live_cameras: Chosen,
+}
+
+impl Default for Asks {
+    fn default() -> Self {
+        // Joining video brings its cameras into view. Merely belonging to a
+        // room does not subscribe a mind to its other camera publications.
+        Self { voices: Chosen::default(), cameras: Chosen::default(), live_cameras: Chosen::AllBut(HashSet::new()) }
+    }
 }
 
 impl Asks {
@@ -143,17 +196,24 @@ impl Asks {
         }
     }
 
-    /// She opens (`open`) or closes what `wanted` names. The newest word on a channel stands, whichever way each was said.
+    pub(super) fn takes_in(&self, here: Attendance, kind: ChannelKind, name: &str) -> bool {
+        if kind == ChannelKind::Camera && here.visit.is_some() { self.live_cameras.takes(name) }
+        else { self.takes(kind, name) }
+    }
+
     fn say(&mut self, wanted: &Wanted, open: bool) {
         let (Wanted::Every(kind) | Wanted::One(kind, _)) = wanted;
-        let chosen = match kind {
-            ChannelKind::Voice => &mut self.voices,
-            ChannelKind::Camera => &mut self.cameras,
-        };
-        match (wanted, open) {
+        let apply = |chosen: &mut Chosen| match (wanted, open) {
             (Wanted::Every(_), true) => *chosen = Chosen::AllBut(HashSet::new()),
             (Wanted::Every(_), false) => *chosen = Chosen::default(),
             (Wanted::One(_, name), open) => chosen.choose(Arc::clone(name), open),
+        };
+        match kind {
+            ChannelKind::Voice => apply(&mut self.voices),
+            ChannelKind::Camera => {
+                apply(&mut self.cameras);
+                apply(&mut self.live_cameras);
+            }
         }
     }
 }
@@ -175,15 +235,43 @@ struct Staying {
 }
 
 /// Her activities, each with what she asks of it.
+/// Available camera lifetimes and whether each is already selected. No frames,
+/// grants or changing sample clocks enter the attention strip.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CameraOffers(HashMap<Uuid, HashMap<Opening, bool>>);
+
+impl CameraOffers {
+    pub fn newly_available(&self, previous: &Self, room: Uuid) -> bool {
+        self.0.get(&room).is_some_and(|now| now.iter().any(|(id, selected)| {
+            !selected && !previous.0.get(&room).is_some_and(|old| old.contains_key(id))
+        }))
+    }
+
+    pub fn available(&self, room: Uuid) -> bool {
+        self.0.get(&room).is_some_and(|now| now.values().any(|selected| !selected))
+    }
+}
+
+/// The directory and a live call can change independently. Account for the
+/// first unsatisfied condition during the same traversal as the grant.
+#[derive(Default, Debug, PartialEq, Eq)]
+pub(super) struct CameraReach {
+    pub absent: usize,
+    pub outside_activity: usize,
+    pub available: usize,
+    pub selected: usize,
+}
+
 pub struct Wants {
     /// The name her own voice goes by: "every voice" is every other's.
     own: Arc<str>,
     activities: HashMap<Uuid, Staying>,
+    offers: CameraOffers,
 }
 
 impl Wants {
     pub fn of_mind(own: Arc<str>) -> Self {
-        Self { own, activities: HashMap::new() }
+        Self { own, activities: HashMap::new(), offers: CameraOffers::default() }
     }
 
     /// Whether the `kind` of channel called `name` is her own voice.
@@ -221,19 +309,41 @@ impl Wants {
         self.activities.iter().map(|(activity, staying)| (*activity, staying.asks.clone())).collect()
     }
 
+    /// Read immediately after resolving the roster and channels in one pass.
+    pub fn take_offers(&mut self) -> CameraOffers {
+        std::mem::take(&mut self.offers)
+    }
+
     /// What is open to her of what is `offered`.
-    pub fn of<'a>(&mut self, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
+    pub fn of<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>) -> Openings {
+        self.resolve(attends, offered, &mut CameraReach::default())
+    }
+
+    pub(super) fn resolve<'a>(&mut self, attends: impl Fn(Uuid) -> Option<Attendance>, offered: impl IntoIterator<Item = &'a Offered>, reach: &mut CameraReach) -> Openings {
+        self.offers.0.clear();
         let mut open = Vec::new();
         for channel in offered {
-            let Some(staying) = self.activities.get(&channel.of.activity) else { continue };
-            if self.is_own_voice(channel.kind, &channel.of.channel) || !staying.asks.takes(channel.kind, &channel.of.channel) {
+            let Some(attendance) = attends(channel.of.activity) else {
+                if channel.kind == ChannelKind::Camera { reach.absent += 1; }
+                continue;
+            };
+            let Some(staying) = self.activities.get(&attendance.room) else {
+                if channel.kind == ChannelKind::Camera { reach.outside_activity += 1; }
+                continue;
+            };
+            let selected = staying.asks.takes_in(attendance, channel.kind, &channel.of.channel);
+            if channel.kind == ChannelKind::Camera {
+                if selected { reach.selected += 1; } else { reach.available += 1; }
+                self.offers.0.entry(attendance.room).or_default().insert(channel.opening, selected);
+            }
+            if !selected || self.is_own_voice(channel.kind, &channel.of.channel) {
                 continue;
             }
             let Offered { of, kind, opening, newest } = channel;
-            let held = staying.open.iter().find(|held| held.of == *of && held.kind == *kind && held.opening == *opening);
+            let held = staying.open.iter().find(|held| held.grant.attendance == attendance && held.of == *of && held.kind == *kind && held.opening == *opening);
             open.push(match held {
                 Some(held) => held.clone(),
-                None => Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, grant: ChannelGrant::begins(), after: *newest }, // hers from now on
+                None => Opened { of: of.clone(), kind: *kind, opening: *opening, stay: staying.stay, grant: ChannelGrant::begins(attendance), after: *newest }, // hers from now on
             });
         }
         for staying in self.activities.values_mut() {
@@ -249,6 +359,66 @@ mod tests {
     use crate::media::frame_block::camera;
     use continuum_frame::SourceId;
     use std::num::NonZeroU32;
+
+    #[test]
+    fn live_attendance_and_activity_membership_must_intersect_before_a_camera_is_offered() {
+        let room = Uuid::from_u128(5);
+        let call = Uuid::from_u128(9);
+        let camera = offered(call, "desk", ChannelKind::Camera);
+        let voice = offered(call, "desk", ChannelKind::Voice);
+        let mut wants = Wants::of_mind("viewer".into());
+        let mut reach = CameraReach::default();
+        let attendee = Attendance::joined(room);
+        wants.members(&[call]);
+        assert!(wants.resolve(|_| Some(attendee), [&camera, &voice], &mut reach).0.is_empty());
+        assert_eq!(reach, CameraReach { outside_activity: 1, ..Default::default() });
+        assert!(!wants.take_offers().available(room));
+        wants.members(&[room]);
+        let mut reach = CameraReach::default();
+        assert!(wants.resolve(|_| None, [&camera, &voice], &mut reach).0.is_empty());
+        assert_eq!(reach.absent, 1);
+        assert!(!wants.take_offers().available(room));
+        let initial = wants.resolve(|_| Some(attendee), [&camera, &voice], &mut reach);
+        assert_eq!(names(&initial), ["desk"]);
+        assert_eq!(initial.0[0].kind, ChannelKind::Camera);
+        assert!(wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "desk"));
+        wants.close(room, &Wanted::One(ChannelKind::Camera, "desk".into())).unwrap();
+        assert!(!wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "desk"));
+        assert!(wants.asks()[&room].takes_in(attendee, ChannelKind::Camera, "other"));
+        let mut reach = CameraReach::default();
+        assert!(wants.resolve(|_| Some(attendee), [&camera], &mut reach).0.is_empty());
+        assert!(wants.take_offers().available(room));
+        assert_eq!(reach.available, 1);
+        wants.open(room, Wanted::Every(ChannelKind::Camera)).unwrap();
+        assert_eq!(wants.resolve(|_| Some(attendee), [&camera], &mut reach).0.len(), 1);
+        assert_eq!(reach.selected, 1);
+    }
+
+    #[test]
+    fn camera_availability_is_scoped_and_never_opens_a_channel() {
+        let room = Uuid::from_u128(7);
+        let mut wants = Wants::of_mind("viewer".into());
+        let cam = offered(room, "desk", ChannelKind::Camera);
+        let empty = CameraOffers::default();
+        wants.of(Attendance::room_only, [&cam]);
+        assert_eq!(wants.take_offers(), empty);
+        wants.members(&[room]);
+        wants.of(|_| None, [&cam]);
+        assert_eq!(wants.take_offers(), empty);
+        assert!(wants.of(Attendance::room_only, [&cam]).0.is_empty());
+        let first = wants.take_offers();
+        assert!(first.newly_available(&empty, room));
+        assert!(!first.newly_available(&first, room));
+        wants.open(room, Wanted::Every(ChannelKind::Camera)).unwrap();
+        assert_eq!(wants.of(Attendance::room_only, [&cam]).0.len(), 1);
+        let selected = wants.take_offers();
+        assert!(!selected.available(room));
+        assert!(!first.newly_available(&selected, room));
+        let replacement = offered(room, "desk", ChannelKind::Camera);
+        wants.close(room, &Wanted::Every(ChannelKind::Camera)).unwrap();
+        wants.of(Attendance::room_only, [&replacement]);
+        assert!(wants.take_offers().newly_available(&first, room));
+    }
 
     fn offered(activity: Uuid, channel: &str, kind: ChannelKind) -> Offered {
         let size = NonZeroU32::new(8).zip(NonZeroU32::new(6)).unwrap();
@@ -271,8 +441,8 @@ mod tests {
         wants.open(meeting, Wanted::One(ChannelKind::Camera, "door".into())).unwrap();
         let (asha, door, yard) = (offered(meeting, "asha", ChannelKind::Voice), offered(meeting, "door", ChannelKind::Camera), offered(meeting, "yard", ChannelKind::Camera));
         let elsewhere = offered(line, "belt", ChannelKind::Voice);
-        assert_eq!(names(&wants.of([&door, &yard, &elsewhere])), ["door"]);
-        assert_eq!(names(&wants.of([&door, &yard, &elsewhere, &asha])), ["door", "asha"]);
+        assert_eq!(names(&wants.of(Attendance::room_only, [&door, &yard, &elsewhere])), ["door"]);
+        assert_eq!(names(&wants.of(Attendance::room_only, [&door, &yard, &elsewhere, &asha])), ["door", "asha"]);
     }
 
     // what this catches: an ask that comes back with her when she left and returned, a grant of the first stay read as the
@@ -284,16 +454,16 @@ mod tests {
         wants.members(&[meeting, other]);
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
         let (door, replaced) = (offered(meeting, "door", ChannelKind::Camera), offered(meeting, "door", ChannelKind::Camera));
-        let first = wants.of([&door]);
+        let first = wants.of(Attendance::room_only, [&door]);
         assert!(first.holds(&door.of, door.opening) && !first.holds(&door.of, replaced.opening));
         wants.members(&[meeting, other]);
-        assert_eq!(wants.of([&door]), first, "told again that she is here: the same stay");
+        assert_eq!(wants.of(Attendance::room_only, [&door]), first, "told again that she is here: the same stay");
         wants.members(&[other]);
-        assert_eq!(wants.of([&door]), Openings::default());
+        assert_eq!(wants.of(Attendance::room_only, [&door]), Openings::default());
         wants.members(&[meeting, other]);
-        assert_eq!(wants.of([&door]), Openings::default(), "she asks again, or has none");
+        assert_eq!(wants.of(Attendance::room_only, [&door]), Openings::default(), "she asks again, or has none");
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
-        assert_ne!(wants.of([&door]).0[0].stay, first.0[0].stay);
+        assert_ne!(wants.of(Attendance::room_only, [&door]).0[0].stay, first.0[0].stay);
     }
 
     // what this catches (Codex): what a camera saw before she opened it told to her as new, and the moment it became hers
@@ -306,21 +476,21 @@ mod tests {
         let door = offered(meeting, "door", ChannelKind::Camera);
         let at = |newest| [Offered { newest: Some(CaptureTime(newest)), ..door.clone() }];
         let every = Wanted::Every(ChannelKind::Camera);
-        wants.of(&at(5));
+        wants.of(Attendance::room_only, &at(5));
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
-        assert_eq!(wants.of(&at(7)).0[0].after, Some(CaptureTime(7)));
-        assert_eq!(wants.of(&at(9)).0[0].after, Some(CaptureTime(7)), "still from when she opened it");
+        assert_eq!(wants.of(Attendance::room_only, &at(7)).0[0].after, Some(CaptureTime(7)));
+        assert_eq!(wants.of(Attendance::room_only, &at(9)).0[0].after, Some(CaptureTime(7)), "still from when she opened it");
         wants.close(meeting, &every).unwrap();
-        wants.of(&at(11));
+        wants.of(Attendance::room_only, &at(11));
         wants.open(meeting, every).unwrap();
-        let again = wants.of(&at(13));
+        let again = wants.of(Attendance::room_only, &at(13));
         assert_eq!(again.0[0].after, Some(CaptureTime(13)), "opened again is from then");
         // (Codex on #6631) closed and opened again while it showed nothing new: the same stay, the same moment, another grant
-        assert_eq!(wants.of(&at(13)), again, "held without a break, it is the one she was given");
+        assert_eq!(wants.of(Attendance::room_only, &at(13)), again, "held without a break, it is the one she was given");
         wants.close(meeting, &Wanted::Every(ChannelKind::Camera)).unwrap();
-        wants.of(&at(13));
+        wants.of(Attendance::room_only, &at(13));
         wants.open(meeting, Wanted::Every(ChannelKind::Camera)).unwrap();
-        let anew = wants.of(&at(13));
+        let anew = wants.of(Attendance::room_only, &at(13));
         assert_eq!((anew.0[0].stay, anew.0[0].after), (again.0[0].stay, again.0[0].after));
         assert_ne!(anew.0[0].grant, again.0[0].grant);
     }
@@ -338,21 +508,21 @@ mod tests {
             let (yard, both) = ([offered(meeting, "yard", kind)], [offered(meeting, "door", kind), offered(meeting, "yard", kind)]);
             let asked = |wants: &Wants, name: &str| wants.asks().get(&meeting).is_some_and(|asks| asks.takes(kind, name));
             wants.open(meeting, Wanted::Every(kind)).unwrap();
-            assert_eq!(names(&wants.of(&yard)), ["yard"]);
+            assert_eq!(names(&wants.of(Attendance::room_only, &yard)), ["yard"]);
             wants.close(meeting, &door()).unwrap();
-            assert_eq!(names(&wants.of(&both)), ["yard"], "closed before it began");
+            assert_eq!(names(&wants.of(Attendance::room_only, &both)), ["yard"], "closed before it began");
             assert!(!asked(&wants, "door") && asked(&wants, "yard"), "nor is it made for her");
             wants.open(meeting, door()).unwrap();
-            assert_eq!(names(&wants.of(&both)), ["door", "yard"]);
+            assert_eq!(names(&wants.of(Attendance::room_only, &both)), ["door", "yard"]);
             wants.close(meeting, &door()).unwrap();
             wants.open(meeting, Wanted::Every(kind)).unwrap();
-            assert_eq!(names(&wants.of(&both)), ["door", "yard"], "every one, said last, is every one");
+            assert_eq!(names(&wants.of(Attendance::room_only, &both)), ["door", "yard"], "every one, said last, is every one");
             wants.close(meeting, &door()).unwrap();
             wants.members(&[other]);
             wants.members(&[meeting, other]);
-            assert_eq!(wants.of(&both), Openings::default());
+            assert_eq!(wants.of(Attendance::room_only, &both), Openings::default());
             wants.open(meeting, Wanted::Every(kind)).unwrap();
-            assert_eq!(names(&wants.of(&both)), ["door", "yard"], "another stay, nothing closed in it");
+            assert_eq!(names(&wants.of(Attendance::room_only, &both)), ["door", "yard"], "another stay, nothing closed in it");
         }
     }
 
@@ -367,9 +537,9 @@ mod tests {
         wants.open(meeting, one("asha")).unwrap();
         wants.open(meeting, one("anwen")).unwrap();
         wants.close(meeting, &one("asha")).unwrap();
-        assert_eq!(names(&wants.of(&of)), ["anwen"]);
+        assert_eq!(names(&wants.of(Attendance::room_only, &of)), ["anwen"]);
         wants.close(meeting, &Wanted::Every(ChannelKind::Voice)).unwrap();
-        assert_eq!(wants.of(&of), Openings::default());
+        assert_eq!(wants.of(Attendance::room_only, &of), Openings::default());
     }
 
     // what this catches (Fable's trace, 2026-12-28): a mind handed her own voice, by name, or among "every voice" while
@@ -381,7 +551,7 @@ mod tests {
         wants.members(&[room]);
         assert_eq!(wants.open(room, Wanted::One(ChannelKind::Voice, "asha".into())), Err(NotTaken::OwnVoice));
         assert_eq!(wants.open(room, Wanted::Every(ChannelKind::Voice)), Ok(()));
-        let open = wants.of(&[offered(room, "asha", ChannelKind::Voice), offered(room, "benchy", ChannelKind::Voice)]);
+        let open = wants.of(Attendance::room_only, &[offered(room, "asha", ChannelKind::Voice), offered(room, "benchy", ChannelKind::Voice)]);
         assert_eq!(names(&open), ["benchy"]);
         assert_eq!(wants.open(room, Wanted::One(ChannelKind::Camera, "asha".into())), Ok(()));
     }

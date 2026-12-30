@@ -12,4 +12,9 @@ export type RoutingInfo = { provider: string, isLocal: boolean, routingReason: s
  * from 24,832 to 26,112 under two off-box citizens and nothing said so).
  * Absent when the answer did not come from a local served lane.
  */
-servedContextWindow?: number, remote?: RemoteInferenceReceipt, };
+servedContextWindow?: number, remote?: RemoteInferenceReceipt, 
+/**
+ * How many of the camera views that came with the request its turn read, said by the seat that ran it: her node
+ * counts a view as seen on this, never on an answer. Absent when none came.
+ */
+viewsRead?: number, };

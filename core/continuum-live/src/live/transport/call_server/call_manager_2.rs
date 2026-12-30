@@ -76,13 +76,6 @@ impl CallManager {
             return None;
         }
 
-        clog_info!(
-            "[STEP 5] 📝 Whisper transcription START for {} ({} samples, {:.1}s)",
-            display_name,
-            samples.len(),
-            samples.len() as f32 / AUDIO_SAMPLE_RATE as f32
-        );
-
         // Whisper takes f32 at the standard rate, which call audio already is (AUDIO_SAMPLE_RATE).
         let f32_samples = i16_to_f32(&samples);
 
@@ -99,16 +92,11 @@ impl CallManager {
                         language: result.language.clone(),
                     };
 
-                    clog_info!("[STEP 6] 📡 Broadcasting transcription to WebSocket clients");
-
-                    // ERROR RECOVERY: Broadcast with detailed error logging
-                    // With 500-event buffer, failures should be extremely rare
-                    // If this fails, it means ALL receivers are too slow (lagging by 500+ events)
+                    // A broadcast is refused only when nobody listens; a slow listener lags and is told so on its own side.
                     if transcription_tx.send(event).is_err() {
                         clog_error!(
-                            "[STEP 6] ❌ TRANSCRIPTION DROPPED: \"{}...\" from {}. \
-                            ALL receivers are too slow - consider increasing buffer size or investigating blocking.",
-                            text.chars().take(TEXT_PREVIEW_LENGTH).collect::<String>(),
+                            "a transcription of {} bytes from {} reached nobody: no one is subscribed to the call",
+                            text.len(),
                             display_name
                         );
 
@@ -116,7 +104,6 @@ impl CallManager {
                     }
                     Some(text.to_string())
                 } else {
-                    clog_info!("📝 Empty transcription result from {}", display_name);
                     None
                 }
             }
@@ -140,7 +127,6 @@ impl CallManager {
                 let mut call = call.write().await;
                 if let Some(participant) = call.mixer.get_participant_mut(handle) {
                     participant.muted = muted;
-                    clog_info!("Participant {} muted: {}", handle.short(), muted);
                 }
             }
         }
@@ -283,13 +269,6 @@ impl CallManager {
             participant_calls.insert(handle, call_id.to_string());
         }
 
-        clog_info!(
-            "🔊 Added ambient source '{}' ({}) to call {}",
-            source_name,
-            handle.short(),
-            call_id
-        );
-
         Ok(handle)
     }
 
@@ -312,12 +291,6 @@ impl CallManager {
             let mut participant_calls = self.participant_calls.write().await;
             participant_calls.remove(&handle);
         }
-
-        clog_info!(
-            "🔊 Removed ambient source ({}) from call {}",
-            handle.short(),
-            call_id
-        );
 
         Ok(())
     }
@@ -344,8 +317,6 @@ impl CallManager {
 
         let source_handle = Handle::new();
         let source = Box::new(TestPatternSource::default_test());
-
-        clog_info!("Starting {} for call {}", source.name(), call_id);
 
         Some(source.start(video_tx, source_handle))
     }

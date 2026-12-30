@@ -70,7 +70,7 @@ pub(crate) enum Heard {
     /// trainer checkpoints what the seat learned and commits it on [`Heard::Saved`], then releases
     /// the seat and measures a new one sized for that lesson, so nothing learned is replayed and the
     /// long lesson stays pending (Codex on #6255).
-    TooLong { position: Position, need: std::num::NonZeroU32 },
+    TooLong { position: Position, need: crate::inference::learning::LessonRows },
     /// A lesson was refused (the shadow is as it was): the bucket defers.
     StepRefused { position: Position, why: Arc<str> },
     /// The shadow's effects are uncertain: Release was told and its volatile progress is dropped.

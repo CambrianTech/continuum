@@ -1,0 +1,23 @@
+[package]
+name = "continuum-frame-graph"
+version.workspace = true
+edition.workspace = true
+repository = "https://github.com/CambrianTech/continuum"
+license-file = "../../LICENSE"
+description = "Plan shared camera and renderer views with branching filter chains before allocation."
+
+[[example]]
+name = "edges"
+required-features = ["gpu-example"]
+
+[[example]]
+name = "detector"
+required-features = ["gpu-example"]
+
+[dependencies]
+continuum-frame.workspace = true
+wgpu = { workspace = true, optional = true }
+futures = { workspace = true, optional = true }
+
+[features]
+gpu-example = ["dep:wgpu", "dep:futures"]

@@ -164,7 +164,7 @@ impl ReadyEngine {
 pub struct InProcessEngine {
     loaded: tokio::sync::Mutex<Option<Loaded>>,
     /// The adapter residents bind to, readable without awaiting the load lock.
-    published: parking_lot::RwLock<Option<Arc<dyn AIProviderAdapter>>>,
+    published: parking_lot::RwLock<Option<Arc<LlamaCppAdapter>>>,
     /// The trainer's port into the engine serving now (IN-PROCESS-LEARNING.md, L2), published with
     /// the adapter.
     learning: parking_lot::RwLock<Option<Arc<dyn crate::inference::learning::LearnPort>>>,
@@ -188,28 +188,26 @@ static NODE_ENGINE: OnceLock<Arc<InProcessEngine>> = OnceLock::new();
 /// Publish the node's engine once, at boot, from serving. A second install is refused: one node,
 /// one engine.
 pub fn install(engine: Arc<InProcessEngine>) -> Result<(), Arc<InProcessEngine>> {
-    llama::set_native_log_sink(native_probe);
     NODE_ENGINE.set(engine)
-}
-
-/// The engine's own warnings and errors, as probes: what a consumer reads is a probe, never a log
-/// line (SAGE.md, "Rules every part keeps"). Debug and info never leave the native callback. An
-/// error also reaches stderr, so a crash's last words survive with the process.
-fn native_probe(level: llama::NativeLog, text: &str) {
-    match level {
-        llama::NativeLog::Warn => {
-            continuum_base::probe!(class = "engine.native.warn", text = %text, "the native engine warned");
-        }
-        llama::NativeLog::Error => {
-            continuum_base::probe!(class = "engine.native.error", text = %text, "the native engine reported an error");
-            eprintln!("{text}");
-        }
-    }
 }
 
 /// The node's engine, if serving installed one.
 pub fn node_engine() -> Option<Arc<InProcessEngine>> {
     NODE_ENGINE.get().cloned()
+}
+
+/// `projector` is on this node for `model`: hand it to the engine serving that model now, blocking while it loads. Any
+/// other engine reads the disk as it starts.
+pub fn projector_came(model: &str, projector: &std::path::Path) -> Result<(), String> {
+    let Some(engine) = node_engine() else { return Ok(()) };
+    // the adapter first: an engine that replaces it after this has read the disk, and this one's queue is then closed
+    let serving = engine.published.read().clone().filter(|_| engine.serves(model)).and_then(|adapter| adapter.loaded_backend());
+    serving.map_or(Ok(()), |backend| backend.see(projector).map_err(|why| why.to_string()))
+}
+
+/// Whether the engine serving `model` here has opened no projector.
+pub fn without_sight(model: &str) -> bool {
+    node_engine().is_some_and(|engine| engine.serves(model) && engine.native_projection().is_none())
 }
 
 impl InProcessEngine {
@@ -240,7 +238,18 @@ impl InProcessEngine {
 
     /// The adapter every resident shares, once the engine is ready. `None` before serving served.
     pub fn adapter(&self) -> Option<Arc<dyn AIProviderAdapter>> {
-        self.published.read().clone()
+        self.published.read().clone().map(|own| own as Arc<dyn AIProviderAdapter>)
+    }
+
+    /// The door camera views go through, when `lane` is this engine's own adapter: the very allocation residents
+    /// share, compared by address. A lane that is anything else (a peer's, a cloud's, an engine since replaced) has
+    /// no door, and its caller acquires no frame. Nor has this engine one while it is not serving, or when its
+    /// projector cannot fit a camera frame on this device (it said so as it started): a caller asks here before it
+    /// binds a view, so a lane that cannot show her a picture never ends her turn over one.
+    pub fn seeing(&self, lane: &Arc<dyn AIProviderAdapter>) -> Option<Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>> {
+        let own = self.published.read().clone()?;
+        let takes = std::ptr::addr_eq(Arc::as_ptr(&own), Arc::as_ptr(lane)) && self.serving.read().as_ref()?.0.state.now().native_projection().is_some();
+        takes.then(|| own as Arc<dyn crate::inference::llamacpp_adapter::frames::seeing::SeesFrames>)
     }
 
     /// The newest engine that became ready (`None` before the first): a later value is an engine that replaced it.
@@ -274,13 +283,9 @@ impl InProcessEngine {
             .gguf_local_path
             .clone()
             .ok_or_else(|| LlamaServerError::ModelNotFound(model()))?;
-        // Said to the hot tier, which copies a model on a slower drive up for the next launch; never waits.
-        crate::model_registry::artifacts::hot_tier::serve(&gguf_path);
-        // The Core's window is the model's own, always, on every node: a mind's window is her address space, as a
-        // process's is on a CPU core, and memory never sizes it (Joel, 2026-12-05: "Why did we name it Core?"). What
-        // memory decides is residency: which of her K/V pages sit in which tier, paged on touch through the block
-        // layer (UNIFIED-PAGING, "A mind's memory"). A device that cannot back the stream is the engine's typed refusal.
-        let context = NonZeroU32::new(target.model.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
+        // ServingTarget owns the per-stream fit. A mapped window may span the
+        // model, but a physically backed one must not grow past the fitted pool.
+        let context = NonZeroU32::new(target.context_window).ok_or_else(|| InProcessRefusal::ZeroWindow { model: model() })?;
         let n_ubatch = NonZeroU32::new(micro_batch(&target.model)).ok_or_else(|| InProcessRefusal::NoMicroBatch { model: model() })?;
         let streams = NonZeroU32::new(target.lanes).ok_or_else(|| InProcessRefusal::NoStreams { model: model() })?;
         let kv_plan = crate::inference::kv_cache_plan::resolve();
@@ -314,6 +319,8 @@ impl InProcessEngine {
         let launch = Self::launch_for(target, lane_capture, in_work)?;
         let model_id = launch.model_id.clone();
         let gguf = launch.gguf_path.clone();
+        // Only a validated launch should ask the hot tier to stage weights.
+        crate::model_registry::artifacts::hot_tier::serve(&gguf);
         let adapter = Arc::new(LlamaCppAdapter::for_engine(launch));
         let starting = adapter.clone();
         // Loading the weights and making the context is blocking native work: never on the runtime.
@@ -337,6 +344,10 @@ impl InProcessEngine {
 
 #[async_trait]
 impl LlamaServerControl for InProcessEngine {
+    fn native_projection(&self) -> Option<Incarnation> {
+        self.serving.read().as_ref()?.0.state.now().native_projection()
+    }
+
     fn heartbeat(&self) -> crate::inference::engine_control::Heartbeat {
         use crate::inference::engine_control::Heartbeat;
         let serving = self.serving.read();
@@ -389,7 +400,7 @@ impl LlamaServerControl for InProcessEngine {
         if state.ready().is_none() {
             return Err(InProcessRefusal::NotReady { model: loaded.model_id, state: EngineState::clone(&state) }.into());
         }
-        *self.published.write() = Some(loaded.adapter.clone() as Arc<dyn AIProviderAdapter>);
+        *self.published.write() = Some(loaded.adapter.clone());
         *self.learning.write() = Some(loaded.adapter.clone() as Arc<dyn crate::inference::learning::LearnPort>);
         // The engine says when its device failed (its state, `Faulted`); serving hears it on its next tick
         // (`wedge_flag`) instead of trusting a ready it published before. 2026-12-12 16:41Z, the M5: the engine
@@ -443,7 +454,7 @@ impl LlamaServerControl for InProcessEngine {
     async fn decode_smoke_ok(&self) -> bool {
         let adapter = self.loaded.lock().await.as_ref().map(|loaded| Arc::clone(&loaded.adapter));
         match adapter {
-            Some(adapter) => adapter.warmup().await.is_ok(),
+            Some(adapter) => adapter.probe_decode().await.is_ok(),
             None => false,
         }
     }
@@ -481,6 +492,24 @@ impl crate::inference::learning::LearnPort for InProcessEngine {
 #[cfg(test)]
 mod tests {
     use super::watchdog_lowered_with;
+
+    // A copied KV pool must not silently grow back to the trained window.
+    #[tokio::test]
+    async fn the_native_launch_keeps_the_served_window_and_stream_count() -> Result<(), super::LlamaServerError> {
+        let mut target = crate::inference::llama_server::test_fixtures::target("fit");
+        target.model.gguf_local_path = Some("fit.gguf".into());
+        target.model.context_window = 262_144;
+        for (window, streams) in [(149_760, 1), (262_144, 2)] {
+            target.context_window = window;
+            target.lanes = streams;
+            let launch = super::InProcessEngine::launch_for(&target, &super::LaneCapture::none(), None)?;
+            assert_eq!(launch.context.get(), window);
+            assert_eq!(launch.streams.get(), streams);
+        }
+        target.context_window = 0;
+        assert!(super::InProcessEngine::launch_for(&target, &super::LaneCapture::none(), None).is_err());
+        Ok(())
+    }
     use crate::inference::micro_batch_sizing::DeviceClass;
 
     // what this catches: the rate store being consulted for a class that has no bound to impose (card dcbcb741) —

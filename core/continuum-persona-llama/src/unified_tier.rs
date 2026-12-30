@@ -22,6 +22,8 @@ use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, Perso
 
 mod kv_home;
 mod kept;
+mod visual;
+pub use visual::{Sight, SightError, SightStep, ViewInput};
 mod batch;
 mod genes;
 
@@ -30,6 +32,7 @@ mod learn;
 mod lesson;
 mod gene_block;
 mod paging;
+mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
 pub use kv_home::{KvHome, LiveFiles};
@@ -110,6 +113,8 @@ enum Saved {
 pub struct Blocks {
     native: PersonaBlocks,
     saved: Saved,
+    // A partial visual prefill travels with the exact blocks that contain it.
+    sight: visual::Boundary,
     /// Her KV storage's memory (her mapped file, or none: the fork's own). Declared after `native`, so it
     /// drops after the fork blocks that view it.
     memory: KvMemory,
@@ -127,6 +132,8 @@ pub struct Blocks {
 /// generation stands; the stop reports her as not preserved.
 #[derive(Debug, thiserror::Error)]
 pub enum HandOverRefusal {
+    #[error("visual prefill must finish or rewind before durable handover")]
+    PartialView,
     #[error("the fork refused to write her record: {0}")]
     Record(#[from] PersonaRefusal),
     #[error("her files were not made durable: {0}")]
@@ -162,6 +169,7 @@ impl Blocks {
     /// record does). Her unit is parked, never bound, when a caller holds her blocks; this consumes them,
     /// so nothing views her file after.
     pub fn hand_over(self, record: &std::path::Path, kv: &std::path::Path, generation: u64) -> Result<bool, HandOverRefusal> {
+        self.sight.durable()?;
         self.native.write_file(record, generation)?;
         continuum_host::durable::fence_path(record)?;
         let Blocks { native, mut memory, .. } = self;
@@ -173,6 +181,7 @@ impl Blocks {
     /// `path` for the stop's `generation` only while it is still valid against these blocks, and made
     /// durable, so a manifest names it only once it is whole.
     pub fn hand_over_checkpoint(&self, checkpoint: &PersonaCheckpoint, path: &std::path::Path, generation: u64) -> Result<(), HandOverRefusal> {
+        self.sight.durable()?;
         checkpoint.write_file(&self.native, path, generation)?;
         continuum_host::durable::fence_path(path)?;
         Ok(())
@@ -201,9 +210,12 @@ pub struct UnifiedTier<'c, 'm> {
     /// Who occupies each execution stream, by her whole id: a stream holds one generation of her. One stream per
     /// mind the context can bind at once (its sequences: the fork's move needs a stream per bound mind).
     streams: Vec<Option<MindId>>,
+    sight: Vec<visual::Boundary>,
     last_rebind: Option<Rebind>,
     /// The mind bound last and how many of her steps since were timed (the first two are: `InFlight::timed`).
     after_bind: Option<(MindId, u8)>,
+    /// The steady steps timed while the engine part is watched (`sampling`).
+    sampling: sampling::Sampling,
     /// The steps that served several minds, since the context began.
     shared_steps: u64,
     /// The last submitted decode, until the device is known to have finished it.
@@ -243,8 +255,9 @@ pub struct UnifiedTier<'c, 'm> {
 struct InFlight {
     landed: Rc<Cell<bool>>,
     mind: MindId,
-    /// Timed when it is one of the first two steps after her bind: where a switch's cost lands, split into the
-    /// CPU's submit (graph build, allocation, encode) and the device's run (submit to landed).
+    /// Timed when it is one of the first two steps after her bind (where a switch's cost lands) or a steady step the
+    /// watched engine samples: split into the CPU's submit (graph build, allocation, encode) and the device's run
+    /// (submit to landed).
     timed: Option<Timed>,
 }
 
@@ -252,7 +265,10 @@ struct InFlight {
 struct Timed {
     submitted: std::time::Instant,
     submit: std::time::Duration,
-    nth_after_bind: u8,
+    /// Which step after her bind, or `None` for a steady step.
+    nth_after_bind: Option<u8>,
+    /// The minds the step carried, and its rows over all of them.
+    minds: usize,
     tokens: usize,
     from: u32,
     graph_reused: bool,
@@ -264,7 +280,9 @@ struct Timed {
 pub(super) struct Profiled {
     pub(super) mind: MindId,
     pub(super) work: &'static str,
-    pub(super) nth_after_bind: u8,
+    pub(super) nth_after_bind: Option<u8>,
+    /// The minds the graph served.
+    pub(super) minds: u64,
     /// A turn's step: its tokens and where they start. A learning unit: the rows it decoded and, of them, trained.
     pub(super) tokens: u64,
     pub(super) from: u64,
@@ -274,7 +292,7 @@ impl Profiled {
     /// Say the device time of each kind of op in the graph `synced` last computed.
     pub(super) fn say(&self, synced: &Context<'_>) {
         for op in synced.last_graph_ops() {
-            continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, work = self.work, nth_after_bind = u64::from(self.nth_after_bind),
+            continuum_base::probe!(class = "persona.engine.step_op", persona = %self.mind.persona.0, work = self.work, nth_after_bind = ?self.nth_after_bind, minds = self.minds,
                 tokens = self.tokens, from = self.from, op = op.op, gpu_us = op.gpu.as_micros() as u64, kernels = u64::from(op.kernels),
                 "a profiled graph's device time for one kind of op");
         }
@@ -296,17 +314,17 @@ impl InFlight {
             let device_us = t.submitted.elapsed().saturating_sub(t.submit).as_micros() as u64;
             if t.profiled {
                 if let Some(synced) = synced { // a failed step measured no ops
-                    Profiled { mind: self.mind, work: "turn", nth_after_bind: t.nth_after_bind, tokens: t.tokens as u64, from: u64::from(t.from) }.say(synced);
+                    Profiled { mind: self.mind, work: "turn", nth_after_bind: t.nth_after_bind, minds: t.minds as u64, tokens: t.tokens as u64, from: u64::from(t.from) }.say(synced);
                 }
                 return;
             }
             // a device that keeps no account of its graph says only how long it took
             let gpu = synced.and_then(Context::last_graph_gpu);
-            continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = t.nth_after_bind as u64,
+            continuum_base::probe!(class = "persona.engine.step_split", persona = %self.mind.persona.0, nth_after_bind = ?t.nth_after_bind, minds = t.minds as u64,
                 tokens = t.tokens as u64, from = t.from as u64, graph_reused = t.graph_reused,
                 submit_us = t.submit.as_micros() as u64, device_us = device_us,
                 gpu_busy_us = gpu.as_ref().map(|g| g.busy.as_micros() as u64), gpu_span_us = gpu.as_ref().map(|g| g.span.as_micros() as u64), gpu_gap_us = gpu.as_ref().map(|g| g.gap.as_micros() as u64),
-                "a step just after her bind, split: the CPU's submit and the device's run");
+                "a timed step (just after her bind, or a steady one sampled while watched), split: the CPU's submit and the device's run");
         }
     }
 }
@@ -327,7 +345,8 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let views = PersonaBlocks::storage_viewable(ctx);
         let storage = if views { PersonaBlocks::storage_bytes(ctx) as u64 } else { 0 }; // usize to u64: lossless
         let page_rows = PersonaBlocks::page_rows(ctx);
-        Self { ctx, streams, learning: None, last_rebind: None, after_bind: None, shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None, replacement: None }
+        let sight = (0..streams.len()).map(|_| visual::Boundary::default()).collect(); // cold: once, when the tier is built
+        Self { ctx, streams, sight, learning: None, last_rebind: None, after_bind: None, sampling: sampling::Sampling::default(), shared_steps: 0, in_flight: None, stream_genes, stream_steps, home, views, storage, page_rows, batch, order: batch::RowOrder::default(), graphs: KeptGraphs::new(), observe: continuum_sage::component::node().reader(continuum_sage::component::OBSERVE, continuum_sage::component::presence_key(ENGINE_PART)), training: None, replacement: None }
     }
 
     /// What the context holds now, per allocator (UNIFIED-PAGING.md, slice 3b).
@@ -444,20 +463,20 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             return Ok(blocks);
         };
         let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
-        let bytes = PersonaBlocks::storage_bytes(self.ctx);
-        if bytes == 0 {
-            return Err(refused(mind, "this context has no storage for her KV file"));
-        }
-        // her mapping first, so on any refusal below the fork's blocks over it drop before it does
-        let (mut memory, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        // Rust drops locals in reverse declaration order. Keep the mapping alive on every
+        // refusal, including a record that fails verification after its storage is attached.
+        let mut memory;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
+        let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
+        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        memory = mapped;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
         // blocks that view it; nothing but the fork writes it.
         unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
         native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
         memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
         let kept = self.kept_for(mind);
-        Ok(Blocks { native, saved: Saved::Restored, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
+        Ok(Blocks { native, saved: Saved::Restored, sight: visual::Boundary::default(), memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {
@@ -512,6 +531,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             });
         }
         self.graphs.bind(self.ctx, stream.seq(), owner_of(mind).persona);
+        self.sight[slot] = std::mem::take(&mut blocks.sight);
         self.streams[slot] = Some(mind);
         self.after_bind = Some((mind, 0));
         // counted since the context began and said here because a bind is rare and a step is not: over any window, how
@@ -528,6 +548,7 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let slot = self.streams.iter().position(|held| *held == Some(mind)).ok_or_else(|| refused(mind, "not bound"))?;
         let stream = stream_at(slot);
         blocks.native.save(self.ctx, stream.seq()).map_err(|e| native(mind, "the fork refused her save", e))?;
+        blocks.sight = std::mem::take(&mut self.sight[slot]);
         blocks.saved = Saved::From(stream);
         blocks.reached = blocks.native.reached_bytes() as u64; // usize to u64: lossless
         self.streams[slot] = None;
@@ -558,7 +579,7 @@ impl Tier for UnifiedTier<'_, '_> {
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let memory = self.kv_memory(mind, &mut native)?;
         let kept = self.kept_for(mind);
-        Ok(Blocks { native, saved: Saved::Never, memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
+        Ok(Blocks { native, saved: Saved::Never, sight: visual::Boundary::default(), memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
     }
 
     fn begin(&mut self, mind: MindId, blocks: &mut Blocks, direction: Direction) -> Result<Moved, TierRefusal> {
@@ -699,6 +720,7 @@ impl Execute for UnifiedTier<'_, '_> {
 
     fn checkpoint(&mut self, mind: MindId, into: &mut PersonaCheckpoint) -> Result<u32, TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        self.check_boundary(mind, stream)?;
         // the fork waits for her sequence's last work before copying her rows (llama_device_fences)
         into.take(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her checkpoint", refusal))?;
         into.pos().ok_or_else(|| refused(mind, "her checkpoint holds no position"))
@@ -706,6 +728,7 @@ impl Execute for UnifiedTier<'_, '_> {
 
     fn checkpoint_into(&mut self, mind: MindId, into: &mut PersonaCheckpoint, blocks: &mut Blocks) -> Result<(u32, KeptTake), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
+        self.check_boundary(mind, stream)?;
         // A context with no recurrent rows takes ordinarily: there is nothing to reserve and her handle holds the whole
         // point. `rows_bytes` is the exact length a take of this memory needs (UNIFIED-PAGING.md, "The capture API").
         if PersonaCheckpoint::rows_bytes(&mut *self.ctx) == 0 {
@@ -729,7 +752,9 @@ impl Execute for UnifiedTier<'_, '_> {
     fn rewind(&mut self, mind: MindId, from: &PersonaCheckpoint) -> Result<(), TierRefusal> {
         let stream = self.stream_of(mind).ok_or_else(|| refused(mind, "not bound"))?;
         // the fork waits for her sequence's last work before writing her rows back (llama_device_fences)
-        from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
+        from.rewind(&mut *self.ctx, stream.seq(), owner_of(mind)).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))?;
+        self.reset_boundary(stream);
+        Ok(())
     }
 
     fn rewind_from(&mut self, mind: MindId, from: &mut PersonaCheckpoint, src: &[u8]) -> Result<(), TierRefusal> {
@@ -737,12 +762,16 @@ impl Execute for UnifiedTier<'_, '_> {
         // the fork waits for her sequence's last work before writing her rows back (llama_device_fences); `src` is the
         // bytes of one of her extents, held by the caller for this call — empty where the point was taken without state,
         // and such a point rewinds from no bytes and refuses any.
-        from.rewind_from(&mut *self.ctx, stream.seq(), owner_of(mind), src).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))
+        from.rewind_from(&mut *self.ctx, stream.seq(), owner_of(mind), src).map_err(|refusal| native(mind, "the fork refused her rewind", refusal))?;
+        self.reset_boundary(stream);
+        Ok(())
     }
 
     fn share(&mut self, donor: MindId, her: MindId, head: &PersonaCheckpoint) -> Result<u32, TierRefusal> {
         let from = self.stream_of(donor).ok_or_else(|| refused(donor, "the donor is not bound"))?;
         let into = self.stream_of(her).ok_or_else(|| refused(her, "not bound"))?;
+        self.check_boundary(donor, from)?;
+        self.check_boundary(her, into)?;
         // the fork waits for both sequences' last work before her sequence joins the donor's cells (llama_device_fences)
         head.share(&mut *self.ctx, from.seq(), into.seq()).map_err(|refusal| native(her, "the fork refused her the donor's prefix", refusal))?;
         head.pos().ok_or_else(|| refused(her, "the shared checkpoint holds no position"))
@@ -754,6 +783,7 @@ impl Execute for UnifiedTier<'_, '_> {
         if !self.ctx.memory_seq_truncate(stream.seq(), Pos::ZERO) || self.ctx.memory_seq_pos_max(stream.seq()).is_some() {
             return Err(refused(mind, "the engine could not empty her sequence"));
         }
+        self.reset_boundary(stream);
         Ok(())
     }
 

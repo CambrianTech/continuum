@@ -12,7 +12,7 @@ pub fn generation_has_exited(generation: &crate::inference::slots::EngineGenerat
 
 #[cfg(any(test, feature = "test-fixtures"))]
 #[cfg(any(test, windows))]
-pub(super) fn target(id: &str) -> ServingTarget {
+pub(in crate::inference) fn target(id: &str) -> ServingTarget {
     use crate::model_registry::types::{Arch, MultiPartyChatStrategy};
     use crate::model_registry::Model;
     ServingTarget {

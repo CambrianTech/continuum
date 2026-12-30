@@ -20,6 +20,9 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 use crate::ai::adapter::InferenceDevice;
+use crate::ai::inference_error::InferenceError;
+use crate::ai::stream_sinks::Hop;
+use crate::inference::llamacpp_adapter::frames::{seeing::door, FrameInputs};
 use crate::ai::{
     AdapterRegistry, ContentPart, RoutingInfo, TextGenerationRequest, TextGenerationResponse,
     ToolCall, UsageMetrics,
@@ -123,7 +126,7 @@ crate::action_command! {
         let registry = this.registry.read().await;
 
         let (provider_id, adapter) = registry
-            .select(
+            .select_arc(
                 request.provider.as_deref(),
                 request.model.as_deref(),
                 InferenceDevice::default(),
@@ -136,6 +139,8 @@ crate::action_command! {
                 )
             })?;
 
+        drop(registry); // the adapter is held: a generation of minutes keeps no one from registering another
+
         crate::runtime::logger("ai_provider").info(&format!(
             "Using {} adapter for model {:?}",
             provider_id, request.model
@@ -147,12 +152,25 @@ crate::action_command! {
         // every chunk the instant the backend produces it — the same primitive the
         // local persona turn rides — and the assembled response at the end. No sink
         // registered (a plain call) = the drain, exactly as before.
-        let sink = stream_id.and_then(crate::ai::stream_sinks::take);
+        let hop = stream_id.and_then(crate::ai::stream_sinks::take);
         // Its think is the caller's `think` (a grid lane forwards her budget, generated under it or
         // refused typed by the adapter); absent, the external caller's model default.
         let terms = crate::ai::types::DispatchTerms::thinking(crate::ai::types::Think::from_wire(think));
-        let mut response = match sink {
-            Some(sink) => adapter.generate_admitted(request, terms, sink).await,
+        let mut views_read = None;
+        let mut response = match hop {
+            // her camera views came beside the request: they go through this node's own door, as a resident's do
+            Some(Hop { sink, beside }) if !beside.is_empty() => match door(&adapter) {
+                Some(door) => match FrameInputs::arriving(&request, &beside) {
+                    Ok(arrived) => {
+                        let answered = door.generate_admitted_seeing(request, arrived.frames.clone(), terms, sink).await;
+                        views_read = Some(arrived.read());
+                        answered
+                    }
+                    Err(refused) => Err(refused),
+                },
+                None => Err(InferenceError::SightUncarried { lane: adapter.provider_id().to_owned(), model: adapter.default_model().to_owned() }),
+            },
+            Some(Hop { sink, .. }) => adapter.generate_admitted(request, terms, sink).await,
             None => adapter.generate_under(request, terms).await,
         }
         .map_err(|e| e.to_string())?;
@@ -172,10 +190,11 @@ crate::action_command! {
         // Preserve the serving node's receipt, model mapping and adapter metadata.
         let route = RoutingInfo::stamp(
             &mut response.routing,
-            provider_id,
+            &provider_id,
             is_local,
             "adapter_selected",
         );
+        route.views_read = views_read;
         // THE LANE REPORTS ITS OWN WINDOW. This used to be gated on `is_local` and read the
         // global `llama_server::current_serving()` snapshot, which is very nearly the INVERSE
         // of the right question (card be553169):

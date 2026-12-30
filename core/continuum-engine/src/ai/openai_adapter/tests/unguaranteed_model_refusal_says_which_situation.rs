@@ -51,6 +51,7 @@ fn a_guarantee_needs_ready_plus_this_exact_model_on_either_lane() {
     assert!(!snapshot_guarantees(&warming, "m"));
     // the #106 vision sidecar is its own verified residency
     let with_vision = ServingSnapshot {
+        native_projection_incarnation: None,
         vision_ready: true,
         vision_model: Some("vl".into()),
         ..serving("m")
@@ -58,6 +59,7 @@ fn a_guarantee_needs_ready_plus_this_exact_model_on_either_lane() {
     assert!(snapshot_guarantees(&with_vision, "vl"));
     // ... but only when the daemon actually verified it
     let unverified = ServingSnapshot {
+        native_projection_incarnation: None,
         vision_ready: false,
         ..with_vision
     };

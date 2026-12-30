@@ -428,3 +428,20 @@ mod stress {
         println!("burst heard: {burst:.0} ns per event emitted, {handled} of {INPUTS} handled (window {}; the rest dropped oldest-first)", window());
     }
 }
+
+// A producer can hand a leased act back to its owner without awaiting the
+// receiver. On the current-thread executor the worker cannot run until yield.
+#[tokio::test(flavor = "current_thread")]
+async fn a_busy_or_stopped_part_returns_the_unaccepted_act() {
+    use continuum_flow::PushError;
+    let bus = Bus::new();
+    let (reported, mut reports) = tokio::sync::mpsc::unbounded_channel();
+    let cache = start(Cache { held: Vec::new(), reported }, &bus, OwnerId(Uuid::from_u128(5)), 1);
+    let teller = cache.teller();
+    assert!(teller.try_tell(CacheIn::Add(10)).is_ok());
+    assert!(matches!(teller.try_tell(CacheIn::Add(20)), Err(PushError::Full(CacheIn::Add(20)))));
+    assert!(cache.tell(CacheIn::Report).await);
+    assert_eq!(reports.recv().await, Some(1));
+    drop(cache);
+    assert!(matches!(teller.try_tell(CacheIn::Add(30)), Err(PushError::Stopped(CacheIn::Add(30)))));
+}

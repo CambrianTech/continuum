@@ -39,7 +39,7 @@ impl Hearing {
 
     /// Who she hears speaking now in `activity`: more than one when they speak over each other.
     pub fn speaking(&self, activity: Uuid) -> impl Iterator<Item = &HeardVoice> {
-        self.0.iter().filter(move |voice| voice.of.activity == activity && voice.is_speaking())
+        self.0.iter().filter(move |voice| voice.grant.room() == activity && voice.is_speaking())
     }
 }
 
@@ -164,7 +164,8 @@ mod tests {
             let geometry = VoiceGeometry { rate: NonZeroU32::new(1000).unwrap(), channels: NonZeroU16::MIN, span: ten, slots: ten };
             let writer = VoiceWriter::create(VoiceRing { path: dir.join("v"), source: SourceId(1), generation: Generation(1), geometry }).unwrap();
             let reader = open_voice(&Pages(TierKind::Ram), writer.ring()).unwrap();
-            let hears = HeardVoice::of(&Publication { activity: Uuid::new_v4(), channel: "asha".into() }, ChannelGrant::begins());
+            let activity = Uuid::new_v4();
+            let hears = HeardVoice::of(&Publication { activity, channel: "asha".into() }, ChannelGrant::begins(crate::media::openings::Attendance::native(activity)));
             Self(writer, reader, hears)
         }
 
@@ -234,7 +235,7 @@ mod tests {
         let mut room = None;
         for dir in &dirs {
             let mut voice = Said10::new(dir.path());
-            voice.2.of.activity = *room.get_or_insert(voice.2.of.activity);
+            voice.2.grant = ChannelGrant::begins(crate::media::openings::Attendance::native(*room.get_or_insert(voice.2.of.activity)));
             voice.span(&line, true, None);
             hears.0.push(voice.2);
         }
@@ -246,7 +247,7 @@ mod tests {
         // closed and opened again: the same voice, and what the first listen still says of it, a span or its end, finds nothing
         let of = hears.0[0].of.clone();
         hears.keep(&[]);
-        hears.0.push(HeardVoice::of(&of, ChannelGrant::begins()));
+        hears.0.push(HeardVoice::of(&of, ChannelGrant::begins(crate::media::openings::Attendance::native(room))));
         assert!(hears.voice(first).is_none());
         assert!(hears.0[0].open && hears.0[0].line.is_none(), "the one she opened now has heard nothing yet");
     }

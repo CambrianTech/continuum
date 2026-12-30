@@ -49,6 +49,10 @@ pub struct ModelSummary {
     pub cost_output_per_1k: f32,
     /// Usable right now, or awaiting a `models/pull`.
     pub availability: Availability,
+    /// What this node still owes of its projector: `fetching`, or `unpublished`. Absent when nothing is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub projector: Option<crate::model_registry::live::ProjectorOwed>,
     /// What `models/try` last learned by actually running the model. `None` until
     /// it has been verified on this host.
     pub verified: Option<VerifyReport>,
@@ -71,6 +75,7 @@ impl ModelSummary {
             cost_input_per_1k: m.cost_input_per_1k,
             cost_output_per_1k: m.cost_output_per_1k,
             availability: live.status.availability,
+            projector: live.status.projector,
             verified: live.status.verified.clone(),
         }
     }

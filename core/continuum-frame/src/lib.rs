@@ -7,6 +7,7 @@
 //! - [`Yuv`]: the colour facts of a YUV surface, each with its source ([`Stated`]); never a silent default.
 //! - [`Yuv::to_rgb`]: the one matrix a fit pass applies. The Metal shader and the CUDA kernel take its output.
 //! - [`Region`]: a part of a surface in normalized coordinates. A crop is a parameter of a fit, not a new surface.
+//! - [`FrameView`]: which surface, which part of it and at what size a consumer is shown. A descriptor only.
 //! - [`HostFrame`]: what crosses from a producer process for a frame held in host memory: the description, when
 //!   it arrived, and its planes as checked spans of one shared block ([`HostPlanes`]). No pixel, no text.
 //! - [`LumaLayout`]: where a source's ring of recent low-resolution luma keeps each entry in its one small block.
@@ -22,12 +23,14 @@ mod planes;
 mod region;
 mod slots;
 mod surface;
+mod view;
 mod voice;
 
 pub use colour::{Matrix, Range, Siting, Stated, ToRgb, Yuv};
-pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput};
+pub use luma::{LumaDemand, LumaEntry, LumaGeometry, LumaLayout, LumaOutput, Preview};
 pub use planes::{ArrivalTime, HostFrame, HostPlanes, PlaneShape, PlaneSpan, PlanesError};
 pub use region::{Edges, PixelCrop, Region, RegionError};
 pub use slots::{SlotLayout, SlotsError, SLOT_ALIGN, SLOT_CONTROL};
+pub use view::FrameView;
 pub use surface::{CaptureSeq, CaptureTime, Device, FrameId, Generation, Pixels, Rotation, SourceId, SurfaceDesc};
 pub use voice::{ClockMap, Follows, Heard, Sentence, Span, Stretch, Together, Unheard, VoiceGeometry, VoiceLayout};

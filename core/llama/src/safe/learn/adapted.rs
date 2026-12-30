@@ -20,6 +20,8 @@ pub enum BlocksUnknown {
     OutOfRange { block: u32, n_layer: u32 },
     #[error("it is on no block")]
     None,
+    #[error("it names a lineage that is not one")]
+    Lineage,
 }
 
 /// A file's header: its tensors' names and shapes, and none of their data.
@@ -37,6 +39,19 @@ impl Header {
         // SAFETY: the context is live while `self` is, each index is below its count, and a name lives as long as it.
         let count = unsafe { sys::gguf_get_n_tensors(self.0.as_ptr()) };
         (0..count).map(|tensor| unsafe { CStr::from_ptr(sys::gguf_get_tensor_name(self.0.as_ptr(), tensor)) }.to_str().map_err(|_not_text| BlocksUnknown::Unnamed))
+    }
+}
+
+impl Header {
+    /// What it names under `key`: none when it has no such key, and within that none when what it has is not text.
+    fn text(&self, key: &CStr) -> Option<Option<&CStr>> {
+        // SAFETY: the context is live while `self` is; a value is read as text only once its type says it is, and lives as
+        // long as the context.
+        unsafe {
+            let at = sys::gguf_find_key(self.0.as_ptr(), key.as_ptr());
+            let is_text = || sys::gguf_get_kv_type(self.0.as_ptr(), at) == sys::gguf_type_GGUF_TYPE_STRING;
+            (at >= 0).then(|| is_text().then(|| CStr::from_ptr(sys::gguf_get_val_str(self.0.as_ptr(), at))))
+        }
     }
 }
 
@@ -62,9 +77,50 @@ pub fn adapted_blocks(path: &Path, n_layer: u32) -> Result<BTreeSet<u32>, Blocks
     if blocks.is_empty() { Err(BlocksUnknown::None) } else { Ok(blocks) }
 }
 
+/// The lineage the adapter file at `path` is of, read from its header alone. None only for one that has no such key, saved
+/// before adapters named it: a key that says anything but a lineage is a damaged file, never an old one.
+pub fn lineage_of_file(path: &Path) -> Result<Option<uuid::Uuid>, BlocksUnknown> {
+    let header = Header::read(path)?;
+    let Some(named) = header.text(c"adapter.lineage") else { return Ok(None) };
+    named.and_then(|named| crate::safe::backend_init::parse_lineage(named.to_bytes())).map(Some).ok_or(BlocksUnknown::Lineage)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // what this catches: an adapter saved before lineages read as one of a lineage, or refused as unreadable, and so learned
+    // into beside itself or never set aside; and a lineage read as text of another key.
+    #[test]
+    fn a_file_says_its_lineage_or_that_it_has_none() {
+        let old = file(&["blk.0.attn_q.weight.lora_a"], b"x");
+        assert_eq!(lineage_of_file(old.path()), Ok(None));
+        let id = uuid::Uuid::from_u128(0x1234_5678_9abc_def0_1234_5678_9abc_def0);
+        let path = CString::new(old.path().to_str().expect("test: a plain path")).expect("test: no nul");
+        let says = |set: &dyn Fn(*mut sys::gguf_context)| {
+            // SAFETY: the context is read, given one key, written back and freed here.
+            unsafe {
+                let read = sys::gguf_init_from_file(path.as_ptr(), sys::gguf_init_params { no_alloc: true, ctx: std::ptr::null_mut() });
+                assert!(!read.is_null());
+                set(read);
+                assert!(sys::gguf_write_to_file(read, path.as_ptr(), true));
+                sys::gguf_free(read);
+            }
+            lineage_of_file(old.path())
+        };
+        let text = |text: &str| {
+            let text = CString::new(text).expect("test: no nul");
+            // SAFETY: the context is live in `says`, and copies the text.
+            says(&|file| unsafe { sys::gguf_set_val_str(file, c"adapter.lineage".as_ptr(), text.as_ptr()) })
+        };
+        assert_eq!(text(&id.simple().to_string()), Ok(Some(id)));
+        for damaged in ["", "00000000000000000000000000000000", "c0ffee"] {
+            assert_eq!(text(damaged), Err(BlocksUnknown::Lineage), "{damaged:?} is damage, not age");
+        }
+        // SAFETY: as above.
+        assert_eq!(says(&|file| unsafe { sys::gguf_set_val_u32(file, c"adapter.lineage".as_ptr(), 7) }), Err(BlocksUnknown::Lineage), "a number is no lineage");
+        assert_eq!(lineage_of_file(Path::new("/nowhere")), Err(BlocksUnknown::Unreadable));
+    }
 
     /// A file of `tensors`, each holding `payload`, beside metadata that names a block too.
     fn file(tensors: &[&str], payload: &[u8]) -> tempfile::NamedTempFile {

@@ -1,5 +1,6 @@
 #![cfg(test)]
     use super::*;
+    mod a_mind_sees;
 
     // The one model every test here that runs on real weights uses: CONTINUUM_TEST_MODEL, or the small hybrid the
     // validators keep (the architecture family the M5 serves). These tests run only when asked for, so a missing model

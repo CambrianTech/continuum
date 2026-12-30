@@ -30,14 +30,19 @@
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
+pub mod carried;
+pub mod delivery;
 pub mod header;
 mod hold;
 pub mod luma;
 mod opening;
 mod reader;
 mod slots;
+mod source;
 pub mod voice;
 mod writer;
+
+pub use source::{Acquired, CameraViews, FrameSource, Unacquired};
 
 pub use header::{BlockError, BlockFrame, Release, Slot};
 pub use hold::Unheld;
@@ -131,8 +136,8 @@ mod tests {
         [lease.plane(0), lease.plane(1), lease.plane(2)] == [Some(&wrote[0][..30]), Some(&wrote[1][..7]), Some(&wrote[2][..7])]
     }
 
-    // what this catches (Codex): using mapping-relative plane offsets in a kernel that sees just one lease works for
-    // the first slot and walks past every other slot.
+    // what this catches: using mapping-relative plane offsets in a kernel that sees
+    // just one lease works for the first slot and walks past every other slot.
     #[test]
     fn successive_camera_slots_have_the_same_fit_and_distinct_lifetimes() {
         let dir = tempfile::tempdir().unwrap();

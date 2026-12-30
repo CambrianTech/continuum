@@ -583,7 +583,8 @@ mod tests {
             Throughput { decode_tokens_per_s: Some(100), prefill_tokens_per_s: None, delivered_tokens_per_s: Some(40), switch_permille: Some(300), idle_permille: Some(300), decoded_per_swap: Some(20) }
         );
     }
-    use continuum_engine::inference::engine_turn::{Miss, Start};
+    use continuum_engine::inference::engine_turn::Start;
+    use continuum_types::ai::refusals::Miss;
 
     fn turn(persona: Uuid, total_ms: u64) -> Served {
         Served {

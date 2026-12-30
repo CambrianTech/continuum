@@ -160,6 +160,9 @@ pub(super) async fn run_turn_cycle(
         TokenRail::room_turn(conversation.stream_citizen(), &ctx.identity.agent_name, turn_room, ctx.identity.peer_id.as_uuid()),
     );
     let turn_act_count;
+    let mut workspace_burst = workspace_burst;
+    let speaker = crate::cognition::workspace::TurnSource { room: msg.room_id, event: msg.event_id, lamport: msg.lamport };
+    let camera = crate::persona::senses::TurnSight::bind(ctx.identity.peer_id.as_uuid(), msg.room_id, &mut workspace_burst, Some(speaker)).await;
     let (step, turn_metrics, settled_receipts, turn_credit, card_sync) = {
         // A citizen holding a card works at that repo, in a ROOM turn too: the turn
         // is bound to her card claim's hands (card fc9e9fd7), its credit captured on
@@ -186,6 +189,9 @@ pub(super) async fn run_turn_cycle(
         let (step, metrics, receipts) = crate::cognition::act_observe::SettleStep::from_settled(outcome);
         (step, metrics, receipts, credit, card_sync)
     };
+    if let Some(camera) = camera {
+        camera.finish().await;
+    }
     // The credit is the turn's held CARD, captured with it, NOT read back out of
     // `acting_card_of`, a mutable persona-global that a later focus rebind would
     // re-attribute to the wrong card (card 0d51573a); and not off her hands, which a

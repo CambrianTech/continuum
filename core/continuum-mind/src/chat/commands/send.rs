@@ -97,16 +97,7 @@ crate::action_command! {
         // ONE row per line (2026-09-03): resolve the sender's own runtime FIRST.
         // With a runtime, the say below is the wire leg and the envelope leg is
         // skipped; both used to run and every window read the operator twice.
-        let runtime = crate::persona::PersonaAircRuntimeRegistry::try_global()
-            .and_then(|r| r.get(sender_id))
-            .or_else(|| {
-                crate::persona::operator_peer::operator_runtime()
-                    .filter(|rt| rt.airc().peer_id().as_uuid() == sender_id)
-            })
-            .or_else(|| {
-                crate::persona::operator_peer::agent_runtime()
-                    .filter(|rt| rt.airc().peer_id().as_uuid() == sender_id)
-            });
+        let runtime = crate::persona::operator_peer::chat_publisher(sender_id);
         let chat = ChatModule::from_slot(this.executor_slot.clone());
         let params = ChatSendParams {
             room_id: p.room_id,
@@ -133,50 +124,43 @@ crate::action_command! {
         // — and the miss is named in `warning`, never silent.
         match runtime {
             Some(rt) => {
-                let mut publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
-                .await
-                .err();
-                let is_self_peer = crate::persona::operator_peer::operator_runtime()
-                    .map(|o| o.airc().peer_id().as_uuid() == sender_id)
-                    .unwrap_or(false) // unwrap_or: self-peer not up this boot = the sender simply isn't it
-                    || crate::persona::operator_peer::agent_runtime()
-                        .map(|a| a.airc().peer_id().as_uuid() == sender_id)
-                        .unwrap_or(false); // unwrap_or: same — absence of the agent peer is a fact, not an error
-                if publish_err.is_some() && is_self_peer {
+                let mut publication = publish_as_sender(rt.airc(), result.message_id, &params).await;
+                if publication.is_err() && crate::persona::operator_peer::is_local_identity(sender_id) {
                     if let Some(name) =
                         crate::persona::airc_citizen::room_name_by_id(p.room_id).await
                     {
                         if rt.airc().subscribe_room(&name).await.is_ok() {
-                            publish_err = publish_as_sender(rt.airc(), result.message_id, &params)
-                            .await
-                            .err();
+                            publication = publish_as_sender(rt.airc(), result.message_id, &params).await;
                         }
                     }
                 }
-                if let Some(e) = publish_err {
-                    // The say missed: fall back to the envelope leg so the line
-                    // still reaches the wire, and say why. The core now publishes for the caller,
-                    // so its publication obligation is recorded first (#5696).
-                    chat.record_publication(result.message_id, &params)
-                        .await
-                        .map_err(CommandError::Internal)?;
-                    let fallback = chat
-                        .broadcast_envelope(
-                            result.message_id,
-                            &params,
-                            EpochMs::now().millis(),
-                        )
-                        .await
-                        .map_err(CommandError::Internal)?;
-                    result.event_id = fallback.event_id;
-                    result.warning = Some(format!(
-                        "the daemon-room say failed ({e}); the line went out as an \
-                         envelope instead{}",
-                        fallback
-                            .warning
-                            .map(|w| format!(" — and that missed too: {w}"))
-                            .unwrap_or_default() // unwrap_or: no second miss = nothing to append
-                    ));
+                match publication {
+                    Ok(event_id) => result.event_id = Some(event_id.as_uuid().to_string()),
+                    Err(e) => {
+                        // The say missed: fall back to the envelope leg so the line
+                        // still reaches the wire, and say why. The core now publishes for the caller,
+                        // so its publication obligation is recorded first (#5696).
+                        chat.record_publication(result.message_id, &params)
+                            .await
+                            .map_err(CommandError::Internal)?;
+                        let fallback = chat
+                            .broadcast_envelope(
+                                result.message_id,
+                                &params,
+                                EpochMs::now().millis(),
+                            )
+                            .await
+                            .map_err(CommandError::Internal)?;
+                        result.event_id = fallback.event_id;
+                        result.warning = Some(format!(
+                            "the daemon-room say failed ({e}); the line went out as an \
+                             envelope instead{}",
+                            fallback
+                                .warning
+                                .map(|w| format!(" — and that missed too: {w}"))
+                                .unwrap_or_default() // unwrap_or: no second miss = nothing to append
+                        ));
+                    }
                 }
             }
             None => {
@@ -197,9 +181,9 @@ async fn publish_as_sender(
     airc: &airc_lib::Airc,
     message_id: Uuid,
     params: &ChatSendParams,
-) -> Result<(), String> {
+) -> Result<airc_core::EventId, String> {
     if params.media.is_empty() {
-        // The operator's own row id rides the wire as HEADER_CONTINUUM_EVENT_ID so inbound
+        // The publisher's own row id rides the wire as HEADER_CONTINUUM_EVENT_ID so inbound
         // attach reuses it on loopback and ChatStore::persist dedupes to ONE stored row
         // (card c0c5538e). A spoken line stamps no headers of its own, hence this one
         // direct publish instead of publish_line_in_room.
@@ -216,7 +200,7 @@ async fn publish_as_sender(
                 headers,
             )
             .await
-            .map(|_| ())
+            .map(|receipt| receipt.event_id)
             .map_err(|e| e.to_string());
     }
     let envelope: crate::routing::airc_realtime::AircRealtimeEnvelope = serde_json::from_value( // airc wire boundary: the shared chat envelope is the JSON wire shape, decoded here to the typed publish codec
@@ -231,7 +215,7 @@ async fn publish_as_sender(
         airc_protocol::FrameKind::Message,
         crate::routing::airc_realtime_wire::body_for_envelope(&envelope)?,
         crate::routing::airc_realtime_wire::headers_for_envelope(&envelope),
-    ).await.map(|_| ()).map_err(|e| e.to_string())
+    ).await.map(|receipt| receipt.event_id).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

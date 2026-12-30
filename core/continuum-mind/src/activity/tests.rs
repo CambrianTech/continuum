@@ -374,6 +374,30 @@
             (home, airc)
         }
 
+        #[tokio::test]
+        async fn inviting_a_resident_subscribes_without_moving_her_focus() {
+            let (home, airc) = scope().await;
+            let airc = std::sync::Arc::new(airc);
+            let focus = airc.join("ongoing-work").await.expect("focused room").channel;
+            let registry = PersonaAircRuntimeRegistry::new();
+            let _resident = registry.register(crate::persona::airc_runtime::PersonaAircRuntime::from_attached(
+                airc.peer_id().as_uuid(), "Asha", home.path().to_path_buf(), std::sync::Arc::clone(&airc), focus,
+                crate::persona::identity_provider::PersonaIdentitySource::FreshlyMinted,
+            ));
+            let invite = ActivityInvite { registry };
+            for _ in 0..2 {
+                let result = invite.run(&Ctx::default(), ActivityInviteParams {
+                    room: "studio".into(),
+                    members: vec!["Asha".into(), "Offline".into()],
+                }).await.expect("invitation");
+                assert_eq!(result.joined, ["Asha"]);
+                assert_eq!(result.failed.len(), 1);
+                let rooms = airc.subscription_set().await.expect("subscriptions");
+                assert_eq!(rooms.all().filter(|s| s.as_room().name == "studio").count(), 1);
+                assert_eq!(airc.current_room().await.expect("focus").channel, focus);
+            }
+        }
+
         async fn room_at(airc: &Airc, path: &str) -> airc_lib::Room {
             let key = crate::experience::room_path::RoomPath::parse(path).expect("a room path").channel_key();
             airc.subscribe_room(&key).await.expect("the room opens")

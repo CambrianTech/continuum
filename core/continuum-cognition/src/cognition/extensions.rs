@@ -160,6 +160,24 @@ pub type MarkPerceived = fn(persona: Uuid, room: Uuid, lamport: u64, event: Opti
 
 static MARK_PERCEIVED: RwLock<Option<MarkPerceived>> = RwLock::new(None);
 
+/// An open camera can change between actions even without speech. Only the binding
+/// borrows the burst. The returned completion observes this step's receipt.
+pub type RefreshSight = for<'a> fn(Uuid, &'a mut super::workspace::Burst, Option<super::workspace::TurnSource>)
+    -> Pin<Box<dyn Future<Output = Option<SlotFuture<()>>> + Send + 'a>>;
+static REFRESH_SIGHT: RwLock<Option<RefreshSight>> = RwLock::new(None);
+
+pub fn install_refresh_sight(refresh: RefreshSight) {
+    *REFRESH_SIGHT.write() = Some(refresh);
+}
+
+pub async fn refresh_sight(persona: Uuid, burst: &mut super::workspace::Burst, source: Option<super::workspace::TurnSource>) -> Option<SlotFuture<()>> {
+    let bind = *REFRESH_SIGHT.read();
+    match bind {
+        Some(bind) => bind(persona, burst, source).await,
+        None => { missing("refresh_sight"); None }
+    }
+}
+
 pub fn install_mark_perceived(mark: MarkPerceived) {
     *MARK_PERCEIVED.write() = Some(mark);
 }

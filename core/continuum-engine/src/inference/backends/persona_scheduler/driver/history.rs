@@ -15,6 +15,7 @@ pub(super) struct Revision(pub(super) u64);
 /// runs through it.
 #[derive(Default)]
 pub(super) struct History {
+    images: super::super::visual_input::layout::Layout<continuum_frame::FrameView>,
     /// The tokens her blocks hold: written only through `append`, `push` and `cut`, so `revision` sees every change.
     held: Vec<i32>,
     revision: Revision,
@@ -155,7 +156,20 @@ impl Footprint for History {
 }
 
 impl History {
+    pub(super) fn land(&mut self,span:&llama::VisualSpan,text:&[i32])->Result<(),continuum_persona_llama::SightError>{
+        use continuum_persona_llama::SightError;
+        let at=self.held.len();
+        let end = at.checked_add(text.len()).ok_or(SightError::Capacity)?;
+        self.images.accept_span(span, at..end).map_err(|_| SightError::Stale)?;
+        if span.image_rows.is_some() {
+            self.revision.0+=1;
+        }else{
+            self.append(text);
+        }
+        Ok(())
+    }
     /// The tokens her blocks hold.
+    pub(super) fn positions(&self)->Option<usize>{self.images.before_token(self.held.len()).map(|x|x.positions)}
     pub(super) fn tokens(&self) -> &[i32] {
         &self.held
     }
@@ -190,6 +204,7 @@ impl History {
             self.revision.0 += 1;
         }
         self.held.truncate(len);
+        self.images.cut_before(len);
         if self.answered.as_ref().is_some_and(|mark| mark.end > len) {
             self.answered = None;
         }
@@ -235,6 +250,7 @@ impl History {
 
     /// Where an act following `generation` appends: her mark's end, while it stands.
     pub(super) fn follows(&self, generation: RequestId) -> Result<usize, ContinuationLost> {
+        if self.images.first().is_some(){return Err(ContinuationLost::NothingHeld)}
         match self.answered.as_ref().map(|mark| (mark.request, mark.end)) {
             Some((held, end)) if held == generation => Ok(end),
             Some((held, _)) => Err(ContinuationLost::OtherGeneration { held, asked: generation }),
@@ -245,12 +261,12 @@ impl History {
     /// Where `prompt` under `basis` would start for her, whose blocks were computed under `under`
     /// (`reuse::choose`), deciding nothing and moving nothing: the bind uses it to resume her, the
     /// frame to size her turn's prefill.
-    pub(super) fn reuse(&self, under: &Basis, prompt: &[i32], basis: &Basis) -> reuse::Decision {
+    pub(super) fn reuse(&self, under: &Basis, prompt: &[i32], basis: &Basis, visual:bool) -> reuse::Decision {
         let kept = self.checkpoints().map(|kept| reuse::Kept {
             end: kept.end,
             basis: &kept.basis,
         });
-        reuse::choose(
+        reuse::choose_with_boundary(
             reuse::History {
                 basis: under,
                 tokens: &self.held,
@@ -260,6 +276,7 @@ impl History {
                 basis,
                 tokens: prompt,
             },
+            reuse::Pictures { first_held: self.images.first(), next_brings: visual },
         )
     }
 }

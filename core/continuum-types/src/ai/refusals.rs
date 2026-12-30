@@ -12,6 +12,19 @@ pub enum Privacy {
     Private,
 }
 
+/// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Miss {
+    /// She holds nothing and has no checkpoint (a first turn, or a restart dropped her).
+    Cold,
+    /// The prompt diverges from her before her checkpoint's end (her view changed: a new epoch).
+    Diverged,
+    /// Her checkpoint was taken under other genes.
+    Basis,
+    /// No checkpoint is kept for her.
+    NoCheckpoint,
+}
+
 /// Why an act asked to follow a generation of hers cannot: it is refused, never prefilled whole in its place;
 /// her caller renders her whole prompt once (a start).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -23,9 +36,11 @@ pub enum ContinuationLost {
     /// No mind of hers is on this engine, bound or parked.
     #[error("no mind of hers is on this engine")]
     NotResident,
-    /// The engine holds her stream only through `shared` of the `seam` tokens the act appends after (a rewind,
-    /// a restore or a genes change between her acts).
-    #[error("the engine holds her stream through {shared} tokens, not the {seam} this act appends after")]
+    /// A matching token prefix can still require a restart under a different basis.
+    #[error("continuation needs a restart ({cause:?}): {shared} tokens matched, none reusable through seam {seam}")]
+    RestartRequired { shared: usize, seam: usize, cause: Miss },
+    /// Only this much history is held or recoverable at a checkpoint.
+    #[error("the engine can keep {shared} tokens, short of the continuation seam at {seam}")]
     StreamMoved { shared: usize, seam: usize },
     /// The tail does not open at the end of her turn: its first token is not the template's end-of-turn, so the
     /// seam would hold her turn's end twice or never.

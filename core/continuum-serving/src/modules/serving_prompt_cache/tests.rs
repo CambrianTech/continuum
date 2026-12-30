@@ -75,6 +75,7 @@ pub(crate) fn serving(grant_mib: u32) -> ServingSnapshot {
         lanes: 5,
         host_prompt_cache_mib: grant_mib,
         degraded_reason: None,
+        native_projection_incarnation: None,
         vision_ready: false,
         vision_base_url: None,
         vision_model: None,

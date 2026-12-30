@@ -33,6 +33,7 @@ pub struct VisualProjector(std::sync::Arc<Projection>);
 pub struct VisualPreparer(std::sync::Arc<Projection>);
 
 struct Projection {
+    route: std::sync::OnceLock<crate::frame_route::FrameRoute>,
     ctx: MtmdContext,
     // Native context borrows the model. Drop it first even if the last
     // preparation task outlives the evaluation owner.
@@ -45,7 +46,17 @@ impl VisualProjector {
         if !ctx.supports_vision() {
             return Err(MediaError::NoVision.to_string());
         }
-        Ok(Self(std::sync::Arc::new(Projection { ctx, _model: model })))
+        Ok(Self(std::sync::Arc::new(Projection {
+            route: std::sync::OnceLock::new(),
+            ctx, _model: model,
+        })))
+    }
+
+    /// What the image encoder's compute memory takes now, on every device it uses: it grows with the largest picture
+    /// shown so far, so it is read again after one. Waits for an encode that is running.
+    pub fn compute_bytes(&self) -> usize {
+        // SAFETY: a live projector, borrowed for the call; the engine takes its own encode lock
+        unsafe { sys::mtmd_image_compute_bytes(self.0.ctx.ptr.as_ptr()) }
     }
 
     pub fn preparer(&self) -> VisualPreparer {
@@ -56,7 +67,8 @@ mod audio;
 mod chunks;
 pub use audio::*;
 pub(crate) use chunks::{retire, Rows};
-pub use chunks::{FrameCost, FrameView, FrameWriter, MediaError, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
+pub use chunks::{FrameCost, FrameInput, FramePermit, FrameWriter, MediaError, PreparedVisual, ProjectedVisual, RowLayout, VisualPart, VisualProgress, VisualSpan, VisualVisit, VisualWalk};
+use continuum_frame::FrameView;
 use crate::sys;
 use crate::{Context, Model};
 use std::ffi::CString;
@@ -117,7 +129,11 @@ impl MtmdContext {
         let path = mmproj_path.as_ref();
         let c_path = CString::new(path.to_string_lossy().as_bytes())
             .map_err(|e| format!("invalid mmproj path: {e}"))?;
-        let params = unsafe { sys::mtmd_context_params_default() };
+        // Its compute memory is made for the first picture it is given, and grows if a larger one comes. Warmed up, it was
+        // made for the largest the model could ever take (1472 x 1472): 3,453 MiB on a 4 GiB Radeon, to show a mind a
+        // 320 x 240 view (2026-12-29).
+        let mut params = unsafe { sys::mtmd_context_params_default() };
+        params.warmup = false;
         let raw = unsafe { sys::mtmd_init_from_file(c_path.as_ptr(), model.as_ptr(), params) };
         let ptr = NonNull::new(raw).ok_or_else(|| {
             format!(
@@ -210,30 +226,6 @@ impl MtmdContext {
         let bitmap = self.decode_bitmap(media_bytes)
             .map_err(|error| format!("invalid {kind:?}: {error}"))?;
         self.with_chunks(bitmap, text, true, |chunks| {
-            // Diagnostic: print chunk structure to stderr so we can compare
-            // against brew's verbose output (which shows add_text / image
-            // insertions in eval order). Silenced via env to avoid test noise.
-            if std::env::var_os("MTMD_DEBUG_CHUNKS").is_some() {
-                let n_chunks = unsafe { sys::mtmd_input_chunks_size(chunks.as_ptr()) };
-                eprintln!("[mtmd-dbg] mtmd_tokenize produced {} chunks", n_chunks);
-                for i in 0..n_chunks {
-                    let chunk = unsafe { sys::mtmd_input_chunks_get(chunks.as_ptr(), i) };
-                    let ctype = unsafe { sys::mtmd_input_chunk_get_type(chunk) };
-                    let n_pos = unsafe { sys::mtmd_input_chunk_get_n_pos(chunk) };
-                    eprintln!("[mtmd-dbg]   chunk[{}] type={} n_pos={}", i, ctype, n_pos);
-                    if ctype == sys::mtmd_input_chunk_type_MTMD_INPUT_CHUNK_TYPE_TEXT {
-                        let mut n_tokens: usize = 0;
-                        let toks_ptr = unsafe {
-                            sys::mtmd_input_chunk_get_tokens_text(chunk, &mut n_tokens)
-                        };
-                        if !toks_ptr.is_null() && n_tokens > 0 {
-                            let toks = unsafe { std::slice::from_raw_parts(toks_ptr, n_tokens) };
-                            eprintln!("[mtmd-dbg]     tokens ({} total): {:?}", n_tokens, toks);
-                        }
-                    }
-                }
-            }
-
             // Step 4: evaluate the chunks through llama_context, advancing n_past.
             let mut new_n_past = params.n_past.native();
             let eval_rc = unsafe {
@@ -285,5 +277,72 @@ mod tests {
             m.starts_with('<') && m.ends_with('>'),
             "default marker should be a tag-like token, got {m:?}"
         );
+    }
+}
+
+
+/// One held observation and the projector input it is to be fitted into.
+pub struct HeldFrame<H> {
+    pub view: FrameView,
+    pub frame: crate::Framed,
+    pub source: H,
+    pub target: continuum_pass::fit::Target,
+}
+
+impl VisualPreparer {
+    /// This projector's way in for camera frames, made once; an engine asks as it starts, so a fault of the device is
+    /// said then and not at a resident's first look.
+    fn route(&self, tiers: impl crate::frame_route::Tiers) -> Result<&crate::frame_route::FrameRoute, MediaError> {
+        if let Some(route) = self.0.route.get() {
+            return Ok(route);
+        }
+        let made = crate::frame_route::FrameRoute::of(&self.0.ctx, tiers)?;
+        Ok(self.0.route.get_or_init(|| made))
+    }
+
+    pub fn fits_frames(&self, tiers: impl crate::frame_route::Tiers) -> Result<(), MediaError> {
+        self.route(tiers).map(|_| ())
+    }
+
+    /// The writer that puts `held` into this projector's input. A caller brings the node's tiers and never asks which
+    /// device it has.
+    pub fn frame_writer<H: crate::FrameHold>(&self, tiers: impl crate::frame_route::Tiers, held: HeldFrame<H>) -> Result<Box<dyn FrameWriter>, MediaError> {
+        self.route(tiers)?.writer(held)
+    }
+}
+
+#[cfg(llama_metal)]
+impl MtmdContext {
+    /// Whether the projector runs on a Metal device, rather than on the CPU beside one.
+    pub(crate) fn on_metal(&self) -> bool {
+        // SAFETY: a live context's backend, borrowed for the call
+        unsafe {
+            let backend = sys::mtmd_frame_backend(self.ptr.as_ptr());
+            !backend.is_null() && sys::ggml_backend_is_metal(backend)
+        }
+    }
+}
+
+#[cfg(llama_cuda)]
+impl MtmdContext {
+    pub(crate) fn cuda_ordinal(&self) -> Option<i32> {
+        projector_device(self)
+    }
+}
+
+#[cfg(llama_cuda)]
+fn projector_device(ctx: &MtmdContext) -> Option<i32> {
+    // SAFETY: called at load before sharing the live projector. Retain the
+    // CUDA registry ordinal only, never a pointer to the encoder or its queue.
+    unsafe {
+        let backend = sys::mtmd_frame_backend(ctx.ptr.as_ptr());
+        if backend.is_null() || !sys::ggml_backend_is_cuda(backend) { return None; }
+        let device = sys::ggml_backend_get_device(backend);
+        if device.is_null() { return None; }
+        let registry = sys::ggml_backend_dev_backend_reg(device);
+        if registry.is_null() { return None; }
+        (0..sys::ggml_backend_reg_dev_count(registry))
+            .find(|&i| sys::ggml_backend_reg_dev_get(registry, i) == device)
+            .and_then(|i| i.try_into().ok())
     }
 }

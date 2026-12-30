@@ -726,6 +726,8 @@ pub struct BurstTurn {
     /// what her read receipt advances to once a sent prompt rendered it. `None` for opaque,
     /// eval and perception turns.
     pub source: Option<TurnSource>,
+    /// Independent of the room transcript. Neither a speaker nor a read cursor.
+    pub(crate) notice: Option<uuid::Uuid>,
 }
 
 /// The room event a turn came from.
@@ -756,6 +758,7 @@ impl BurstTurn {
             content: content.into(),
             occurred_at_ms,
             voice: TurnVoice::Speech,
+            notice: None,
             source: None,
         }
     }
@@ -773,8 +776,14 @@ impl BurstTurn {
             content: content.into(),
             occurred_at_ms: None,
             voice: TurnVoice::Speech,
+            notice: None,
             source: None,
         }
+    }
+
+    /// A SAGE event keeps its identity even when the visible text is unchanged.
+    pub(super) fn noticed(id: uuid::Uuid, content: impl Into<String>) -> Self {
+        Self { notice: Some(id), ..Self::perception(content) }
     }
 
     /// A PERCEPTION FACT — the system's own words to her, not anybody's speech.
@@ -821,6 +830,7 @@ impl BurstTurn {
 /// stimulus → a single opaque turn rendered verbatim).
 #[derive(Debug, Clone)]
 pub struct Burst {
+    pub(super) camera: Option<CameraStimulus>,
     /// Room messages perceived while this turn was already underway. Shared with
     /// the conversation's retained attention queue; never replace this burst's
     /// task, room, or causal root. This is the existing chat projection, not a

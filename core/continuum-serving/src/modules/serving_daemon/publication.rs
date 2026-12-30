@@ -133,6 +133,7 @@ pub(super) fn snapshot_from_outcome(
                 // `vision` value projects all three fields, so readiness and
                 // the routing address can never disagree. The observe path
                 // gates on THIS, never on a row's declaration alone.
+                native_projection_incarnation: None,
                 vision_ready: vision.is_some(),
                 vision_base_url: vision.as_ref().map(|v| v.base_url.clone()),
                 vision_sidecar_window: vision.as_ref().and_then(|v| v.sight.sidecar_window()).map(std::num::NonZeroU32::get),
@@ -192,6 +193,21 @@ impl ServingDaemonModule {
         }
     }
 
+    /// Say on the snapshot what the engine says of its projector: one can come to it while it serves.
+    pub(super) fn publish_sight(&self) {
+        let sees = self.server.native_projection().map(|incarnation| incarnation.get());
+        let came = self.serving_tx.send_if_modified(|snapshot| {
+            let new = snapshot.ready && sees.is_some() && snapshot.native_projection_incarnation != sees;
+            if new {
+                snapshot.native_projection_incarnation = sees;
+            }
+            new
+        });
+        if came {
+            Self::emit_serving(self.bus.get(), &self.serving_tx.borrow());
+        }
+    }
+
     /// Subscribe to the published serving plan. Consumers (scheduler, spawner)
     /// hold the receiver and react to plan changes — the ebb/flow seam.
     pub fn subscribe(&self) -> watch::Receiver<Option<ServingPlan>> {
@@ -243,8 +259,7 @@ impl ServingDaemonModule {
         loading: Option<&str>,
     ) {
         let mut snapshot = serving.borrow().clone();
-        snapshot.ready = false;
-        snapshot.ready_verified_at_ms = None;
+        snapshot.withdraw_readiness();
         snapshot.loading_model = loading.map(str::to_string);
         snapshot.degraded_reason = Some("serving lifecycle transition admitted".into());
         let _ = verified.send_replace(None);

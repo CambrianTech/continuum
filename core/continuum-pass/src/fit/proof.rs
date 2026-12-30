@@ -180,7 +180,7 @@ impl Case {
     }
 
     /// The case's surface as its producer describes it.
-    fn surface(&self) -> Result<SurfaceDesc, Unproven> {
+    pub(super) fn surface(&self) -> Result<SurfaceDesc, Unproven> {
         let [width, height] = self.stored();
         let size = NonZeroU32::new(width).zip(NonZeroU32::new(height)).ok_or(Unproven::Shape)?;
         Ok(SurfaceDesc { rotation: self.turn, ..surface(size, self.pixels) })

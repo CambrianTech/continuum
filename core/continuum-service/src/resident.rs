@@ -262,20 +262,29 @@ pub enum AlarmState {
     },
 }
 
-/// A resident's prefill in flight when her window closed, as the engine's driver last measured it:
-/// how many fresh tokens she has prefilled since her reuse point, of how long a prompt. The cause a
-/// stall names when zero completions was a long cold prefill and not a park (card 421fa7ee: Benchy
-/// prefilled 334,357 of 365,105 tokens while her stall record read "no room … parked" on a refusal
-/// that had been resumed six minutes before the window).
+/// What a resident's turn was doing when her window closed, as the engine's driver last measured it. The cause a
+/// stall names when zero completions was work in progress and not a park: a long cold prefill (card 421fa7ee:
+/// Benchy prefilled 334,357 of 365,105 tokens while her stall record read "no room … parked" on a refusal resumed
+/// six minutes before the window), or a long answer (the M5, 2026-12-29: 3,915 tokens over ten minutes at a
+/// 738,635-token prompt, read as a stall because nothing said she was decoding).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[ts(export, rename = "InFlightPrefill", export_to = "../../../protocol/typescript/grid/InFlightPrefill.ts")]
-pub struct InFlightPrefill {
-    /// Tokens prefilled since her reuse point — the work the engine is doing for her right now.
-    #[ts(type = "number")]
-    pub fresh_tokens: u64,
-    /// The full prompt length she is prefilling toward.
-    #[ts(type = "number")]
-    pub prompt_tokens: u64,
+#[serde(tag = "work", rename_all = "snake_case")]
+#[ts(export, rename = "InFlight", export_to = "../../../protocol/typescript/grid/InFlight.ts")]
+pub enum InFlight {
+    /// Prefilling: `fresh_tokens` since her reuse point, toward a prompt of `prompt_tokens`.
+    Prefilling {
+        #[ts(type = "number")]
+        fresh_tokens: u64,
+        #[ts(type = "number")]
+        prompt_tokens: u64,
+    },
+    /// Answering: `generated_tokens` so far, after a prompt of `prompt_tokens`.
+    Decoding {
+        #[ts(type = "number")]
+        generated_tokens: u64,
+        #[ts(type = "number")]
+        prompt_tokens: u64,
+    },
 }
 
 /// One resident's alarm: who, over which window, what was asked and done, and why.
@@ -300,11 +309,10 @@ pub struct ResidentAlarm {
     pub in_flight_since_ms: Option<u64>,
     /// The refusal class she met most, at its latest numbers.
     pub refusal: Option<Refusal>,
-    /// A prefill her turn was working through when the window closed, as the engine last measured it:
-    /// a stall whose cause is a long cold prefill names this beside the refusal, so zero completions
-    /// never reads as unexplained work. `None` when she was not mid-prefill; the node fills it in from
-    /// its engine before probing and publishing.
-    pub in_flight_prefill: Option<InFlightPrefill>,
+    /// What her turn was working through when the window closed, as the engine last measured it: a stall whose
+    /// cause is a long prefill or a long answer names it beside the refusal, so zero completions never reads as
+    /// unexplained work. `None` when no turn of hers was on the engine; the node fills it in before probing.
+    pub in_flight: Option<InFlight>,
 }
 
 impl ResidentAlarm {
@@ -336,7 +344,7 @@ impl ResidentAlarm {
             parked: window.parked,
             in_flight_since_ms: window.in_flight_since_ms,
             refusal: window.dominant.map(|(r, _)| r),
-            in_flight_prefill: None,
+            in_flight: None,
         })
     }
 
@@ -369,11 +377,12 @@ impl ResidentAlarm {
             Some(start) => format!(", one turn in flight {} s", self.window_end_ms.saturating_sub(start) / 1000),
             None => String::new(),
         };
-        let prefilling = match self.in_flight_prefill {
-            Some(prefill) => format!(", prefilling {} fresh of {} prompt tokens", prefill.fresh_tokens, prefill.prompt_tokens),
+        let working = match self.in_flight {
+            Some(InFlight::Prefilling { fresh_tokens, prompt_tokens }) => format!(", prefilling {fresh_tokens} fresh of {prompt_tokens} prompt tokens"),
+            Some(InFlight::Decoding { generated_tokens, prompt_tokens }) => format!(", answering: {generated_tokens} tokens so far after {prompt_tokens} prompt tokens"),
             None => String::new(),
         };
-        format!("{} {what}{why}{prefilling}{parked}{in_flight}", self.name)
+        format!("{} {what}{why}{working}{parked}{in_flight}", self.name)
     }
 }
 

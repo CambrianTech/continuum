@@ -52,14 +52,16 @@ impl<'a> View<'a> {
         self.len == 0
     }
 
-    /// The mapping a device wraps once, and where in it this view starts: what a registration is keyed by on every
-    /// build, and what Metal wraps.
+    /// Byte offset into the registered opening. The readable extent is len().
+    pub fn offset(&self) -> usize { self.start }
+
+    /// The mapping a device wraps once, and where in it this view starts.
     pub(crate) fn mapping(&self) -> (NonNull<u8>, usize, usize) {
         (self.base, self.mapped_len, self.start)
     }
 
-    /// Its bytes, for a device that reads host memory itself.
-    pub(crate) fn bytes(&self) -> &'a [u8] {
+    /// Its bytes, for whoever reads host memory itself: a device, or a message to another node.
+    pub fn bytes(&self) -> &'a [u8] {
         // SAFETY: `start..start + len` is inside the mapping (`View::new`), which stays mapped for `'a`, and nobody
         // writes that range during `'a` (the maker's promise). No reference is formed over the rest of the mapping.
         unsafe { std::slice::from_raw_parts(self.base.as_ptr().add(self.start), self.len) }
@@ -132,8 +134,3 @@ impl View<'_> {
         self.devices.map(|bindings| bindings.get(device, || unsafe { device.register(base, bytes) })).transpose()
     }
 }
-
-
-
-
-

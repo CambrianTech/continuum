@@ -11,7 +11,13 @@ use std::{
 /// An adapter that can keep a mapping and immutable fit tables on its device.
 /// The adapter owns any device claim in the returned handle. Construct these
 /// on a preparation worker, before handing the submission to the lane.
-pub trait Registers: 'static {
+///
+/// # Safety
+/// For this adapter type, equal device ids must mean interchangeable
+/// address spaces for every live registration and coefficient handle.
+/// Never recycle an id across a reset while such handles can survive.
+/// The handles must keep the device resources valid until they drop.
+pub unsafe trait Registers: 'static {
     type Registered: Send + Sync + 'static;
     type Tables: Send + Sync + 'static;
 

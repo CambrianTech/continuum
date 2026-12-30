@@ -13,6 +13,7 @@ use parking_lot::Mutex;
 use uuid::Uuid;
 
 use super::backends::persona_scheduler::RequestId;
+use continuum_types::ai::refusals::Miss;
 
 /// The node topic every engine's finished turns are said on.
 pub const ENGINE_TURN: TopicName = TopicName("engine/turn");
@@ -22,19 +23,6 @@ pub const ENGINE_DIVERGED: TopicName = TopicName("engine/diverged");
 
 /// Every fact here is said with its moment: the one envelope, below every producer.
 pub use continuum_base::time::Stamped;
-
-/// Why nothing she held could be reused: each is a named cause, never a silent re-prefill.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Miss {
-    /// She holds nothing and has no checkpoint (a first turn, or a restart dropped her).
-    Cold,
-    /// The prompt diverges from her before her checkpoint's end (her view changed: a new epoch).
-    Diverged,
-    /// Her checkpoint was taken under other genes.
-    Basis,
-    /// No checkpoint is kept for her.
-    NoCheckpoint,
-}
 
 /// How her prefill started.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
