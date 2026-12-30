@@ -820,4 +820,80 @@
         }
     }
 
+
+    // what this catches (Fable on 5210d414): the first shape of this test read the real home and
+    // its verdict came from the host — red on every used node, green on CI, whatever the code said.
+    // The scan is a pure function over a directory it is given
+    // (disk_reporters::root_level_stray_files) and the fixture plants strays in a tempdir: same
+    // result on every host, naming exactly the shapes the 2026-11-14 inventory measured at the
+    // M5's home root. The runtime half is wired — RootStrayFilesReporter, registered beside
+    // standard_tracked_dirs in the core's boot; the test below pins what that row says.
+    #[test]
+    fn root_level_strays_are_named_from_the_fixture_not_the_host() {
+        let tmp = tempfile::tempdir().expect("tempdir"); // test: a failure here is the fixture failing to plant, not the code under test
+        let home = tmp.path();
+        // A fixture home with nothing planted names nothing — and a home that does not exist is
+        // empty, not an error (a fresh runner has no ~/.continuum to scan).
+        assert!(
+            super::super::disk_reporters::root_level_stray_files(home).expect("the fixture home reads").is_empty(),
+            "an unplanted fixture home must name no strays"
+        );
+        // The observed accumulation shapes are named...
+        std::fs::write(home.join("config.env.bak-20260101"), b"old config").expect("plant stray"); // test: the fixture's own planting, outside any class — a tempdir that cannot be written has no verdict to give
+        std::fs::write(home.join("last-run.jsonl"), b"{}").expect("plant stray"); // test: as above
+        // ...while a legitimate root file and tracked-class directories are not strays...
+        std::fs::write(home.join("config.env"), b"current config").expect("plant legit file"); // test: the fixture's own planting, outside any class
+        std::fs::create_dir(home.join("citizens")).expect("plant class dir"); // test: the fixture's own planting, outside any class
+        // ...and a DIRECTORY wearing the shape is not a stray FILE (review of 36a700fe): it holds no
+        // loose bytes and belongs to whatever owns that name.
+        std::fs::create_dir(home.join("last-dir.jsonl")).expect("plant shaped dir"); // test: the fixture's own planting, outside any class
+        assert_eq!(
+            super::super::disk_reporters::root_level_stray_files(home).expect("the fixture home reads"),
+            vec!["config.env.bak-20260101".to_string(), "last-run.jsonl".to_string()],
+            "the scan names exactly the planted stray shapes, sorted"
+        );
+    }
+
+    // what this catches (review of 36a700fe): root_level_stray_files had no caller outside its own
+    // test — after merge the running core still named no stray and removed none while the card's title
+    // said nothing accumulates. This pins the RUNTIME half: the row boot registers beside
+    // standard_tracked_dirs names planted strays with their bytes, says so when it cannot see the root
+    // instead of reporting a clean zero, and the class it names carries a decided eviction story. The
+    // stray row is not a TrackedDir (it weighs files AT a root, not a tree under one), so
+    // every_cache_class_has_a_decided_eviction_story — which walks standard_tracked_dirs — cannot see
+    // it; this test is that test's coverage for this row.
+    #[test]
+    fn the_runtime_stray_row_names_planted_files_and_carries_a_decision() {
+        use super::super::disk_pressure::DiskReporter as _;
+        use super::eviction_decisions::{DEFERRED, OWNED};
+        let tmp = tempfile::tempdir().expect("tempdir"); // test: a failure here is the fixture failing to plant, not the code under test
+        std::fs::write(tmp.path().join("config.env.bak-20260101"), vec![7u8; 10]).expect("plant stray"); // test: the fixture's own planting, outside any class
+        std::fs::write(tmp.path().join("last-run.jsonl"), vec![9u8; 5]).expect("plant stray"); // test: as above
+        let report = super::super::disk_reporters::RootStrayFilesReporter::new(tmp.path()).report();
+        assert_eq!(report.name, "root-strays");
+        assert_eq!(report.bytes, 15);
+        assert!(
+            report.detail.contains("config.env.bak-20260101") && report.detail.contains("last-run.jsonl"),
+            "{}",
+            report.detail
+        );
+        // A root that exists but is not a directory cannot be scanned: the row says the scan failed,
+        // never a clean "no strays".
+        let blocker = tempfile::tempdir().expect("tempdir"); // test: fixture planting
+        let file_root = blocker.path().join("not-a-dir");
+        std::fs::write(&file_root, b"x").expect("plant blocker"); // test: the fixture's own planting, outside any class
+        let failed = super::super::disk_reporters::RootStrayFilesReporter::new(&file_root).report();
+        assert_eq!(failed.bytes, 0);
+        assert!(failed.detail.contains("scan failed"), "{}", failed.detail);
+        // ...and the class the row names carries a decided eviction story: an owner pool removes it,
+        // or DEFERRED names who owns that decision.
+        let decided = OWNED.contains(&report.name.as_str()) || DEFERRED.iter().any(|(class, _)| *class == report.name);
+        assert!(
+            decided,
+            "the stray row's class {:?} has NO eviction decision — register an owner or add it to \
+             DEFERRED in disk_eviction/eviction_decisions.rs",
+            report.name
+        );
+    }
+
     mod serving_tier;
