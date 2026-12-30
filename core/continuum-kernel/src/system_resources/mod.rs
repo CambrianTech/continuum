@@ -23,15 +23,12 @@ pub mod cargo_discovery;
 pub mod concurrency;
 pub mod disk_eviction;
 pub mod disk_pressure;
-pub mod disk_relief;
 pub mod airc_worktree_pool;
 mod checkouts;
 pub mod fd_gauge;
 pub mod power_assertion;
 pub mod fd_pressure;
-pub mod hardware_profile;
 pub mod disk_reporters;
-pub mod drives;
 pub use continuum_types::volume;
 pub mod hands_lease;
 pub mod confinement;
@@ -51,12 +48,12 @@ pub use disk_eviction::{
     cargo_target_budget_bytes, NvmeServingTierPool, DEFAULT_CARGO_TARGET_BUDGET_BYTES,
 };
 pub use disk_pressure::{
-    is_disk_gate_closed, DiskPathReport, DiskPressureLevel, DiskPressureMonitor,
+    is_disk_gate_closed, DiskPathReport, DiskPressureMonitor,
     DiskPressureSnapshot, DiskReporter,
 };
 pub use disk_reporters::{
-    install_tracked_dirs, standard_tracked_dirs, tracked_dir, DiskUsageScanner, TrackedDir,
-    CARGO_TARGET_CLASSES,
+    install_tracked_dirs, standard_tracked_dirs, tracked_dir, DiskUsageScanner, RootStrayFilesReporter,
+    TrackedDir, CARGO_TARGET_CLASSES,
 };
 pub use memory_pressure::{
     current_available_bytes, is_memory_gate_closed, MemoryBudgetAllocation, MemoryBudgetSnapshot,

@@ -510,7 +510,7 @@ async fn admitted_target_survives_fall_home_and_next_call_uses_home() {
 }
 
 // Cold-route preparation regressions: before prompt sizing and admission.
-use crate::ai::adapter::{AIProviderAdapter, GenerationAdmissionOwner};
+use crate::ai::adapter::{AIProviderAdapter, Brings, GenerationAdmissionOwner};
 use crate::ai::types::{TextGenerationRequest, TextGenerationResponse};
 use crate::inference::airc_remote::peer_breaker::COLD_AFTER_DEADLINES;
 use crate::inference::airc_remote::{
@@ -617,7 +617,7 @@ async fn cold_route_prepares_home_once_and_preserves_breaker(
     // reports 4096, so preparation must expose the reduction before prompt fit.
     assert_eq!(switch.live_served_window(), None);
     trip(&remote).await;
-    switch.prepare_generation().await;
+    switch.prepare_generation(Brings::Words).await;
     let target = switch.generation_target().ok_or("missing home target")?;
     assert_eq!(switch.seat(), Seat::Home);
     assert!(Arc::ptr_eq(&target, &home));
@@ -634,7 +634,7 @@ async fn cold_route_prepares_home_once_and_preserves_breaker(
         !Arc::ptr_eq(&prior_target, &home),
         "already selected calls keep their target"
     );
-    switch.prepare_generation().await;
+    switch.prepare_generation(Brings::Words).await;
     assert_eq!(factory.build_count(), 1);
     Ok(())
 }
@@ -668,7 +668,7 @@ async fn an_overload_refusal_sends_her_next_act_home_without_a_breaker_strike(
     }));
     let remote = refused_as_overloaded().await;
     let switch = switch(Arc::clone(&factory), Arc::clone(&remote));
-    switch.prepare_generation().await;
+    switch.prepare_generation(Brings::Words).await;
     assert_eq!(switch.seat(), Seat::Home);
     let target = switch.generation_target().ok_or("missing home target")?;
     assert!(Arc::ptr_eq(&target, &home));
@@ -686,14 +686,14 @@ async fn an_overload_refusal_stands_until_she_has_actually_moved() {
     let no_home = Arc::new(ScriptedPersonaAdapterFactory::always_fails("no home lane"));
     let remote = refused_as_overloaded().await;
     let parked = switch(Arc::clone(&no_home), Arc::clone(&remote));
-    parked.prepare_generation().await;
+    parked.prepare_generation(Brings::Words).await;
     assert_eq!(parked.seat(), Seat::Remote, "no home: parked, not moved");
     assert!(remote.seat_overloaded(), "no move happened, so the refusal stands");
 
     let held = Arc::new(ScriptedPersonaAdapterFactory::held());
     let remote = refused_as_overloaded().await;
     let building = switch(Arc::clone(&held), Arc::clone(&remote));
-    let mut preparing = Box::pin(building.prepare_generation());
+    let mut preparing = Box::pin(building.prepare_generation(Brings::Words));
     assert!(futures::poll!(&mut preparing).is_pending(), "building her home lane");
     assert_eq!(held.build_count(), 1, "the build started");
     drop(preparing);
@@ -701,11 +701,27 @@ async fn an_overload_refusal_stands_until_she_has_actually_moved() {
     assert!(remote.seat_overloaded(), "a cancelled move leaves the refusal for her next act");
 }
 
+// what this catches: a mind placed on a peer that cannot show her a camera losing the whole act she looks in. She goes
+// home before the act is fitted; an act of words stays on the seat.
+#[tokio::test]
+async fn a_seat_that_cannot_see_sends_her_looking_act_home() -> Result<(), Box<dyn std::error::Error>> {
+    let home: Arc<dyn AIProviderAdapter> = Arc::new(HomeLane(4096));
+    let built = Arc::clone(&home);
+    let factory = Arc::new(ScriptedPersonaAdapterFactory::custom(move |_| Ok(Arc::clone(&built))));
+    let switch = switch(factory, remote());
+    switch.prepare_generation(Brings::Words).await;
+    assert_eq!(switch.seat(), Seat::Remote);
+    switch.prepare_generation(Brings::Views).await;
+    assert_eq!(switch.seat(), Seat::Home);
+    assert!(Arc::ptr_eq(&switch.generation_target().ok_or("missing home target")?, &home));
+    Ok(())
+}
+
 #[tokio::test]
 async fn warm_route_does_not_materialize_home() {
     let factory = Arc::new(ScriptedPersonaAdapterFactory::heuristic());
     let switch = switch(Arc::clone(&factory), remote());
-    switch.prepare_generation().await;
+    switch.prepare_generation(Brings::Words).await;
     assert_eq!(switch.seat(), Seat::Remote);
     assert_eq!(factory.build_count(), 0);
 }
@@ -716,8 +732,8 @@ async fn cold_route_without_home_keeps_honest_refusal() {
     let remote = remote();
     let switch = switch(Arc::clone(&factory), Arc::clone(&remote));
     trip(&remote).await;
-    switch.prepare_generation().await;
-    switch.prepare_generation().await;
+    switch.prepare_generation(Brings::Words).await;
+    switch.prepare_generation(Brings::Words).await;
     assert_eq!(switch.seat(), Seat::Remote);
     assert!(remote.is_cold());
     assert_eq!(

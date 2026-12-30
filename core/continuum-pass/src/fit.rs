@@ -31,6 +31,8 @@ use crate::{Access, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Scope, S
 
 pub(crate) mod frame; // where a frame's planes lie, and the samples a part covers
 pub mod native;
+mod packed; // a part of a frame on its own, for one that leaves its node
+pub use packed::Packed;
 pub mod planes; // luma and chroma made colour at the projector's size
 mod queued; // the fit as an owned submission that nobody waits on
 #[cfg(any(test, feature = "test-fixtures"))]

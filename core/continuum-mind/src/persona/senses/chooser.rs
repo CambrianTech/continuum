@@ -35,6 +35,8 @@ pub struct Choice {
 /// Follow the durable subscription edge even while a turn owns the inbox.
 /// The chooser owns the wait. Dropping her cancels it without keeping her citizen alive.
 pub(super) struct Membership {
+    pub route: super::RoomRoute,
+    pub delivery: Option<Vec<(Uuid, String)>>,
     pub citizen: std::sync::Weak<dyn crate::persona::airc_citizen::AircCitizen>,
     pub epoch: tokio::sync::watch::Receiver<u64>,
 }
@@ -43,24 +45,44 @@ impl Membership {
     async fn next(mut self, mut stopped: oneshot::Receiver<()>) -> Option<(Self, Vec<Uuid>)> {
         tokio::select! {
             _ = &mut stopped => None,
-            next = async {
-                loop {
+            next = self.follow() => next.map(|rooms| (self, rooms)),
+        }
+    }
+
+    async fn follow(&mut self) -> Option<Vec<Uuid>> {
+        // The chooser has applied this snapshot. Hand it to the thread and
+        // senses beside the watch. A newer epoch cancels a blocked delivery
+        // before reading its replacement, so revocation never waits on it.
+        if let Some(rooms) = self.delivery.take().filter(|rooms| !rooms.is_empty()) {
+            tokio::select! {
+                biased;
+                changed = self.epoch.changed() => changed.ok()?,
+                accepted = self.route.tell(super::Sensed::Joined(rooms)) => {
+                    if !accepted { return None; }
                     self.epoch.changed().await.ok()?;
-                    let citizen = self.citizen.upgrade()?;
-                    // An unread membership grants nothing: her media grants are withdrawn until it reads again.
-                    let rooms = match citizen.subscribed_rooms().await {
-                        Ok(rooms) => rooms,
-                        Err(why) => {
-                            continuum_base::probe!(class="mind.channels.membership_unread", persona=%citizen.peer_id(), %why,
-                                "subscription read failed, withdrawing media grants");
-                            Vec::new()
-                        }
-                    };
-                    if !matches!(self.epoch.has_changed(), Ok(true)) {
-                        return Some(rooms);
-                    }
                 }
-            } => next.map(|rooms| (self, rooms)),
+            }
+        } else {
+            self.epoch.changed().await.ok()?;
+        }
+        loop {
+            let citizen = self.citizen.upgrade()?;
+            // An unread membership grants nothing: her media grants are withdrawn until it reads again.
+            let rooms = match citizen.subscribed_activities().await {
+                Ok(rooms) => rooms,
+                Err(why) => {
+                    continuum_base::probe!(class="mind.channels.membership_unread", persona=%citizen.peer_id(), %why,
+                        "subscription read failed, withdrawing media grants");
+                    Vec::new()
+                }
+            };
+            if matches!(self.epoch.has_changed(), Ok(true)) {
+                self.epoch.borrow_and_update();
+                continue;
+            }
+            let activities = rooms.iter().map(|(id, _)| *id).collect();
+            self.delivery = Some(rooms);
+            return Some(activities);
         }
     }
 }

@@ -14,7 +14,7 @@
 //! `sysinfo` + GpuMemoryManager + Metal/CUDA probes, then calls
 //! `probe_inference_capabilities()` here to derive the capability list.
 
-use crate::system_resources::hardware_profile::HardwareProfile;
+use continuum_machine::hardware_profile::HardwareProfile;
 use crate::inference_capability::types::{
     kinds, InferenceCapability, InferenceKind, LatencyClass,
 };

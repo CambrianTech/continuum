@@ -109,7 +109,7 @@ impl NodeCapabilityRegistry {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::system_resources::hardware_profile::HardwareProfile;
+    use continuum_machine::hardware_profile::HardwareProfile;
     use crate::inference_capability::types::{
         kinds, InferenceCapability, LatencyClass,
     };

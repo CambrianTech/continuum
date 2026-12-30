@@ -485,16 +485,21 @@ async fn async_main(home: std::path::PathBuf) -> Result<(), Box<dyn std::error::
     continuum_core::system_resources::disk_reporters::adopt_discovered_cargo_trees().await;
     let _disk_usage_scanner =
         continuum_core::system_resources::DiskUsageScanner::start(tracked_dirs.clone());
-    let disk_pressure_monitor = continuum_core::system_resources::DiskPressureMonitor::start(
-        tracked_dirs
-            .into_iter()
-            .map(|d| d as std::sync::Arc<dyn continuum_core::system_resources::DiskReporter>)
-            .collect(),
-    );
+    // The runtime half of card 12ad2a0a's stray rule (review of 36a700fe: a scan with no caller is not
+    // kept): loose top-level files at the continuum home root — hand-made config.env.bak-* backups, stale
+    // last*.jsonl captures — belong to no TrackedDir row, so they get one here: named with their bytes on
+    // every monitor poll instead of accumulating unseen. The row removes nothing; removal is an operator's
+    // decision, recorded in disk_eviction's decided list.
+    let mut reporters: Vec<std::sync::Arc<dyn continuum_core::system_resources::DiskReporter>> = tracked_dirs
+        .into_iter()
+        .map(|d| d as std::sync::Arc<dyn continuum_core::system_resources::DiskReporter>)
+        .collect();
+    reporters.push(continuum_core::system_resources::RootStrayFilesReporter::new(&home));
+    let disk_pressure_monitor = continuum_core::system_resources::DiskPressureMonitor::start(reporters);
     // The node's parts: started here at boot, held for the core's life, stopped when it exits
     // (SAGE.md: a component's lifetime is owned by its node, never started by its first caller).
     let mut node_parts = continuum_sage::component::Owner::of_node(continuum_flow::dataflow::OwnerId(uuid::Uuid::nil()), 0);
-    continuum_core::system_resources::disk_relief::start_on(&mut node_parts);
+    continuum_machine::disk_relief::start_on(&mut node_parts);
     continuum_core::modules::live::perception::start_on(&mut node_parts);
     continuum_core::modules::live::rooms::start_on(&mut node_parts);
     continuum_core::modules::live::noticing::start_on(&mut node_parts);

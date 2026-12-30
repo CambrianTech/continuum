@@ -10,7 +10,7 @@
 //! GOVERNANCE — the writer decides its own ceiling, the disk monitor
 //! cannot see the class at all (neither dir appeared in
 //! [`standard_tracked_dirs`](super::disk_reporters::standard_tracked_dirs)),
-//! and the [`PressureBroker`](crate::paging::PressureBroker) has no way
+//! and the [`PressureBroker`](continuum_machine::paging::PressureBroker) has no way
 //! to ask for bytes back when the volume is actually tight. Per Joel:
 //! *"everything consuming resources needs to act via these traits and
 //! authorities"* — a writer that caps itself is exactly the hack that
@@ -44,7 +44,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use super::disk_reporters::TrackedDir;
-use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
 
 /// Governed eviction owner over one rotation-generation directory.
 ///

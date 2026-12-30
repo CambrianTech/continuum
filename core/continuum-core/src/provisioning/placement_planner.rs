@@ -192,7 +192,7 @@ pub fn grid_has_fit(snapshot: &GridSnapshot, footprint: &ModelFootprint) -> bool
 mod tests {
     use super::*;
     use crate::capacity::DeviceCapacity;
-    use crate::system_resources::drives::{DriveInfo, DriveKind, DriveRole};
+    use continuum_machine::drives::{DriveInfo, DriveKind, DriveRole};
 
     const GB: u64 = 1024 * 1024 * 1024;
 

@@ -6,10 +6,8 @@
 //! work. Policy lives here; callers submit resource demands and receive leases
 //! or explicit refusal reasons.
 //!
-//! The older throughput primitives still live in `cognition` because that is
-//! where the first slice landed. Re-exporting them here gives new code a
-//! stable, subsystem-neutral import path while follow-up slices move call sites
-//! off `crate::cognition::*`.
+//! The throughput primitives (class and lease) live in `continuum-machine` since crate cut 4
+//! (card 8c8508cf); this module broker and ledger name them there.
 //!
 //! # Two axes, one authority
 //!
@@ -181,8 +179,6 @@ pub mod ledger;
 pub mod observed;
 pub mod mode_policy;
 pub mod placement;
-pub mod throughput_class;
-pub mod throughput_lease;
 pub mod topology;
 pub mod disk_capacity;
 

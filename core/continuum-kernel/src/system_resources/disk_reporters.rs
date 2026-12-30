@@ -310,7 +310,7 @@ mod class_writer;
 mod change_feed;
 mod size_tree;
 mod standard;
-pub use standard::{build_tree_roots, standard_tracked_dirs};
+pub use standard::{build_tree_roots, root_level_stray_files, standard_tracked_dirs, RootStrayFilesReporter, RootStrayScanError};
 mod relocate;
 pub use relocate::{moved_classes, relocate_class, relocate_classes, RelocateRefused, Relocated};
 pub use class_writer::ClassWriter;
@@ -504,7 +504,7 @@ const COLD_START_CREDITS: u64 = 100_000;
 /// forever, growing with every checkout (Joel: "never look up again … eats
 /// CPU like mad"). The 9/4 fix (card 7c956bb4) only moved that walk off the
 /// boot path; nothing bounded it. The bound: a tree is re-walked no sooner
-/// than [`crate::runtime::daemon::DUTY_DIVISOR`] × the time its last walk took —
+/// than [`continuum_machine::duty_cycle::RESTS_PER_COST`] × the time its last walk took —
 /// a walk may cost at most 1/20 of one core on average — and never sooner than
 /// [`SCAN_INTERVAL`]. Every measurement is a whole walk — no sampling; until a class's first full enumeration
 /// completes its passes are budgeted and labeled partial (`size_tree::Coverage`, card a90fc524), after which only
@@ -512,9 +512,9 @@ const COLD_START_CREDITS: u64 = 100_000;
 /// 90 s citizens walk moves to 30 min, and the report says so.
 ///
 /// PURE: how long after a walk that took `last_walk` the same tree is walked
-/// again — [`crate::runtime::daemon::paced_delay`] floored at [`SCAN_INTERVAL`].
+/// again — [`continuum_machine::duty_cycle::paced_delay`] floored at [`SCAN_INTERVAL`].
 pub fn next_scan_delay(last_walk: Duration) -> Duration {
-    crate::runtime::daemon::paced_delay(SCAN_INTERVAL, last_walk)
+    continuum_machine::duty_cycle::paced_delay(SCAN_INTERVAL, last_walk)
 }
 
 /// Refreshes every [`TrackedDir`]'s cached size on its own tick, off the

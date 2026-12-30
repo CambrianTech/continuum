@@ -15,6 +15,7 @@ build = "../continuum-core/build.rs"
 # which persona fills at boot. The mind re-exports it under its old path.
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-kernel = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }
