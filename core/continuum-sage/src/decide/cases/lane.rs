@@ -340,19 +340,26 @@ pub struct Outcome {
 
 /// How long the next step may take and still leave every bounded waiter (other than `stepping`) her
 /// turn inside her bound: waiters are reached one a step, so a waiter with `k` ahead of her (less slack,
-/// or as little and earlier) is reached after `k` turns, each as long as the longest waiter's measured
+/// or tied and more pressed) is reached after `k` turns, each charged its own measured
 /// step and switch. Her room is her slack less those turns; the queue's room is the least of them.
 /// `None` when no bounded mind waits. Counting only one step ahead, or the running mind's time a token
 /// for a step, let a crowd overrun by a step apiece (the M5, 2026-11-25 21:45 to 21:55Z: 1,005 act
 /// violations at p50 1.02 of the bound).
 pub fn room<K: PartialEq>(situation: &Situation<K>, stepping: Option<&K>) -> Option<Duration> {
     let waiting = || situation.running.iter().chain(situation.ready.iter()).filter(move |mind| stepping != Some(&mind.mind)).filter_map(|mind| mind.slack().bounded().map(|left| (mind, left)));
-    let turn = waiting().map(|(mind, _)| mind.step.value() + mind.switch_in.value()).max()?;
+    // Slack already subtracts this waiter's own bind. Charge only the
+    // visits ahead in the same order used to pick the next waiter.
     waiting()
         .enumerate()
-        .map(|(at, (_, left))| {
-            let ahead = waiting().enumerate().filter(|&(other_at, (_, other))| (other, other_at) < (left, at)).count() as u32;
-            left.saturating_sub(turn * ahead)
+        .map(|(at, (mind, left))| {
+            let rank = (mind.pressed(), at);
+            let ahead = waiting()
+                .enumerate()
+                .filter(|(i, (other, _))| (other.pressed(), *i) < rank)
+                .fold(Duration::ZERO, |cost, (_, (other, _))| {
+                    cost.saturating_add(other.switch_in.value()).saturating_add(other.step.value())
+                });
+            left.saturating_sub(ahead)
         })
         .min()
 }
@@ -489,11 +496,11 @@ fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
         return false;
     }
     if round.fits() {
-        // Each stream's first step is already priced. Split only the spare
-        // time. Check the actual queue too: a peer may have arrived late.
+        // An earned background visit has no deadline. Reserve its share of
+        // the round. For bounded peers, actual queue slack prices the next step.
         let step = running.step.value();
         let spare = round.bound.saturating_sub(round.cost) / round.count;
-        if held >= step.saturating_add(spare) || s.ready.iter().any(|m| urgent(m) && m.waited <= held) {
+        if (s.background_owed && held >= step.saturating_add(spare)) || s.ready.iter().any(|m| urgent(m) && m.waited <= held) {
             return false;
         }
         return !crowded;
@@ -582,6 +589,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                         if situation.running.as_ref().is_some_and(|active| active.on_core.measured().is_some())
                             && waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value())
                             && round.fits()
+                            // A succession of different near-deadline peers can defer the
+                            // same first measurement forever. Allow a bound plus one
+                            // circuit for renewals before sampling an unpriced decoder.
+                            && (!mind.switch_unpriced || mind.waited < round.bound.saturating_add(round.cost))
                         {
                             return Gate::Forced(batch_with(situation, peer).map_or(Action::Switch(peer), Action::Batch));
                         }

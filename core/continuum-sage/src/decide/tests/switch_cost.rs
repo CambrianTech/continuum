@@ -170,3 +170,25 @@ fn an_overdue_mind_after_a_full_mask_still_goes_first() {
     let Closed::Decided(step) = core.decide(Duration::from_secs(2), 0) else { panic!("work waiting") };
     assert_eq!(step.action, lane::Action::Switch(64), "offered {} of 65", core.situation().ready.len());
 }
+
+#[test]
+fn an_expensive_last_waiter_does_not_price_the_visit_ahead_of_it() {
+    let ms = Duration::from_millis;
+    let active = Mind { switch_in: hers(ms(138)), on_core: hers(ms(26)), ..mind(1, 0) };
+    let call = Mind { urgency: Urgency::Urgent, switch_in: hers(ms(130)), ..mind(2, 550) };
+    let tail = Mind { switch_in: hers(ms(470)), ..mind(3, 0) };
+    let mut s = lane::Situation { running: Some(active), ready: vec![call, tail], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+    // The call has 320 ms of slack. The tail has 530 less the call's 156.
+    assert_eq!(lane::room(&s, Some(&1)), Some(ms(320)));
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Continue));
+    // Vary the last bind across a one-second round, holding the queue fixed.
+    for cost in [653, 654, 655] {
+        s.ready[1].switch_in = hers(ms(cost));
+        assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Continue));
+    }
+    s.ready[1].switch_in = hers(ms(470));
+    s.ready.swap(0, 1);
+    assert_eq!(lane::room(&s, Some(&1)), Some(ms(320)));
+    s.ready[1].waited = ms(840);
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Switch(1)));
+}
