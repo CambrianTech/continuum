@@ -98,6 +98,8 @@ pub(super) async fn serve_persona_loop_inner(
             continuum_base::probe!(
                 class = "persona.turn.mind_wake",
                 persona = %ctx.identity.agent_name,
+                viewer = %ctx.identity.peer_id.as_uuid(),
+                retained = ?mind.next_continuation(),
                 why = *why,
                 room = ?room,
                 "her own mind woke her: the turn starts from her perception, not the tick"

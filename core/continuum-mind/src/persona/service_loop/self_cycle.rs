@@ -511,14 +511,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         }
         _ => Momentum::Rest,
     };
-    if matches!(momentum, Momentum::Continue(_)) {
-        continuum_base::probe!(
-            class = "persona.selftick.continuing",
-            viewer = %ctx.identity.peer_id.as_uuid(),
-            room = %tick_room,
-            "completed act retained for continuation"
-        );
-    }
     pending.notices_read(tick_room, &generation_receipts);
     match step {
         crate::cognition::act_observe::SettleStep::Spoke(text) => {

@@ -39,10 +39,18 @@ async fn camera_rotation_preserves_work_and_consumes_only_a_live_selection() {
     mind.resume(work);
     assert!(matches!(mind.visit_if_live(&pending), Some(Wake::Mind { room: Some(id), .. }) if id == room));
     assert!(mind.camera_call().is_none());
-    assert!(mind.rotate(room, &pending));
+    // A camera visit may do several acts. The queued return is a destination,
+    // not a new request to interrupt every act on either side.
+    assert!(!mind.rotate(room, &pending));
+    assert!(!mind.rotate(room, &pending));
     mind.resume(room);
     assert_eq!(mind.continuing.pop_front(), Some(work));
+    assert!(!mind.rotate(work, &pending));
     assert_eq!(mind.continuing.pop_front(), Some(room));
+    assert!(!mind.rotate(room, &pending));
+    publish(4, Some(Uuid::from_u128(5)));
+    assert!(mind.rotate(work, &pending));
+    publish(5, None);
     assert!(!mind.rotate(work, &pending));
 }
 
@@ -65,6 +73,10 @@ pub(super) struct MindWakeState {
 }
 
 impl MindWakeState {
+    pub(super) fn next_continuation(&self) -> Option<uuid::Uuid> {
+        self.continuing.front().copied()
+    }
+
     pub(super) fn resume(&mut self, room: uuid::Uuid) {
         if !self.continuing.contains(&room) {
             self.continuing.push_back(room);
@@ -77,9 +89,10 @@ impl MindWakeState {
     }
 
     pub(super) fn rotate(&mut self, current: uuid::Uuid, pending: &crate::persona::wake_backlog::PendingInput) -> bool {
-        // A visit must give its predecessor a turn before the next camera can take over.
+        // A continuation already has its place at the next natural turn
+        // boundary. Forcing it here would requeue both rooms after each act.
         if !self.continuing.is_empty() {
-            return pending.permits_self_tick();
+            return false;
         }
         self.visit = self.camera_call().map(|(room, _)| room)
             .filter(|room| *room != current && pending.permits_perception(*room));
