@@ -22,6 +22,10 @@ use crate::{Access, Cpu, Device, Grid, Kernel, On, Pass, Ran, Read, Refused, Sco
 pub mod convolve;
 
 /// How far from its own cell a filter reads one input, in cells: what a tiled source must overlap by.
+///
+/// A declaration, not a fence: [`Plane::at`] keeps every read on the plane, never within the reach, so a filter
+/// that reads further than it declares is still memory-safe and is simply wrong at a tile seam. A caller that
+/// tiles filters it does not trust must check their results against the untiled run.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Reach {
     pub across: u32,
@@ -177,12 +181,22 @@ impl<F: Filter, D: Device> Filtered<F, D> {
         if !F::INPUTS.iter().zip(inputs).all(|(port, region)| holds(region, port.channels)) || !holds(output, F::OUTPUT_CHANNELS) {
             return Err(Refused::Malformed { kernel: F::NAME });
         }
-        // Two short lists per run: this entry runs one filter alone. A planned batch builds its steps in the
-        // executor's reused scratch.
-        let shared: Vec<Read<'_>> = inputs.iter().map(|region| Read::from(*region)).collect();
-        let ordered: Vec<Slot> = (0..inputs.len()).map(Slot::Shared).chain([Slot::Held(0)]).collect();
-        let step = self.pass.step(&ordered, params, grid)?;
+        // Both lists are bounded by `INPUTS_MOST`, so they live on the stack: nothing is allocated per run. Slots
+        // past the last input name the output, which is the one after them.
+        let ordered: [Slot; INPUTS_MOST + 1] = std::array::from_fn(|at| if at < inputs.len() { Slot::Shared(at) } else { Slot::Held(0) });
+        let ordered = &ordered[..=inputs.len()];
+        let reads: [Option<Read<'_>>; INPUTS_MOST] = std::array::from_fn(|at| inputs.get(at).map(|region| Read::from(*region)));
+        let Some(filler) = reads[0] else {
+            let step = self.pass.step(ordered, params, grid)?;
+            return device.run(&mut Scope { shared: &[], held: &mut [Writable::from(output)], lent: &mut [] }, &[step]);
+        };
+        let shared = reads.map(|read| match read {
+            Some(read) => read,
+            None => filler, // past the last input: never bound, the slice below ends before it
+        });
+        let shared = &shared[..inputs.len()];
+        let step = self.pass.step(ordered, params, grid)?;
         let mut held = [Writable::from(output)];
-        device.run(&mut Scope { shared: &shared, held: &mut held, lent: &mut [] }, &[step])
+        device.run(&mut Scope { shared, held: &mut held, lent: &mut [] }, &[step])
     }
 }
