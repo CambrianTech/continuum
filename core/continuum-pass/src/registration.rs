@@ -86,6 +86,11 @@ impl<M: Mapping> Addressed<M> {
         self.mapping.mapped_len()
     }
 
+    /// The mapping itself, to read: for the owner of a plane a landed submission held, which nothing writes any more.
+    pub fn mapping(&self) -> &M {
+        &self.mapping
+    }
+
     pub fn new(mapping: M) -> Self {
         Self {
             devices: Bindings::default(),

@@ -150,7 +150,7 @@ fn one_submission_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
     assert_eq!((queued, backend.outputs().leased), (Queued { views: 2 }, 2));
     let Ok((made, ran)) = told.recv() else { panic!("test: the submission lands") };
     assert!(ran.is_ok() && told.try_recv().is_err(), "one landing: {ran:?}");
-    let Made { submission, views } = made;
+    let Made { submission, views, .. } = made;
     assert_eq!(views.len(), submission.fits.len());
     let Ok(alone) = Cpu.fit() else { panic!("test: the reference device fits") };
     let Ok(frame) = CASES[6].frame(&PAGES) else { panic!("test: the case's frame") };
@@ -277,7 +277,7 @@ fn typed_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
     let tile = frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source: shot };
     let Ok(Some(queued)) = batch.submit(&mut backend, [tile]) else { panic!("test: the batch queues") };
     assert_eq!(queued, Queued { views: 2 });
-    let Ok((Made { submission, views }, ran)) = told.recv() else { panic!("test: the submission lands") };
+    let Ok((Made { submission, views, .. }, ran)) = told.recv() else { panic!("test: the submission lands") };
     assert!(ran.is_ok() && told.try_recv().is_err(), "one landing: {ran:?}");
     assert!(backend.outputs().told.iter().eq(views.iter().map(|viewed| &viewed.channels)), "each lease is told what its view holds");
     let of = |channels: Channels| {
@@ -428,6 +428,54 @@ fn a_diamond_of_filters_over_a_held_luma_view_is_one_submission_with_its_fits() 
     let (_, queued, landed) = capture(&mut backend, &[(0, &c)]);
     assert!(matches!(queued, Err(Unrun::NoFilter(gone)) if gone == apart) && landed.is_err());
     assert_eq!((backend.outputs().filtered.len(), planes, backend.planes.len()), (leased, 4, 3), "no lease; the planes it took are kept, as many as it took");
+    Ok(())
+}
+
+// what this catches: an output a reader was bound to that a later filter reads too being refused, made twice (once
+// leased, once held), or copied to a lease; its reader pointed at the wrong plane of the landed submission; and the
+// held plane's logical length rounded as a lease's is. One camera frame: a luma view with a reader, softened once
+// (a reader of its own) and softened again (a third reader). Only the last output is leased; the first two are the
+// planes the submission held, named by `Made::shared`, each byte for byte what the same filter makes alone.
+#[test]
+fn an_output_its_reader_and_a_later_filter_share_is_made_once_into_the_held_plane_its_reader_gets() -> Result<(), Box<dyn std::error::Error>> {
+    use continuum_pass::filter::convolve::{Convolve3, Weights};
+    use continuum_pass::filter::stage::Tuned;
+    use continuum_pass::filter::{Filtered as Compiled, Over};
+    let case_at = 5;
+    let (shot, surface, part) = shot(case_at);
+    let to = (part_size(37), part_size(53));
+    let (grid, len) = (Grid { width: 37, height: 53 }, 37 * 53);
+    let (mut backend, told) = views(false);
+    let compiled = Arc::new(Compiled::<Convolve3, Cpu>::on(&Cpu)?);
+    let soft = backend.filter(Arc::new(Tuned::new(Arc::clone(&compiled), Weights::SOFT)));
+    let luma = Arc::new(Pipeline::new(Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), channels: Channels::Luma, ..part }));
+    let once = Arc::new(Pipeline::join(soft, [Arc::clone(&luma)]));
+    let twice = Pipeline::join(soft, [Arc::clone(&once)]);
+
+    let Some(proof::Luma { made: plane, .. }) = proof::luma_of(&Cpu, &PAGES, &CASES[case_at], to)? else { panic!("test: the reference device's luma") };
+    let soften = |from: &Region| -> Result<Region, Box<dyn std::error::Error>> {
+        let mut softened = PAGES.region(len)?;
+        compiled.run(&Cpu, Over { inputs: &[from], output: &mut softened, grid, params: &Weights::SOFT })?;
+        Ok(softened)
+    };
+    let mut read = PAGES.region(len)?;
+    read.as_mut_slice()[..len].copy_from_slice(&plane);
+    let (alone_once, alone_twice) = { let once = soften(&read)?; let twice = soften(&once)?; (once, twice) };
+    assert!(alone_once.as_slice()[..len] != plane[..] && alone_twice.as_slice()[..len] != alone_once.as_slice()[..len], "a soften that changes nothing proves nothing");
+
+    let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+    let batch = graph.plan(surface, [(0, &*luma), (1, &*once), (2, &twice)], |_: usize, _| ());
+    let tile = frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source: shot };
+    let Ok(Some(Queued { views: 1 })) = batch.submit(&mut backend, [tile]) else { panic!("test: the batch queues") };
+    let Ok((Made { submission, views, shared }, Ok(_))) = told.recv() else { panic!("test: the submission lands") };
+    assert!(views.is_empty() && told.try_recv().is_err(), "one landing, and the luma view is not among the leased");
+    assert_eq!((backend.outputs().leased, backend.outputs().filtered.as_slice()), (0, [Filtered { step: 1, grid, channels: 1, bytes: len.next_multiple_of(4) }].as_slice()));
+    let [Shared::View { viewed, within: 0 }, Shared::Filter { filtered }] = shared.as_slice() else { panic!("test: the view and the first soften are shared: {shared:?}") };
+    assert_eq!((viewed.channels, viewed.view.size, *filtered), (Channels::Luma, to, Filtered { step: 0, grid, channels: 1, bytes: len }));
+    let (Dest::Held(first), Dest::Lent(second)) = (&submission.stages[0].into, &submission.stages[1].into) else { panic!("test: the first soften is held, the second leased") };
+    assert!(submission.within[0].plane.mapping().as_slice()[..len] == plane[..], "the luma view's reader gets the plane the filters read");
+    assert!(first.mapping().as_slice()[..len] == alone_once.as_slice()[..len], "the first soften's reader gets the plane the second read");
+    assert!(<Cpu as proof::Queued>::bytes(second, len) == alone_twice.as_slice()[..len]);
     Ok(())
 }
 

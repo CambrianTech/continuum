@@ -21,9 +21,13 @@
 //! landing ([`Views::reuse_plane`]) and are taken again by the next capture. Only what a reader was bound to is
 //! leased from [`Outputs`].
 //!
+//! A port that is BOTH bound to a reader and read by a later step is made once, into a held plane, and that plane
+//! is what its reader gets: [`Made::shared`] says which plane of the landed submission it is, to read where it lies
+//! and give back ([`Views::reuse_plane`]) when its last reader is done. Nothing is made twice and nothing is copied;
+//! an owner that must have such an output in memory of its own copies it there itself.
+//!
 //! Not here yet, and refused by name rather than approximated: several tiles on one canvas ([`Unrun::Tiles`]); a
-//! port that is both bound to a reader and read by a filter ([`Unrun::Shared`]); a filter over a colour view's
-//! floats ([`Unrun::FilterOfColour`]); a filter with no input ([`Unrun::NoInput`]). The luma of a packed colour
+//! filter over a colour view's floats ([`Unrun::FilterOfColour`]); a filter with no input ([`Unrun::NoInput`]). The luma of a packed colour
 //! surface is refused by the fit ([`FitRefused::LumaOfPacked`]): it has no luma plane.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
@@ -97,12 +101,23 @@ pub struct Filtered {
     pub bytes: usize,
 }
 
+/// An output a reader was bound to that later steps of its batch read too: it was made once, into a plane the
+/// landed submission holds, and this says which.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Shared<K> {
+    /// A luma view: the plane of `submission.within[within]`.
+    View { viewed: Viewed<K>, within: usize },
+    /// A filter's output: the held plane `submission.stages[filtered.step]` wrote, `filtered.bytes` long.
+    Filter { filtered: Filtered },
+}
+
 /// Everything one batch touched, whole: the frame's hold, each view's plan, rows and destination, and beside each
 /// leased fit the view it was made for, in the same order. The submission's stages are the batch's steps, in the
-/// batch's order: stage `n` is `Port::Filter(n)`.
+/// batch's order: stage `n` is `Port::Filter(n)`. `shared` lists the bound outputs that were held, not leased.
 pub struct Made<D: Queues, H: Hold, K> {
     pub submission: Submission<D, H>,
     pub views: Vec<Viewed<K>>,
+    pub shared: Vec<Shared<K>>,
 }
 
 /// How many views one submission carries to the device. Dropping it waits for nothing and releases nothing.
@@ -122,8 +137,8 @@ pub enum Unrun<R> {
     Fit(#[from] FitRefused),
     #[error("no destination for a view")]
     Lease(R),
-    #[error("{0:?} is bound to a reader and read by a filter of the same batch: not run here yet")]
-    Shared(Port),
+    #[error("a filter reads {0:?}, which nothing before it in the batch makes")]
+    NotMade(Port),
     #[error("a filter reads a colour view's floats: filters here read byte planes")]
     FilterOfColour,
     #[error("a filter with no input has no grid to run over")]
@@ -161,6 +176,7 @@ struct Work<D: Queues, K> {
     views: Vec<Viewed<K>>,
     within: Vec<Within>,
     stages: Vec<Applied<D>>,
+    shared: Vec<Shared<K>>,
 }
 
 /// What a view is made into: a projector's floats, or the luma plane alone at the size the plan resolved.
@@ -285,12 +301,13 @@ impl<D: Fits, O> Views<D, O> {
 struct Landing<L, K> {
     arrives: L,
     views: Vec<Viewed<K>>,
+    shared: Vec<Shared<K>>,
 }
 
 impl<D: Queues, H: Hold, K: Send + 'static, L: Arrives<D, H, K>> Landed<D, H> for Landing<L, K> {
     fn landed(self, submission: Submission<D, H>, ran: Result<Ran, Refused>) {
-        let Self { arrives, views } = self;
-        arrives.arrived(Made { submission, views }, ran);
+        let Self { arrives, views, shared } = self;
+        arrives.arrived(Made { submission, views, shared }, ran);
     }
 }
 
@@ -326,14 +343,14 @@ impl<D: Queues + Fits, O> Views<D, O> {
             return Err(Unrun::Tiles);
         }
         // a few descriptors per batch (one per distinct view and step), beside a device round trip
-        let mut work = Work { fits: Vec::with_capacity(batch.views.len()), views: Vec::with_capacity(batch.views.len()), within: Vec::new(), stages: Vec::new() };
+        let mut work = Work { fits: Vec::with_capacity(batch.views.len()), views: Vec::with_capacity(batch.views.len()), within: Vec::new(), stages: Vec::new(), shared: Vec::new() };
         if let Err(unrun) = self.gather(batch, &source, &mut work) {
             self.keep(work.fits, work.within, work.stages);
             return Err(unrun);
         }
-        let Work { fits, views, within, stages } = work;
+        let Work { fits, views, within, stages, shared } = work;
         let queued = Queued { views: fits.len() + within.len() };
-        let landing = Landing { arrives: self.outputs.landing(), views };
+        let landing = Landing { arrives: self.outputs.landing(), views, shared };
         match self.fit.queue(&self.device, Submission { source: source.hold(), fits, within, stages }, landing) {
             Ok(()) => Ok(queued),
             Err(unqueued) => {
@@ -344,22 +361,19 @@ impl<D: Queues + Fits, O> Views<D, O> {
         }
     }
 
-    /// Everything `batch` makes of `source`, each port placed: what a reader was bound to is leased, what only later
-    /// steps read is held. On a refusal, what `work` holds so far is its caller's to give back.
+    /// Everything `batch` makes of `source`, each port placed: what later steps read is held (and listed as shared
+    /// when a reader was bound to it too), what only a reader was bound to is leased. On a refusal, what `work`
+    /// holds so far is its caller's to give back.
     fn gather<K: Fitted, T: Source>(&mut self, batch: &Batch<'_, K, FilterId>, source: &T, work: &mut Work<D, K>) -> Result<(), Unrun<O::Refused>>
     where
         O: Outputs<D, T::Hold, K>,
     {
-        let placed = |port: Port| -> Result<bool, Unrun<O::Refused>> {
-            match (batch.bound().contains(&port), batch.feeds(port)) {
-                (true, true) => Err(Unrun::Shared(port)),
-                (_, feeds) => Ok(feeds),
-            }
-        };
+        // whether later steps read a port, and whether a reader was bound to it as well
+        let placed = |port: Port| (batch.feeds(port), batch.bound().contains(&port));
         // where each view and each step left a plane the batch's later steps may read, and its grid
         let mut held: Vec<Option<(Feed, Grid)>> = Vec::with_capacity(batch.views.len());
         for (at, view) in batch.views.iter().enumerate() {
-            let feeds = placed(Port::View(at))?;
+            let (feeds, leaves) = placed(Port::View(at));
             let framed = Framed::of(&view.input.surface, source.planes(), view.input.region)?;
             let wanted = match view.channels {
                 Channels::Luma => Wanted::Luma(view.input.size),
@@ -368,7 +382,11 @@ impl<D: Queues + Fits, O> Views<D, O> {
             };
             let plan = self.plan(framed, wanted)?;
             let fitting = self.rows(&plan)?;
+            let viewed = Viewed { key: view.output, view: view.input, channels: view.channels };
             if feeds {
+                if leaves {
+                    work.shared.push(Shared::View { viewed, within: work.within.len() });
+                }
                 let (wide, tall) = view.input.size;
                 held.push(Some((Feed::Fit(work.within.len()), Grid { width: wide.get(), height: tall.get() })));
                 match self.plane(plan.fitted_bytes()) {
@@ -380,7 +398,6 @@ impl<D: Queues + Fits, O> Views<D, O> {
                 }
                 continue;
             }
-            let viewed = Viewed { key: view.output, view: view.input, channels: view.channels };
             match self.outputs.lease(viewed, plan.leased_bytes()) {
                 Ok(into) => work.fits.push(One { fitting, into }),
                 Err(refused) => {
@@ -393,7 +410,7 @@ impl<D: Queues + Fits, O> Views<D, O> {
         }
         let mut made: Vec<Option<(Feed, Grid)>> = Vec::with_capacity(batch.steps().len());
         for (step, applied) in batch.steps().enumerate() {
-            let feeds = placed(Port::Filter(step))?;
+            let (feeds, leaves) = placed(Port::Filter(step));
             let stage = Arc::clone(self.filters.get(*applied.filter).ok_or(Unrun::NoFilter(*applied.filter))?);
             let (mut reads, mut over) = ([Feed::Fit(0); INPUTS_MOST], None);
             if applied.inputs.len() > INPUTS_MOST {
@@ -404,8 +421,7 @@ impl<D: Queues + Fits, O> Views<D, O> {
                     Port::View(view) => held.get(view),
                     Port::Filter(earlier) => made.get(earlier),
                 };
-                // an input that is not held was leased: it is bound to a reader as well
-                let (from, grid) = found.copied().flatten().ok_or(Unrun::Shared(*input))?;
+                let (from, grid) = found.copied().flatten().ok_or(Unrun::NotMade(*input))?;
                 match over {
                     Some(other) if other != grid => return Err(Unrun::Grids(other, grid)),
                     _ => over = Some(grid),
@@ -417,7 +433,12 @@ impl<D: Queues + Fits, O> Views<D, O> {
             let cells = (grid.width as usize).checked_mul(grid.height as usize);
             let bytes = cells.and_then(|cells| cells.checked_mul(channels as usize)).ok_or(FitRefused::TooLarge)?;
             let into = match feeds {
-                true => Dest::Held(self.plane(bytes)?),
+                true => {
+                    if leaves {
+                        work.shared.push(Shared::Filter { filtered: Filtered { step, grid, channels, bytes } });
+                    }
+                    Dest::Held(self.plane(bytes)?)
+                }
                 false => {
                     let filtered = Filtered { step, grid, channels, bytes: bytes.next_multiple_of(std::mem::size_of::<u32>()) };
                     Dest::Lent(self.outputs.lease_filtered(filtered).map_err(Unrun::Lease)?)
