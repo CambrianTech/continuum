@@ -304,7 +304,7 @@ earshot = "0.1"
 regex = "1"
 similar = "2.6"
 scraper = "0.21"
-rustpython-parser = "0.4.0"
+rustpython-parser = { version = "0.4.0", default-features = false, features = ["location", "num-bigint"] } # num-bigint (MIT OR Apache-2.0), never the default malachite-bigint (LGPL-3.0-only)
 
 # Proc macros
 syn = { version = "2", features = ["extra-traits", "full"] }
