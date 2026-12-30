@@ -6,7 +6,8 @@
 //! change to a plan's descriptors rebuilds this crate and no engine.
 //!
 //! Existing owners used, none copied: each colour view is the fit of the held frame (every layout, turn and part
-//! the fit already reads), a plan is made once per layout and target and shared, and the whole batch is ONE queued
+//! the fit already reads) and each luma view is the fit's luma plan (one upright full-range byte a pixel, at the
+//! size the plan resolved), a plan is made once per layout and target and shared, and the whole batch is ONE queued
 //! submission (`Fit::queue`): the frame is bound once, nobody waits on the device, and the frame's hold and every
 //! destination stay the submission's until it lands, whoever has stopped listening by then.
 //!
@@ -15,7 +16,8 @@
 //! where outputs are written and where they return ([`Outputs`]).
 //!
 //! Not here yet, and refused by type or by name rather than approximated: filter steps (the batch's filter type is
-//! uninhabited), several tiles on one canvas ([`Unrun::Tiles`]) and one-plane luma outputs ([`Unrun::Luma`]).
+//! uninhabited) and several tiles on one canvas ([`Unrun::Tiles`]). The luma of a packed colour surface is refused by
+//! the fit ([`FitRefused::LumaOfPacked`]): it has no luma plane.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -79,8 +81,6 @@ pub enum Unrun<R> {
     NoSource,
     #[error("several tiles, or one that is not the whole canvas: a composite is not run here yet")]
     Tiles,
-    #[error("a one-plane luma output is not run here yet")]
-    Luma,
     #[error(transparent)]
     Fit(#[from] FitRefused),
     #[error("no destination for a view")]
@@ -100,6 +100,13 @@ pub struct Views<D: Fits, O> {
     idle: Vec<Fitting>,
     batch: u64,
     outputs: O,
+}
+
+/// What a view is made into: a projector's floats, or the luma plane alone at the size the plan resolved.
+#[derive(Clone, Copy)]
+enum Wanted {
+    Colour(Target),
+    Luma((NonZeroU32, NonZeroU32)),
 }
 
 /// A plan kept, the batch that last asked for it, and how many sets of its rows that batch took.
@@ -137,13 +144,20 @@ impl<D: Fits, O> Views<D, O> {
         released
     }
 
-    fn plan(&mut self, framed: Framed, target: Target) -> Result<Arc<Plan>, FitRefused> {
+    fn plan(&mut self, framed: Framed, wanted: Wanted) -> Result<Arc<Plan>, FitRefused> {
         let batch = self.batch;
-        if let Some(kept) = self.plans.iter_mut().find(|kept| kept.plan.is_for(&framed, &target)) {
+        let is_it = |plan: &Plan| match wanted {
+            Wanted::Colour(target) => plan.is_for(&framed, &target),
+            Wanted::Luma(size) => plan.is_luma_for(&framed, size),
+        };
+        if let Some(kept) = self.plans.iter_mut().find(|kept| is_it(&kept.plan)) {
             kept.used = batch;
             return Ok(Arc::clone(&kept.plan));
         }
-        let plan = Arc::new(Plan::new(&*self.regions, framed, target)?);
+        let plan = Arc::new(match wanted {
+            Wanted::Colour(target) => Plan::new(&*self.regions, framed, target)?,
+            Wanted::Luma(size) => Plan::luma(&*self.regions, framed, size)?,
+        });
         self.plans.push(Planned { used: batch, took: 0, plan: Arc::clone(&plan) });
         Ok(plan)
     }
@@ -228,11 +242,12 @@ impl<D: Queues + Fits, O> Views<D, O> {
         // a few descriptors per batch (one per distinct view), beside a device round trip
         let (mut fits, mut views) = (Vec::with_capacity(batch.views.len()), Vec::with_capacity(batch.views.len()));
         for view in batch.views {
-            if view.channels == Channels::Luma {
-                return Err(Unrun::Luma);
-            }
             let framed = Framed::of(&view.input.surface, source.planes(), view.input.region)?;
-            let plan = self.plan(framed, view.output.target(view.input.size))?;
+            let wanted = match view.channels {
+                Channels::Luma => Wanted::Luma(view.input.size),
+                Channels::Color => Wanted::Colour(view.output.target(view.input.size)),
+            };
+            let plan = self.plan(framed, wanted)?;
             let fitting = self.rows(&plan)?;
             let into = match self.outputs.lease(view.output, view.input, plan.fitted_bytes()) {
                 Ok(into) => into,
@@ -498,6 +513,38 @@ mod tests {
         assert_eq!(backend.idle.len(), 0, "rows that were in flight at the relief are dropped when they come back");
     }
 
+    // what this catches: a luma view refused or sent to the device on its own, its bytes differing from the CPU
+    // reduction it replaces (the reference device's are that reduction's, `continuum_pass::luma::tests`), or its plan mistaken for the colour view's of the same part. A camera frame's colour
+    // view and its luma thumbnail are ONE landing of two fits; the luma's bytes are the reduction's. On every device
+    // this node was built with.
+    #[test]
+    fn a_luma_view_rides_the_captures_submission_and_is_the_reductions_bytes() {
+        luma_on::<Cpu>(|| Ok(Cpu));
+        #[cfg(feature = "metal")]
+        luma_on(continuum_pass::Metal::system);
+    }
+
+    fn luma_on<D: proof::Queued>(make: fn() -> Result<D, Refused>) {
+        let case_at = 5; // a camera frame: limited-range luma, chroma beside it in one plane
+        let (shot, surface, part) = shot(case_at);
+        let to = (part_size(64), part_size(36));
+        let small = Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), channels: Channels::Luma, ..part };
+        let (colour, luma) = (Pipeline::new(part), Pipeline::new(small));
+        let (mut backend, told) = views_on(make, false);
+        let mut graph: FrameGraph<Projector, Infallible> = FrameGraph::default();
+        let batch = graph.plan(surface, [(0, &colour), (1, &luma)], |_: usize, _| ());
+        let tile = frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source: shot };
+        let Ok(Some(queued)) = batch.submit(&mut backend, [tile]) else { panic!("test: the batch queues") };
+        assert_eq!(queued, Queued { views: 2 });
+        let Ok((made, ran)) = told.recv() else { panic!("test: the submission lands") };
+        assert!(ran.is_ok() && told.try_recv().is_err(), "one landing: {ran:?}");
+        let Some(One { fitting, into }) = made.submission.fits.get(1) else { panic!("test: the second fit is the luma view's") };
+        let Ok(Some(proof::Luma { made: reduced, .. })) = proof::luma_of(&Cpu, &PAGES, &CASES[case_at], to) else { panic!("test: the reference device's luma") };
+        assert_eq!(fitting.fitted_bytes(), reduced.len(), "one byte a pixel");
+        let words = reduced.chunks_exact(4).map(|word| u32::from_ne_bytes([word[0], word[1], word[2], word[3]]));
+        assert!(D::floats(into, reduced.len()).into_iter().eq(words), "the luma view's bytes are the reduction's");
+    }
+
     // what this catches: a batch refused before any device work that keeps a destination, loses its rows, or tells a
     // landing; and the shapes this backend does not run yet being approximated instead of refused by name.
     #[test]
@@ -518,7 +565,7 @@ mod tests {
         let luma = Pipeline::new(Request { channels: Channels::Luma, ..part });
         let mut other: FrameGraph<Projector, Infallible> = FrameGraph::default();
         let batch = other.plan(surface, [((), &luma)], |(), _| ());
-        assert!(matches!(batch.submit(&mut backend, [whole(shot(0).0)]), Err(Unrun::Luma)));
+        assert!(matches!(batch.submit(&mut backend, [whole(shot(0).0)]), Err(Unrun::Fit(FitRefused::LumaOfPacked))), "a packed surface has no luma plane");
         assert!(told.try_recv().is_err(), "a refused batch tells no landing");
         assert_eq!(backend.outputs().leased, 0);
     }

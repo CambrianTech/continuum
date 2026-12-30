@@ -8,7 +8,7 @@ use continuum_blocks::{Region, RegionRefusal, Regions};
 
 use continuum_frame::{CaptureSeq, CaptureTime, Device, Edges, FrameId, Generation, Matrix, Pixels, Range, Rotation, Siting, SourceId, Stated, SurfaceDesc, Yuv};
 
-use super::{Channels, Fit, FitRefused, Fits, Fitting, Framed, Landed, Norm, Plane, Submission, Target};
+use super::{Channels, Fit, FitRefused, Fits, Fitting, Framed, Landed, Norm, Plan, Plane, Submission, Target};
 use crate::resample::Filter;
 use crate::{Cpu, Hold, Kept, Queues, Ran, Refused};
 
@@ -261,6 +261,31 @@ pub fn fit_of<D: Fits>(device: &D, regions: &dyn Regions, shot: &Fittable<'_>, r
 pub fn fitted<D: Fits>(device: &D, regions: &dyn Regions, case: &Case, runs: usize) -> Result<Fitted, Unproven> {
     let (framed, target) = case.layout()?;
     fit_of(device, regions, &Fittable { frame: &case.frame(regions)?, framed, target }, runs)
+}
+
+/// The whole luma plane of `case`'s frame made `to` wide and tall on `device`: its bytes, with the plane's place in
+/// the frame and the frame itself for a caller that checks them against another reduction. `None` for a packed
+/// case, which has no luma plane.
+pub fn luma_of<D: Fits>(device: &D, regions: &dyn Regions, case: &Case, to: (NonZeroU32, NonZeroU32)) -> Result<Option<Luma>, Unproven> {
+    let (mut framed, _) = case.layout()?;
+    if case.pixels.yuv().is_none() {
+        return Ok(None);
+    }
+    framed.part = continuum_frame::Region::WHOLE;
+    let [Some(plane), ..] = framed.planes() else { return Err(Unproven::Shape) };
+    let frame = case.frame(regions)?;
+    let plan = std::sync::Arc::new(Plan::luma(regions, framed, to)?);
+    let (mut fitting, mut out) = (plan.working(regions)?, regions.region(plan.fitted_bytes())?);
+    device.fit()?.run(device, &frame, &mut fitting, &mut out)?;
+    Ok(Some(Luma { made: out.as_slice()[..plan.fitted_bytes()].to_vec(), framed, plane, frame }))
+}
+
+/// A device's luma plane of a case, and what it was made from.
+pub struct Luma {
+    pub made: Vec<u8>,
+    pub framed: Framed,
+    pub plane: Plane,
+    pub frame: Region,
 }
 
 /// `case` fitted on every device this node has, each by name, the reference first.

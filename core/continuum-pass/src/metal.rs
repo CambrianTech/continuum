@@ -471,6 +471,28 @@ mod tests {
 
     // what this catches: a range lent at an offset a kernel's float pointer cannot address, or reaching past its
     // owner's buffer, getting as far as a device.
+    // what this catches: the Metal source of the luma pass down making other bytes than the reference device, whose
+    // bytes are the CPU reduction's (`luma::tests`)
+    // (a channel other than the first read from a working pixel, a level looked up outside the table).
+    #[test]
+    fn metals_luma_plane_is_the_cpu_reductions_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::fit::proof::{luma_of, Luma, CASES};
+        use continuum_blocks::{fixtures::Pages, TierKind};
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let to = std::num::NonZeroU32::new(64).zip(std::num::NonZeroU32::new(36)).ok_or("test: a size")?;
+        let mut planar = 0;
+        for case in &CASES {
+            let (Some(Luma { made, .. }), Some(reference)) = (luma_of(&metal, &Pages(TierKind::Unified), case, to)?, luma_of(&crate::Cpu, &Pages(TierKind::Unified), case, to)?) else { continue };
+            assert!(made == reference.made, "{}: Metal's luma differs from the reference device's", case.name);
+            planar += 1;
+        }
+        assert_eq!(planar, 5);
+        Ok(())
+    }
+
     #[test]
     fn a_lent_range_lies_on_whole_words_inside_its_buffer() {
         let metal = match Metal::system() {

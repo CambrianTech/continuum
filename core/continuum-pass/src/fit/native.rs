@@ -24,11 +24,6 @@ pub struct Ranges {
 }
 
 impl Plan {
-    /// The cache can share tables across frames and streams. Include the
-    /// rebased strides and offsets, crop, turn, filter, norm and dimensions.
-    pub fn matches(&self, frame: Framed, target: Target) -> bool {
-        self.framed == frame && self.target == target
-    }
 
     /// Immutable table bytes only. Region padding is never sent to a device.
     pub fn coefficients(&self) -> &[u8] {
@@ -57,6 +52,7 @@ impl Plan {
                 };
                 Passes { across: [p.luma, p.u, last], count, planar: p.down }
             }
+            Steps::Luma(..) => return Err(FitRefused::LumaNotNative),
         })
     }
 }
@@ -75,10 +71,10 @@ mod tests {
         for case in &CASES {
             let (frame, target) = case.layout()?;
             let plan = Plan::new(&Pages(TierKind::Unified), frame, target)?;
-            assert!(plan.matches(frame, target));
+            assert!(plan.is_for(&frame, &target));
             let mut other = target;
             other.norm.mean[0] += 0.125;
-            assert!(!plan.matches(frame, other));
+            assert!(!plan.is_for(&frame, &other));
             let lent = Ranges { source: plan.reads, working: plan.working_bytes(), destination: plan.fitted_bytes() };
             let actual = plan.passes(lent)?;
             assert_eq!(actual.count as usize, case.pixels.planes());
