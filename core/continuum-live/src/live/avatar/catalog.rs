@@ -177,7 +177,7 @@ const MODEL_EXTENSIONS: &[&str] = &[
 fn models_dir() -> &'static str {
     static DIR: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     DIR.get_or_init(|| {
-        std::env::var("AVATAR_MODELS_DIR").unwrap_or_else(|_| DEFAULT_MODELS_DIR.to_string())
+        std::env::var("AVATAR_MODELS_DIR").unwrap_or_else(|_| DEFAULT_MODELS_DIR.to_string()) // The bundled catalog directory is used when no usable override is configured.
     })
 }
 
@@ -236,7 +236,7 @@ impl ModelManifest {
         match self
             .gender
             .as_deref()
-            .unwrap_or("female")
+            .unwrap_or("female") // The catalog uses Female for omitted gender, as for unrecognized values.
             .to_lowercase()
             .as_str()
         {
@@ -253,7 +253,7 @@ impl ModelManifest {
         match self
             .pitch
             .as_deref()
-            .unwrap_or("mid")
+            .unwrap_or("mid") // Mid is the neutral pitch preset for a voice without a pitch override.
             .to_lowercase()
             .as_str()
         {
@@ -268,7 +268,7 @@ impl ModelManifest {
         match self
             .energy
             .as_deref()
-            .unwrap_or("moderate")
+            .unwrap_or("moderate") // Moderate is the voice preset used when the manifest omits energy.
             .to_lowercase()
             .as_str()
         {
@@ -379,7 +379,7 @@ fn infer_gender_from_stem(stem: &str) -> AvatarGender {
 
 /// Convert a stem like "vroid-sample-r" to a human-readable "Sample R".
 fn humanize_stem(stem: &str) -> String {
-    let name = stem.strip_prefix("vroid-").unwrap_or(stem);
+    let name = stem.strip_prefix("vroid-").unwrap_or(stem); // Only VRoid names need the prefix removed for display.
     name.split('-')
         .map(|word| {
             let mut chars = word.chars();
@@ -449,7 +449,7 @@ impl AvatarCatalog {
                 .extension()
                 .and_then(|e| e.to_str())
                 .map(|e| e.to_lowercase())
-                .unwrap_or_default();
+                .unwrap_or_default(); // An empty extension fails the supported model extension filter below.
 
             if !MODEL_EXTENSIONS.contains(&ext.as_str()) {
                 continue;
@@ -463,7 +463,7 @@ impl AvatarCatalog {
             let stem = path
                 .file_stem()
                 .and_then(|s| s.to_str())
-                .unwrap_or("unknown")
+                .unwrap_or("unknown") // The directory entry has no usable UTF-8 stem for its display label.
                 .to_string();
 
             // Prefer .glb over .vrm (Bevy loads glTF/GLB natively)
@@ -493,7 +493,7 @@ impl AvatarCatalog {
             let filename = path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .unwrap_or_default()
+                .unwrap_or_default() // A non-UTF-8 filename has no text representation in the catalog.
                 .to_string();
 
             let format = match ModelFormat::from_filename(&filename) {
@@ -521,15 +521,15 @@ impl AvatarCatalog {
             let model = if let Some(ref m) = manifest {
                 // Manifest provides full metadata
                 DynamicAvatarModel {
-                    id: m.id.clone().unwrap_or_else(|| stem.clone()),
-                    name: m.name.clone().unwrap_or_else(|| stem.clone()),
+                    id: m.id.clone().unwrap_or_else(|| stem.clone()), // A local file without an explicit catalog ID is addressed by its stem.
+                    name: m.name.clone().unwrap_or_else(|| stem.clone()), // Use the file stem as the label when the author supplied no title.
                     filename: filename.clone(),
                     format,
                     style: m
                         .style
                         .as_deref()
                         .map(AvatarStyle::from_str_loose)
-                        .unwrap_or(AvatarStyle::Stylized),
+                        .unwrap_or(AvatarStyle::Stylized), // Stylized is the default rendering preset for an unclassified avatar.
                     voice_profile: VoiceProfile {
                         pitch: m.parse_pitch(),
                         gender: m.parse_gender(),
@@ -599,7 +599,7 @@ impl AvatarCatalog {
                 id: m.id.to_string(),
                 name: m.name.to_string(),
                 filename: m.filename.to_string(),
-                format: ModelFormat::from_filename(m.filename).unwrap_or(ModelFormat::Vrm0x),
+                format: ModelFormat::from_filename(m.filename).unwrap_or(ModelFormat::Vrm0x), // The built-in catalog assumes legacy VRM for unrecognized suffixes.
                 style: m.style,
                 voice_profile: m.voice_profile,
                 tags: Vec::new(),
