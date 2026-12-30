@@ -28,8 +28,7 @@ enum Inputs {
 }
 
 pub mod carried;
-#[cfg(test)]
-pub(crate) mod carried_proof;
+pub(crate) mod carried_proof; // a test's own: the file is one
 pub mod seeing;
 pub use llama::{FrameInput, FramePermit, FrameWriter, MediaError};
 use continuum_frame::FrameView;

@@ -18,7 +18,8 @@ impl FrameSource for Held {
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired> {
         let permit = self.audience.permit(&(viewer, room)).ok_or(Unacquired::Audience)?.tracked(&self.noticed);
         let surface = self.lease.frame().desc;
-        let (hold, framed) = self.lease.clone().for_fit(Region::WHOLE).map_err(|_| Unacquired::Unfit)?;
+        let (hold, framed) = self.lease.clone().for_fit(Region::WHOLE) // cold: a test's lease, a handle each look
+           .map_err(|_| Unacquired::Unfit)?;
         let view = FrameView { surface, region: Region::WHOLE, size: surface.size };
         Ok(Acquired { view, framed, hold: Box::new(hold), permit })
     }
@@ -30,7 +31,7 @@ pub(crate) fn seen_camera(viewer: Uuid, room: Uuid) -> (CameraViews, Consumption
     let mut camera = Camera::new(SourceId(7), (side(64), side(48)), 2).expect("test: a camera");
     let lease = camera.shoot(3, 200).expect("test: a frame");
     let noticed = Consumption::default();
-    let held = Held { lease, audience: Binding::new((viewer, room)), noticed: noticed.clone() };
+    let held = Held { lease, audience: Binding::new((viewer, room)), noticed: noticed.clone() }; // cold: the test's own hold of the notice
     (CameraViews::new(viewer, room, vec![Box::new(held) as Box<dyn FrameSource>].into()), noticed)
 }
 

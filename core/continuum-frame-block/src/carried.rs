@@ -108,11 +108,15 @@ impl Arrived {
 /// Frames a peer sent for one viewer in one room, as the views of that viewer's turn here, and the notice of each: told
 /// when her turn has read it. The permits hold while a clone of the views does: a turn that ends, or is cancelled, ends
 /// them.
-pub fn arrived(viewer: Uuid, room: Uuid, frames: Vec<Arrived>) -> (CameraViews, Vec<Consumption>) {
+pub fn arrived(viewer: Uuid, room: Uuid, frames: impl IntoIterator<Item = Arrived>) -> (CameraViews, Vec<Consumption>) {
     let audience = Arc::new(Binding::new((viewer, room)));
-    let read: Vec<Consumption> = frames.iter().map(|_| Consumption::default()).collect();
-    let shown = |(frame, read): (Arrived, &Consumption)| Box::new(Shown { frame, audience: Arc::clone(&audience), read: read.clone() }) as Box<dyn FrameSource>;
-    let views = frames.into_iter().zip(&read).map(shown).collect();
+    let mut read = Vec::new();
+    let shown = |frame| {
+        let notice = Consumption::default();
+        read.push(notice.clone());
+        Box::new(Shown { frame, audience: Arc::clone(&audience), read: notice }) as Box<dyn FrameSource>
+    };
+    let views = frames.into_iter().map(shown).collect();
     (CameraViews::new(viewer, room, views), read)
 }
 
@@ -191,7 +195,7 @@ mod tests {
         let mut wire = Vec::new();
         sent.iter().for_each(|frame| frame.carry_into(&mut wire).expect("test: it is carried"));
         let mut rest = wire.as_slice();
-        let frames = sent.iter().map(|_| Arrived::read(&mut rest, &Pages(TierKind::Ram)).expect("test: it arrives")).collect();
+        let frames = sent.iter().map(|_| Arrived::read(&mut rest, &Pages(TierKind::Ram)).expect("test: it arrives")).collect::<Vec<_>>();
         assert!(rest.is_empty());
         let (views, read) = arrived(VIEWER, ROOM, frames);
         for (index, (sent, shown)) in sent.iter().zip(views.views().iter()).enumerate() {

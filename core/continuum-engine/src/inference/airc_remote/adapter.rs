@@ -639,7 +639,8 @@ impl SeesFrames for AircRemoteInferenceAdapter {
     ) -> Result<TextGenerationResponse, InferenceError> {
         self.enforceable(&request, &terms)?;
         let mut sent = frames.carry()?;
-        let envelope = RemoteInferenceRequest::new(request).with_think(terms.think.budget()).with_beside(std::mem::take(&mut sent.beside));
+        let mut envelope = RemoteInferenceRequest::new(request).with_think(terms.think.budget());
+        envelope.beside = std::mem::take(&mut sent.beside);
         let answered = self.generate_with(envelope, sink).await?;
         sent.seen(answered.routing.as_ref().and_then(|route| route.views_read));
         Ok(answered)

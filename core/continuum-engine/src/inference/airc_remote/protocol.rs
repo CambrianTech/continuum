@@ -71,11 +71,6 @@ impl RemoteInferenceRequest {
         }
     }
 
-    /// Carry her camera views beside the request.
-    pub fn with_beside(mut self, beside: Vec<u8>) -> Self {
-        self.beside = beside;
-        self
-    }
 
     /// Carry the requester's think budget to the seat.
     pub fn with_think(mut self, think: Option<crate::ai::types::ThinkBudget>) -> Self {

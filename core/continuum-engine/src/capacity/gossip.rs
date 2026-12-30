@@ -300,6 +300,7 @@ pub const EVICTION_WINDOW_MS: u64 = 12 * PUBLISH_INTERVAL_MS;
 /// The gossip heartbeat. Capacity is a live quantity; 10s tracks a game launching
 /// within one hysteresis window of the prefill valve while staying far below any
 /// pressure-relevant bandwidth (one tiny coalesced envelope per beat).
+// derived-or-floor: the grid's beat, which every window above is a multiple of; nothing measured sets it
 pub const PUBLISH_INTERVAL_MS: u64 = 10_000;
 
 /// Minds seated on OTHER fresh nodes right now — [`GridCapacityLedger::residents_elsewhere`].
