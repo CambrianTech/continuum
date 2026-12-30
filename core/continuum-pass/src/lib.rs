@@ -370,8 +370,6 @@ pub struct Step<'a, D: Device> {
     pub(crate) slots: &'a [Slot],
     pub(crate) params: &'a [u8],
     pub(crate) grid: Grid,
-    /// Whether the kernel's source is handed `grid` after its parameters ([`Kernel::GRID`]).
-    pub(crate) told_grid: bool,
 }
 
 // A step borrows everything it names, so a copy of one names the same kernel over the same slots: several fits'
@@ -428,7 +426,7 @@ impl<K: Kernel, D: Device> Pass<K, D> {
         };
         match (0..slots.len()).find_map(aliased) {
             Some(bind) => Err(Refused::Aliased { kernel: K::NAME, bind }),
-            None => Ok(Step { kernel: K::NAME, compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid, told_grid: K::GRID }),
+            None => Ok(Step { kernel: K::NAME, compiled: &self.compiled, binds: K::BINDS, slots, params: bytemuck::bytes_of(params), grid }),
         }
     }
 }

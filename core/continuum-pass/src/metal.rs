@@ -68,6 +68,14 @@ impl Metal {
     }
 }
 
+/// A kernel compiled for this device: its pipeline, and whether its source takes the grid after its parameters
+/// ([`Kernel::GRID`](crate::Kernel::GRID)). Reflection proved the two agree when it was compiled, so a step binds a
+/// grid exactly where its function reads one.
+pub struct Compiled {
+    pipeline: ComputePipelineState,
+    takes_grid: bool,
+}
+
 /// How a compiled function's reflection differs from what its kernel declares.
 enum Differs {
     Buffer(usize),
@@ -189,24 +197,24 @@ impl Metal {
 
 impl Device for Metal {
     type Source = &'static str;
-    type Compiled = ComputePipelineState;
+    type Compiled = Compiled;
     type Lent<'a> = Lent<'a>;
 
     fn lent_len(lent: &Lent<'_>) -> usize {
         lent.len
     }
 
-    fn compile<K: On<Self>>(&self) -> Result<ComputePipelineState, Refused> {
+    fn compile<K: On<Self>>(&self) -> Result<Compiled, Refused> {
         let refused = |why: String| Refused::Compile { kernel: K::NAME, why };
         let library = self.device.new_library_with_source(K::SOURCE, &CompileOptions::new()).map_err(refused)?;
         let function = library.get_function(K::NAME, None).map_err(refused)?;
         let described = ComputePipelineDescriptor::new();
         described.set_compute_function(Some(&function));
-        let (compiled, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
+        let (pipeline, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
         match differs(&says, K::BINDS, K::GRID) {
             Some(Differs::Buffer(buffer)) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
             Some(Differs::NotABuffer(name)) => Err(Refused::NotABuffer { kernel: K::NAME, name }),
-            None => Ok(compiled),
+            None => Ok(Compiled { pipeline, takes_grid: K::GRID }),
         }
     }
 
@@ -277,17 +285,17 @@ impl Metal {
         let commands = queue.new_command_buffer();
         let encoder = commands.new_compute_command_encoder();
         for (step, binds) in steps.iter().zip(&bound) {
-            encoder.set_compute_pipeline_state(step.compiled);
+            encoder.set_compute_pipeline_state(&step.compiled.pipeline);
             for (bind, (buffer, offset)) in binds.iter().enumerate() {
                 encoder.set_buffer(bind as u64, Some(buffer), *offset);
             }
             encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
-            if step.told_grid {
+            if step.compiled.takes_grid {
                 let grid = [step.grid.width, step.grid.height];
                 encoder.set_bytes(step.slots.len() as u64 + 1, std::mem::size_of_val(&grid) as u64, grid.as_ptr().cast());
             }
-            let across = step.compiled.thread_execution_width();
-            let down = (step.compiled.max_total_threads_per_threadgroup() / across).max(1);
+            let across = step.compiled.pipeline.thread_execution_width();
+            let down = (step.compiled.pipeline.max_total_threads_per_threadgroup() / across).max(1);
             let groups = MTLSize { width: u64::from(step.grid.width).div_ceil(across), height: u64::from(step.grid.height).div_ceil(down), depth: 1 };
             encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
         }
