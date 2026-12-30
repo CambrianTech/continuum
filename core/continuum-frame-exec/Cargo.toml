@@ -16,6 +16,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 continuum-pass = { workspace = true, features = ["test-fixtures"] } # the proof frames and each device's stand-in owner
 continuum-blocks = { workspace = true, features = ["test-fixtures"] }
+bytemuck = { workspace = true } # a filter's parameters as the bytes a caller passes
 
 [features]
 metal = ["continuum-pass/metal"] # run the proof on the Apple GPU adapter too

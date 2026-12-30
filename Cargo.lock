@@ -3336,6 +3336,7 @@ dependencies = [
 name = "continuum-frame-exec"
 version = "0.1.0"
 dependencies = [
+ "bytemuck",
  "continuum-blocks",
  "continuum-frame",
  "continuum-frame-graph",

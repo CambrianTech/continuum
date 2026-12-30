@@ -74,9 +74,21 @@ pub struct Batch<'a, K, F> {
     pub views: &'a [View<K>],
     steps: &'a [Step<F>],
     edges: &'a [Port],
+    bound: &'a [Port],
 }
 
 impl<'a, K, F> Batch<'a, K, F> {
+    /// The ports this plan bound a reader to, each once: what leaves the batch. A port that is not here is read
+    /// only by later steps of the same batch.
+    pub fn bound(&self) -> &'a [Port] {
+        self.bound
+    }
+
+    /// Whether a later step of this batch reads `port`.
+    pub fn feeds(&self, port: Port) -> bool {
+        self.edges.contains(&port)
+    }
+
     /// The steps in the order they can run; `Port::Filter(n)` is the n-th.
     pub fn steps(&self) -> impl ExactSizeIterator<Item = Applied<'a, F>> + '_ {
         let (steps, edges) = (self.steps, self.edges);
@@ -98,6 +110,7 @@ pub struct FrameGraph<K, F> {
     steps: Vec<Step<F>>,
     edges: Vec<Port>,
     joined: Vec<Port>,
+    bound: Vec<Port>,
     pub(crate) met: Vec<(usize, Port)>,
 }
 
@@ -108,6 +121,7 @@ impl<K, F> Default for FrameGraph<K, F> {
             steps: Vec::new(),
             edges: Vec::new(),
             joined: Vec::new(),
+            bound: Vec::new(),
             met: Vec::new(),
         }
     }
@@ -193,7 +207,8 @@ impl<K: Copy + Eq, F: Copy + Eq> FrameGraph<K, F> {
         K: 'a,
         F: 'a,
     {
-        let Self { planner, steps, edges, joined, met } = self;
+        let Self { planner, steps, edges, joined, bound, met } = self;
+        bound.clear();
         steps.clear();
         edges.clear();
         joined.clear();
@@ -201,9 +216,13 @@ impl<K: Copy + Eq, F: Copy + Eq> FrameGraph<K, F> {
         planner.views.clear();
         let mut to = Lowering { source, planner, steps, edges, joined, met };
         for (reader, chain) in due {
-            bind(reader, chain.lower(&mut to));
+            let port = chain.lower(&mut to);
+            if !bound.contains(&port) {
+                bound.push(port);
+            }
+            bind(reader, port);
         }
         let Lowering { planner, steps, edges, .. } = to;
-        Batch { views: &planner.views, steps, edges }
+        Batch { views: &planner.views, steps, edges, bound }
     }
 }

@@ -79,6 +79,7 @@ pub(crate) use sealed::Sealed;
 /// impl Kernel for Mine { // not this crate's to declare
 ///     const NAME: &'static str = "mine";
 ///     const BINDS: &'static [Access] = &[Access::Write];
+///     const GRID: bool = false;
 ///     type Params = u32;
 /// }
 /// ```
@@ -87,6 +88,11 @@ pub trait Kernel: Sealed + 'static {
     const NAME: &'static str;
     /// What it does with each region it binds, in binding order. Its parameters bind after the last.
     const BINDS: &'static [Access];
+    /// Whether its source is handed the grid it runs over, bound after its parameters as two `u32`, width then
+    /// height. That is the extent the kernel is run over (one invocation a cell), never a region's stride or the
+    /// size of a source: a kernel that reads something of another size is told so in its own parameters. A device
+    /// binds the grid only for a kernel that says so here, and holds the kernel's source to it.
+    const GRID: bool;
     /// Its parameters, passed as their own bytes.
     type Params: bytemuck::Pod;
 }
@@ -301,7 +307,7 @@ impl<D: Device> Scope<'_, '_, D> {
 }
 
 /// What a device adapter provides. Only calls: no kernel logic, no decisions.
-pub trait Device: Sized {
+pub trait Device: Sized + 'static {
     /// What a kernel's source is on this device (shader text, a function).
     type Source: Copy;
     /// A kernel compiled for this device.
