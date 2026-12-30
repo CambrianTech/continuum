@@ -19,8 +19,8 @@ continuum-flow = { workspace = true }
 continuum-sage = { workspace = true } # node-bus states and components (disk relief)
 continuum-host = { workspace = true }
 continuum-types = { workspace = true } # the resource axes and a drive's identity
-continuum-blocks = { workspace = true }
-continuum-machine = { workspace = true } # cut 4: governor, paging, disk relief and standing moved out # resources::topology: the regions blocks' forms live in, each a lease on this ledger
+continuum-blocks = { workspace = true } # resources::topology: the regions blocks' forms live in, each a lease on this ledger
+continuum-machine = { workspace = true } # cut 4: governor, paging, disk relief and standing moved out
 continuum-saved-state = { workspace = true }  # the module-init record the boot's init deadline derives from
 continuum-airc-protocol = { workspace = true }
 continuum-cli-lifecycle = { workspace = true }
