@@ -102,13 +102,7 @@ impl CodeState {
     /// Finish ending one set of hands, once every execution `begin_release` returned is
     /// confirmed gone: drop its file engine and its shell.
     pub fn finish_release(&self, who: &str) {
-        if let Some((_, ended)) = self.shell_sessions.remove(who) {
-            // Her other hands on the same workspace (default and card hands reach each other) keep its build tree.
-            let root = ended.workspace_root();
-            if !self.shell_sessions.iter().any(|other| other.workspace_root() == root) {
-                crate::system_resources::disk_reporters::cargo_workspace_released(root);
-            }
-        }
+        self.shell_sessions.remove(who);
         self.file_engines.remove(who);
     }
 

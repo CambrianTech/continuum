@@ -165,3 +165,10 @@ pub async fn admit_fixture_writer(tree: &Path) -> CargoAdmission {
     let lease = registry.admit_within(tree, super::ADMISSION_BOUND).await.expect("the fixture tree is admitted"); // expect: fixture only
     CargoAdmission { grant: None, before: BuildStamp::read(&lease.path).await, lease }
 }
+
+/// Who holds `tree` in the fixture registry now, `None` when nobody does: for tests of a holder's lifetime.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub fn fixture_tree_held(tree: &Path) -> Option<TreeHeld> {
+    let registry = super::writer_registry().expect("prepare_writer_fixture ran first"); // expect: a fixture with no registry is a test defect
+    registry.evicting(tree).err()
+}

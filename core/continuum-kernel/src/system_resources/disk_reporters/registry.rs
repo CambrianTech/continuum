@@ -14,7 +14,7 @@ use record::RootRecord;
 mod tree_use;
 pub use tree_use::{BuildStamp, Evicting, TreeHeld};
 #[cfg(any(test, feature = "test-fixtures"))]
-pub use tree_use::admit_fixture_writer;
+pub use tree_use::{admit_fixture_writer, fixture_tree_held};
 
 pub(super) static TRACKED_DIRS: OnceLock<Registry> = OnceLock::new();
 
