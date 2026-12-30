@@ -479,6 +479,105 @@ fn an_output_its_reader_and_a_later_filter_share_is_made_once_into_the_held_plan
     Ok(())
 }
 
+/// One byte a cell in, two out: each cell's sample beside its complement.
+struct Widen;
+
+impl continuum_pass::filter::Filter for Widen {
+    const NAME: &'static str = "test_widen";
+    const REVISION: u32 = 1;
+    const INPUTS: &'static [continuum_pass::filter::Port] = &[continuum_pass::filter::Port { channels: 1, reach: continuum_pass::filter::Reach::CELL }];
+    const OUTPUT_CHANNELS: u32 = 2;
+    type Params = u32;
+
+    fn cpu(inputs: &[continuum_pass::filter::Plane<'_>], output: &mut continuum_pass::filter::Written<'_>, _: &u32) {
+        let [one] = inputs else { return };
+        for (down, row) in output.rows().enumerate() {
+            for (across, pair) in row.chunks_exact_mut(2).enumerate() {
+                let sample = one.at(across as i64, down as i64, 0);
+                pair.copy_from_slice(&[sample, !sample]);
+            }
+        }
+    }
+}
+
+/// Two bytes a cell in, one out: their mean.
+struct Narrow;
+
+impl continuum_pass::filter::Filter for Narrow {
+    const NAME: &'static str = "test_narrow";
+    const REVISION: u32 = 1;
+    const INPUTS: &'static [continuum_pass::filter::Port] = &[continuum_pass::filter::Port { channels: 2, reach: continuum_pass::filter::Reach::CELL }];
+    const OUTPUT_CHANNELS: u32 = 1;
+    type Params = u32;
+
+    fn cpu(inputs: &[continuum_pass::filter::Plane<'_>], output: &mut continuum_pass::filter::Written<'_>, _: &u32) {
+        let [pairs] = inputs else { return };
+        for (down, row) in output.rows().enumerate() {
+            for (across, sample) in row.iter_mut().enumerate() {
+                let (x, y) = (across as i64, down as i64);
+                *sample = ((u16::from(pairs.at(x, y, 0)) + u16::from(pairs.at(x, y, 1))) / 2) as u8;
+            }
+        }
+    }
+}
+
+// what this catches (Codex on #6768): an edge checked only for room. A held plane is mapped in whole pages, so a
+// one-byte plane has room for a two-byte port's read (which then takes padding nobody wrote), and a two-byte
+// plane has room for a one-byte port's (which then reads interleaved pairs as single samples). Both directions
+// are refused whole, by name, with what was made and what would be read; the same chain with matching ends runs.
+// And a batch that names another backend's filter is refused, never run on whatever this one has at that place.
+#[test]
+fn an_edge_reads_its_plane_as_it_was_made_and_a_filter_runs_only_where_it_was_given() -> Result<(), Box<dyn std::error::Error>> {
+    use continuum_pass::fit::Laid;
+    use continuum_pass::filter::convolve::{Convolve3, Weights};
+    use continuum_pass::filter::stage::Tuned;
+    use continuum_pass::filter::Filtered as Compiled;
+    let (_, surface, part) = shot(5);
+    let to = (part_size(37), part_size(53));
+    let grid = Grid { width: 37, height: 53 };
+    let (mut backend, told) = views(false);
+    let soft = backend.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Convolve3, Cpu>::on(&Cpu)?), Weights::SOFT)));
+    let widen = backend.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Widen, Cpu>::on(&Cpu)?), 0)));
+    let narrow = backend.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Narrow, Cpu>::on(&Cpu)?), 0)));
+    let luma = Arc::new(Pipeline::new(Request { region: continuum_frame::Region::WHOLE, scale: Scale::Requested(to.0, to.1), channels: Channels::Luma, ..part }));
+    let wide = Arc::new(Pipeline::join(widen, [Arc::clone(&luma)]));
+    let whole = |source| frame_graph::Tile { bounds: continuum_frame::Region::WHOLE, source };
+    let (one, two) = (Laid { grid, channels: 1 }, Laid { grid, channels: 2 });
+
+    // one byte a cell made, two read: the luma view's plane has the room, in its last page
+    let short = Pipeline::join(narrow, [Arc::clone(&luma)]);
+    let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+    let refused = graph.plan(surface, [(0, &short)], |_: usize, _| ()).submit(&mut backend, [whole(shot(5).0)]);
+    assert!(matches!(refused, Err(Unrun::Fit(FitRefused::LaidDifferently { stage: 0, from: Feed::Fit(0), made, reads })) if made == one && reads == two), "a one-byte plane read as pairs");
+    // two bytes a cell made, one read: the widened plane holds twice what the soften would take
+    let split = Pipeline::join(soft, [Arc::clone(&wide)]);
+    let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+    let refused = graph.plan(surface, [(0, &split)], |_: usize, _| ()).submit(&mut backend, [whole(shot(5).0)]);
+    assert!(matches!(refused, Err(Unrun::Fit(FitRefused::LaidDifferently { stage: 1, from: Feed::Stage(0), made, reads })) if made == two && reads == one), "pairs read as single samples");
+    assert!(told.try_recv().is_err() && backend.outputs().filtered.len() == 2, "a refused batch tells no landing; each asked its one lease");
+
+    // the same ends, matching: widened then narrowed is one submission that lands
+    let round = Pipeline::join(narrow, [Arc::clone(&wide)]);
+    let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+    let Ok(Some(Queued { views: 1 })) = graph.plan(surface, [(0, &round)], |_: usize, _| ()).submit(&mut backend, [whole(shot(5).0)]) else { panic!("test: matching ends queue") };
+    let Ok((Made { submission, .. }, Ok(_))) = told.recv() else { panic!("test: the submission lands") };
+    let Dest::Lent(mean) = &submission.stages[1].into else { panic!("test: the narrowed output is leased") };
+    let narrowed = <Cpu as proof::Queued>::bytes(mean, 37 * 53);
+    assert!(narrowed.iter().all(|mean| *mean == 127), "a sample and its complement mean 127: {:?}", &narrowed[..4]);
+
+    // another backend's filter: its first id sits at the place of this backend's first, and is not this backend's
+    let (mut other, _) = views(false);
+    let foreign = other.filter(Arc::new(Tuned::new(Arc::new(Compiled::<Convolve3, Cpu>::on(&Cpu)?), Weights::SOFT)));
+    assert_ne!(foreign, soft);
+    let stray = Pipeline::join(foreign, [Arc::clone(&luma)]);
+    let mut graph: FrameGraph<Projector, FilterId> = FrameGraph::default();
+    let refused = graph.plan(surface, [(0, &stray)], |_: usize, _| ()).submit(&mut backend, [whole(shot(5).0)]);
+    assert!(matches!(refused, Err(Unrun::NoFilter(id)) if id == foreign), "run where it was not given");
+    assert!(matches!(backend.tuned(foreign, &[]), Err(Untuned::NoFilter(id)) if id == foreign) && !backend.retire(foreign), "nor tuned, nor retired");
+    assert!(backend.retire(soft) && other.retire(foreign), "each backend's own id is still its own");
+    Ok(())
+}
+
 // what this catches: a batch refused before any device work that keeps a destination, loses its rows, or tells a
 // landing; and the shapes this backend does not run yet being approximated instead of refused by name.
 #[test]

@@ -55,6 +55,15 @@ pub enum Feed {
     Stage(usize),
 }
 
+/// How a plane's bytes lie: its grid and the bytes each cell holds. A stage reads a plane as the layout its producer
+/// made it in, or not at all: room for the bytes says nothing of where each cell's are (a plane recycled from a
+/// larger use holds more than its layout, and two channels read as one are the wrong bytes at every cell).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Laid {
+    pub grid: Grid,
+    pub channels: u32,
+}
+
 /// Where a stage writes: a range its reader's owner lent (nothing later in the submission reads it), or a plane the
 /// submission holds for the stages after it.
 pub enum Dest<D: Queues> {
@@ -206,7 +215,7 @@ impl<D: Queues> Fit<D> {
             let Rows { plan, working } = fitting.rows();
             plan.holds(frame.len(), plane.mapped_len())?;
             ats.push(At::of(shared.len(), held.len(), Slot::Held(held.len() + 1)));
-            planes.push((Slot::Held(held.len() + 1), plane.mapped_len()));
+            planes.push((Slot::Held(held.len() + 1), plan.plane()));
             shared.push(Read::Tables(&plan.tables));
             held.push(Writable::Scratch(working));
             held.push(Writable::Scratch(plane));
@@ -227,17 +236,20 @@ impl<D: Queues> Fit<D> {
             }
             let at = slots.len();
             for (port, from) in filter.inputs().iter().zip(reads) {
-                let found: Option<&(Slot, usize)> = match *from {
+                let found: Option<&(Slot, Option<Laid>)> = match *from {
                     Feed::Fit(fit) => planes.get(fit),
                     Feed::Stage(earlier) => made.get(earlier).and_then(Option::as_ref),
                 };
-                let (slot, holds) = *found.ok_or(FitRefused::NotHeld { stage: nth, from: *from })?;
-                match bytes(port.channels)? {
-                    needs if needs > holds => return Err(FitRefused::PlaneShort { stage: nth, needs, holds }),
-                    _ => slots.push(slot),
+                let (slot, made) = *found.ok_or(FitRefused::NotHeld { stage: nth, from: *from })?;
+                let reads = Laid { grid: *grid, channels: port.channels };
+                match made {
+                    Some(made) if made == reads => slots.push(slot),
+                    Some(made) => return Err(FitRefused::LaidDifferently { stage: nth, from: *from, made, reads }),
+                    None => return Err(FitRefused::NotAPlane { stage: nth, from: *from }),
                 }
             }
-            let needs = bytes(filter.output_channels())?;
+            let makes = Laid { grid: *grid, channels: filter.output_channels() };
+            let needs = bytes(makes.channels)?;
             let (slot, holds, kept) = match into {
                 Dest::Lent(permit) => {
                     let range = D::lend(permit);
@@ -248,7 +260,7 @@ impl<D: Queues> Fit<D> {
                 Dest::Held(plane) => {
                     let holds = plane.mapped_len();
                     held.push(Writable::Scratch(plane));
-                    (Slot::Held(held.len() - 1), holds, Some((Slot::Held(held.len() - 1), holds)))
+                    (Slot::Held(held.len() - 1), holds, Some((Slot::Held(held.len() - 1), Some(makes))))
                 }
             };
             if needs > holds {

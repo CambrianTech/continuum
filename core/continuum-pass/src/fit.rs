@@ -40,7 +40,7 @@ mod queued; // the fit as an owned submission that nobody waits on
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Applied, Dest, Feed, Landed, One, Rows, Submission, Unqueued, Within};
+pub use queued::{Applied, Dest, Feed, Laid, Landed, One, Rows, Submission, Unqueued, Within};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownLuma, DownPlanes, LumaParams, PlaneParams};
 
@@ -207,6 +207,10 @@ pub enum FitRefused {
     NotHeld { stage: usize, from: queued::Feed },
     #[error("stage {stage} needs {needs} bytes of a plane that holds {holds}")]
     PlaneShort { stage: usize, needs: usize, holds: usize },
+    #[error("stage {stage} reads {from:?} as {reads:?} and it was made as {made:?}")]
+    LaidDifferently { stage: usize, from: Feed, made: Laid, reads: Laid },
+    #[error("stage {stage} reads {from:?}, a projector's colour: a filter reads planes of bytes")]
+    NotAPlane { stage: usize, from: Feed },
 }
 
 /// The words every kernel of a fitting reads, built once: each table appended, its place returned.
@@ -364,6 +368,15 @@ impl Plan {
             return Err(FitRefused::FittedShort { holds: fitted, writes: self.writes });
         }
         Ok(())
+    }
+
+    /// The plane of bytes this plan makes, for a stage that reads it: a luma plane's grid, one byte a cell. A
+    /// projector's colour is floats, which no filter port reads.
+    fn plane(&self) -> Option<Laid> {
+        match self.makes {
+            Makes::Luma(wide, tall) => Some(Laid { grid: Grid { width: wide.get(), height: tall.get() }, channels: 1 }),
+            Makes::Colour(_) => None,
+        }
     }
 
     /// How many bytes this plan writes: three floats for each of `height` x `width` pixels however they lie, or
