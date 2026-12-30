@@ -54,7 +54,7 @@ impl FrameDevice for Adapter {
 
     fn prepare<H: Hold>(&self, fit: Prepare<H, Workspace>) -> Result<Box<dyn FrameWriter>, Refused> {
         let Prepare { descriptor, frame, source, plan, target, workspace } = fit;
-        if !plan.matches(frame, target) {
+        if !plan.is_for(&frame, &target) {
             return Err(Refused::Malformed { kernel: "camera fit" });
         }
         let work = Work { source, plan, workspace, gpu: Arc::clone(&self.gpu), committed: None };

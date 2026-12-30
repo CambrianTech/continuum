@@ -43,7 +43,7 @@ impl FrameDevice for Adapter {
     fn prepare<H: Hold>(&self, asked: Prepare<H, Workspace>) -> Result<Box<dyn FrameWriter>, Refused> {
         let Prepare { descriptor, frame, source, plan, target, mut workspace } = asked;
         let malformed = Refused::Malformed { kernel: "camera fit" };
-        if !plan.matches(frame, target) {
+        if !plan.is_for(&frame, &target) {
             return Err(malformed);
         }
         let Workspace { working, fitted } = &mut *workspace;
