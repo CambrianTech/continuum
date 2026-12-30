@@ -38,13 +38,14 @@ crate::action_command! {
     pub struct CodeGitLog { state: Arc<CodeState> }
     name: "code/git/log",
     access: AiSafe,
+    native: true, // a capable citizen's working set; also named in code/git/commit's NothingToCommit refusal (its VerbRef asserts native)
     aliases: &["git_log"],
     effect: Observes,
     params: GitLogParams,
     output: GitLogResult,
     run(this, ctx, p) => {
         let root = workspace_root_for(&this.state, ctx).await?;
-        let count = p.limit.unwrap_or(10);
+        let count = p.limit.unwrap_or(10); // unwrap_or: the parameter's documented default — omitting it means the last ten commits
         let log = git_bridge::git_log(&root, count).await.map_err(CommandError::Internal)?;
         Ok(GitLogResult { log })
     }

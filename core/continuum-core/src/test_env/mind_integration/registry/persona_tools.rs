@@ -98,8 +98,11 @@ fn native_surface_is_derived_from_the_per_command_native_flag() {
     // gate's refusals name pr-checks and git/merge as her next call. pr-diff stays catalog-only.
     // < 56 -> < 58, stated plainly (2026-12-27, Joel: calls work mind to mind, and nothing decides for a mind):
     // activity/open and activity/close joined, `OnDemand`: what she hears and sees of an activity is her act.
+    // < 58 -> < 59, stated plainly (PR #6734, card 4ab3fddf, 2026-12-30): code/git/log joined, `Core` — commit's
+    // NothingToCommit refusal names it as her next call via VerbRef: a refused verb must be in hand when the
+    // refusal offers it (parallel to #6000's pr-checks/pr-merge/git-merge).
     assert!(
-        names.len() < 58,
+        names.len() < 59,
         "native set stayed bounded ({} tools); a full dump would re-mute personas",
         names.len()
     );
