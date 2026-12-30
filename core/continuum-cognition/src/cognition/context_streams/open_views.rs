@@ -14,6 +14,8 @@ pub(crate) struct OpenViews<'a> {
     pub memory: &'a WorkingMemory,
     /// Whose occurrences these are (`super::element`).
     pub persona: uuid::Uuid,
+    /// The activity whose view these feed: a view's intent is offered only where she had it.
+    pub activity: continuum_persona_engine::protocol::ActivityId,
 }
 
 /// Standing notices contain no allocatable detail.
@@ -37,7 +39,7 @@ impl Source<ContextMessage> for OpenViews<'_> {
     }
 
     fn items(&self) -> Vec<Item<ContextMessage>> {
-        let lines = self.memory.open_view_lines();
+        let lines = self.memory.open_view_lines(self.activity);
         if lines.is_empty() {
             return Vec::new();
         }
