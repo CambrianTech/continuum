@@ -288,6 +288,38 @@ fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
     TrackedDir::derived(name, continuum.join("cache").join(name))
 }
 
+/// Why a root-level stray scan could not see the root. Each variant names the home it failed at and
+/// carries the TYPED io cause (the stringly_errors ratchet: a failure the caller can match, never text
+/// read back as words); the reporter's row turns whichever variant it got into its detail line.
+#[derive(Debug)]
+pub enum RootStrayScanError {
+    /// `read_dir` on the home failed with something other than absence — absence is an empty, not this.
+    ReadRoot { home: std::path::PathBuf, source: std::io::Error },
+    /// The directory yielded an unreadable entry mid-scan: name nothing, claim nothing.
+    ScanEntries { home: std::path::PathBuf, source: std::io::Error },
+    /// An entry's own type could not be stat'd to tell a stray FILE from its lookalike.
+    StatEntry { home: std::path::PathBuf, source: std::io::Error },
+}
+
+impl std::fmt::Display for RootStrayScanError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadRoot { home, source } => write!(f, "cannot read {}: {source}", home.display()),
+            Self::ScanEntries { home, source } => write!(f, "cannot scan within {}: {source}", home.display()),
+            Self::StatEntry { home, source } => write!(f, "cannot stat an entry within {}: {source}", home.display()),
+        }
+    }
+}
+
+impl std::error::Error for RootStrayScanError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::ReadRoot { source, .. } | Self::ScanEntries { source, .. } | Self::StatEntry { source, .. } =>
+                Some(source),
+        }
+    }
+}
+
 /// Loose top-level files at the CONTINUUM home root that match an observed stray shape and belong to no
 /// tracked class. The 2026-11-14 inventory (card 12ad2a0a) measured twelve `config.env.bak-*`
 /// and ten `last*.jsonl` at the M5's home root: hand-made backups of the continuum config
@@ -302,18 +334,21 @@ fn cached(continuum: &std::path::Path, name: &'static str) -> Arc<TrackedDir> {
 /// returned, never read as "no strays" — a scan that could not see the root says so instead of reporting
 /// a reassuring zero (review of 36a700fe). Only regular files are named: a directory or symlink wearing
 /// the shape holds no loose bytes and belongs to whatever owns that name.
-pub fn root_level_stray_files(home: &std::path::Path) -> Result<Vec<String>, String> {
+pub fn root_level_stray_files(home: &std::path::Path) -> Result<Vec<String>, RootStrayScanError> {
     let entries = match std::fs::read_dir(home) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(format!("cannot read {}: {error}", home.display())),
+        Err(error) => return Err(RootStrayScanError::ReadRoot { home: home.to_path_buf(), source: error }),
     };
     let mut found = Vec::new();
     for entry in entries {
         // An unreadable entry says the same as an unreadable root: name nothing, claim nothing.
-        let entry = entry.map_err(|error| format!("cannot scan within {}: {error}", home.display()))?;
-        let file_type =
-            entry.file_type().map_err(|error| format!("cannot stat an entry within {}: {error}", home.display()))?;
+        let entry =
+            entry.map_err(|source| RootStrayScanError::ScanEntries { home: home.to_path_buf(), source })?;
+        let file_type = entry.file_type().map_err(|source| RootStrayScanError::StatEntry {
+            home: home.to_path_buf(),
+            source,
+        })?;
         if !file_type.is_file() {
             continue;
         }
