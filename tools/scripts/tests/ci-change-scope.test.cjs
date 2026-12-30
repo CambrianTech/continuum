@@ -13,7 +13,7 @@ const select = (...paths) => {
 // the leaves that depend on nothing in the workspace (the codec continuum-context, the flow
 // continuum-flow, the proving ground's types continuum-proving-types, selection's floor continuum-contest, a
 // frame's surface descriptors continuum-frame).
-const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-graph', 'continuum-frame-block', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay', 'continuum-fetch', 'continuum-types', 'continuum-machine'];
+const BELOW_KERNEL = ['continuum-frame', 'continuum-frame-graph', 'continuum-frame-block', 'continuum-frame-exec', 'continuum-base', 'continuum-host', 'continuum-blocks', 'continuum-pass', 'continuum-git', 'continuum-service', 'continuum-saved-state', 'continuum-context', 'continuum-flow', 'continuum-contest', 'continuum-proving-types', 'continuum-persona-engine', 'continuum-persona-llama', 'continuum-sage', 'step-replay', 'continuum-fetch', 'continuum-types', 'continuum-machine'];
 // continuum-fetch sits on continuum-host alone (durable::Partial keeps what it fetched).
 // continuum-sage is under the kernel (the kernel's disk relief is a SAGE component); step-replay reads captures
 // on continuum-base alone: neither depends on the kernel or the CLI lifecycle.
@@ -157,7 +157,8 @@ test('a crate-local change runs that crate and every crate that depends on it', 
   assert.deepEqual(scope(['core/continuum-memory/src/lib.rs']), crates('continuum-memory', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-experience/src/lib.rs']), crates('continuum-experience', 'continuum-rooms', 'continuum-vitals', 'continuum-capture', 'continuum-cognition', 'continuum-academy', 'continuum-gateway', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
   assert.deepEqual(scope(['core/continuum-cognition/src/lib.rs']), crates('continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core'));
-  assert.deepEqual(scope(['core/continuum-frame-graph/src/lib.rs']), crates('continuum-frame-graph', ...aboveLive));
+  // The plan's executor (continuum-frame-exec) is a leaf on it: it runs too, and nothing below the kernel beside it.
+  assert.deepEqual(scope(['core/continuum-frame-graph/src/lib.rs']), crates('continuum-frame-graph', 'continuum-frame-exec', ...aboveLive));
   const belowMind = crates('continuum-engine', 'continuum-vitals', 'continuum-prompt', 'continuum-capture', 'continuum-models', 'continuum-genome', 'continuum-cognition', 'continuum-academy', 'continuum-mind', 'continuum-dreaming', 'continuum-grid', 'continuum-serving', 'continuum-core', 'continuum-gateway');
   assert.deepEqual(scope(['core/continuum-engine/src/lib.rs']), belowMind);
   // The floor crates (base, host, git) sit below the kernel: a kernel change runs everything above them.

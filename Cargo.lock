@@ -3334,6 +3334,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "continuum-frame-exec"
+version = "0.1.0"
+dependencies = [
+ "continuum-blocks",
+ "continuum-frame",
+ "continuum-frame-graph",
+ "continuum-pass",
+ "thiserror 2.0.18",
+]
+
+[[package]]
 name = "continuum-frame-graph"
 version = "0.1.0"
 dependencies = [
