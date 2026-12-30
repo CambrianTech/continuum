@@ -154,6 +154,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
         unserved: Measured::Unmeasured,
+        first_decode: false,
         switch_unpriced: false,
     }
 }
@@ -696,6 +697,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
+            first_decode: false,
             switch_unpriced: false, // the simulated switch cost is given, never learned
         }),
         State::Thinking(_) => None,

@@ -477,6 +477,7 @@ mod tests {
         let mut now = Duration::ZERO;
         let mut since = vec![now; acts + prompts.len()];
         let mut on = None;
+        let mut first_decode = false;
         let mut bound_at = now;
         let mut visits = vec![0; since.len()];
         let mut tokens = vec![0; since.len()];
@@ -501,6 +502,9 @@ mod tests {
                 _ => panic!("expected one decoder"),
             };
             let switched = on != Some(lead);
+            // Every offered decoder stays live throughout this single-lane fixture.
+            assert!(!(switched && first_decode), "evicted {on:?} after a single token at {now:?}");
+            first_decode = switched && remaining[lead] == 0;
             if switched {
                 let switch = Duration::from_millis(switch_ms(lead));
                 core.observe(Observation::SwitchedIn { mind: lead, took: switch });
@@ -525,6 +529,14 @@ mod tests {
         }
         eprintln!("acts={acts} visits={visits:?} decoded={tokens:?} worst={worst:?}");
         (visits, tokens, worst)
+    }
+
+    #[test]
+    fn decode_visit_survives_a_competing_long_prefill() {
+        let costs = [288, 251, 30, 165];
+        let (visits, tokens, _) = single_stream(2, |i| costs[i], &[0, 10_000]);
+        assert!(visits.iter().all(|&n| n > 1));
+        assert!(tokens[..3].iter().all(|&n| n > 1));
     }
 
     #[test]

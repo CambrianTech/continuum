@@ -83,6 +83,7 @@ mod tests {
             depth: Known::new(0.0, Basis::Hers),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
+            first_decode: false,
             switch_unpriced: false,
         }
     }

@@ -117,6 +117,8 @@ pub struct Mind<K> {
     /// beyond its bind (the rebuild her next step pays) cannot be read: a switched step has nothing to be compared
     /// with. Always switched in, she would stay unpriced for good and her switches would read as free.
     pub switch_unpriced: bool,
+    /// This turn's last step bound the stream and decoded just one token.
+    pub first_decode: bool,
 }
 
 impl<K> Mind<K> {
@@ -561,6 +563,12 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     const NAME: &'static str = "lane";
 
     fn envelope(situation: &Situation<K>, admissible: &mut Vec<Action>) -> Gate<Action> {
+        // A single-stream restore buys a second decode if the same turn is still runnable.
+        // Elapsed time alone can spend the entire visit on its first slow step. Beyond
+        // this minimum the measured bind, debt and deadlines decide how long to stay.
+        if situation.batch_width == 1 && situation.running.as_ref().is_some_and(|m| m.first_decode && m.phase == Phase::Decode) {
+            return Gate::Forced(Action::Continue);
+        }
         let ready = situation.ready.as_slice();
         // A mind the next step would carry past her deadline goes next (the most pressed), whatever
         // any policy prefers: a step cannot be preempted, so forcing her only once she is past it

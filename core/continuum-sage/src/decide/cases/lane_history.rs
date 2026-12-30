@@ -92,6 +92,7 @@ struct Track<K> {
     turn_tokens: Window,
     /// Tokens decoded in her current turn so far.
     decoded: u64,
+    first_decode: bool,
     kv_bytes: Measured<u64>,
     cold_bytes: Measured<u64>,
     /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
@@ -203,7 +204,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, first_decode: false, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -249,6 +250,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let frame = self.frame;
                 let track = self.track(mind);
                 track.stepped_at = Measured::Value(frame);
+                track.first_decode = switched && !prefill && tokens == 1;
                 if !prefill {
                     track.decoded += tokens;
                 }
@@ -295,6 +297,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let track = self.track(mind);
                 track.turn_tokens.observe(decoded as f64);
                 track.decoded = 0;
+                track.first_decode = false;
             }
             Observation::Reused { mind, reused, prompt } => {
                 if prompt > 0 {
@@ -343,6 +346,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             depth,
             prefix_hit,
             unserved: self.unserved(&seen.mind),
+            first_decode: track.is_some_and(|track| track.first_decode),
             switch_unpriced: track.is_none_or(|track| matches!(track.plain[usize::from(matches!(seen.phase, Phase::Decode))].mean(), Measured::Unmeasured)),
         }
     }
