@@ -248,7 +248,7 @@ fn a_views_intent_is_offered_only_to_the_stream_she_had_it_in() {
     wm.annotate_open_views("each rule is a module with a predicate over SourceFile", TEST_ROOM);
     let rendered = |room: uuid::Uuid| {
         let source = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(room) };
-        source.items().iter().map(|item| item.full.text.as_str()).fold(String::new(), |all, text| all + text + "\n")
+        source.items().iter().map(|item| item.full().text.as_str()).fold(String::new(), |all, text| all + text + "\n")
     };
     let here = rendered(TEST_ROOM);
     assert!(here.contains("intent before this read") && here.contains("each rule is a module"), "{here}");
