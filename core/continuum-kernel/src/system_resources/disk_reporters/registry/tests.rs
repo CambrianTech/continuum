@@ -378,13 +378,10 @@
     }
 
     // what this catches (card ab539e70; the M5, 2026-12-30): a tree evicted between a build and the command that
-    // uses it. One lock grants writers and the eviction, so each case below is decided, never raced: a running
-    // command, the gap between two commands of a workspace that built, a second workspace on the same tree, a
-    // command that built nothing, a workspace whose commands moved to another tree, a child that outlives its
-    // workspace, a writer arriving during an eviction (it waits, and is admitted by the eviction's end), and the
-    // last holder leaving.
+    // uses it, and (Codex on #6759) each way the workspace's hold could be lost or left behind. One lock grants
+    // writers and the eviction, so every case is decided, never raced.
     #[tokio::test]
-    async fn an_eviction_is_granted_only_while_no_command_and_no_workspace_holds_the_tree() {
+    async fn an_eviction_is_granted_only_while_no_command_and_no_open_workspace_holds_the_tree() {
         let (adapter, _database) = crate::orm::store::fresh_adapter().await;
         let registry = Registry::new(Vec::new()).await;
         registry.open_records(adapter).await.unwrap();
@@ -400,6 +397,8 @@
             }
         };
         let build = |at: &Path, profile: &str| std::fs::create_dir_all(at.join(profile).join("deps")).unwrap();
+        registry.workspace_opened(hers);
+        registry.workspace_opened(theirs);
 
         let first = command(&tree).await;
         assert_eq!(registry.evicting(&tree).unwrap_err(), held(1, 0), "a running command holds its tree");
@@ -413,16 +412,34 @@
         drop(first);
         assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 1), "the gap after her build: her workspace holds it");
 
-        let second = command(&tree).await;
-        build(&tree, "release");
-        second.finished_for(theirs).await;
-        registry.workspace_released(hers);
-        assert_eq!(registry.evicting(&tree).unwrap_err(), held(1, 1), "another workspace on the same tree keeps it");
+        // She runs a command against another tree that builds nothing: her built tree stays hers.
         let elsewhere = command(&other).await;
-        elsewhere.finished_for(theirs).await;
+        elsewhere.finished_for(hers).await;
         drop(elsewhere);
-        assert_eq!(registry.evicting(&tree).unwrap_err(), held(1, 0), "their commands moved to another tree; the child still running holds this one");
-        drop(second);
+        assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 1), "a no-op elsewhere takes nothing from her");
+        drop(registry.evicting(&other).expect("and the tree she built nothing in is not hers"));
+
+        // Their cargo call finds everything fresh: nothing is written, and the tree is theirs as much as hers.
+        let warm = command(&tree).await;
+        warm.built_for(theirs);
+        drop(warm);
+        assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 2), "a fresh build uses the tree");
+
+        // Her last hands are released while her child still runs and builds: it keeps its own hold and, ending,
+        // finds no open workspace, so nothing of a dead workspace stays pinned.
+        let orphan = command(&tree).await;
+        registry.workspace_released(hers);
+        build(&tree, "release");
+        assert_eq!(registry.evicting(&tree).unwrap_err(), held(1, 1), "the child outlives its workspace: its own hold stands");
+        orphan.finished_for(hers).await;
+        drop(orphan);
+        assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 1), "a released workspace is not held again by its late child");
+
+        // Two hands on one workspace: the first release keeps its trees, the last gives them back.
+        registry.workspace_opened(theirs);
+        registry.workspace_released(theirs);
+        assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 1), "other hands on the same root keep its trees");
+        registry.workspace_released(theirs);
 
         let evicting = registry.evicting(&tree).expect("nobody holds it: the eviction is granted");
         assert_eq!(registry.evicting(&tree).unwrap_err(), held(0, 0), "one eviction of a tree at a time");
@@ -432,6 +449,29 @@
         drop(registry.admit(&other).await.expect("another tree's writer is admitted meanwhile"));
         drop(evicting);
         drop(writer.await.expect("the eviction's end admits the waiting writer, with no second ask"));
+    }
+
+    // what this catches: the stamp is the tree's, not the command's. A shell command overlapping another workspace's
+    // build is credited with it: it holds more than it used, never less. Stated so the over-hold is a known cost.
+    #[tokio::test]
+    async fn a_command_overlapping_anothers_build_is_credited_never_the_builder_missed() {
+        let (adapter, _database) = crate::orm::store::fresh_adapter().await;
+        let registry = Registry::new(Vec::new()).await;
+        registry.open_records(adapter).await.unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let tree = root.path().canonicalize().unwrap();
+        let (builder, bystander) = (Path::new("/workspace/builder"), Path::new("/workspace/bystander"));
+        registry.workspace_opened(builder);
+        registry.workspace_opened(bystander);
+        let a = CargoAdmission { grant: None, before: BuildStamp::read(&tree).await, lease: registry.admit(&tree).await.unwrap() };
+        let b = CargoAdmission { grant: None, before: BuildStamp::read(&tree).await, lease: registry.admit(&tree).await.unwrap() };
+        std::fs::create_dir_all(tree.join("debug/deps")).unwrap();
+        b.finished_for(bystander).await;
+        a.finished_for(builder).await;
+        drop((a, b));
+        assert_eq!(registry.evicting(&tree).unwrap_err(), TreeHeld { commands: 0, workspaces: 2 });
+        registry.workspace_released(bystander);
+        assert_eq!(registry.evicting(&tree).unwrap_err(), TreeHeld { commands: 0, workspaces: 1 }, "the builder's hold does not depend on the bystander's");
     }
 
     // what this catches: a workspace use begun by a command that built nothing, or missed for one that did. The

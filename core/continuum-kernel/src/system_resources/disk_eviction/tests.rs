@@ -549,6 +549,7 @@
         assert_eq!(decline(), holds);
         std::fs::create_dir_all(tmp.path().join("dev-fast/deps")).unwrap();
         let workspace = tmp.path().join("her-workspace");
+        crate::system_resources::disk_reporters::cargo_workspace_opened(&workspace);
         command.finished_for(&workspace).await;
         drop(command);
         assert_eq!(pool.evict_at_least(u64::MAX), 0, "the command ended, cargo's locks are free: its workspace still holds the tree");

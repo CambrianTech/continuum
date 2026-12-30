@@ -70,8 +70,8 @@ struct State {
     consumers: Option<Consumers>,
     active: std::collections::HashMap<std::path::PathBuf, usize>,
     permanent: std::collections::HashSet<std::path::PathBuf>,
-    /// The tree each workspace's builds hold (workspace root -> tree), and the trees an eviction holds (`tree_use`).
-    built: std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,
+    /// Open workspaces with the trees their builds hold, and the trees an eviction holds (`tree_use`).
+    workspaces: std::collections::HashMap<std::path::PathBuf, tree_use::OpenWorkspace>,
     evicting: std::collections::HashSet<std::path::PathBuf>,
     /// Published when an eviction ends: a writer waiting on that tree rechecks.
     eviction_ended: Arc<tokio::sync::Notify>,
@@ -176,7 +176,7 @@ impl Registry {
                 consumers: None,
                 active: Default::default(),
                 permanent: Default::default(),
-                built: Default::default(),
+                workspaces: Default::default(),
                 evicting: Default::default(),
                 eviction_ended: Default::default(),
             })),
@@ -717,7 +717,14 @@ pub(crate) fn evict_cargo_tree(tree: &Path) -> Result<Option<Evicting>, TreeHeld
     }
 }
 
-/// `workspace` is released (its hands ended): its builds hold no cargo tree any more.
+/// Hands opened on `workspace` (`tree_use`). Before boot binds a registry there is nothing to record into.
+pub fn cargo_workspace_opened(workspace: &Path) {
+    if let Ok(registry) = writer_registry() {
+        registry.workspace_opened(workspace);
+    }
+}
+
+/// Hands on `workspace` were released: with its last hands its builds hold no cargo tree any more.
 pub fn cargo_workspace_released(workspace: &Path) {
     if let Ok(registry) = writer_registry() {
         registry.workspace_released(workspace);

@@ -118,7 +118,7 @@ pub(crate) async fn run_cargo(
     ))
     .await;
     // What it built is its workspace's until the workspace is released (card ab539e70).
-    cargo_grant.finished_for(root).await;
+    cargo_grant.built_for(root);
     let out = ran
         .map_err(CommandError::Internal)?
     .map_err(|e| {

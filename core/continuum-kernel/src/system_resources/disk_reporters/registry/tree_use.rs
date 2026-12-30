@@ -4,8 +4,9 @@
 //! exit is confirmed). Two more facts live beside that count, under the same lock, so one decision covers all
 //! three and nothing checks first and deletes after:
 //!
-//! - a **workspace's use** (`State::built`, workspace root -> tree): from the first command of that workspace that
-//!   built into the tree until the workspace is released, or its commands write into another tree. A build's output belongs to the work it was made for,
+//! - a **workspace's use** (`State::workspaces`, workspace root -> its open hands and the trees it built into):
+//!   from the first command of that workspace that built into a tree until the workspace's last hands are
+//!   released. Only an open workspace holds: a child that ends after its workspace was released adds nothing. A build's output belongs to the work it was made for,
 //!   which outlasts the command: on the M5 (2026-12-30) the pool declined while cargo held its lock at
 //!   09:03:32Z, 09:13:32Z and 10:03:31Z and freed the whole tree at 09:06:43Z, 09:17:28Z and 10:05:23Z, each
 //!   time between a resident's build and the command that would have run it, and she built from cmake again;
@@ -45,21 +46,31 @@ impl BuildStamp {
 }
 
 impl CargoAdmission {
-    /// This command ended; `workspace` is the root it ran for. Called while the command's own hold (`self`) is
-    /// alive, so no eviction is granted between that hold and the workspace's. A command that built keeps the
-    /// tree for its workspace; one that wrote into another tree than the workspace holds lets the first go; one
-    /// that built nothing changes nothing (every shell command is admitted to the shared tree).
+    /// A shell command of `workspace` ended. Called while the command's own hold (`self`) is alive, so no eviction
+    /// is granted between that hold and the workspace's. The tree is the workspace's if it was built into while
+    /// the command ran; a command that built nothing changes nothing (every shell command is admitted to the
+    /// shared tree). The stamp is the tree's, not the command's: a command overlapping another workspace's build
+    /// is credited too (it holds more, never less), and a build that found everything fresh is not seen.
     pub async fn finished_for(&self, workspace: &Path) {
-        let tree = self.lease.path.as_path();
-        let built = BuildStamp::read(tree).await > self.before;
-        let mut state = self.lease.state.lock();
-        if state.built.get(workspace).is_some_and(|held| held != tree) {
-            state.built.remove(workspace);
-        }
-        if built {
-            state.built.insert(workspace.to_path_buf(), tree.to_path_buf());
+        if BuildStamp::read(&self.lease.path).await > self.before {
+            self.built_for(workspace);
         }
     }
+
+    /// A cargo invocation of `workspace` ended (`code/cargo`): the tree is the workspace's whether or not anything
+    /// was compiled, since a build that found everything fresh uses the tree as much as one that wrote it.
+    pub fn built_for(&self, workspace: &Path) {
+        if let Some(open) = self.lease.state.lock().workspaces.get_mut(workspace) {
+            open.trees.insert(self.lease.path.clone());
+        }
+    }
+}
+
+/// An open workspace: how many hands are open on it, and the trees its builds hold.
+#[derive(Default)]
+pub(super) struct OpenWorkspace {
+    hands: usize,
+    trees: std::collections::HashSet<PathBuf>,
 }
 
 /// Who holds a tree an eviction asked for.
@@ -101,7 +112,7 @@ impl Registry {
         let mut state = self.0.lock();
         let held = TreeHeld {
             commands: state.active.get(tree).copied().unwrap_or(0), // unwrap_or: no entry is no command
-            workspaces: state.built.values().filter(|held| held.as_path() == tree).count(),
+            workspaces: state.workspaces.values().filter(|open| open.trees.contains(tree)).count(),
         };
         if held.commands > 0 || held.workspaces > 0 || !state.evicting.insert(tree.to_path_buf()) {
             return Err(held);
@@ -109,9 +120,20 @@ impl Registry {
         Ok(Evicting { state: self.0.clone(), path: tree.to_path_buf() })
     }
 
-    /// `workspace` is released: its builds hold no tree any more.
+    /// Hands opened on `workspace`: from now a build of its commands holds its tree.
+    pub(super) fn workspace_opened(&self, workspace: &Path) {
+        self.0.lock().workspaces.entry(workspace.to_path_buf()).or_default().hands += 1;
+    }
+
+    /// Hands on `workspace` were released. With its last hands its builds hold no tree any more, and a child of
+    /// it still running keeps only its own hold: it finds no open workspace to record into.
     pub(super) fn workspace_released(&self, workspace: &Path) {
-        self.0.lock().built.remove(workspace);
+        let mut state = self.0.lock();
+        let Some(open) = state.workspaces.get_mut(workspace) else { return };
+        open.hands -= 1;
+        if open.hands == 0 {
+            state.workspaces.remove(workspace);
+        }
     }
 }
 
