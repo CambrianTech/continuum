@@ -65,12 +65,32 @@ pub const CALLING: TopicName = TopicName("mind/calling");
 /// dial. The one copy her readers and her parts read (her digest watches it).
 pub const AWARENESS: TopicName = TopicName("mind/awareness");
 
-/// Where her verbs and readers reach her senses. Cheap to clone.
+/// The ordered delivery ports. A membership watcher retains neither its own chooser nor the bus.
 #[derive(Clone)]
-pub struct Handle {
+struct RoomRoute {
     senses: Teller<Senses>,
     /// Her thread of each room: told her memberships before her senses are.
     thread: Teller<crate::cognition::room::thread::Thread>,
+}
+
+impl RoomRoute {
+    /// Hand her senses one of her acts; false when they have stopped. Her memberships reach her
+    /// thread first, so a room she joins is threaded before her senses hear it.
+    async fn tell(&self, act: Sensed) -> bool {
+        if let Sensed::Joined(rooms) = &act {
+            let rooms: Vec<Uuid> = rooms.iter().map(|(room, _)| *room).collect();
+            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
+                return false;
+            }
+        }
+        self.senses.tell(act).await
+    }
+}
+
+/// Where her verbs and readers reach her senses. Cheap to clone.
+#[derive(Clone)]
+pub struct Handle {
+    route: RoomRoute,
     /// What she has open of her activities: told her memberships too.
     chooser: Teller<chooser::Chooser>,
     /// Her mind's bus, where her thread of each room is read.
@@ -130,20 +150,12 @@ impl Handle {
         &self, citizen: &Arc<dyn crate::persona::airc_citizen::AircCitizen>,
         epoch: tokio::sync::watch::Receiver<u64>, rooms: &[Uuid],
     ) -> bool {
-        let watch = chooser::Membership { citizen: Arc::downgrade(citizen), epoch };
+        let watch = chooser::Membership { citizen: Arc::downgrade(citizen), epoch, route: self.route.clone(), delivery: None };
         self.chooser.tell(chooser::Choosing::Joined(watch, rooms.to_vec())).await
     }
 
-    /// Hand her senses one of her acts; false when they have stopped. Her memberships reach her
-    /// thread first, so a room she joins is threaded before her senses hear it.
     pub async fn tell(&self, act: Sensed) -> bool {
-        if let Sensed::Joined(rooms) = &act {
-            let rooms: Vec<Uuid> = rooms.iter().map(|(room, _)| *room).collect();
-            if !self.thread.tell(crate::cognition::room::thread::Threading::Joined(rooms)).await {
-                return false;
-            }
-        }
-        self.senses.tell(act).await
+        self.route.tell(act).await
     }
 
     /// Her act on what an activity offers, and everything open to her after it. `None` when she has stopped.
@@ -319,7 +331,7 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         })?;
     }
-    let handle = Handle { senses, thread, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
+    let handle = Handle { route: RoomRoute { senses, thread }, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
     Ok(Resident { persona, handle, parts, _hands: hands })

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::system_resources::hardware_profile::HardwareProfile;
+use continuum_machine::hardware_profile::HardwareProfile;
 
 /// One inference backend identifier. NOT a const enum — registered as
 /// `String` so new backends (tflite, mlx, candle-vulkan, etc.) plug in

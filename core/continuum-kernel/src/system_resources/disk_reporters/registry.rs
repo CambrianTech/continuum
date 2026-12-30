@@ -5,7 +5,7 @@ use std::sync::{Arc, OnceLock, Weak};
 
 use super::{TrackedDir, CARGO_TARGET_CLASSES};
 use crate::orm::{adapter::StorageAdapter, OrmStore};
-use crate::paging::PressureBroker;
+use continuum_machine::paging::PressureBroker;
 use crate::system_resources::{CargoTargetPool, DiskPressureMonitor};
 use futures::FutureExt;
 use parking_lot::Mutex;
@@ -582,7 +582,7 @@ impl Registry {
                     }
                     if let Some(broker) = consumers.broker.upgrade() {
                         let pool = CargoTargetPool::new(dir, 0);
-                        broker.unregister(crate::paging::ResourcePool::tier_name(&pool));
+                        broker.unregister(continuum_machine::paging::ResourcePool::tier_name(&pool));
                     }
                 }
             }

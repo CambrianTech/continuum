@@ -6,6 +6,7 @@ publish = false
 repository = "https://github.com/CambrianTech/continuum"
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-kernel = { workspace = true }
 tempfile = { workspace = true } # the names of a camera's files (media/camera_files.rs)
 continuum-blocks = { workspace = true } # Region: what holds a camera block's mapping, with its claim
@@ -17,6 +18,7 @@ ron = { workspace = true }     # RON scene descriptions (Bevy-idiomatic on-disk 
 uuid.workspace = true
 continuum-base = { workspace = true }
 continuum-frame = { workspace = true }
+frame-graph = { workspace = true }
 continuum-host = { workspace = true } # own_helper: the bridge is this core's own process
 continuum-frame-block = { workspace = true }
 schemars = { workspace = true }

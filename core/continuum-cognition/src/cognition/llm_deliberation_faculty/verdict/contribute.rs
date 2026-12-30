@@ -21,8 +21,9 @@ impl LlmDeliberationFaculty {
         }
         // Repair a cold remote route before sampling its window or building the
         // prompt. The same act then acquires its selected home lane's admission;
-        // no remote-sized request is replayed on a smaller local window.
-        loaded.adapter.prepare_generation().await;
+        // no remote-sized request is replayed on a smaller local window. A lane that cannot show her a camera is left too.
+        let brings = if matches!(ws.stimulus_camera(), Ok(Some(_))) { crate::ai::adapter::Brings::Views } else { crate::ai::adapter::Brings::Words };
+        loaded.adapter.prepare_generation(brings).await;
         // RESTORE-AHEAD (compression-ladder rung 1): tell the serving adapter
         // this page generates NEXT, so her KV page pages in DURING the
         // prompt assembly below instead of racing the turn at pin time. Fire-

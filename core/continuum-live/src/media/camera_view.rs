@@ -1,6 +1,5 @@
 //! Selection retains only descriptors. Acquire a native range at dispatch.
 use super::{noticing::CameraSignal, openings::ChannelGrant, perception_registry, ChosenView};
-use continuum_frame::FrameView;
 use continuum_frame_block::{Acquired, FrameSource, Unacquired};
 use uuid::Uuid;
 
@@ -43,11 +42,7 @@ impl FrameSource for CameraView {
         if !permit.current() {
             return Err(Unacquired::Withdrawn);
         }
-        let view = FrameView {
-            surface: lease.frame().desc,
-            region: choice.crop,
-            size: choice.size.resolve(lease.frame().desc.upright_size()),
-        };
+        let view = choice.size.view(lease.frame().desc, choice.crop);
         // The producer hands over the held range and says nothing of a projector. Boxed once, here.
         let (hold, framed) = lease.for_fit(view.region).map_err(|_| Unacquired::Unfit)?;
         Ok(Acquired { view, framed, hold: Box::new(hold), permit: permit.tracked(&self.receipt) })

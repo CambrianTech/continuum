@@ -510,7 +510,7 @@ pub enum ProvisionModelError {
 
 /// Room for `size_bytes` more on a volume holding `used` of `total`, by the monitor's own thresholds.
 fn has_room(used: u64, total: u64, size_bytes: u64) -> bool {
-    use crate::system_resources::DiskPressureLevel;
+    use continuum_machine::disk_pressure::DiskPressureLevel;
     total > 0 && DiskPressureLevel::from_pressure(used.saturating_add(size_bytes) as f64 / total as f64) < DiskPressureLevel::Critical
 }
 

@@ -1,6 +1,6 @@
 # Shared media for independent activities
 
-[System map](SAGE-SYSTEM-MAP.md) · [Native frame transport](NATIVE-FRAME-TRANSPORT.md)
+[System map](SAGE-SYSTEM-MAP.md) · [Native frame transport](NATIVE-FRAME-TRANSPORT.md) · [Endpoint maps and memory costs](SAGE-MEDIA-ENDPOINTS.md)
 
 The native frame transport contract governs physical frames, leases, memory and derivatives wherever the documents overlap. This proposal governs activity subscriptions, independent attention and cross-channel timing.
 

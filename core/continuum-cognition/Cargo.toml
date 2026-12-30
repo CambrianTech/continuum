@@ -15,6 +15,7 @@ build = "../continuum-core/build.rs"
 # which persona fills at boot. The mind re-exports it under its old path.
 
 [dependencies]
+continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-kernel = { workspace = true }
 continuum-flow = { workspace = true }
 continuum-sage = { workspace = true }
@@ -80,6 +81,7 @@ image = { workspace = true }
 regex = { workspace = true }
 
 [dev-dependencies]
+continuum-live = { workspace = true, features = ["test-fixtures"] } # CameraCall drives real selection consumption
 continuum-frame-block = { workspace = true } # FrameSource, CameraViews: a view no test may acquire, for the door tests
 continuum-saved-state = { workspace = true, features = ["test-fixtures"] } # every kind runs the one round trip
 continuum-kernel = { workspace = true, features = ["test-fixtures"] }  # every test build of this crate gets the per-process continuum home (card d11d9827)

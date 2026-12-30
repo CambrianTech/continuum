@@ -16,7 +16,7 @@
 //! 4. publishes the [`LeaseBoard`] on a `watch` channel for `resources/*`
 //!    commands and grid gossip,
 //! 5. registers per-kind [`LeasePoolView`]s with the
-//!    [`PressureBroker`](crate::paging::PressureBroker) so cross-resource relief
+//!    [`PressureBroker`](continuum_machine::paging::PressureBroker) so cross-resource relief
 //!    reaches the lease pool through the ONE existing orchestrator (never a
 //!    parallel manager — CONCURRENCY-STYLE-GUIDE forbidden move #6).
 //!
@@ -54,9 +54,9 @@ use async_trait::async_trait;
 use parking_lot::{Mutex, RwLock};
 use tokio::sync::{mpsc, watch};
 
-use crate::paging::pool::{ResourcePool, ResourcePoolEntry};
-use crate::paging::PressureBroker;
-use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger, DEFAULT_QUARANTINE_LIMIT};
+use continuum_machine::paging::pool::{ResourcePool, ResourcePoolEntry};
+use continuum_machine::paging::PressureBroker;
+use crate::runtime::daemon::{guarded, spawn_daemon, Daemon, DaemonChannel, Guarded, QuarantineLedger};
 use crate::clog_warn;
 
 use super::capacity::CapacitySource;
@@ -236,7 +236,7 @@ impl ResourceDaemon {
             governor: Mutex::new(governor),
             sources,
             consumers: RwLock::new(consumers),
-            quarantine: Mutex::new(QuarantineLedger::new(DEFAULT_QUARANTINE_LIMIT)),
+            quarantine: Mutex::new(QuarantineLedger::default()),
             channel,
             evict_tx,
             evict_rx: Mutex::new(evict_rx),
