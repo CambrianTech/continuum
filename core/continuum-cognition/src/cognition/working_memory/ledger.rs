@@ -255,12 +255,12 @@ impl WorkingMemory {
     /// so each view carries what she intended, not only how far she read. Whole, never a first
     /// line: it is an optional level of the open-views source, which her view sizes and drops
     /// before the cursor (`planning_detail_yields_to_cursor_and_returns_when_granted`).
-    pub fn annotate_open_views(&self, intent: &str) {
+    pub fn annotate_open_views(&self, intent: &str, room: Uuid) {
         let Some(seq) = self.next_action_seq.load(Ordering::Relaxed).checked_sub(1) else {
             return;
         };
         self.touch();
-        self.open_views.lock().annotate(seq, intent);
+        self.open_views.lock().annotate(seq, intent, room);
     }
 
     pub(crate) fn record_receipt_measured(

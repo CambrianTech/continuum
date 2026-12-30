@@ -66,11 +66,11 @@ fn record(wm: &WorkingMemory, act: Observation) {
 fn a_view_keeps_pre_read_intent_without_claiming_it_is_understanding() {
     let wm = WorkingMemory::new(3);
     record(&wm, read(1, 498, 498, None));
-    wm.annotate_open_views("each rule is a module with a predicate over SourceFile, registered in scan()");
+    wm.annotate_open_views("each rule is a module with a predicate over SourceFile, registered in scan()", TEST_ROOM);
     let block = wm.open_views_block().expect("an open view renders");
     assert!(block.contains("intent before this read: \"each rule is a module with a predicate over SourceFile, registered in scan()\""), "{block}");
     record(&wm, read(1, 80, 498, None));
-    wm.annotate_open_views("the Violation struct is the report shape");
+    wm.annotate_open_views("the Violation struct is the report shape", TEST_ROOM);
     let block = wm.open_views_block().expect("still open");
     assert!(block.contains("the Violation struct is the report shape") && !block.contains("registered in scan()"), "the newest read's note replaces the older: {block}");
 }
@@ -174,7 +174,7 @@ fn a_view_in_a_checkout_her_hands_left_is_retired_from_her_view() {
     let wm = WorkingMemory::new(3);
     wm.set_scope(Some("/checkouts/a".into()));
     record(&wm, read(1, 40, 498, None));
-    let views = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil() };
+    let views = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(TEST_ROOM) };
     let whole = |claims: &[Claim]| claims.iter().map(|claim| claim.full).collect();
     let (mut view, _) = match View::start(&continuum_context::cost::Chars, Vec::new(), &[&views as &dyn Source<_>], whole) {
         Ok(started) => started,
@@ -186,7 +186,7 @@ fn a_view_in_a_checkout_her_hands_left_is_retired_from_her_view() {
     assert!(text(&view).contains(PATH), "the view she opened in checkout a");
 
     wm.set_scope(Some("/checkouts/b".into()));
-    assert!(wm.open_view_lines().is_empty(), "not visible from checkout b");
+    assert!(wm.open_view_lines(crate::cognition::context_streams::activity::of_room(TEST_ROOM)).is_empty(), "not visible from checkout b");
     view.advance(&[&views as &dyn Source<_>]);
     assert!(text(&view).contains("[not visible from here] /checkouts/a/file/"), "{}", text(&view));
     assert_eq!(view.advance(&[&views as &dyn Source<_>]).chars, 0, "retired once");
@@ -206,11 +206,11 @@ fn planning_detail_yields_to_cursor_and_returns_when_granted() {
 
     let wm = WorkingMemory::new(3);
     record(&wm, read(1, 498, 498, None));
-    let source = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil() };
+    let source = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(TEST_ROOM) };
     let sources: &[&dyn Source<_>] = &[&source];
     let cursor_floor = claims(&continuum_context::cost::Chars, sources)[0].floor;
     let intent = "I need to inspect the implementation before deciding what to change. ".repeat(64);
-    wm.annotate_open_views(&intent);
+    wm.annotate_open_views(&intent, TEST_ROOM);
     let demand = claims(&continuum_context::cost::Chars, sources);
     assert_eq!(demand[0].floor, cursor_floor, "intent is not mandatory input");
     assert!(demand[0].full > cursor_floor + intent.len());
@@ -231,9 +231,30 @@ fn planning_detail_yields_to_cursor_and_returns_when_granted() {
     // Checkpointing preserves the complete note even while its visible level is a cursor.
     let restored = WorkingMemory::new(3);
     restored.restore(wm.snapshot());
-    let restored_source = crate::cognition::context_streams::open_views::OpenViews { memory: &restored, persona: uuid::Uuid::nil() };
+    let restored_source = crate::cognition::context_streams::open_views::OpenViews { memory: &restored, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(TEST_ROOM) };
     view.turn_over(&continuum_context::cost::Chars, Vec::new(), &[&restored_source], whole).expect("matching grants");
     assert!(text(&view).contains(intent.trim()), "the allocation never deleted the note");
+}
+
+// what this catches: a view's intent rendered into every stream of hers. The M5, 2026-12-30: a new video
+// room's first look prefilled 45k chars of intents she had in three other activities (40% of its prompt),
+// so her first sight of a camera waited a minute on thoughts that already stood in the streams she had them in.
+#[test]
+fn a_views_intent_is_offered_only_to_the_stream_she_had_it_in() {
+    use continuum_context::source::Source;
+
+    let wm = WorkingMemory::new(3);
+    record(&wm, read(1, 498, 498, None));
+    wm.annotate_open_views("each rule is a module with a predicate over SourceFile", TEST_ROOM);
+    let rendered = |room: uuid::Uuid| {
+        let source = crate::cognition::context_streams::open_views::OpenViews { memory: &wm, persona: uuid::Uuid::nil(), activity: crate::cognition::context_streams::activity::of_room(room) };
+        source.items().iter().map(|item| item.full.text.as_str()).fold(String::new(), |all, text| all + text + "\n")
+    };
+    let here = rendered(TEST_ROOM);
+    assert!(here.contains("intent before this read") && here.contains("each rule is a module"), "{here}");
+    let elsewhere = rendered(uuid::Uuid::from_u128(0x0e15e));
+    assert!(elsewhere.contains(PATH) && elsewhere.contains("read 1-498 (all of it)"), "the cursor is hers everywhere: {elsewhere}");
+    assert!(!elsewhere.contains("intent before this read"), "another stream gets the cursor alone: {elsewhere}");
 }
 
 /// Her whole read of the file, then an applied edit of it: the edit she has in hand (for the
