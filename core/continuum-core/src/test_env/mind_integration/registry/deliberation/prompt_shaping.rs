@@ -792,7 +792,10 @@ fn tool_surface_is_a_category_index_plus_discovery_pair() {
     // 18886 -> 19313 (#6651, 2026-12-27): `activity/open` and `activity/close` are registered (#6627 left them out, so no
     // core could start and this read nothing of them): a mind hears and sees an activity by her own act. Both are
     // `OnDemand`. 19313 is CI's measure of the pair as first worded (a2d35a62d6, job 161091718251); their text is cut since.
-    const AGENTIC_SURFACE_CEILING: u32 = 19313;
+    // 19313 -> 19375 (PR #6734, card 4ab3fddf): code/git/log joined her command index as a native Core hand —
+    // commit's NothingToCommit refusal names it as her next call via VerbRef; the +62 is its schema.
+    // Measured in CI at 8b1de033 (run 52674126343); this resubmission adds no tool text, so the measure holds.
+    const AGENTIC_SURFACE_CEILING: u32 = 19375;
     let (tools, framing) = (faculty.describe_tool_tokens() as u32, faculty.framing_floor_tokens());
     let surface = tools + framing;
     // its two parts apart, so a growth names whether her tools or her framing grew
