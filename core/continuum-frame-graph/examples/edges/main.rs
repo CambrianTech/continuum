@@ -206,7 +206,10 @@ impl Backend<(), Filter, Side> for Fixture {
         let b = dispatch("bright", None, None, half);
         let mut filtered = Vec::new();
         for step in batch.steps {
-            let input = match step.input {
+            let [from] = batch.inputs(step) else {
+                return Err("these filters read one input".into());
+            };
+            let input = match *from {
                 Port::View(0) if step.filter == Filter::Gaussian => &a,
                 Port::View(_) => return Err("unexpected source".into()),
                 Port::Filter(index) => &filtered[index],
@@ -218,7 +221,7 @@ impl Backend<(), Filter, Side> for Fixture {
             filtered.push(dispatch(
                 name,
                 Some(input),
-                matches!(step.input, Port::View(_)).then_some(&b),
+                matches!(from, Port::View(_)).then_some(&b),
                 extent,
             ));
         }

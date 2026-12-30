@@ -200,12 +200,48 @@ fn branching_filters_share_only_the_same_input_and_parameters() {
     assert_eq!(batch.views.len(), 2);
     assert_eq!(batch.steps.len(), 6);
     assert_eq!(outputs, [0, 1, 2, 4, 5, 1].map(|i| Some(Port::Filter(i))));
-    assert_eq!(batch.steps[1].input, Port::Filter(0));
-    assert_eq!(batch.steps[2].input, Port::Filter(0));
-    assert_eq!(batch.steps[4].input, Port::Filter(3));
-    assert_eq!(batch.steps[5].input, Port::View(1));
+    assert_eq!(batch.inputs(&batch.steps[1]), [Port::Filter(0)]);
+    assert_eq!(batch.inputs(&batch.steps[2]), [Port::Filter(0)]);
+    assert_eq!(batch.inputs(&batch.steps[4]), [Port::Filter(3)]);
+    assert_eq!(batch.inputs(&batch.steps[5]), [Port::View(1)]);
     let idle = graph.plan(camera(), [], |_: usize, _| {});
     assert!(idle.views.is_empty() && idle.steps.is_empty());
+}
+
+// what this catches: a two-input filter whose inputs are stored in the wrong order (a mask applied the wrong way
+// round), a swapped order shared as if it were the same step, and a chain two joins share being planned twice.
+#[test]
+fn a_join_reads_its_chains_in_port_order_and_a_shared_chain_is_one_step() {
+    use std::sync::Arc;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Filter {
+        Blur,
+        Edge,
+        Mask,
+    }
+    use Filter::*;
+    let soft = Arc::new(Pipeline::new(preview()).then(Blur));
+    let lines = Arc::new(Pipeline::new(preview()).then(Blur).then(Edge));
+    let masked = Pipeline::join(Mask, [Arc::clone(&soft), Arc::clone(&lines)]);
+    let swapped = Pipeline::join(Mask, [Arc::clone(&lines), Arc::clone(&soft)]);
+    let again = Pipeline::join(Mask, [Arc::clone(&soft), Arc::clone(&lines)]).then(Edge);
+    let mut graph = FrameGraph::default();
+    let mut outputs = [None; 3];
+    let due = [&masked, &swapped, &again];
+    let batch = graph.plan(camera(), due.into_iter().enumerate(), |r, port| outputs[r] = Some(port));
+    // One view; Blur and Edge once each (the diamond); Mask twice (two orders); the third chain's own Edge.
+    assert_eq!((batch.views.len(), batch.steps.len()), (1, 5));
+    let [Some(Port::Filter(first)), Some(Port::Filter(second)), Some(Port::Filter(third))] = outputs else {
+        panic!("test: every reader is bound to a step");
+    };
+    assert_ne!(first, second, "a swapped port order is other work");
+    assert_eq!(batch.inputs(&batch.steps[first]), [Port::Filter(0), Port::Filter(1)]);
+    assert_eq!(batch.inputs(&batch.steps[second]), [Port::Filter(1), Port::Filter(0)]);
+    assert_eq!(batch.inputs(&batch.steps[third]), [Port::Filter(first)], "an equal join is the same step");
+    for (index, step) in batch.steps.iter().enumerate() {
+        let earlier = |port: &Port| matches!(port, Port::View(_)) || matches!(port, Port::Filter(at) if *at < index);
+        assert!(batch.inputs(step).iter().all(earlier), "step {index} reads only what is made before it");
+    }
 }
 
 // what this catches: materializing color, or keeping the previous filter chain

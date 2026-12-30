@@ -43,8 +43,8 @@ fn watch(captures: impl Iterator<Item = SurfaceDesc>) {
         let batch = graph.plan(capture, due, |reader, port| routes[reader] = Some(port));
         assert_eq!(batch.views.len(), 1);
         assert_eq!(batch.steps.len(), 3);
-        assert_eq!(batch.steps[1].input, Port::Filter(0));
-        assert_eq!(batch.steps[2].input, Port::Filter(0));
+        assert_eq!(batch.inputs(&batch.steps[1]), [Port::Filter(0)]);
+        assert_eq!(batch.inputs(&batch.steps[2]), [Port::Filter(0)]);
     }
 }
 ```
