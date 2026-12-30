@@ -20,6 +20,9 @@
 //! ([`Step`]), behind an entry that has proven the regions hold everything those parameters reach
 //! ([`fit::Fit::run`]). Kernels: [`fit`].
 //!
+//! A [`filter::Filter`] is the open half: any crate declares one, because its CPU body is safe Rust over planes
+//! one checked entry has proven ([`filter::Filtered::run`]). Filters: [`filter::convolve`].
+//!
 //! A capture planned by `frame-graph` is run on these devices by `continuum-frame-exec`, one queued submission per
 //! capture ([`fit::Fit::queue`] carries every view of the frame).
 
@@ -30,6 +33,7 @@ mod registration;
 mod registration_tests;
 pub use registration::{Addressed, Coefficients, OpeningOwner, Registers, Writable};
 pub mod cpu;
+pub mod filter;
 pub mod fit;
 pub mod luma;
 pub mod queued;

@@ -24,6 +24,7 @@ block = { workspace = true, optional = true } # the handler a committed submissi
 
 [dev-dependencies]
 continuum-blocks = { workspace = true, features = ["test-fixtures"] }
+bytemuck = { workspace = true } # a test filter's parameters
 
 [features]
 metal = ["dep:metal", "dep:objc", "dep:block"] # device backend: the Apple GPU adapter
