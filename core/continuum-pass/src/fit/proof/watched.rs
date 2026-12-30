@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use continuum_blocks::Region;
 
-use super::super::planes::DownPlanes;
+use super::super::planes::{DownLuma, DownPlanes};
 use super::super::{Across, Down};
 use crate::{Cpu, Device, Lands, On, Queues, Ran, Refused, Scope, Step};
 
@@ -87,6 +87,10 @@ impl On<Watched> for Down {
 
 impl On<Watched> for DownPlanes {
     const SOURCE: <Cpu as Device>::Source = <DownPlanes as On<Cpu>>::SOURCE;
+}
+
+impl On<Watched> for DownLuma {
+    const SOURCE: <Cpu as Device>::Source = <DownLuma as On<Cpu>>::SOURCE;
 }
 
 impl Queues for Watched {

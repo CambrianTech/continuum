@@ -113,3 +113,41 @@ mod tests {
         assert!((430_000_000..450_000_000).contains(&widest), "the widest step is {widest}");
     }
 }
+
+/// What [`DownLuma`] reads. Offsets into the tables count 32-bit words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Pod, Zeroable)]
+#[repr(C)]
+pub struct LumaParams {
+    /// The plane's width, which is the working rows' width, and its height.
+    pub wide: u32,
+    pub tall: u32,
+    pub down: TapsAt,
+    /// The 256 full-range values a sample can take.
+    pub level: u32,
+}
+
+/// Resample the working rows down into the plane: one full-range byte a pixel, rows of `wide`.
+pub struct DownLuma;
+
+impl Sealed for DownLuma {}
+
+impl Kernel for DownLuma {
+    const NAME: &'static str = "fit_down_luma";
+    const BINDS: &'static [Access] = &[Access::Read, Access::Read, Access::Write]; // working rows, tables, plane
+    type Params = LumaParams;
+}
+
+/// A stored sample's full-range value: limited range puts black at 16 and white at 235.
+pub(crate) fn level(range: continuum_frame::Range) -> [u8; 256] {
+    let mut level = [0u8; 256];
+    for (sample, full) in level.iter_mut().enumerate() {
+        *full = match (range, sample) {
+            (continuum_frame::Range::Full, _) => sample as u8, // 0..256
+            (continuum_frame::Range::Limited, ..=16) => 0,
+            (continuum_frame::Range::Limited, 235..) => 255,
+            // rounded: (sample - 16) * 255 / 219, at most 254 below 235
+            (continuum_frame::Range::Limited, _) => (((sample - 16) * 255 + 109) / 219) as u8,
+        };
+    }
+    level
+}
