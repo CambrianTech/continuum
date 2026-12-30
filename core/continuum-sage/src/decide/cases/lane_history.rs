@@ -252,7 +252,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 track.stepped_at = Measured::Value(frame);
                 // The last prefill (including a projected view) can pay the bind just
                 // before decoding starts. Count the first decoded token in either case.
-                track.visit = if !prefill && tokens == 1 && (switched || track.decoded == 0) {
+                track.visit = if tokens == 1 && (switched || (!prefill && track.decoded == 0)) {
                     DecodeVisit::SecondDue
                 } else {
                     DecodeVisit::Open

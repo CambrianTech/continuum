@@ -54,7 +54,7 @@ impl Batch {
     }
 }
 
-/// A runnable decoder earns one more step after the first token of a turn or rebind.
+/// A single row after a rebind, or the first decode of a turn, earns one more runnable step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum DecodeVisit {
     Open,
@@ -569,10 +569,10 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     const NAME: &'static str = "lane";
 
     fn envelope(situation: &Situation<K>, admissible: &mut Vec<Action>) -> Gate<Action> {
-        // A single-stream restore buys a second decode if the same turn is still runnable.
+        // A single-stream restore can stop after one row at a checkpoint or label boundary.
         // Elapsed time alone can spend the entire visit on its first slow step. Beyond
         // this minimum the measured bind, debt and deadlines decide how long to stay.
-        if situation.batch_width == 1 && situation.running.as_ref().is_some_and(|m| m.visit == DecodeVisit::SecondDue && m.phase == Phase::Decode) {
+        if situation.batch_width == 1 && situation.running.as_ref().is_some_and(|m| m.visit == DecodeVisit::SecondDue) {
             return Gate::Forced(Action::Continue);
         }
         let ready = situation.ready.as_slice();

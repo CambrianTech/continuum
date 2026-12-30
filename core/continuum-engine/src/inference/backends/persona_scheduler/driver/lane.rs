@@ -179,7 +179,7 @@ impl Lanes {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
-    /// The most prompt rows the step just picked may prefill: a background turn's share while acts wait. `None`: the
+    /// The most prompt rows the step just picked may prefill: background credit or a short restore beside bounded peers. `None`: the
     /// whole batch.
     pub(super) fn prefill_rows(&self) -> Option<std::num::NonZeroU32> {
         self.rows

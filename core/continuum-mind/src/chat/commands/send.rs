@@ -31,9 +31,11 @@ use crate::sdk_codegen::CommandError;
 #[ts(export, export_to = "../../../protocol/typescript/chat/ChatSendWireParams.ts")]
 #[serde(rename_all = "camelCase")]
 pub struct ChatSendWireParams {
-    /// Destination room (already-resolved UUID; name lookup is `room/join`'s world).
-    #[ts(type = "string")]
-    pub room_id: Uuid,
+    /// Omit to reply in the current activity. Supply a room UUID to address another
+    /// room or when calling without an activity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "string")]
+    pub room_id: Option<Uuid>,
     /// Sender identity. Omit to speak as yourself: the calling peer, or — for
     /// the substrate-local operator at the CLI — the operator self-peer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -47,9 +49,19 @@ pub struct ChatSendWireParams {
     pub reply_to_id: Option<Uuid>,
 }
 
+impl ChatSendWireParams {
+    // Use the immutable scope of this call. A resident may be speaking in several rooms
+    // concurrently, so the transport's current room cannot stand in for the activity.
+    fn destination(&self, activity: Option<Uuid>) -> Result<Uuid, CommandError> {
+        self.room_id.or(activity).filter(|id| !id.is_nil()).ok_or_else(|| {
+            CommandError::Invalid("chat/send requires a roomId outside an activity".into())
+        })
+    }
+}
+
 crate::action_command! {
-    /// Send a chat message to a room — post a message addressed to others. Params carry
-    /// the destination room (`roomId`), the message `text`, an optional `replyToId`
+    /// Reply here with `text`. Omit `roomId` to use this activity. Specify the destination
+    /// UUID for another room or outside an activity. Accepts an optional `replyToId`
     /// thread anchor, and an optional `senderId` — omit it to speak as yourself
     /// (personas act as themselves; the operator's CLI speaks as the operator
     /// self-peer). This is a persona's primary voice: it stores the message locally
@@ -100,7 +112,7 @@ crate::action_command! {
         let runtime = crate::persona::operator_peer::chat_publisher(sender_id);
         let chat = ChatModule::from_slot(this.executor_slot.clone());
         let params = ChatSendParams {
-            room_id: p.room_id,
+            room_id: p.destination(ctx.context_id)?,
             sender_id,
             text: p.text.clone(),
             reply_to_id: p.reply_to_id,
@@ -127,7 +139,7 @@ crate::action_command! {
                 let mut publication = publish_as_sender(rt.airc(), result.message_id, &params).await;
                 if publication.is_err() && crate::persona::operator_peer::is_local_identity(sender_id) {
                     if let Some(name) =
-                        crate::persona::airc_citizen::room_name_by_id(p.room_id).await
+                        crate::persona::airc_citizen::room_name_by_id(params.room_id).await
                     {
                         if rt.airc().subscribe_room(&name).await.is_ok() {
                             publication = publish_as_sender(rt.airc(), result.message_id, &params).await;
@@ -239,9 +251,25 @@ mod tests {
             ..Default::default()
         };
         let joel = Uuid::new_v4();
-        let params = ChatSendWireParams { room_id: Uuid::new_v4(), sender_id: Some(joel), text: "hi".into(), reply_to_id: None };
+        let params = ChatSendWireParams { room_id: Some(Uuid::new_v4()), sender_id: Some(joel), text: "hi".into(), reply_to_id: None };
         let refused = command.run(&ctx, params).await;
         assert!(matches!(refused, Err(CommandError::Denied(_))), "speaking as someone else is refused: {refused:?}");
+    }
+
+    #[test]
+    fn a_reply_uses_its_own_activity_and_cannot_guess_an_unscoped_room() {
+        let reply: ChatSendWireParams = serde_json::from_str(r#"{"text":"I saw it"}"#).expect("a reply needs only text");
+        let camera = Uuid::new_v4();
+        let work = Uuid::new_v4();
+        assert_eq!(reply.destination(Some(camera)).expect("camera"), camera);
+        assert_eq!(reply.destination(Some(work)).expect("work"), work);
+        assert!(reply.destination(None).is_err());
+        assert!(reply.destination(Some(Uuid::nil())).is_err());
+        let nil = ChatSendWireParams { room_id: Some(Uuid::nil()), ..reply };
+        assert!(nil.destination(Some(camera)).is_err());
+        let other = ChatSendWireParams { room_id: Some(work), ..nil };
+        assert_eq!(other.destination(Some(camera)).expect("deliberately addressed"), work);
+        assert_eq!(other.destination(None).expect("unscoped explicit"), work);
     }
 
     #[test]

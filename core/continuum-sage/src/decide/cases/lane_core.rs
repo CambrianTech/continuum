@@ -32,7 +32,7 @@ pub struct Step {
     pub action: Action,
     /// The decision offered a batch (the executor books what was offered against what was chosen).
     pub batch_offered: bool,
-    /// The most prompt rows this step may prefill: what a background turn's class is owed, while acts wait. `None`: the
+    /// The most prompt rows this step may prefill: background credit or a restore competing with bounded peers. `None`: the
     /// whole batch.
     pub rows: Option<NonZeroU32>,
 }
@@ -430,7 +430,15 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let rows = match (head_rows, action) {
             (Some((lane::Head::Running, _, rows)), Action::Continue) => Some(rows),
             (Some((lane::Head::Ready(at), _, rows)), Action::Switch(slot)) if at == slot => Some(rows),
-            _ => None, // an act leads, or no act shares the Core: the whole batch
+            // A forced follow-up can use the queue's slack, with one bind's worth
+            // of progress even in overload. The executor still respects every seam.
+            (_, Action::Continue) if self.situation.batch_width == 1 => stepped
+                .filter(|mind| mind.visit == lane::DecodeVisit::SecondDue && matches!(mind.phase, lane::Phase::Prefill { .. }))
+                .and_then(|mind| {
+                    let room = lane::room(&self.situation, Some(&mind.mind))?;
+                    Some(mind.rows_within(room.max(mind.switch_in.value()), self.situation.batch_tokens))
+                }),
+            _ => None,
         };
         Closed::Decided(Step { action, batch_offered, rows })
     }
@@ -529,6 +537,33 @@ mod tests {
         }
         eprintln!("acts={acts} visits={visits:?} decoded={tokens:?} worst={worst:?}");
         (visits, tokens, worst)
+    }
+
+    // 5090 5d68dbb01df14680, 0/6692. A restore advanced only one prompt row
+    // before the next boundary. The charged turn must still get useful service.
+    #[test]
+    fn a_one_row_restore_buys_one_more_prefill_step() {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        core.batch_carries(NonZeroU32::new(2048).expect("batch"));
+        let ms = Duration::from_millis;
+        core.observe(Observation::SwitchedIn { mind: 2, took: ms(54) });
+        core.observe(Observation::Stepped { mind: 2, took: ms(25), tokens: 1, at: 0, prefill: false, switched: false });
+        core.observe(Observation::Stepped { mind: 1, took: ms(270), tokens: 1024, at: 15065, prefill: true, switched: false });
+        core.observe(Observation::SwitchedIn { mind: 1, took: ms(122) });
+        for (i, expected) in [Action::Continue, Action::Switch(0)].into_iter().enumerate() {
+            core.observe(Observation::Stepped { mind: 1, took: ms(24), tokens: 1, at: 16089 + i as u64, prefill: true, switched: i == 0 });
+            core.begin();
+            let seen = Seen { mind: 1, urgency: Urgency::Urgent, waited: Duration::ZERO, deadline: Some(ms(1000)), phase: Phase::Prefill { remaining: 1604 - i as u64, at: 16090 + i as u64 }, held: ms(24 + i as u64 * 24) };
+            core.offer(seen, true);
+            core.offer(Seen { mind: 2, phase: Phase::Decode, waited: ms(1500), held: Duration::ZERO, ..seen }, false);
+            let Closed::Decided(step) = core.decide(ms(146 + i as u64 * 24), 0) else { panic!("no decision") };
+            assert_eq!(step.action, expected);
+            if i == 0 {
+                assert!(step.rows.is_some_and(|rows| (2..2048).contains(&rows.get())), "a waiting peer cannot owe a whole unpriced batch");
+            }
+        }
     }
 
     #[test]
