@@ -316,6 +316,24 @@ fn unmeasured_stays_explicit_and_views_keep_what_they_declare() {
     assert_eq!((window.retains(), window.quantile(low), window.quantile(half), window.quantile(high)), (3, Measured::Value(1.0), Measured::Value(7.0), Measured::Value(9.0)));
 }
 
+#[test]
+fn second_decode_protects_only_one_single_stream_step_before_an_urgent_return() {
+    let mut situation = lane::Situation {
+        running: Some(lane::Mind { visit: lane::DecodeVisit::SecondDue, ..mind(1, 0) }),
+        ready: vec![lane::Mind { urgency: Urgency::Urgent, ..mind(2, 1_100) }],
+        batch_width: 1,
+        batch_tokens: 2_048,
+        background_owed: false,
+    };
+    let gate = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(gate(&situation), Gate::Forced(lane::Action::Continue));
+    situation.batch_width = 2;
+    assert!(matches!(gate(&situation), Gate::Forced(lane::Action::Batch(_))));
+    situation.batch_width = 1;
+    situation.running = Some(mind(1, 0));
+    assert_eq!(gate(&situation), Gate::Forced(lane::Action::Switch(0)));
+}
+
 // what this catches: an addressed mind left behind a running one that only wants to continue, and a
 // needless switch at equal need (the switch is cheap, but a policy that thrashes is not need-first).
 #[test]
