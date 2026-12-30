@@ -97,10 +97,8 @@ pub struct FrameGraph<K, F> {
     planner: Planner<K>,
     steps: Vec<Step<F>>,
     edges: Vec<Port>,
-    pub(crate) leaves: Vec<Request<K>>,
-    pub(crate) slots: Vec<usize>,
     joined: Vec<Port>,
-    pub(crate) met: Vec<(usize, Option<Port>)>,
+    pub(crate) met: Vec<(usize, Port)>,
 }
 
 impl<K, F> Default for FrameGraph<K, F> {
@@ -109,8 +107,6 @@ impl<K, F> Default for FrameGraph<K, F> {
             planner: Planner::default(),
             steps: Vec::new(),
             edges: Vec::new(),
-            leaves: Vec::new(),
-            slots: Vec::new(),
             joined: Vec::new(),
             met: Vec::new(),
         }
@@ -137,48 +133,35 @@ fn step<F: Copy + Eq>(steps: &mut Vec<Step<F>>, edges: &mut Vec<Port>, at: usize
 /// One plan's growing descriptors and its scratch (reused, so no allocation per capture): where joins gather their
 /// inputs, and every chain already met in this plan. A chain reached by several paths is walked ONCE: without that a
 /// chain joined with itself n times deep is walked 2^n times before any step is shared (Codex on #6761).
-struct Lowering<'a, F> {
+struct Lowering<'a, K, F> {
+    source: SurfaceDesc,
+    planner: &'a mut Planner<K>,
     steps: &'a mut Vec<Step<F>>,
     edges: &'a mut Vec<Port>,
     joined: &'a mut Vec<Port>,
-    met: &'a mut Vec<(usize, Option<Port>)>,
+    met: &'a mut Vec<(usize, Port)>,
 }
 
-impl<K, F> Pipeline<K, F> {
+impl<K: Copy + Eq, F: Copy + Eq> Pipeline<K, F> {
     /// Which chain this is, for one plan: its address, valid while the plan borrows it.
     fn identity(&self) -> usize {
         std::ptr::from_ref(self) as usize
     }
-}
 
-impl<K: Copy, F> Pipeline<K, F> {
-    /// The views this plan's chains start from, each chain once, depth first: the order `lower` takes slots back in.
-    fn leaves(&self, into: &mut Vec<Request<K>>, met: &mut Vec<(usize, Option<Port>)>) {
-        let me = self.identity();
-        if met.iter().any(|(chain, _)| *chain == me) {
-            return;
-        }
-        met.push((me, None));
-        match &self.root {
-            Root::View(request) => into.push(*request),
-            Root::Join(_, inputs) => inputs.iter().for_each(|chain| chain.leaves(into, met)),
-        }
-    }
-}
-
-impl<K, F: Copy + Eq> Pipeline<K, F> {
-    fn lower(&self, slots: &mut impl Iterator<Item = usize>, to: &mut Lowering<'_, F>) -> Option<Port> {
+    /// This chain's output in the plan: its view takes its slot and its steps are made as it is met, so the
+    /// readers are walked once and a reader can only be bound to what its own chain asked for.
+    fn lower(&self, to: &mut Lowering<'_, K, F>) -> Port {
         let me = self.identity();
         if let Some((_, port)) = to.met.iter().find(|(chain, _)| *chain == me) {
             return *port;
         }
         let mut port = match &self.root {
-            Root::View(_) => Port::View(slots.next()?),
+            Root::View(request) => Port::View(to.planner.slot(to.source, *request)),
             Root::Join(filter, inputs) => {
                 // Each input is lowered whole first, so its own edges are contiguous; then the join names them together.
                 let base = to.joined.len();
                 for chain in inputs {
-                    let port = chain.lower(slots, to)?;
+                    let port = chain.lower(to);
                     to.joined.push(port);
                 }
                 let at = to.edges.len();
@@ -191,44 +174,36 @@ impl<K, F: Copy + Eq> Pipeline<K, F> {
             to.edges.push(port);
             port = step(to.steps, to.edges, at, filter);
         }
-        to.met.push((me, Some(port)));
-        Some(port)
+        to.met.push((me, port));
+        port
     }
 }
 
 impl<K: Copy + Eq, F: Copy + Eq> FrameGraph<K, F> {
     /// Supply authorized readers of a single publication and sharing domain.
     /// Schedule the returned batch once. Delivery still checks each subscriber.
-    /// The readers are walked twice (their views, then their steps), so `due` is a cheap clonable iterator.
+    /// The readers are walked once, in order.
     pub fn plan<'a, R>(
         &mut self,
         source: SurfaceDesc,
-        due: impl IntoIterator<Item = (R, &'a Pipeline<K, F>)> + Clone,
+        due: impl IntoIterator<Item = (R, &'a Pipeline<K, F>)>,
         mut bind: impl FnMut(R, Port),
     ) -> Batch<'_, K, F>
     where
         K: 'a,
         F: 'a,
     {
-        let Self { planner, steps, edges, leaves, slots, joined, met } = self;
+        let Self { planner, steps, edges, joined, met } = self;
         steps.clear();
         edges.clear();
-        leaves.clear();
-        slots.clear();
         joined.clear();
         met.clear();
-        for (_, chain) in due.clone() {
-            chain.leaves(leaves, met);
-        }
-        met.clear();
-        let views = planner.plan(source, leaves.iter().map(|request| ((), *request)), |(), slot| slots.push(slot));
-        let mut slots = slots.iter().copied();
-        let mut to = Lowering { steps, edges, joined, met };
+        planner.views.clear();
+        let mut to = Lowering { source, planner, steps, edges, joined, met };
         for (reader, chain) in due {
-            if let Some(port) = chain.lower(&mut slots, &mut to) {
-                bind(reader, port);
-            }
+            bind(reader, chain.lower(&mut to));
         }
-        Batch { views, steps, edges }
+        let Lowering { planner, steps, edges, .. } = to;
+        Batch { views: &planner.views, steps, edges }
     }
 }

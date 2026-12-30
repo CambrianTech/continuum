@@ -260,8 +260,26 @@ fn a_chain_joined_with_itself_twenty_deep_is_planned_once_per_chain() {
     assert_eq!(batch.step(0).map(|step| step.inputs), Some(&[Port::View(0), Port::View(0)][..]));
     assert_eq!(batch.step(19).map(|step| step.inputs), Some(&[Port::Filter(18), Port::Filter(18)][..]));
     assert!(batch.step(20).is_none(), "a position past the batch names no step");
-    let (leaves, slots, met) = (graph.leaves.len(), graph.slots.len(), graph.met.len());
-    assert_eq!((leaves, slots, met), (1, 1, 21), "scratch is linear in distinct chains, not in paths");
+    assert_eq!(graph.met.len(), 21, "scratch is linear in distinct chains, not in paths");
+}
+
+// what this catches (Codex on #6761): a plan that walks its readers twice binding one reader to another's view when
+// the two walks differ (subscriptions changing under a filter, shared state in a map). The readers come from an
+// iterator that can be walked once only, and each is bound to the view its own chain asked for.
+#[test]
+fn readers_are_walked_once_and_each_is_bound_to_its_own_view() {
+    let small = Pipeline::<u8, u8>::new(preview());
+    let native = Pipeline::<u8, u8>::new(Request { scale: Scale::Native, ..preview() });
+    let mut left = vec![(1u8, &native), (0u8, &small)];
+    let once = std::iter::from_fn(|| left.pop());
+    let mut graph = FrameGraph::default();
+    let mut bound = [None; 2];
+    let batch = graph.plan(camera(), once, |reader, port| bound[usize::from(reader)] = Some(port));
+    assert_eq!(bound, [Some(Port::View(0)), Some(Port::View(1))]);
+    let size = |slot: usize| batch.views[slot].input.size;
+    let asked = |scale: Scale| scale.view(camera(), preview().region).size;
+    assert_eq!((size(0), size(1)), (asked(preview().scale), asked(Scale::Native)), "each reader got the view it asked for");
+    assert_ne!(size(0), size(1));
 }
 
 // what this catches: materializing color, or keeping the previous filter chain
