@@ -1,3 +1,4 @@
+#![cfg(test)]
 use super::*;
 use crate::persona::roster_hold::RosterHold;
 
@@ -96,9 +97,8 @@ async fn a_dormant_mind_stays_dormant_across_a_restart() {
     {
         let ledger = ledger_at(&path).await;
         assert!(ledger.load(&homes, Migration { hold: None, online: &[], now_ms: 1 }).await.expect("load").is_empty()); // test: a failure here is the assertion failing loudly
-        let dormant = Wakefulness::Dormant { since_ms: 2, reason: "population".into(), by: "owner".into() };
-        ledger.set(freya.id, &freya.agent_name, dormant.clone(), 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
-        ledger.set(gone.id, &gone.agent_name, dormant, 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
+        ledger.set(freya.id, &freya.agent_name, Wakefulness::Dormant { since_ms: 2, reason: "population".into(), by: "owner".into() }, 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
+        ledger.set(gone.id, &gone.agent_name, Wakefulness::Dormant { since_ms: 2, reason: "population".into(), by: "owner".into() }, 2).await.expect("sleep"); // test: a failure here is the assertion failing loudly
     }
     let restarted = ledger_at(&path).await;
     let held = restarted.load(&homes, Migration { hold: None, online: &[], now_ms: 3 }).await.expect("reload"); // test: a failure here is the assertion failing loudly
@@ -139,7 +139,12 @@ async fn wake_resumes_her_and_the_wake_is_durable() {
         served_context_window: 4096,
     }];
     let mut provider = OneHome(Some(esme));
-    let drawn = crate::persona::spawner_module::draw_intents(&mut provider, &plan, &roster, 0).await.expect("draw"); // test: a failure here is the assertion failing loudly
+    let drawn = crate::persona::spawner_module::draw_intents(
+        &mut provider,
+        &plan,
+        &roster,
+        crate::persona::spawner_module::SeatState { already_hosted: 0, backed_off: &[] },
+    ).await.expect("draw"); // test: a failure here is the assertion failing loudly
     assert_eq!(drawn.iter().map(|i| i.agent_name.as_str()).collect::<Vec<_>>(), vec!["Esme"], "the draw seats her again");
 }
 

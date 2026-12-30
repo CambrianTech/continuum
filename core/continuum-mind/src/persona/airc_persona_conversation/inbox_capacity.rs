@@ -202,6 +202,11 @@ impl PersonaConversation for AircPersonaConversation {
     /// integration tests). Per [[no-fallbacks-ever]] the fallback
     /// has identical semantics — it's not a degraded path, it's a
     /// later-binding path.
+    ///
+    /// A failure here — including a daemon still starting ("daemon RPC timed out") — fails THIS
+    /// attempt at once; there is no clock inside this call. The failed seat's named backoff in the
+    /// supervisor re-draws her when its deadline lands, an edge of the hosting reconciler's loop
+    /// (card 55b808b7).
     async fn prime(&mut self) -> Result<(), String> {
         if self.initial_watermark.is_some() {
             return Ok(());
