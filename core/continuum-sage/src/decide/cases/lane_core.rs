@@ -532,6 +532,25 @@ mod tests {
     }
 
     #[test]
+    fn first_decode_after_prefill_is_protected_only_until_turn_end() {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        let took = Duration::from_millis(25);
+        let seen = || Seen { mind: 1, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: took };
+        core.observe(Observation::Stepped { mind: 1, took, tokens: 132, at: 0, prefill: true, switched: true });
+        core.observe(Observation::Stepped { mind: 1, took, tokens: 1, at: 132, prefill: false, switched: false });
+        core.begin();
+        core.offer(seen(), true);
+        assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::SecondDue));
+        core.observe(Observation::TurnEnded { mind: 1, decoded: 1 });
+        core.begin();
+        assert!(core.situation().running.is_none());
+        core.offer(seen(), true);
+        assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::Open));
+    }
+
+    #[test]
     fn decode_visit_survives_a_competing_long_prefill() {
         let costs = [288, 251, 30, 165];
         let (visits, tokens, _) = single_stream(2, |i| costs[i], &[0, 10_000]);

@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::super::measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Seconds, Window};
 use super::super::policy::Refused;
 use super::super::ridge::{Forgetting, Ridge};
-use super::lane::{Mind, Phase, Seen};
+use super::lane::{DecodeVisit, Mind, Phase, Seen};
 
 /// What the executor saw happen to one mind.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -92,7 +92,7 @@ struct Track<K> {
     turn_tokens: Window,
     /// Tokens decoded in her current turn so far.
     decoded: u64,
-    first_decode: bool,
+    visit: DecodeVisit,
     kv_bytes: Measured<u64>,
     cold_bytes: Measured<u64>,
     /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
@@ -204,7 +204,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, first_decode: false, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, visit: DecodeVisit::Open, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -250,7 +250,13 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let frame = self.frame;
                 let track = self.track(mind);
                 track.stepped_at = Measured::Value(frame);
-                track.first_decode = switched && !prefill && tokens == 1;
+                // The last prefill (including a projected view) can pay the bind just
+                // before decoding starts. Count the first decoded token in either case.
+                track.visit = if !prefill && tokens == 1 && (switched || track.decoded == 0) {
+                    DecodeVisit::SecondDue
+                } else {
+                    DecodeVisit::Open
+                };
                 if !prefill {
                     track.decoded += tokens;
                 }
@@ -297,7 +303,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let track = self.track(mind);
                 track.turn_tokens.observe(decoded as f64);
                 track.decoded = 0;
-                track.first_decode = false;
+                track.visit = DecodeVisit::Open;
             }
             Observation::Reused { mind, reused, prompt } => {
                 if prompt > 0 {
@@ -346,7 +352,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             depth,
             prefix_hit,
             unserved: self.unserved(&seen.mind),
-            first_decode: track.is_some_and(|track| track.first_decode),
+            visit: track.map_or(DecodeVisit::Open, |track| track.visit),
             switch_unpriced: track.is_none_or(|track| matches!(track.plain[usize::from(matches!(seen.phase, Phase::Decode))].mean(), Measured::Unmeasured)),
         }
     }

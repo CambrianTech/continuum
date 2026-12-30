@@ -92,7 +92,7 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         Phase::Prefill { remaining, at } => (0u8, remaining, at),
         Phase::Decode => (1, 0, 0),
     };
-    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT) | flag(&mind.unserved, UNSERVED) | (u8::from(mind.switch_unpriced) * UNPRICED) | (u8::from(mind.first_decode) * FIRST_DECODE);
+    let flags = (u8::from(mind.deadline.is_some()) * DEADLINE) | flag(&mind.kv_bytes, KV) | flag(&mind.cold_bytes, COLD) | flag(&mind.prefix_hit, PREFIX_HIT) | flag(&mind.unserved, UNSERVED) | (u8::from(mind.switch_unpriced) * UNPRICED) | (u8::from(mind.visit == lane::DecodeVisit::SecondDue) * FIRST_DECODE);
     let bases = [mind.remaining.basis(), mind.step.basis(), mind.switch_in.basis(), mind.overhead.basis(), mind.on_core.basis(), mind.depth.basis()]
         .into_iter()
         .enumerate()
@@ -156,7 +156,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
         depth: Known::new(depth, basis_of(bases, 5)?),
         prefix_hit: read_measured(has(PREFIX_HIT), prefix_hit),
         unserved: read_measured(has(UNSERVED), unserved),
-        first_decode: has(FIRST_DECODE),
+        visit: if has(FIRST_DECODE) { lane::DecodeVisit::SecondDue } else { lane::DecodeVisit::Open },
         switch_unpriced: has(UNPRICED),
     })
 }
@@ -307,7 +307,7 @@ mod tests {
             depth: Known::new(2.4e-8, basis),
             prefix_hit: if measured { Measured::Value(0.9) } else { Measured::Unmeasured },
             unserved: if measured { Measured::Value(41) } else { Measured::Unmeasured },
-            first_decode: measured,
+            visit: if measured { lane::DecodeVisit::SecondDue } else { lane::DecodeVisit::Open },
             switch_unpriced: !measured,
         }
     }

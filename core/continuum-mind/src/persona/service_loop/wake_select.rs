@@ -50,7 +50,17 @@ async fn camera_rotation_preserves_work_and_consumes_only_a_live_selection() {
     assert!(!mind.rotate(room, &pending));
     publish(4, Some(Uuid::from_u128(5)));
     assert!(mind.rotate(work, &pending));
-    publish(5, None);
+    let other = Uuid::from_u128(6);
+    mind.resume(other);
+    assert!(mind.rotate(work, &pending));
+    assert!(matches!(mind.visit_if_live(&pending), Some(Wake::Mind { room: Some(id), .. }) if id == room));
+    assert!(!mind.rotate(work, &pending));
+    mind.resume(room);
+    publish(5, Some(Uuid::from_u128(7)));
+    assert!(!mind.rotate(work, &pending));
+    assert_eq!(mind.continuing.pop_front(), Some(other));
+    assert_eq!(mind.continuing.pop_front(), Some(room));
+    publish(6, None);
     assert!(!mind.rotate(work, &pending));
 }
 
@@ -72,6 +82,16 @@ pub(super) struct MindWakeState {
     visited: Option<(uuid::Uuid, uuid::Uuid)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CameraBoundary {
+    Quiet,
+    Visited,
+    Current,
+    Queued,
+    PendingInput,
+    Visit(uuid::Uuid),
+}
+
 impl MindWakeState {
     pub(super) fn next_continuation(&self) -> Option<uuid::Uuid> {
         self.continuing.front().copied()
@@ -89,13 +109,29 @@ impl MindWakeState {
     }
 
     pub(super) fn rotate(&mut self, current: uuid::Uuid, pending: &crate::persona::wake_backlog::PendingInput) -> bool {
-        // A continuation already has its place at the next natural turn
-        // boundary. Forcing it here would requeue both rooms after each act.
-        if !self.continuing.is_empty() {
-            return false;
-        }
-        self.visit = self.camera_call().map(|(room, _)| room)
-            .filter(|room| *room != current && pending.permits_perception(*room));
+        // Only a fresh destination may interrupt. Other queued activities
+        // retain their order, and a queued return never forces a handoff.
+        let call = self.calling.as_ref().and_then(|reader| reader.while_open()?.value.visit);
+        let decision = match call {
+            None => CameraBoundary::Quiet,
+            Some(view) if Some(view) == self.visited => CameraBoundary::Visited,
+            Some((room, _)) if room == current => CameraBoundary::Current,
+            Some((room, _)) if self.continuing.contains(&room) => CameraBoundary::Queued,
+            Some((room, _)) if !pending.permits_perception(room) => CameraBoundary::PendingInput,
+            Some((room, _)) => CameraBoundary::Visit(room),
+        };
+        continuum_base::probe!(
+            class = "persona.turn.camera_boundary",
+            room = %current,
+            call = ?call,
+            decision = ?decision,
+            retained = ?self.next_continuation(),
+            "camera decision at a completed act"
+        );
+        self.visit = match decision {
+            CameraBoundary::Visit(room) => Some(room),
+            _ => None,
+        };
         self.visit.is_some()
     }
 

@@ -154,7 +154,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
         unserved: Measured::Unmeasured,
-        first_decode: false,
+        visit: lane::DecodeVisit::Open,
         switch_unpriced: false,
     }
 }
@@ -571,6 +571,20 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
 // more step, even against a waiter at her bound; once priced the bound decides as before; a more urgent mind (a live
 // call) and a dream's yield are untouched.
 #[test]
+fn a_pressed_waiter_yields_only_the_second_decode_then_leads() {
+    let mut s = lane::Situation {
+        running: Some(lane::Mind { visit: lane::DecodeVisit::SecondDue, ..mind(1, 0) }),
+        ready: vec![mind(2, 990)],
+        batch_width: 1,
+        batch_tokens: 2_048,
+        background_owed: false,
+    };
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Continue));
+    s.running = Some(mind(1, 0));
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Switch(0)));
+}
+
+#[test]
 fn an_unpriced_mind_keeps_the_core_one_step_so_her_switch_can_be_priced() {
     let overdue = lane::Mind { waited: Duration::from_millis(990), ..mind(2, 0) };
     let at = |running| lane::Situation { running: Some(running), ready: vec![overdue], batch_width: 1, batch_tokens: 2_048, background_owed: false };
@@ -697,7 +711,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
-            first_decode: false,
+            visit: lane::DecodeVisit::Open,
             switch_unpriced: false, // the simulated switch cost is given, never learned
         }),
         State::Thinking(_) => None,

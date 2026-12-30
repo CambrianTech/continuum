@@ -208,17 +208,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         },
         None => None,
     } };
-    if let Some(room) = focus_room {
-        if room != ctx.identity.default_room {
-            continuum_base::probe!(
-                class = "persona.selftick.focused",
-                persona = %ctx.identity.agent_name,
-                room = %room,
-                "self-tick bound to the held claim's room instead of home — \
-                 focus holds until the card settles",
-            );
-        }
-    }
     // ONE TURN (THE-WHOLE-MIND law 9: free will is structural, never prompted). There is no
     // held-work turn and no initiative offer: whatever woke her, she perceives her whole world
     // through her view and chooses (a card, a review, a room, a thought, rest). Her hands stand
@@ -325,6 +314,8 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .any(|item| identity.mentions(&item.content));
     continuum_base::probe!(
         class = "persona.selftick.perceive",
+        focus = ?focus_room,
+        wake_room = ?wake_room,
         viewer = %ctx.identity.peer_id.as_uuid(),
         room = %tick_room,
         persona = %ctx.identity.agent_name,
