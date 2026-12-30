@@ -3806,6 +3806,7 @@ dependencies = [
  "bytemuck",
  "continuum-blocks",
  "continuum-frame",
+ "continuum-frame-graph",
  "continuum-host",
  "metal 0.32.0",
  "objc",

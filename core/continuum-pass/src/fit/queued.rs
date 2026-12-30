@@ -1,6 +1,6 @@
 //! The fit as an owned submission: everything it touches, kept through the device's work (see [`crate::queued`]).
 
-use super::{Fit, FitRefused, Fitting, Plan};
+use super::{At, Fit, FitRefused, Fitting, Plan};
 use crate::queued::{Hold, Lands, Queues};
 use crate::{Addressed, Ran, Read, Refused, Scope, Slot};
 use continuum_blocks::Region;
@@ -31,11 +31,24 @@ impl Fitting {
     }
 }
 
-/// Everything one fit touches, owned: the frame it reads, its plan and scratch, and where the fitted frame goes.
-pub struct Submission<D: Queues, H: Hold> {
-    pub source: H,
+/// One fit of a submission: its plan and scratch, and where its fitted frame goes.
+pub struct One<D: Queues> {
     pub fitting: Fitting,
     pub into: D::Permit,
+}
+
+/// Everything a submission touches, owned: the frame it reads, and each fit of that frame (its plan, its scratch and
+/// its destination). Several views of one frame are one submission: one hold, one round trip to the device.
+pub struct Submission<D: Queues, H: Hold> {
+    pub source: H,
+    pub fits: Vec<One<D>>,
+}
+
+impl<D: Queues, H: Hold> Submission<D, H> {
+    /// One fit of `source`.
+    pub fn one(source: H, fitting: Fitting, into: D::Permit) -> Self {
+        Self { source, fits: vec![One { fitting, into }] } // one small list per submission, beside a device round trip
+    }
 }
 
 /// Where a landed submission goes: its owner, with what the device said of its work.
@@ -69,27 +82,56 @@ impl<D: Queues> Fit<D> {
     /// the graph that reads it). Refused before any device work.
     ///
     /// # Safety
-    /// As [`Queues::begin`]: `source`, the plan and rows of `rows`, and the lent range stay where they are,
-    /// written by nobody else, until the device has ended the work this returns, or it is dropped uncommitted.
+    /// As [`Fit::begin_all`].
     pub unsafe fn begin_into<H: Hold>(&self, device: &D, source: &H, rows: Rows<'_>, fitted: D::Lent<'_>) -> Result<D::Begun, FitRefused> {
-        let Rows { plan, working } = rows;
-        plan.holds(source.view().len(), D::lent_len(&fitted))?;
-        let Plan { steps, .. } = plan;
-        let shared = [Read::View(source.view()), Read::Tables(&plan.tables)];
-        let mut scope = Scope { shared: &shared, held: &mut [crate::Writable::Scratch(working)], lent: &mut [fitted] };
-        // SAFETY: the caller's promise is `Queues::begin`'s
-        self.with_steps(steps, Slot::Lent(0), |steps| unsafe { device.begin(&mut scope, steps) }).map_err(FitRefused::from)
+        // SAFETY: the caller's promise is `begin_all`'s
+        unsafe { self.begin_all(device, source, [(rows, fitted)]) }
     }
 
-    /// As [`Fit::run_into`], without waiting: `submission` owns the frame, the plan and the destination, and comes
-    /// back through `landed` when the device reports the work's final status (see [`crate::queued`]). Refused
-    /// before any device work, everything comes back here.
+    /// Each of `fits` (a plan with its rows, and the range its fitted frame is written to) over the one `source`,
+    /// encoded as ONE submission and not yet committed: the frame is bound once and every fit's passes ride the same
+    /// round trip. Refused before any device work when any fit's frame or destination is short, or there is none.
+    ///
+    /// # Safety
+    /// As [`Queues::begin`]: `source`, every plan and its rows, and every lent range stay where they are, written by
+    /// nobody else, until the device has ended the work this returns, or it is dropped uncommitted.
+    pub unsafe fn begin_all<'r, 'l, H: Hold>(&self, device: &D, source: &H, fits: impl IntoIterator<Item = (Rows<'r>, D::Lent<'l>)>) -> Result<D::Begun, FitRefused> {
+        let frame = source.view();
+        // a few descriptors per submission (one per fit), beside a device round trip
+        let (mut shared, mut held, mut lent, mut plans) = (vec![Read::View(frame)], Vec::new(), Vec::new(), Vec::new());
+        for (Rows { plan, working }, fitted) in fits {
+            plan.holds(frame.len(), D::lent_len(&fitted))?;
+            shared.push(Read::Tables(&plan.tables));
+            held.push(crate::Writable::Scratch(working));
+            lent.push(fitted);
+            plans.push(plan);
+        }
+        if plans.is_empty() {
+            return Err(FitRefused::NoFits);
+        }
+        let ats: Vec<At> = (0..plans.len()).map(|nth| At::nth(nth, Slot::Lent(nth))).collect(); // as above: one per fit
+        let mut steps = Vec::new();
+        for (plan, at) in plans.iter().zip(&ats) {
+            self.steps_at(&plan.steps, at, |made| {
+                steps.extend_from_slice(made);
+                Ok(())
+            })?;
+        }
+        let mut scope = Scope { shared: &shared, held: &mut held, lent: &mut lent };
+        // SAFETY: the caller's promise is `Queues::begin`'s
+        unsafe { device.begin(&mut scope, &steps) }.map_err(FitRefused::from)
+    }
+
+    /// As [`Fit::run_into`] for every fit of `submission`, without waiting: it owns the frame, the plans and the
+    /// destinations, and comes back through `landed` when the device reports the work's final status (see
+    /// [`crate::queued`]). Refused before any device work, everything comes back here.
     pub fn queue<H: Hold, L: Landed<D, H>>(&self, device: &D, mut submission: Submission<D, H>, landed: L) -> Result<(), Box<Unqueued<D, H, L>>> {
         // every borrow of the submission ends with this block: what it gives back borrows nothing
         let begun = {
-            let Submission { source, fitting, into } = &mut submission;
-            // SAFETY: the submission owns all three ranges through Landing::land.
-            unsafe { self.begin_into(device, source, fitting.rows(), D::lend(into)) }
+            let Submission { source, fits } = &mut submission;
+            let fits = fits.iter_mut().map(|One { fitting, into }| (fitting.rows(), D::lend(into)));
+            // SAFETY: the submission owns the frame and every fit's ranges through Landing::land.
+            unsafe { self.begin_all(device, &*source, fits) }
         };
         match begun {
             Ok(begun) => {

@@ -39,7 +39,7 @@ mod queued; // the fit as an owned submission that nobody waits on
 pub mod proof; // the frames, shapes and engine results every device is checked against
 
 pub use frame::{Framed, Plane};
-pub use queued::{Landed, Rows, Submission, Unqueued};
+pub use queued::{Landed, One, Rows, Submission, Unqueued};
 use frame::{halved, sited, upright, Layout, Reading, Reads};
 use planes::{DownPlanes, PlaneParams};
 
@@ -194,6 +194,8 @@ pub enum FitRefused {
     TooLarge,
     #[error("a {pixels:?} surface was described by {given} planes")]
     Planes { pixels: Pixels, given: usize },
+    #[error("a submission of no fits")]
+    NoFits,
 }
 
 /// The words every kernel of a fitting reads, built once: each table appended, its place returned.
@@ -344,6 +346,11 @@ impl Plan {
     pub fn fitted_bytes(&self) -> usize {
         self.writes
     }
+
+    /// Whether this is the plan of `framed` fitted to `target`: what an owner that keeps plans finds one by.
+    pub fn is_for(&self, framed: &Framed, target: &Target) -> bool {
+        self.framed == *framed && self.target == *target
+    }
 }
 
 /// One exclusive set of intermediate rows. Concurrent views of the same layout
@@ -372,6 +379,11 @@ impl Fitting {
 
     pub fn fitted_bytes(&self) -> usize {
         self.plan.fitted_bytes()
+    }
+
+    /// Whether these rows are `plan`'s.
+    pub fn uses(&self, plan: &std::sync::Arc<Plan>) -> bool {
+        std::sync::Arc::ptr_eq(&self.plan, plan)
     }
 }
 
@@ -468,30 +480,44 @@ impl<D: Device> Fit<D> {
     /// One submission over `scope` (the frame and the tables shared, the working rows held first), the fitted
     /// frame written to `fitted`.
     fn submit(&self, device: &D, scope: &mut Scope<'_, '_, D>, steps: &Steps, fitted: Slot) -> Result<Ran, FitRefused> {
-        Ok(self.with_steps(steps, fitted, |steps| device.run(scope, steps))?)
+        Ok(self.steps_at(steps, &At::nth(0, fitted), |steps| device.run(scope, steps))?)
     }
 
-    /// This plan's steps for one submission, in order, validated before calling `go`.
-    fn with_steps<R>(&self, steps: &Steps, fitted: Slot, go: impl FnOnce(&[crate::Step<'_, D>]) -> Result<R, Refused>) -> Result<R, Refused> {
-        let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(1), Slot::Held(0));
-        let (reads, makes) = ([frame, tables, working], [working, tables, fitted]);
+    /// A plan's steps over the slots `at` names, in order, each validated before `go` is called.
+    fn steps_at<'a, R>(&'a self, steps: &'a Steps, at: &'a At, go: impl FnOnce(&[crate::Step<'a, D>]) -> Result<R, Refused>) -> Result<R, Refused> {
+        let At { reads, makes } = at;
         // The layout fixes the number of passes. Lend a stack slice for the duration of submission.
         match steps {
             Steps::Packed(colour) => {
-                let down = self.down.step(&makes, colour, Grid { width: colour.wide, height: colour.tall })?;
-                go(&[self.plane(&reads, colour)?, down])
+                let down = self.down.step(makes, colour, Grid { width: colour.wide, height: colour.tall })?;
+                go(&[self.plane(reads, colour)?, down])
             }
             Steps::Planar(planar) => {
                 let Planar { luma, u, v, down } = &**planar;
-                let y = self.plane(&reads, luma)?;
-                let uv = self.plane(&reads, u)?;
-                let last = self.down_planes.step(&makes, down, Grid { width: down.wide, height: down.tall })?;
+                let y = self.plane(reads, luma)?;
+                let uv = self.plane(reads, u)?;
+                let last = self.down_planes.step(makes, down, Grid { width: down.wide, height: down.tall })?;
                 match v {
-                    Some(v) => go(&[y, uv, self.plane(&reads, v)?, last]),
+                    Some(v) => go(&[y, uv, self.plane(reads, v)?, last]),
                     None => go(&[y, uv, last]),
                 }
             }
         }
+    }
+}
+
+/// Where one fit's regions are in a submission's scope: what each plane's pass binds, and what the pass down binds.
+struct At {
+    reads: [Slot; 3],
+    makes: [Slot; 3],
+}
+
+impl At {
+    /// Fit `nth` of a submission over one frame: the frame shared first, each fit's tables after it in order, each
+    /// fit's working rows held in order, and its fitted frame at `fitted`.
+    fn nth(nth: usize, fitted: Slot) -> Self {
+        let (frame, tables, working) = (Slot::Shared(0), Slot::Shared(nth + 1), Slot::Held(nth));
+        Self { reads: [frame, tables, working], makes: [working, tables, fitted] }
     }
 }
 
@@ -908,7 +934,7 @@ mod tests {
         let (Ok(fit), Ok(region)) = (Watched.fit(), PAGES.region(fitting.fitted_bytes())) else { panic!("test: the watched device fits") };
         let order = Order::default();
         let into = WatchedPermit { region, order: order.clone() };
-        assert!(fit.queue(&Watched, Submission { source, fitting, into }, Sink(order.clone())).is_ok(), "queued");
+        assert!(fit.queue(&Watched, Submission::one(source, fitting, into), Sink(order.clone())).is_ok(), "queued");
         assert_eq!(order.seen(), [Seen::LentReleased, Seen::Landed], "the borrow of the lent range ends before its owner has it back");
     }
 
@@ -923,11 +949,12 @@ mod tests {
         let (Ok(fit), Ok(short)) = (Cpu.fit(), PAGES.region(64)) else { panic!("test: the reference device fits") };
         let given = (source.keeper().len(), fitting.fitted_bytes(), short.len());
         let (tell, told) = std::sync::mpsc::channel();
-        let Err(unqueued) = fit.queue(&Cpu, Submission { source, fitting, into: short }, proof::Told(tell)) else {
+        let Err(unqueued) = fit.queue(&Cpu, Submission::one(source, fitting, short), proof::Told(tell)) else {
             panic!("test: a destination shorter than the fitted frame is refused");
         };
         assert!(matches!(unqueued.refused, FitRefused::FittedShort { .. }), "refused for what was short: {:?}", unqueued.refused);
-        assert_eq!((unqueued.submission.source.keeper().len(), unqueued.submission.fitting.fitted_bytes(), unqueued.submission.into.len()), given, "everything given comes back");
+        let [One { fitting, into }] = unqueued.submission.fits.as_slice() else { panic!("test: its one fit comes back") };
+        assert_eq!((unqueued.submission.source.keeper().len(), fitting.fitted_bytes(), into.len()), given, "everything given comes back");
         drop(unqueued.landed);
         assert!(told.recv().is_err(), "a refused submission tells no landing");
     }

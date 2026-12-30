@@ -369,14 +369,14 @@ pub fn queued<D: Queued>(device: &D, regions: &dyn Regions, case: &Case, rounds:
     let (fit, len) = (device.fit()?, fitting.fitted_bytes());
     // a slot is no page: the held frame starts a whole number of words into its mapping, off every page boundary
     let source = ringed(regions, &case.frame(regions)?, 4160)?;
-    let mut submission = Submission { source, fitting, into: device.permit(regions, len)? };
+    let mut submission = Submission::one(source, fitting, device.permit(regions, len)?);
     let mut made = Vec::with_capacity(rounds); // cold: a proof's results
     for _ in 0..rounds {
         let (tell, told) = std::sync::mpsc::channel();
         fit.queue(device, submission, Told(tell)).map_err(|unqueued| Unproven::from(unqueued.refused))?;
         let (landed, ran) = told.recv().map_err(|_| Unproven::NeverLanded)?;
         ran?;
-        made.push(D::floats(&landed.into, len));
+        made.extend(landed.fits.first().map(|one| D::floats(&one.into, len)));
         submission = landed;
     }
     Ok(made)

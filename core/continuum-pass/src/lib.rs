@@ -19,6 +19,9 @@
 //! crate and of no other: a device indexes its buffers by a kernel's parameters, so a step is made only here
 //! ([`Step`]), behind an entry that has proven the regions hold everything those parameters reach
 //! ([`fit::Fit::run`]). Kernels: [`fit`].
+//!
+//! A capture planned by `frame-graph` (the distinct views its due readers share) is run here by [`graph::Views`]:
+//! its `Backend` over any device that queues, so one plan runs on the reference and on every GPU adapter.
 
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
@@ -28,6 +31,7 @@ mod registration_tests;
 pub use registration::{Addressed, Coefficients, OpeningOwner, Registers, Writable};
 pub mod cpu;
 pub mod fit;
+pub mod graph;
 pub mod luma;
 pub mod queued;
 mod read;
@@ -358,6 +362,16 @@ pub struct Step<'a, D: Device> {
     pub(crate) params: &'a [u8],
     pub(crate) grid: Grid,
 }
+
+// A step borrows everything it names, so a copy of one names the same kernel over the same slots: several fits'
+// steps are gathered into one submission by copying them (`fit::queued`). Written out because `D` itself is no value.
+impl<D: Device> Clone for Step<'_, D> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<D: Device> Copy for Step<'_, D> {}
 
 /// A kernel compiled for a device: made once, run for every block. The crate's own: see [`Step`].
 pub(crate) struct Pass<K: Kernel, D: Device> {
