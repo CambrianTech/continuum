@@ -237,6 +237,13 @@ that almost nothing had changed.
   failed watch marks the whole class dirty: the fallback to measuring is a walk, never a guessed number.
 - A pool that writes and evicts its own class (spill, captures, cargo targets) also publishes the bytes it freed at
   once (`record_freed`), so its number is right between passes.
+- A build tree is given back only by its holders. The registry that admits every command writing into a cargo tree
+  (`disk_reporters/registry`) also records the tree each workspace built into, from its first building command until
+  the workspace is released or its commands write elsewhere, and grants the tree's one eviction under the same lock
+  (`registry/tree_use.rs`); a writer arriving during an eviction waits for its end. Cargo's own lock covers only a
+  running cargo: on the M5 on 2026-12-30 the pool waited out that lock three times and freed the shared tree 2 to 4
+  minutes later, between a resident's build and the command that would have used it (card ab539e70). Still owed
+  there: a build claims its Disk bytes before it starts, and a held tree gives up the output of retired workspaces.
 - Derived classes (cargo targets, citizen builds, repo clones, caches, probes, logs) are excluded from backup and
   indexing at install (`continuum install`, a `continuum-host` adapter per OS); her durable data (`personas/`,
   `state/`, uncommitted work) never is.
