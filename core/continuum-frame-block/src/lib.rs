@@ -30,6 +30,7 @@
 
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixture;
+pub mod carried;
 pub mod delivery;
 pub mod header;
 mod hold;

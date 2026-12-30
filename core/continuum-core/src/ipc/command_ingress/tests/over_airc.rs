@@ -66,7 +66,7 @@ impl crate::runtime::ServiceModule for Seat {
             if params.get("emit_progress").and_then(Value::as_bool) == Some(true) {
                 let id =
                     crate::ai::stream_sinks::stream_id_of(&params).expect("registered stream id");
-                let sink = crate::ai::stream_sinks::take(id).expect("registered sink");
+                let crate::ai::stream_sinks::Hop { sink, .. } = crate::ai::stream_sinks::take(id).expect("registered sink");
                 sink.send(crate::ai::adapter::GenerationChunk::Token(
                     "progress".into(),
                 ))

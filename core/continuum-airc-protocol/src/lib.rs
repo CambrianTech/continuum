@@ -16,6 +16,7 @@
 //! respective `airc_lib::Airc` handles.
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used, clippy::panic))]
 
+pub mod beside;
 pub mod command;
 pub mod event;
 pub mod inbound;
