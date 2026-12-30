@@ -1,7 +1,7 @@
 //! A native graph can take the validated fit directly, without allocating a
 //! second set of working rows on the host. The device owns the submission.
 //! The same plan supplies every tap, stride, matrix and normalization table.
-use super::{FitParams, FitRefused, Framed, Plan, PlaneParams, Steps, Target};
+use super::{FitParams, FitRefused, Plan, PlaneParams, Steps};
 use bytemuck::{Pod, Zeroable};
 
 /// Kernel arguments copied by value. No address survives a device submission.
