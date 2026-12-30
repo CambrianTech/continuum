@@ -1,6 +1,26 @@
 #![cfg(test)]
 use super::*;
 
+// 5090, 20:47Z: 382 two-row visits returned to an urgent stream.
+// Adding enough background copy cost to lose one sample must not shorten a paid visit.
+#[test]
+fn a_waiting_call_does_not_cut_a_restore_short_at_the_sampling_boundary() {
+    let ms = Duration::from_millis;
+    let gate = |price, waited, held| {
+        let active = Mind { on_core: hers(ms(held)), switch_in: hers(ms(200)), step: hers(ms(48)), ..mind(1, 0) };
+        let peer = Mind { urgency: Urgency::Urgent, switch_in: hers(ms(120)), step: hers(ms(24)), ..mind(2, waited) };
+        let background = |id| Mind { urgency: Urgency::Content, deadline: None, switch_in: hers(ms(price)), step: hers(ms(24)), ..mind(id, 100) };
+        let s = lane::Situation { running: Some(active), ready: vec![peer, background(3), background(4)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+        envelope::<Lane<u8>>(&s).0
+    };
+    for price in [219, 220, 221, 235, 280] {
+        assert_eq!(gate(price, 400, 96), Gate::Forced(lane::Action::Continue), "switch {price}");
+        assert_ne!(gate(price, 40, 96), Gate::Forced(lane::Action::Continue));
+        assert_eq!(gate(price, 980, 96), Gate::Forced(lane::Action::Switch(0)));
+        assert_ne!(gate(price, 500, 200), Gate::Forced(lane::Action::Continue));
+    }
+}
+
 // what this catches: a late peer displacing expensive decode before its measured share, or a new call being blocked.
 #[test]
 fn expensive_decode_gets_service_even_with_a_late_peer_but_yields_to_a_call() {

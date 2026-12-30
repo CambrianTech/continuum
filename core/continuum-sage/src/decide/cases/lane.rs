@@ -533,8 +533,11 @@ fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
     let urgent = |m: &Mind<K>| m.urgency > running.urgency;
     // Equal-class voluntary switches already pay chosen_tenure. Only
     // enforce a floor where the queue can bypass that policy decision.
-    if !crowded && !s.background_owed && !s.ready.iter().any(urgent) {
-        return false;
+    if !crowded && !s.background_owed {
+        // An urgent peer already waiting through the bind is in the round.
+        // While its measured return fits, unrelated background copy prices
+        // must not cut service at the sampling boundary. A fresh call can interrupt.
+        return s.ready.iter().any(urgent) && !s.ready.iter().any(|m| urgent(m) && m.waited <= held);
     }
     if round.fits_with_samples() {
         // An earned background visit has no deadline. Reserve its share of
