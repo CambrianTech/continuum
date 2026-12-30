@@ -54,6 +54,8 @@ pub struct Calling {
     /// Identity of the ready view in the activity chosen by her attention dial.
     /// A replacement must wake a reader even when room and salience are unchanged.
     pub(crate) camera: Option<Uuid>,
+    /// A camera needing its own turn, even while a line elsewhere leads the ordinary wake.
+    pub(crate) visit: Option<(Uuid, Uuid)>,
     pub wake: Option<crate::cognition::conversation::Wake>,
     pub pending: std::collections::BTreeSet<Uuid>,
 }

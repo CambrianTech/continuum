@@ -89,7 +89,7 @@ impl<'a> MemoryStreams<'a> {
             actions: actions::Actions { memory, persona, activity },
             thoughts: thoughts::Thoughts { memory, persona, activity },
             tasks: tasks::Tasks { memory, persona },
-            open_views: open_views::OpenViews { memory, persona },
+            open_views: open_views::OpenViews { memory, persona, activity },
             notices: notices::Notices { memory, persona },
         }
     }

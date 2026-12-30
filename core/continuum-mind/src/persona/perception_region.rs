@@ -491,6 +491,18 @@ impl PerceptionRegion {
         admitted.then_some(Wake::Perceive { activity, salience })
     }
 
+    /// Apply the same dial, salience and service order to each set of eligible activities.
+    fn loudest(&self, eligible: impl Fn(&ActivityView) -> bool) -> Option<(&Uuid, &ActivityView)> {
+        self.views.iter()
+            .filter(|(_, v)| eligible(v) && self.state.dial.admits(v.level()) && v.level() > SalienceLevel::Quiet)
+            .max_by_key(|(_, v)| (v.level(), std::cmp::Reverse(v.last_served), std::cmp::Reverse(v.last_activity_ms)))
+    }
+
+    /// An act already admits text from other rooms. Only a waiting view needs a separate visual turn.
+    pub(super) fn waiting_view(&self) -> Option<Uuid> {
+        self.loudest(|view| view.camera.calls()).map(|(room, _)| *room)
+    }
+
     /// What should wake her now, loudest first; `Resume` once after boot; her own
     /// continuation when its time has passed; otherwise her own time, unless she said she waits.
     pub fn wake_for(&mut self, now_ms: u64) -> Option<Wake> {
@@ -503,12 +515,7 @@ impl PerceptionRegion {
         // A continuing feed may not displace her own work indefinitely. Only
         // yield the camera boost when another wake is actually available.
         let yield_picture = self.after == Served::Look && (due.is_some() || own);
-        let loudest = self
-            .views
-            .iter()
-            .filter(|(_, v)| self.state.dial.admits(v.level()) && v.level() > SalienceLevel::Quiet)
-            .filter(|(_, v)| !yield_picture || !v.camera.calls() || v.salience.level >= SalienceLevel::Addressed)
-            .max_by_key(|(_, v)| (v.level(), std::cmp::Reverse(v.last_served), std::cmp::Reverse(v.last_activity_ms)));
+        let loudest = self.loudest(|v| !yield_picture || !v.camera.calls() || v.salience.level >= SalienceLevel::Addressed);
         if let Some((activity, view)) = loudest {
             return Some(Wake::Perceive { activity: *activity, salience: view.pending_salience() });
         }

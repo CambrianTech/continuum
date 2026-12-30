@@ -218,7 +218,7 @@ pub(super) async fn drive_with_input<'c>(
     conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
     owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
-    let TurnOwner { mut credit, hands } = owner;
+    let TurnOwner { mut credit, hands, rotate } = owner;
     let turn_room = burst.room.as_uuid();
     let started = std::time::Instant::now();
     let settled = settle_to_outcome(
@@ -227,7 +227,7 @@ pub(super) async fn drive_with_input<'c>(
         budget,
         framing,
         conversation,
-        TurnOwner { credit: credit.as_deref_mut(), hands },
+        TurnOwner { credit: credit.as_deref_mut(), hands, rotate },
     )
     .await;
     // Her service ledger counts EVERY turn, refusals included, before any early return: a

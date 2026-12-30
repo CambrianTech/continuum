@@ -1,6 +1,51 @@
 use super::*;
 use crate::cognition::conversation::Wake as Calls;
 
+#[tokio::test]
+async fn camera_rotation_preserves_work_and_consumes_only_a_live_selection() {
+    use crate::cognition::conversation::salience::{Salience, SalienceLevel};
+    use crate::persona::{senses::Calling, wake_backlog::PendingInput};
+    use continuum_flow::dataflow::{state, OwnerId, Provenance, RunId, StageId, StageIncarnation, TopicName};
+    use uuid::Uuid;
+    let work = Uuid::from_u128(1);
+    let room = Uuid::from_u128(2);
+    let pending = PendingInput::default();
+    let (mut owner, reader) = state(TopicName("test/camera/rotation"));
+    let mut mind = MindWakeState { calling: Some(reader), ..Default::default() };
+    let mut salience = Salience::QUIET;
+    salience.level = SalienceLevel::Addressed;
+    let mut publish = |seq, camera: Option<Uuid>| {
+        owner.publish(Calling {
+            wake: Some(Calls::Perceive { activity: work, salience: salience.clone() }),
+            pending: [work, room].into(),
+            camera: None,
+            visit: camera.map(|notice| (room, notice)),
+        }, Provenance {
+            by: RunId {
+                incarnation: StageIncarnation { stage: StageId::named("senses"), owner: OwnerId(room), epoch: 1 },
+                seq,
+            },
+            from: Vec::new(),
+        });
+    };
+    publish(1, Some(Uuid::from_u128(3)));
+    assert!(!mind.rotate(room, &pending));
+    assert!(mind.rotate(work, &pending));
+    publish(2, None);
+    assert!(mind.visit_if_live(&pending).is_none());
+    assert!(!mind.rotate(work, &pending));
+    publish(3, Some(Uuid::from_u128(4)));
+    assert!(mind.rotate(work, &pending));
+    mind.resume(work);
+    assert!(matches!(mind.visit_if_live(&pending), Some(Wake::Mind { room: Some(id), .. }) if id == room));
+    assert!(mind.camera_call().is_none());
+    assert!(mind.rotate(room, &pending));
+    mind.resume(room);
+    assert_eq!(mind.continuing.pop_front(), Some(work));
+    assert_eq!(mind.continuing.pop_front(), Some(room));
+    assert!(!mind.rotate(work, &pending));
+}
+
 /// What the loop head carries between wake selections: what calls her, as her senses publish
 /// it (object model 5.7), taken once they start; and a Perceive wake waiting for its recheck,
 /// so a line her inbox takes never also starts a self-turn.
@@ -14,10 +59,41 @@ pub(super) struct MindWakeState {
     woke_since_retry: bool,
     /// Her own momentum: her last turn moved her work (`Momentum::Continue`), so she
     /// continues at once (in this room, if one) unless a line is already waiting for her.
-    pub(super) continuing: Option<Option<uuid::Uuid>>,
+    continuing: std::collections::VecDeque<uuid::Uuid>,
+    visit: Option<uuid::Uuid>,
+    visited: Option<(uuid::Uuid, uuid::Uuid)>,
 }
 
 impl MindWakeState {
+    pub(super) fn resume(&mut self, room: uuid::Uuid) {
+        if !self.continuing.contains(&room) {
+            self.continuing.push_back(room);
+        }
+    }
+
+    // Read current state without consuming a different activity's ordinary wake.
+    fn camera_call(&self) -> Option<(uuid::Uuid, uuid::Uuid)> {
+        self.calling.as_ref()?.while_open()?.value.visit.filter(|view| Some(*view) != self.visited)
+    }
+
+    pub(super) fn rotate(&mut self, current: uuid::Uuid, pending: &crate::persona::wake_backlog::PendingInput) -> bool {
+        // A visit must give its predecessor a turn before the next camera can take over.
+        if !self.continuing.is_empty() {
+            return pending.permits_self_tick();
+        }
+        self.visit = self.camera_call().map(|(room, _)| room)
+            .filter(|room| *room != current && pending.permits_perception(*room));
+        self.visit.is_some()
+    }
+
+    fn visit_if_live(&mut self, pending: &crate::persona::wake_backlog::PendingInput) -> Option<Wake> {
+        let selected = self.visit.take()?;
+        let (room, notice) = self.camera_call()?;
+        if selected != room || !pending.permits_perception(room) { return None; }
+        self.visited = Some((room, notice));
+        Some(self.perceive(room, Some(notice)))
+    }
+
     /// Only a line which can also arrive via the inbox needs its recheck.
     /// A view is already available, and was selected by her own senses.
     fn perceive(&mut self, activity: uuid::Uuid, camera: Option<uuid::Uuid>) -> Wake {
@@ -84,12 +160,18 @@ pub(super) async fn await_wake(
             return (Wake::Retry(message), pending_before_wake);
         }
     }
+    if !quiesced && !crate::cognition::directed_pending::is_pending(me) {
+        if let Some(wake) = mind.visit_if_live(deferred_input) {
+            mind.woke_since_retry = true;
+            return (wake, pending_before_wake);
+        }
+    }
     // Her thread first: her last turn moved her work, so she keeps working it, in a row, the way a person does, unless a
     // line addressed to her (or a human's) is waiting. Every other line is already state (her senses hold it, her strip
     // shows it as one line of her dashboard), never an interruption: before this any peer's line won the next wake and
     // pulled her off her thread (the M5, 2026-12-02: Aiko served every agent status line in #general).
-    if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced && !crate::cognition::directed_pending::is_pending(me) {
-        let room = mind.continuing.take().flatten();
+    if !mind.continuing.is_empty() && deferred_input.permits_self_tick() && !quiesced && !crate::cognition::directed_pending::is_pending(me) {
+        let room = mind.continuing.pop_front();
         mind.woke_since_retry = true;
         return (Wake::Mind { why: "continuing", room }, pending_before_wake);
     }
@@ -101,8 +183,8 @@ pub(super) async fn await_wake(
         },
         room = deferred_input.ready_self_room(), if !quiesced => Wake::Mind { why: "capacity", room: Some(room) },
         // Her momentum with a line addressed to her waiting: that line goes first (biased above), then her thread.
-        _ = std::future::ready(()), if mind.continuing.is_some() && deferred_input.permits_self_tick() && !quiesced => {
-            Wake::Mind { why: "continuing", room: mind.continuing.take().flatten() }
+        _ = std::future::ready(()), if !mind.continuing.is_empty() && deferred_input.permits_self_tick() && !quiesced => {
+            Wake::Mind { why: "continuing", room: mind.continuing.pop_front() }
         },
         // An input refused for capacity is retried when its capacity owner frees.
         message = deferred_input.when_capacity_frees() => Wake::Retry(message),

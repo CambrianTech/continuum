@@ -125,6 +125,7 @@ pub enum SettleStep {
     /// along so a caller that paces acting (the eval budget) can report the final
     /// Act if its budget runs out on the following step.
     Acted {
+        origin: crate::ai::types::CallOrigin,
         calls: Vec<ToolCall>,
         intent: String,
     },
@@ -229,7 +230,7 @@ impl SettleStep {
             Decision::Speak { text } | Decision::RaiseUnprompted { text } => {
                 SettleStep::Spoke(text)
             }
-            Decision::Act { calls, intent, .. } => SettleStep::Acted { calls, intent },
+            Decision::Act { calls, intent, origin } => SettleStep::Acted { calls, intent, origin },
             Decision::Pass { reason, by } => SettleStep::Passed { reason, by },
         };
         (step, metrics, generation_receipts)

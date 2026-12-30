@@ -352,7 +352,10 @@ impl Senses {
             Some(Wake::Perceive { activity, .. }) => self.cameras.selected(*activity),
             _ => None,
         };
-        let calling = Calling { wake, camera, pending: self.pending() };
+        let visit = self.region.waiting_view().and_then(|room| {
+            self.cameras.selected(room).map(|notice| (room, notice))
+        });
+        let calling = Calling { wake, camera, visit, pending: self.pending() };
         if calling == self.published {
             return;
         }

@@ -192,3 +192,30 @@ fn an_expensive_last_waiter_does_not_price_the_visit_ahead_of_it() {
     s.ready[1].waited = ms(840);
     assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Switch(1)));
 }
+
+// The 5090 camera trace, decisions 143–163. Accrued credit bought 42,623 rows
+// without a break, while two urgent turns were already past their bounds.
+#[test]
+fn an_earned_background_prefill_yields_between_batches() {
+    let mut background = Mind {
+        urgency: Urgency::Content,
+        deadline: None,
+        phase: Phase::Prefill { remaining: 56_525, at: 2_048 },
+        step: hers(Duration::from_nanos(199_887)),
+        switch_in: hers(Duration::from_millis(94)),
+        on_core: hers(Duration::from_millis(437)),
+        ..mind(1, 0)
+    };
+    let call = Mind { urgency: Urgency::Urgent, ..mind(2, 7_509) };
+    let mut s = lane::Situation { running: Some(background), ready: vec![call], batch_width: 1, batch_tokens: 2_048, background_owed: true };
+    let choice = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(choice(&s), Gate::Forced(lane::Action::Switch(0)));
+    s.ready[0].waited = Duration::from_millis(700);
+    assert_eq!(choice(&s), Gate::Forced(lane::Action::Switch(0)), "a whole 409 ms chunk cannot fit");
+    s.ready[0].waited = Duration::ZERO;
+    assert_eq!(choice(&s), Gate::Forced(lane::Action::Continue), "keep a warm prefill when there is room");
+    background.waited = Duration::from_secs(8);
+    s.running = Some(call);
+    s.ready[0] = background;
+    assert_eq!(choice(&s), Gate::Forced(lane::Action::Switch(0)), "the class still gets its paid step");
+}

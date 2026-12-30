@@ -252,9 +252,10 @@ impl WorkingMemory {
 
     /// Her open views visible from where her hands stand, one `(key, full, pointer)` each: the items of
     /// her view's open-views stream (`context_streams::open_views`).
-    pub(crate) fn open_view_lines(&self) -> Vec<crate::cognition::open_views::ViewLine> {
+    /// A view's intent is offered only to the stream of the `activity` she had it in.
+    pub(crate) fn open_view_lines(&self, activity: continuum_persona_engine::protocol::ActivityId) -> Vec<crate::cognition::open_views::ViewLine> {
         let scope = self.scope.lock().clone();
-        self.open_views.lock().lines(scope.as_deref())
+        self.open_views.lock().lines(scope.as_deref(), |room| crate::cognition::context_streams::activity::holds(activity, room))
     }
 
     /// Keys of her open views her hands cannot see from where they stand now.

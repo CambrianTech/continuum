@@ -154,7 +154,7 @@ pub async fn settle_step(
                     .await
                     .produced_an_act()
                 {
-                    SettleStep::Acted { calls, intent }
+                    SettleStep::Acted { calls, intent, origin }
                 } else {
                     SettleStep::ActUnfulfilled { calls, intent, origin }
                 }

@@ -175,7 +175,7 @@ pub(super) async fn run_turn_cycle(
             &msg.render_content(),
             workspace_burst,
             framing,
-            LIVE_MAX_ACTS,
+            None,
             conversation,
         )
         .await;

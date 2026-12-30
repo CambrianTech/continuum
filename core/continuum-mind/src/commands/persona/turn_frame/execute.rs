@@ -290,7 +290,7 @@ fn settle_step_to_json(
     use crate::cognition::act_observe::SettleStep;
     let mut base = match step {
         SettleStep::Spoke(text) => serde_json::json!({ "outcome": "spoke", "text": text }),
-        SettleStep::Acted { calls, intent } => serde_json::json!({
+        SettleStep::Acted { calls, intent, .. } => serde_json::json!({
             "outcome": "acted", "intent": intent, "calls": calls.len(),
         }),
         SettleStep::WouldAct { calls, intent, .. } => serde_json::json!({

@@ -83,6 +83,11 @@ async fn drive_to_settle_acts_then_settles_on_speak() {
 // asks its owner before EACH step: here an act and then the step that speaks, so two asks.
 #[tokio::test]
 async fn a_turns_hands_are_asked_before_every_step() {
+    check_act_rotation(false).await;
+    check_act_rotation(true).await;
+}
+
+async fn check_act_rotation(should_rotate: bool) {
     use crate::cognition::conversation::scripted_conversation::ScriptedConversation;
     use crate::cognition::conversation::PersonaConversation;
     struct Asked(usize);
@@ -100,16 +105,23 @@ async fn a_turns_hands_are_asked_before_every_step() {
     let mut conversation = ScriptedConversation::new();
     conversation.prime().await.expect("test: a scripted conversation primes");
     let mut asked = Asked(0);
+    let mut rotate = || true;
     let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
         &cycle,
         "[eval]\npeer: what is 2+2?".into(),
         crate::cognition::act_observe::TurnBudget::Steps(8),
         TurnFraming::ambient(),
         &mut conversation,
-        crate::cognition::act_observe::TurnOwner { credit: None, hands: Some(&mut asked) },
+        crate::cognition::act_observe::TurnOwner { rotate: if should_rotate { Some(&mut rotate) } else { None }, credit: None, hands: Some(&mut asked) },
     )
     .await;
     assert_eq!(outcome.acts, 1, "one act, then she spoke");
+    if should_rotate {
+        assert_eq!(asked.0, 1);
+        assert!(matches!(outcome.decision, crate::cognition::workspace::Decision::Act { .. }));
+        assert_eq!(outcome.turn_acts.len(), 1);
+        return;
+    }
     assert_eq!(asked.0, 2, "asked before the act's step and again before the step that spoke");
 }
 

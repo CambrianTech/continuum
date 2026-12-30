@@ -465,7 +465,7 @@ pub(crate) async fn drive_in_held_card(
     stimulus: &str,
     burst: crate::cognition::workspace::Burst,
     framing: crate::cognition::workspace::TurnFraming,
-    max_acts: crate::cognition::act_observe::TurnBudget,
+    mut rotate: Option<&mut (dyn FnMut() -> bool + Send + '_)>,
     conversation: &mut dyn CitizenConversation,
 ) -> (
     crate::cognition::act_observe::SettleOutcome,
@@ -489,13 +489,15 @@ pub(crate) async fn drive_in_held_card(
     )
     .following(credited_since);
     let begins_in = hands.turn_hands();
+    // Borrow the chooser for the same local drive as this turn's hands and credit.
+    let rotate = rotate.as_mut().map(|choose| choose as &mut (dyn FnMut() -> bool + Send));
     let outcome = crate::cognition::act_observe::drive_to_settle_with_credit(
         cycle,
         burst.in_hands(begins_in),
-        max_acts,
+        crate::persona::service_loop::LIVE_MAX_ACTS,
         framing,
         conversation,
-        crate::cognition::act_observe::TurnOwner { credit: Some(&mut capture), hands: Some(&mut hands) },
+        crate::cognition::act_observe::TurnOwner { rotate, credit: Some(&mut capture), hands: Some(&mut hands) },
     )
     .await;
     // Every turn ends here, whatever woke her: her turn-scoped pins age once.

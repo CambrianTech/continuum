@@ -79,6 +79,7 @@ async fn a_new_notice_in_the_same_room_is_a_new_call_without_a_chat_change() {
             wake: Some(cause.clone()),
             pending: [room].into(),
             camera: Some(notice),
+            visit: Some((room, notice)),
         };
         assert_ne!(published, next);
         published = next.clone();

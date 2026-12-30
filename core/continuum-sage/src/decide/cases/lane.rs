@@ -454,27 +454,60 @@ pub fn served(moved: u64, left: Known<u64>) -> Measured<f64> {
 /// One step per bounded stream, including the cost of getting back to it.
 #[derive(Clone, Copy)]
 struct Round {
+    plain: Duration,
     cost: Duration,
     bound: Duration,
     count: u32,
 }
 
 impl Round {
-    fn bounded<K>(s: &Situation<K>) -> Self {
-        let empty = Self { cost: Duration::ZERO, bound: Duration::MAX, count: 0 };
-        s.running.iter().chain(&s.ready).filter(|m| m.deadline.is_some()).fold(empty, Self::with)
+    fn measure<K>(s: &Situation<K>, competing: Option<&Mind<K>>) -> (bool, Self) {
+        let empty = Self { plain: Duration::ZERO, cost: Duration::ZERO, bound: Duration::MAX, count: 0 };
+        let sample = competing.is_some() && s.batch_width == 1;
+        let mut round = empty;
+        let mut bounded_cost = Duration::ZERO;
+        // Every decoder on a single sequence must eventually bind. Counting
+        // only the next background head makes the floor oscillate as cheap
+        // and expensive heads alternate. A batch can carry its peers.
+        for mind in s.running.iter().chain(&s.ready) {
+            if mind.deadline.is_some() {
+                round = round.with(mind);
+                bounded_cost = bounded_cost.saturating_add(mind.switch_in.value()).saturating_add(mind.step.value());
+            } else if sample && mind.phase == Phase::Decode {
+                round = round.with(mind);
+            }
+        }
+        if !sample {
+            if let Some(head) = competing { round = round.with(head); }
+            round.plain = Duration::ZERO;
+        }
+        (bounded_cost <= round.bound, round)
     }
 
     fn with<K>(self, m: &Mind<K>) -> Self {
         Self {
+            plain: if m.phase == Phase::Decode { self.plain.saturating_add(m.step.value()) } else { self.plain },
             cost: self.cost.saturating_add(m.switch_in.value()).saturating_add(m.step.value()),
             bound: m.deadline.map_or(self.bound, |limit| self.bound.min(limit)),
             count: self.count.saturating_add(1),
         }
     }
 
+    // A switch followed immediately by another switch never gives the sampler
+    // a plain decode step. Repay only the fraction of the bind whose sampling
+    // time no longer fits. At full overload this reaches the old bind limit.
+    fn bind_floor(self, bind: Duration) -> Duration {
+        if self.plain.is_zero() || self.cost >= self.bound { return bind; }
+        let need = self.plain.saturating_sub(self.bound - self.cost);
+        bind.mul_f64(need.as_secs_f64() / self.plain.as_secs_f64())
+    }
+
     fn fits(self) -> bool {
         self.cost <= self.bound
+    }
+
+    fn fits_with_samples(self) -> bool {
+        self.plain <= self.bound.saturating_sub(self.cost) && self.fits()
     }
 }
 
@@ -495,7 +528,7 @@ fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
     if !crowded && !s.background_owed && !s.ready.iter().any(urgent) {
         return false;
     }
-    if round.fits() {
+    if round.fits_with_samples() {
         // An earned background visit has no deadline. Reserve its share of
         // the round. For bounded peers, actual queue slack prices the next step.
         let step = running.step.value();
@@ -508,7 +541,7 @@ fn earning_bind<K>(s: &Situation<K>, round: Round, crowded: bool) -> bool {
     // The bounded running stream above contributes at least one visit.
     // Never renew this protection past a peer's deadline plus a full
     // circuit. A single cold restore can otherwise keep resetting it.
-    held < round.bound / round.count && !s.ready.iter().any(|m| {
+    held < round.bind_floor(bind).min(round.bound / round.count) && !s.ready.iter().any(|m| {
         // A projected overload is not an arrival. Preserve the same
         // interrupt semantics on either side of the round boundary,
         // but never delay an urgent peer when its return is at risk.
@@ -558,8 +591,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         let pressed = || ready.iter().enumerate().filter(|(_, mind)| mind.deadline.is_some()).min_by_key(|(_, mind)| mind.pressed());
         let background = background_head(situation);
         let competing = background.filter(|(_, mind)| mind.phase == Phase::Decode);
-        let bounded_round = Round::bounded(situation);
-        let round = competing.map_or(bounded_round, |(_, mind)| bounded_round.with(mind));
+        let (bounded_fit, round) = Round::measure(situation, competing.map(|(_, mind)| mind));
         let next = situation.running.as_ref().map_or(Duration::ZERO, worthwhile_step); // map_or: no one running takes no step
         let remaining = room(situation, situation.running.as_ref().map(|running| &running.mind)).zip(resume());
         let crowded = remaining.is_some_and(|(left, step)| left <= next + step);
@@ -575,12 +607,21 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                     // token makes the overload worse. Spend at most one bind of earned time.
                     // The background head has no deadline, so the bounded round excludes
                     // even the bind and first step of the visit we have just paid for.
-                    let amortize = mind.on_core.value() < mind.switch_in.value() && !round.fits();
+                    let amortize = !round.fits_with_samples() && mind.on_core.value() < round.bind_floor(mind.switch_in.value());
                     if amortize || remaining.is_none_or(|(left, step)| left >= mind.step.value() + step) {
                         return Gate::Forced(Action::Continue);
                     }
                 }
-                Some((Head::Running, _)) => return Gate::Forced(Action::Continue),
+                Some((Head::Running, mind)) => {
+                    // A paid prefill already advanced on entry. Spend further credit only if
+                    // another whole batch leaves the bounded peers room to resume. Yielding
+                    // leaves the unpaid balance in Debt, and never shrinks the GPU batch.
+                    if remaining.is_none_or(|(left, resume)| {
+                        mind.next_step(situation.batch_tokens).is_some_and(|chunk| chunk + resume <= left)
+                    }) {
+                        return Gate::Forced(Action::Continue);
+                    }
+                }
                 Some((Head::Ready(slot), mind)) => {
                     // Renew the earliest deadline before paying for a decode that would miss it.
                     // The credit stays owed. An infeasible round must still make progress.
@@ -588,7 +629,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                         let visit = mind.switch_in.value() + mind.step.value();
                         if situation.running.as_ref().is_some_and(|active| active.on_core.measured().is_some())
                             && waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value())
-                            && round.fits()
+                            && round.fits_with_samples()
                             // A succession of different near-deadline peers can defer the
                             // same first measurement forever. Allow a bound plus one
                             // circuit for renewals before sampling an unpriced decoder.
@@ -610,7 +651,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
             // A two-party tenure cannot spend the time needed to bring back another
             // class. Keep the measurement step and amortize when the round cannot fit.
             if situation.running.as_ref().is_some_and(|running| {
-                (running.switch_unpriced || competing.is_none() || !bounded_round.fits())
+                (running.switch_unpriced || competing.is_none() || !bounded_fit)
                     && tenure(situation, running, waiter).is_some()
             }) {
                 return Gate::Forced(Action::Continue);

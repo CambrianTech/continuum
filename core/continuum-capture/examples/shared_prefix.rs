@@ -80,6 +80,7 @@ fn args() -> Result<Args, Box<dyn Error>> {
             "--since-ms" => since_ms = Some(value()?.parse()?),
             "--until-ms" => until_ms = Some(value()?.parse()?),
             "--dump-newest" => dump = Some(PathBuf::from(value()?)),
+            "--acts" => {}
             _ => positional.push(arg),
         }
     }
@@ -169,6 +170,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     acts.sort_by_key(|act| act.started_ms);
     let (Some(first), Some(last)) = (acts.first(), acts.last()) else { return Err("no captured call in the window".into()) };
     println!("{} calls from {} personas, {} .. {} ms ({:.1} h)", acts.len(), args.personas.len(), first.started_ms, last.started_ms, (last.started_ms - first.started_ms) as f64 / 3.6e6);
+    if std::env::args().any(|arg| arg == "--acts") {
+        own_streams(&acts);
+    }
 
     for block in &args.blocks {
         replay(&acts, basis, *block, args.prefill_tok_s);
@@ -206,6 +210,22 @@ struct Totals {
     prompt: usize,
     own: usize,
     shared: usize,
+}
+
+/// Each act against her own recent calls, whatever stream they were on: the longest token prefix any of her last
+/// `RECENT` calls shares with it. A stream that starts cold today (a new room) could take that much from a stream
+/// of hers that holds it (S5 build order item 3). Counts only.
+fn own_streams(acts: &[Act]) {
+    const RECENT: usize = 24;
+    let common = |a: &[i32], b: &[i32]| a.iter().zip(b).take_while(|(x, y)| x == y).count();
+    let mut seen: BTreeMap<Uuid, Vec<&Act>> = BTreeMap::new();
+    for act in acts {
+        let hers = seen.entry(act.persona).or_default();
+        let previous = hers.last().map(|last| common(&last.tokens, &act.tokens));
+        let best = hers.iter().rev().take(RECENT).map(|earlier| common(&earlier.tokens, &act.tokens)).max();
+        println!("ACT {} {} prompt {} tok, shares {:?} with her previous call, {:?} with the best of her last {RECENT}", act.started_ms, act.persona, act.tokens.len(), previous, best);
+        hers.push(act);
+    }
 }
 
 fn replay(acts: &[Act], basis: Basis, block: NonZeroU32, prefill_tok_s: Option<f64>) {

@@ -537,6 +537,29 @@ mod tests {
     }
 
     #[test]
+    fn alternating_background_prices_do_not_starve_the_cheaper_decoder() {
+        // 5090 median switch costs, 2026-12-30 12:55–13:10 UTC.
+        let costs = [401, 402, 64, 251];
+        let (visits, tokens, worst) = single_stream(2, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().zip(&tokens).all(|(&n, &t)| n > 1 && t > n), "{visits:?} {tokens:?}");
+        assert!(worst <= Duration::from_secs(2), "service gap {worst:?}");
+    }
+
+    #[test]
+    fn near_capacity_every_decoder_gets_plain_steps_and_peers_return() {
+        // Two bounded turns and a rotating background decoder. At 300 ms
+        // three binds and first tokens fit in 1 s, three plain steps do not.
+        for ms in [296, 300, 304, 310] {
+            let (visits, tokens, worst) = single_stream(2, |_| ms, &[0, 0]);
+            for (v, t) in visits.iter().zip(&tokens) {
+                assert!(*v > 1 && t > v, "{ms} ms visits {visits:?}, tokens {tokens:?}");
+            }
+            let circuit = Duration::from_millis(3 * (ms + 25));
+            assert!(worst <= Duration::from_secs(1) + circuit, "{ms} ms service gap {worst:?}");
+        }
+    }
+
+    #[test]
     fn different_bind_costs_do_not_buy_a_late_turn_or_a_single_token() {
         // The four streams on the 5090, 06:14 to 06:29 UTC on 2026-12-29. Replay the
         // median and p95 switch costs separately, with every stream continuously decoding.

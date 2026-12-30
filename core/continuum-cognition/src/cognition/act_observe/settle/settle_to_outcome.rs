@@ -10,7 +10,7 @@ pub(super) async fn settle_to_outcome<'c>(
     mut conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
     owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
-    let TurnOwner { mut credit, mut hands } = owner;
+    let TurnOwner { mut credit, mut hands, mut rotate } = owner;
     // The turn's room comes FROM the burst — witnessed non-nil at construction,
     // so the drive can no longer disagree with the rendered header (#425).
     let room_id: Uuid = burst.room.as_uuid();
@@ -558,7 +558,7 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Acted { calls, intent } => {
+            SettleStep::Acted { calls, intent, origin } => {
                 acts += 1;
                 turn_acts.push((intent.clone(), calls.clone()));
                 if let Some(capture) = credit.as_deref_mut() {
@@ -625,8 +625,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 });
                 let yielded = super::super::perception::chose_to_yield(evidence.as_deref());
                 prior_evidence = evidence;
-                if yielded || (repeated && stateless) {
-                    if !yielded {
+                let cycle_ended = repeated && stateless;
+                let rotating = !yielded && !cycle_ended && rotate.as_mut().is_some_and(|choose| choose());
+                if yielded || cycle_ended || rotating {
+                    if !yielded && cycle_ended {
                         // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
                         // progress). The same calls with the same results as the act before: the next
                         // generation sees the same input and, decoding greedily, makes the same act
@@ -645,7 +647,7 @@ pub(super) async fn settle_to_outcome<'c>(
                     }
                     return SettleOutcome {
                         room: room_id,
-                        decision: Decision::pass(),
+                        decision: if rotating { Decision::Act { calls, intent, origin } } else { Decision::pass() },
                         spoken: None,
                         acts,
                         world_state: burst.rendered.clone(),

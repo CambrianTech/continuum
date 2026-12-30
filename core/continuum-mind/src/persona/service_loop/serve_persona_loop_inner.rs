@@ -147,13 +147,14 @@ pub(super) async fn serve_persona_loop_inner(
                     conversation,
                     &opts,
                     wake_room,
+                    &mut mind,
                     pending_before_wake,
                     &mut deferred_input,
                 )
                 .await;
                 match momentum {
                     // Her own momentum: a turn that moved her work continues at once.
-                    Momentum::Continue => mind.continuing = Some(wake_room),
+                    Momentum::Continue(room) => mind.resume(room),
                     // Her own pass is her rest, on her own time as on a message's turn.
                     Momentum::Slept => turn_end = crate::persona::perception_region::TurnEnd::Slept,
                     Momentum::Rest => {}
