@@ -150,7 +150,7 @@ mod tests {
                 moment: CameraMoment::Exact,
                 observation,
                 crop: continuum_frame::Region::WHOLE,
-                size: crate::media::ViewSize::Requested(size.0, size.1),
+                size: frame_graph::Scale::Requested(size.0, size.1),
             };
             let (cause, selection) = signal
                 .select_views(vec![choice])

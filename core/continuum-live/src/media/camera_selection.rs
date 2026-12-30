@@ -4,6 +4,7 @@ use super::Observation;
 use continuum_frame_block::CameraViews;
 use continuum_types::ai::inference_error::InferenceError;
 use continuum_frame::Region;
+use frame_graph::Scale;
 use uuid::Uuid;
 
 /// Exact evidence and a live glance have different lifetimes. Neither
@@ -14,13 +15,11 @@ pub enum CameraMoment {
     Latest,
 }
 
-pub use frame_graph::Scale as ViewSize;
-
 pub struct ChosenView {
     pub moment: CameraMoment,
     pub observation: Observation,
     pub crop: Region,
-    pub size: ViewSize,
+    pub size: Scale,
 }
 
 #[derive(Clone)]
@@ -64,7 +63,7 @@ impl super::noticing::CameraSignal {
             moment: CameraMoment::Latest,
             observation,
             crop: Region::WHOLE,
-            size: ViewSize::Within(continuum_frame::Preview::default()),
+            size: Scale::Within(continuum_frame::Preview::default()),
         }])
     }
 
