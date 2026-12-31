@@ -199,7 +199,7 @@ jobs:
           "$CONTINUUM_NATIVE_CONTAINER_LEASE_TEST"
           cargo test --locked -p continuum-engine --lib --profile dev-fast --features "$FEATURES"
           interop_output=$(cargo test --locked -p continuum-engine --lib --profile dev-fast --features "$FEATURES" \
-            model_registry::artifacts::expert_placement::tests::fs2_and_native_container_locks_interoperate_across_processes \
+            capacity::expert_placement::tests::fs2_and_native_container_locks_interoperate_across_processes \
             -- --exact --ignored --nocapture 2>&1)
           printf '%s\n' "$interop_output"
           [[ "$interop_output" == *"1 passed;"* ]]
@@ -476,15 +476,15 @@ jobs:
           # The engine's native custody fixtures (expert placement, engine install) live in the
           # engine crate (core/continuum-engine); they run from there. Core's compile on Windows
           # is the windows-msvc check's job, so no core test binary is built here.
-          $interop = & cargo test --locked -p continuum-engine --lib --profile dev-fast --features test-fixtures 'model_registry::artifacts::expert_placement::tests::fs2_and_native_container_locks_interoperate_across_processes' -- --exact --ignored --nocapture 2>&1
+          $interop = & cargo test --locked -p continuum-engine --lib --profile dev-fast --features test-fixtures 'capacity::expert_placement::tests::fs2_and_native_container_locks_interoperate_across_processes' -- --exact --ignored --nocapture 2>&1
           $interopResult = $LASTEXITCODE
           $interop | Write-Output
           if ($interopResult -ne 0) { exit $interopResult }
           if (($interop -join "`n") -notmatch '1 passed;') { throw 'Native/fs2 custody fixture did not execute' }
           foreach ($test in @(
             'inference::engine_residency::tests::a_retained_terminated_process_handle_is_not_live',
-            'model_registry::artifacts::expert_placement::tests::online_preparation_preserves_readers_until_explicit_final_exclusion',
-            'model_registry::artifacts::expert_placement::tests::actual_lazy_reader_excludes_freeze_until_its_lifetime_ends',
+            'capacity::expert_placement::tests::online_preparation_preserves_readers_until_explicit_final_exclusion',
+            'capacity::expert_placement::tests::actual_lazy_reader_excludes_freeze_until_its_lifetime_ends',
             'inference::engine_install::tests::installed_engine_receipt_binds_bytes_and_candidate_membership',
             # The late-ready recovery repairs a Windows failure (engine 3548, 2026-10-27); its
             # launch-level fixtures run here with the test binary as the stand-in engine.
