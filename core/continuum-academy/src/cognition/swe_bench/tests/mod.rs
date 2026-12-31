@@ -638,5 +638,67 @@ diff --git a/odd name.py b/odd name.py
         );
     }
 
+    // what this catches (card aa1a81ca, measured 2026-12-30 on pydata__xarray-7393): a
+    // grading artifact whose trailing newline was stripped in transit — shell command
+    // substitution and CLI string paths do exactly that — reached git apply one byte short.
+    // All four ladder rungs refuse it with "corrupt patch", which the old code flattened
+    // into an opaque "the tree is not what the patch expects": transit damage read as solver
+    // error, and grading only worked by reconstructing a clone around the damage. The applier
+    // now refuses such a patch BY NAME before spending any rung — and never silently
+    // re-appends the missing byte, which would grade bytes the caller never supplied.
+    #[tokio::test]
+    pub(super) async fn a_patch_that_lost_its_trailing_newline_is_refused_by_name() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // A well-formed unified diff whose FINAL BYTE is not a newline — the exact shape one
+        // trailing-newline strip leaves behind. The intact control in the next test proves it
+        // would otherwise apply clean on a real tree.
+        let damaged = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2 CHANGED\n line3";
+        let err = apply_patch(tmp.path(), damaged, "model")
+            .await
+            .expect_err("a patch not ending in a newline was stripped in transit");
+        assert!(err.contains("not byte-faithful"), "{err}");
+        assert!(err.contains("model"), "the refusal names WHICH patch: {err}");
+        // The refusal happens BEFORE staging — no rung is spent, no file left behind.
+        assert!(!tmp.path().join(".model.patch").exists());
+    }
+
+    // what this catches (card aa1a81ca, second half): a GENUINE tree mismatch still reads as
+    // one — but now carrying git's own words, because the rung diagnostics are the only thing
+    // that tells transit damage from an overlap ("an instrument that knows the answer and
+    // drops it is worse than one that never looked"). The intact control also pins that the
+    // byte-faithfulness check does NOT fire on well-formed diffs: same hunk, newline present,
+    // applies clean in a real repo with no commit needed.
+    #[tokio::test]
+    pub(super) async fn a_failed_apply_carries_gits_own_words_and_the_intact_control_applies() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo = tmp.path();
+        // test setup on a fresh tempdir cannot collide — same fixture shape as the
+        // reset_worktree test above: the grader's own async git runner, real repo.
+        assert!(run("git", &["init", "-q"], Some(repo)).await.unwrap().status.success());
+        std::fs::write(repo.join("f.txt"), "line1\nline2\nline3\n").unwrap(); // test setup
+
+        // The intact artifact: byte-faithful, trailing newline present — applies.
+        let intact = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n line1\n-line2\n+line2 CHANGED\n line3\n";
+        apply_patch(repo, intact, "model")
+            .await
+            .expect("the byte-faithful control applies — the check fires on the missing byte only");
+
+        // A genuine mismatch: well-formed (ends with a newline) but its preimage is not what
+        // the tree holds. All four rungs must refuse, and the refusal must carry git's words.
+        std::fs::write(repo.join("f.txt"), "line1\nline2\nline3\n").unwrap(); // undo the control
+        let mismatch = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n@@ -1,3 +1,3 @@\n line1\n-lineTOMB\n+line2 CHANGED\n line3\n";
+        let err = apply_patch(repo, mismatch, "model")
+            .await
+            .expect_err("a preimage the tree does not hold cannot apply");
+        assert!(err.contains("could not apply model patch"), "{err}");
+        assert!(err.contains("git said:"), "the failure carries git's own words: {err}");
+        assert!(
+            err.contains("f.txt") || err.contains("corrupt"),
+            "and names the file git refused, not just the tree: {err}"
+        );
+    }
+
+mod part_2;
+mod part_3;
 mod part_2;
 mod part_3;

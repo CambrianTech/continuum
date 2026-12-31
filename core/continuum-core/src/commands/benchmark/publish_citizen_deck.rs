@@ -20,7 +20,9 @@ pub struct SweGradeParams {
     #[serde(default)]
     #[ts(optional)]
     pub gold: Option<bool>,
-    /// A candidate patch to grade (unified diff). Ignored when `gold` is set.
+    /// A candidate patch to grade (unified diff). Ignored when `gold` is set. Its bytes are
+    /// graded exactly as supplied: a string that lost its trailing newline in transit is
+    /// refused BY NAME at the applier, never silently repaired (card aa1a81ca).
     #[serde(default)]
     #[ts(optional)]
     pub patch: Option<String>,

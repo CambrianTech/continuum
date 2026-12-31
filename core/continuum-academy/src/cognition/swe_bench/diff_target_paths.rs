@@ -51,6 +51,26 @@ pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), 
     if text.trim().is_empty() {
         return Ok(());
     }
+    // BYTE FAITHFULNESS IS CHECKED, NOT ASSUMED (card aa1a81ca). Every producer of a
+    // unified diff terminates its last line — git marks a content file missing its own
+    // newline as "\ No newline at end of file", itself terminated. Text that does not end
+    // in '\n' lost bytes IN TRANSIT, and the classic loss is exactly one trailing newline:
+    // shell command substitution and CLI string paths strip those. Measured 2026-12-30 on
+    // a byte-faithful grading artifact (pydata__xarray-7393): one byte short, git apply
+    // refused it at ALL FOUR ladder rungs with "corrupt patch", and this function flattened
+    // that into an opaque tree mismatch — transit damage read as solver error. Refuse by
+    // name instead, before spending any rung. Never silently re-append the missing byte: a
+    // repaired patch grades bytes the caller never supplied, laundering corruption into a
+    // verdict.
+    if !text.ends_with('\n') {
+        return Err(format!(
+            "{what} patch is not byte-faithful: it does not end with a newline, so its final \
+             bytes were stripped or truncated in transit — every unified diff ends with one. \
+             Last byte seen: {:#04x}. Re-supply the artifact's exact bytes through a path that \
+             preserves them.",
+            text.as_bytes().last().copied().unwrap_or_default()
+        ));
+    }
     let path = repo_dir.join(format!(".{what}.patch"));
     std::fs::write(&path, text).map_err(|e| format!("could not stage {what} patch: {e}"))?;
     let p = path.to_string_lossy().to_string();
@@ -59,6 +79,12 @@ pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), 
     // flask-4992 + sphinx-10451 graded INFRA on this, Round A). 3-way merges against the
     // blob ids in the patch header instead, succeeding wherever the edits don't genuinely
     // overlap — and a genuine overlap still fails loudly, which is the honest outcome.
+    // EVERY rung's own words are carried to the final error: "the tree is not what the
+    // patch expects" without git's diagnostic is a conclusion with its evidence deleted —
+    // transit damage and a genuine overlap read identically until stderr is in view (this
+    // module's own rule: an instrument that knows the answer and drops it is worse than one
+    // that never looked).
+    let mut last_word = String::new();
     for extra in [
         vec![],
         vec!["--ignore-whitespace"],
@@ -68,16 +94,39 @@ pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), 
         let mut args = vec!["apply"];
         args.extend(extra);
         args.push(&p);
-        if let Ok(out) = run("git", &args, Some(repo_dir)).await {
-            if out.status.success() {
+        match run("git", &args, Some(repo_dir)).await {
+            Ok(out) if out.status.success() => {
                 let _ = std::fs::remove_file(&path);
                 return Ok(());
             }
+            Ok(out) => last_word = stderr_tail(&out.stderr),
+            Err(e) => last_word = e,
         }
     }
     Err(format!(
-        "could not apply {what} patch — the tree is not what the patch expects"
+        "could not apply {what} patch — the tree is not what the patch expects{}",
+        if last_word.is_empty() {
+            String::new()
+        } else {
+            format!("; git said: {last_word}")
+        }
     ))
+}
+
+/// A failed subprocess's stderr, trimmed and capped at its LAST 500 characters — git's own
+/// words on a refused apply, small enough to ride inside a verdict error without a page of
+/// context lines. The tail is the half that names the fault; git prints context first.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.trim();
+    const CAP: usize = 500;
+    if text.chars().count() <= CAP {
+        return text.to_string();
+    }
+    format!(
+        "…{}",
+        text.chars().skip(text.chars().count() - CAP).collect::<String>()
+    )
 }
 
 /// The interpreter an instance's own code could actually have run on.
