@@ -74,7 +74,8 @@ pub(super) fn fingerprint<T: Block>(id: &SourceId, text: &T) -> u64 {
 
 impl<T: Block> View<T> {
     /// Her view priced for the cache decision, every block in `cost`: what it holds, what a collapse leaves of it, her
-    /// measured chance of asking for it again at its age, whether it is her newest or her work in hand (never
+    /// measured chance of asking for it again at its age (`Rereads::chance`: none for what no re-request can be
+    /// counted for, which then collapses only to fit), whether it is her newest or her work in hand (never
     /// collapsed but by `Fit`), and whether the engine holds it, against `pricing` and the acts she has held her view
     /// as it was last laid down (her one clock, `crate::rereads`).
     pub fn cached(&self, cost: &dyn Estimate<T>, sources: &[&dyn Source<T>], pricing: Pricing) -> Result<Cached, GrantMismatch> {
@@ -113,7 +114,7 @@ impl<T: Block> View<T> {
             match priced {
                 Some((item, protected, below)) => {
                     let collapsed = below[0].1;
-                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.hazard(rereads.age(item.id())).per_act(), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
+                    items.push(Held { tokens: rung(tokens), collapsed: collapsed.min(rung(tokens)), hazard: rereads.chance(item), guard: if protected { Guard::Protected } else { Guard::Open }, standing });
                     slots.push(Some((event.source.clone(), below)));
                 }
                 None => {

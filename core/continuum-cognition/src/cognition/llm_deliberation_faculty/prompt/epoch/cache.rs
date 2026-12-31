@@ -8,7 +8,7 @@
 use std::collections::HashMap;
 
 use continuum_context::view::Pricing;
-use continuum_sage::decide::cases::start::Action;
+use continuum_sage::decide::cases::start::{Action, Guard};
 
 use super::*;
 
@@ -128,6 +128,8 @@ impl LlmDeliberationFaculty {
                 hold_after = ?pricing.hold.and_then(|hold| hold.at(predicted.holds)),
                 lines = ?pricing.hold,
                 held_acts = situation.acts,
+                unmeasured = situation.items.iter().filter(|item| item.guard == Guard::Open && item.hazard.is_none()).count(),
+                unmeasured_tokens = situation.items.iter().filter(|item| item.guard == Guard::Open && item.hazard.is_none()).map(|item| u64::from(item.tokens)).sum::<u64>(),
                 "her view collapsed from one cut, every block before it laid down again as the engine holds it"
             );
             if let Some(memory) = memory {

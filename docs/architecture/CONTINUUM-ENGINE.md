@@ -611,6 +611,12 @@ window a step while a start shrinks it; residency keeps warm the KV of a context
   every held item and this act's arrivals in order, each with its tokens, its collapsed size (summary, else pointer),
   its age and measured re-read hazard (`rereads`), whether it is protected (her newest, her work in hand), and whether
   it is already sent. A sent item's change re-prefills everything after it; an unsent arrival's costs nothing.
+  The hazard is read only for what a re-request can be counted for (`Rereads::chance`: an observing act with a hashed
+  outcome). Her own thoughts, a change's result and a room's line are never such an occurrence, so they carry none
+  and collapse only when her view must fit, oldest first: the observations' rate (about one re-request in a thousand
+  acts) priced every item whatever it was, so each collapse took her reasoning to pointers with her reads (the M5,
+  2026-12-30: 220 items lowered at once, 127 past their summary, and she began the work she held from its start).
+  What losing a thought costs her is not measured yet; until it is, nothing prices it.
 - **One decision, `continuum_sage::decide::cases::start`**, beside lane and residency. Its action is `Keep` or
   `Collapse { from }`: collapse every collapsible item at or after slot `from` that is worth it. Admission is the same
   action on unsent arrivals (no suffix cost), eviction on sent ones. Envelope: protected items are never collapsed, and
