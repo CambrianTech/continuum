@@ -379,3 +379,45 @@ fn the_previous_owner_prices_a_restore_even_when_not_offered_and_is_forgotten_on
     assert_eq!(price(&mut core, Some(1)), pooled);
     assert_eq!(price(&mut core, Some(2)), ms(247));
 }
+
+// what this catches: admitting a paid 300ms copy for two 28ms steps
+// even though refreshing one peer first leaves room to repay that copy.
+#[test]
+fn a_paid_decoder_uses_a_viable_return_window_without_waiting_forever() {
+    let ms = Duration::from_millis;
+    let active = Mind { on_core: hers(ms(220)), switch_in: hers(ms(120)), ..mind(1, 0) };
+    let peer = Mind { switch_in: hers(ms(100)), ..mind(2, 400) };
+    let paid = Mind {
+        urgency: Urgency::Content, deadline: None, switch_in: hers(ms(300)),
+        step: hers(ms(28)), ..mind(3, 3000)
+    };
+    let mut s = lane::Situation {
+        running: Some(active), ready: vec![peer, paid],
+        batch_width: 1, batch_tokens: 2_048, background_owed: true,
+    };
+    let gate = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)), "make room before restoring");
+    s.running = Some(Mind { on_core: hers(ms(100)), waited: Duration::ZERO, ..peer });
+    s.ready[0] = Mind { waited: ms(200), ..active };
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "now the visit can repay its copy");
+    s.running = Some(active);
+    s.ready[0] = peer;
+    let switches = ms(300 + 120);
+    let price = switches + lane::visit(std::num::NonZeroU32::new(2).expect("two peers"), switches, Urgency::act_bound());
+    let limit = price * 3 + ms(1_000);
+    s.ready[1].waited = limit - Duration::from_nanos(1);
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)), "last chance to refresh the peer");
+    s.ready[1].waited = limit;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "a full share of debt ends the deferral");
+    s.ready[1] = paid;
+    s.ready[0].phase = Phase::Prefill { remaining: 1, at: 0 };
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "prefill cannot be priced as decode");
+    s.ready[0] = peer;
+    s.ready[1].overhead = hers(Duration::MAX / 6);
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "an unrepresentable limit cannot defer");
+    s.ready[1] = Mind { switch_in: hers(ms(1)), ..paid };
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "a pointer switch needs no renewal");
+    s.ready[1] = paid;
+    s.ready.push(Mind { switch_in: hers(ms(160)), ..mind(4, 10) });
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "do not chase an impossible window");
+}

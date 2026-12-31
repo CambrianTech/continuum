@@ -540,6 +540,28 @@ impl Round {
     }
 }
 
+// Before paying for a serial background restore, can refreshing a peer
+// first buy a visit as long as the copy? Reserve both promised steps
+// for every returning decoder. A prefill has a different chunk price.
+fn repayable<K>(s: &Situation<K>, slot: Slot, returning: Round, minimum: Duration) -> bool {
+    let head = &s.ready[slot];
+    let Some(bind) = head.switch_in.measured() else { return false };
+    if s.batch_width != 1 || head.switch_unpriced || bind <= minimum
+        || returning.cost.saturating_add(returning.plain).saturating_add(bind - minimum) > returning.bound
+        || s.running.iter().chain(&s.ready).any(|m| m.deadline.is_some() && m.phase != Phase::Decode)
+    {
+        return false;
+    }
+    // Debt accrues at one share. After the price of entry plus a
+    // circuit, stop deferring for efficiency even if arrivals keep
+    // spoiling that window. The compulsory return check still applies.
+    let Some(peers) = NonZeroU32::new(returning.count.saturating_sub(1)) else { return false };
+    let price = background_price(s, peers, Head::Ready(slot), head);
+    price.checked_mul(returning.count)
+        .and_then(|debt| debt.checked_add(returning.bound))
+        .is_some_and(|limit| head.waited < limit)
+}
+
 /// On a single sequence, spend useful decode time up to the cost of the
 /// bind. A new urgent arrival can interrupt. An urgent stream already
 /// waiting when we started is included in the round like every other peer.
@@ -667,9 +689,13 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                     if let (Phase::Decode, Some((peer, waiter))) = (mind.phase, pressed()) {
                         // A single stream commits to the next decode as well (SecondDue).
                         let step = mind.step.value();
-                        let visit = mind.switch_in.value().saturating_add(if situation.batch_width == 1 { step.saturating_mul(2) } else { step });
+                        let minimum = if situation.batch_width == 1 { step.saturating_mul(2) } else { step };
+                        let bind = mind.switch_in.value();
+                        let visit = bind.saturating_add(minimum);
+                        let too_short = remaining.is_some_and(|(left, resume)| left < bind.saturating_mul(2).saturating_add(resume))
+                            && repayable(situation, slot, returning, minimum);
                         if situation.running.as_ref().is_some_and(|active| active.on_core.measured().is_some())
-                            && waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value())
+                            && (too_short || waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value()))
                             && returning.fits_with_samples()
                             // Allow one bound and one circuit to price an unknown switch.
                             // A priced visit can renew the nearest peer before spending its credit.
