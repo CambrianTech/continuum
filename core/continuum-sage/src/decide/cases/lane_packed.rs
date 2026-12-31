@@ -1,11 +1,13 @@
 //! The lane's decisions as a fixed binary layout (decide::packed; Joel, 2026-11-29: no costly encoding on the thread the
 //! GPU waits on). The lane decides at every Core step, so its log is the largest a node writes: in MessagePack about
-//! 1,350 bytes a decision, walked field by field. Here a mind is 136 fixed bytes, a situation a 16-byte head and its
-//! minds, an outcome 56 bytes; four minds come to 560.
+//! 1,350 bytes a decision, walked field by field. Here a mind is 152 fixed bytes, a situation a 16-byte head and its
+//! minds, a 64-byte outcome head and its physical members.
 //!
 //! A mind: its key (16 bytes), urgency, phase, a flag byte saying which of her four facts that may be absent are present,
 //! a pad byte, a basis word (two bits for each of the six costs her history answered: hers, this Core's, or the
 //! initial), two pad bytes, then fourteen 8-byte fields. An outcome with no bounded mind waiting is its own flag.
+
+mod packed_members;
 
 use std::fmt::Debug;
 use std::time::Duration;
@@ -17,7 +19,7 @@ use super::super::packed::{put_duration, put_f64, put_u64, Bytes, Packed, Unpack
 use super::lane::{self, Action, Lane, Mind, Outcome, Phase, Situation};
 
 /// The bytes one mind takes.
-const MIND: usize = 24 + 14 * 8;
+const MIND: usize = 40 + 14 * 8;
 
 /// A mind's flag bits: which of her facts that may be absent are present.
 const DEADLINE: u8 = 1;
@@ -97,7 +99,8 @@ fn pack_mind<K: Copy + Into<[u8; 16]>>(mind: &Mind<K>, out: &mut Vec<u8>) -> Res
         .into_iter()
         .enumerate()
         .fold(0u16, |word, (at, basis)| word | basis_tag(basis) << (2 * at));
-    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, 0]);
+    out.extend_from_slice(&[urgency_tag(mind.urgency), phase, flags, u8::from(mind.request.is_some())]);
+    out.extend_from_slice(&mind.request.map_or([0; 16], |request| request.0));
     out.extend_from_slice(&bases.to_le_bytes());
     out.extend_from_slice(&[0, 0]);
     put_duration(out, mind.waited)?;
@@ -125,7 +128,9 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
     for byte in &mut key {
         *byte = b.u8()?;
     }
-    let (urgency, phase, flags, _pad) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
+    let (urgency, phase, flags, has_request) = (urgency_of(b.u8()?)?, b.u8()?, b.u8()?, b.u8()?);
+    let request = b.take()?;
+    let request = match has_request { 0 => None, 1 => Some(lane::Request(request)), _ => return Err(Unpackable::Malformed) };
     let bases = u16::from_le_bytes([b.u8()?, b.u8()?]);
     let _pad = (b.u8()?, b.u8()?);
     let has = |bit: u8| flags & bit != 0;
@@ -138,6 +143,7 @@ fn unpack_mind<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Mind<K>, Unpackab
     let unserved = b.u64()?;
     Ok(Mind {
         mind: K::from(key),
+        request,
         urgency,
         waited,
         deadline: has(DEADLINE).then_some(deadline),
@@ -166,11 +172,11 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 7; // full ready count and batch descriptors
+    const VERSION: u16 = 8; // request identity and physical step membership
     /// Initial allocation for the head and a running mind. The frame grows with the offer.
     const SITUATION: usize = 16 + MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.
-    const OUTCOME: usize = 7 * 8;
+    const OUTCOME: usize = 8 * 8 + packed_members::STRIDE;
     const POLICIES: &'static [&'static str] = &["baseline", "need-first", "cost-model", super::super::linear_ucb::NAME, super::lane_least_left::NAME]; // appended: a recorded index keeps its name
     const CONDITIONS: &'static [&'static str] = &[];
 
@@ -196,7 +202,7 @@ where
         }
     }
 
-    fn pack_outcome(o: &Outcome, out: &mut Vec<u8>) -> Result<(), Unpackable> {
+    fn pack_outcome(o: &Outcome<K>, out: &mut Vec<u8>) -> Result<(), Unpackable> {
         let (unbounded, wait, bound) = match o.waited {
             lane::Waited::Nobody => (true, Duration::ZERO, Duration::ZERO),
             lane::Waited::Bounded { wait, bound } => (false, wait, bound),
@@ -209,7 +215,7 @@ where
         put_duration(out, bound)?;
         put_duration(out, o.switching)?;
         put_f64(out, fact(o.served, 0.0));
-        Ok(())
+        packed_members::write(&o.members, out)
     }
 
     fn unpack_situation(b: &mut Bytes<'_>) -> Result<Situation<K>, Unpackable> {
@@ -233,12 +239,13 @@ where
         }
     }
 
-    fn unpack_outcome(b: &mut Bytes<'_>) -> Result<Outcome, Unpackable> {
+    fn unpack_outcome(b: &mut Bytes<'_>) -> Result<Outcome<K>, Unpackable> {
         let flags = b.u64()?;
         let tokens = b.u64()?;
         let (engine, wait, bound, switching) = (b.duration()?, b.duration()?, b.duration()?, b.duration()?);
         let served = b.f64()?;
         Ok(Outcome {
+            members: packed_members::read(b)?,
             tokens: read_measured(flags & 1 != 0, tokens),
             engine,
             waited: if flags & 4 != 0 { lane::Waited::Nobody } else { lane::Waited::Bounded { wait, bound } },
@@ -293,6 +300,7 @@ mod tests {
         let known = |v| Known::new(v, basis);
         Mind {
             mind: Key([n; 16]),
+            request: Some(lane::Request([n; 16])),
             urgency: Urgency::Want,
             waited: Duration::from_millis(100 * u64::from(n)),
             deadline: measured.then_some(Urgency::act_bound()),
@@ -335,7 +343,7 @@ mod tests {
         let back = unpack_issue::<Lane<Key>>(&bytes).expect("test: it reads back"); // expect: packed above
         assert_eq!((back.id, &back.situation, back.verdict, back.policy), (id, &situation, record.verdict, record.policy));
 
-        let outcome = Outcome { tokens: Measured::Value(1_995), engine: Duration::from_millis(1_108), waited: lane::Waited::Nobody, switching: Duration::ZERO, served: Measured::Unmeasured };
+        let outcome = Outcome { members: Vec::new(), tokens: Measured::Value(1_995), engine: Duration::from_millis(1_108), waited: lane::Waited::Nobody, switching: Duration::ZERO, served: Measured::Unmeasured };
         assert_eq!(pack_terminal::<Lane<Key>>(Run(1), id, &outcome, &mut bytes), Ok(()));
         assert_eq!(unpack_terminal::<Lane<Key>>(&bytes), Ok((Run(1), id, outcome)), "no bounded waiter reads back as no bounded waiter");
         for (tag, action) in [(0, Action::Continue), (1, Action::Switch(512)), (2, Action::Batch(lane::Batch::With(300))), (4, Action::Batch(lane::Batch::Peers)), (3, Action::Idle)] {

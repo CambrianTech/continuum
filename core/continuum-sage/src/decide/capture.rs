@@ -168,7 +168,7 @@ pub mod retained {
             self.ring.record(Instant::now(), Event::Issued(Issue { key: Key { run, id: record.id }, situation: situation.clone(), verdict: record.verdict }));
         }
         fn terminal(&self, run: Run, id: DecisionId, outcome: &U::Outcome) {
-            self.ring.record(Instant::now(), Event::Terminal { key: Key { run, id }, outcome: *outcome });
+            self.ring.record(Instant::now(), Event::Terminal { key: Key { run, id }, outcome: outcome.clone() });
         }
     }
 }

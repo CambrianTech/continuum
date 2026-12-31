@@ -6,6 +6,9 @@
 //! It decides at every step, so it allocates nothing past its buffers' high-water mark: actions name ready minds by
 //! slot (their index in `ready`) and a batch by its membership rule; a mind's key is `Copy`.
 
+mod member;
+pub use member::{Member, Request, StepEnd, StepPhase};
+
 use std::fmt::Debug;
 use std::marker::PhantomData;
 use std::num::NonZeroU32;
@@ -88,6 +91,7 @@ pub struct Seen<K> {
 /// ([`Known`]). A learned policy may read more; these are the start.
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Mind<K> {
+    pub request: Option<Request>,
     pub mind: K,
     pub urgency: Urgency,
     /// Ready and waiting for the Core this long.
@@ -331,9 +335,14 @@ impl Waited {
     }
 }
 
+impl<K> Outcome<K> {
+    pub fn members(&self) -> &[Member<K>] { &self.members }
+}
+
 /// What a decision window measured.
-#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct Outcome {
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Outcome<K> {
+    pub members: Vec<Member<K>>,
     pub tokens: Measured<u64>,
     pub engine: Duration,
     /// The longest any ready mind under a bound waited in the window, against her bound.
@@ -580,7 +589,7 @@ pub struct Lane<K>(PhantomData<K>);
 impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
     type Situation = Situation<K>;
     type Action = Action;
-    type Outcome = Outcome;
+    type Outcome = Outcome<K>;
     const NAME: &'static str = "lane";
 
     fn envelope(situation: &Situation<K>, admissible: &mut Vec<Action>) -> Gate<Action> {
@@ -750,7 +759,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
         Gate::Choose
     }
 
-    fn constraint(outcome: &Outcome) -> Option<Violation> {
+    fn constraint(outcome: &Outcome<K>) -> Option<Violation> {
         outcome.waited.overrun().map(|(wait, bound)| Violation { constraint: "a ready mind's wait bound (s)", measured: wait.as_secs_f64(), limit: bound.as_secs_f64() })
     }
 }

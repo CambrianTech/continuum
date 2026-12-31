@@ -730,8 +730,12 @@ mod tests {
         let mind = |n: u8| history.mind(lane::Seen { mind: continuum_persona_engine::persona::PersonaId(Uuid::from_u128(u128::from(n))), urgency: Urgency::Urgent, waited: Duration::from_millis(100 * u64::from(n)), deadline: Some(Urgency::act_bound()), phase: Phase::Decode, held: Duration::ZERO }, continuum_sage::decide::Fraction::HALF);
         let warm = lane::Situation { running: Some(mind(0)), ready: (1..4).map(mind).collect(), batch_width: 1, batch_tokens: 2_048, background_owed: false };
         let (Decided::Act(a, _), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("the lane decides") };
-        let outcome = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
-        assert!(decider.outcome(a, outcome).is_some());
+        let member = lane::Member {
+            stream: mind(2).mind, request: lane::Request([3; 16]), at: 37, phase: lane::StepPhase::Decode,
+            applied: 1, emitted: 1, bound: false, end: lane::StepEnd::Continues,
+        };
+        let outcome = lane::Outcome { members: vec![member], tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
+        assert!(decider.outcome(a, outcome.clone()).is_some());
         frames.0.seal(Instant::now());
 
         let foreign = DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour());
@@ -758,7 +762,7 @@ mod tests {
         Chunk::pack_situation(&warm, &mut situation).expect("test: warm offer"); // expect: same offer captured above
         let issued = issue_bytes::<Chunk>() - Chunk::SITUATION + situation.len();
         assert!(matches!(sizes.as_slice(), [(FrameKind::PackedIssued, a), (FrameKind::PackedIssued, b), (FrameKind::PackedTerminal, t), (FrameKind::PackedIssued, 1), (FrameKind::PackedTerminal, 1)] if a == b && *a == issued && *t == terminal_bytes::<Chunk>()), "{sizes:?}");
-        assert!(matches!(read::<lane::Situation<continuum_persona_engine::persona::PersonaId>, lane::Action, lane::Outcome>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
+        assert!(matches!(read::<lane::Situation<continuum_persona_engine::persona::PersonaId>, lane::Action, lane::Outcome<continuum_persona_engine::persona::PersonaId>>(&class, owner), Err(ReadError::Frame(FrameError::UnknownKind(7)))), "a MessagePack reader refuses packed frames, never misreads them");
     }
 
     // what this catches (Codex on c79ed4ffaf): a process restart (a new sink) or a rebuilt decider whose ids start again

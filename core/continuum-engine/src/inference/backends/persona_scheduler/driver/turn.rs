@@ -73,6 +73,7 @@ pub(super) enum Phase {
 /// Where a turn's time went, for its one probe row.
 #[derive(Default)]
 pub(super) struct Spent {
+    pub(super) service: Option<continuum_sage::decide::cases::lane::Member<PersonaId>>,
     /// Her once-only transitions: first frame started, first native progress.
     pub(super) milestones: transition::Milestones,
     pub(super) reused: usize,

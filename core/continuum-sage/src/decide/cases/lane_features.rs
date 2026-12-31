@@ -92,7 +92,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> Featured<FEATURES, TARGETS> f
         x
     }
 
-    fn measured(outcome: &Outcome) -> Option<[f64; TARGETS]> {
+    fn measured(outcome: &Outcome<K>) -> Option<[f64; TARGETS]> {
         let engine = outcome.engine.as_secs_f64();
         let served = outcome.served.value()?;
         (engine > 0.0).then(|| [served / engine, outcome.waited.share()])

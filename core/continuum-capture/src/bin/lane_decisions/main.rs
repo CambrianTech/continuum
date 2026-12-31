@@ -15,7 +15,7 @@ use continuum_sage::decide::capture::{at_cutoff, Standing};
 use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
 use continuum_sage::decide::{Basis, Known, Measured};
 
-type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome>;
+type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome<PersonaId>>;
 
 fn ms(d: Duration) -> String {
     format!("{:.0}", d.as_secs_f64() * 1_000.0)
@@ -60,7 +60,7 @@ fn verdict(v: &RecordedVerdict<Action>) -> String {
     }
 }
 
-fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outcome) -> String {
+fn describe(issue: &RecordedIssue<Situation<PersonaId>, Action>, outcome: &Outcome<PersonaId>) -> String {
     let mut lines = vec![format!(
         "  decision {}/{} by {}: {} -> {} tokens, {}, engine {} ms, switching {} ms, background {}",
         issue.run,

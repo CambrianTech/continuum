@@ -1,6 +1,24 @@
 //! One step of a turn: her checkpoints, a prefill chunk or a decoded token.
 
 use super::*;
+use continuum_sage::decide::cases::lane::{Member, Request, StepPhase};
+
+impl Turn {
+    /// Take the entry position before sampling, rollback or completion changes the turn.
+    pub(super) fn entering(&mut self, bound: bool) {
+        let (phase, at) = match self.phase {
+            Phase::Waiting => return, // no native step before resume identifies the position
+            Phase::Prefilling { pos } => (StepPhase::Prefill, pos),
+            Phase::Decoding { pos, .. } => (StepPhase::Decode, usize::from(pos)),
+        };
+        self.spent.service = Some(Member {
+            stream: self.id, request: Request(*self.req.request.as_uuid().as_bytes()), bound,
+            phase, at: at as u64, applied: 0, emitted: 0,
+            end: continuum_sage::decide::cases::lane::StepEnd::Continues,
+        });
+    }
+}
+
 use crate::inference::engine_time::Work;
 use super::history::Keep;
 use std::num::NonZeroU32;
@@ -20,6 +38,7 @@ impl Driver<'_, '_> {
         }
         let from = self.engine.active();
         let switched = from != Some(turn.id);
+        let newly_bound = switched && !self.is_bound(turn.id);
         if switched {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.tenure())?;
@@ -46,6 +65,7 @@ impl Driver<'_, '_> {
                 self.transition(turn, started);
             }
         }
+        turn.entering(newly_bound);
         let stepping = Instant::now();
         let before = turn.phase;
         let (advanced, decoding, prefill_from, at) = match std::mem::replace(&mut turn.phase, Phase::Waiting) { // at: where the step begins
@@ -84,6 +104,9 @@ impl Driver<'_, '_> {
             (Some(from), Phase::Decoding { .. }) => turn.rows.saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
+        if let Some(member) = &mut turn.spent.service {
+            if !decoding && advanced.is_ok() { member.applied = tokens as u64; }
+        }
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
         self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
         self.watch_compute(&super::compute_watch::Landed { mind: turn.id, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, at: at as u64, switched });
@@ -373,6 +396,7 @@ impl Driver<'_, '_> {
         let landing = Instant::now();
         self.engine.settle()?;
         turn.spent.gpu += landing.elapsed();
+        if let Some(member) = &mut turn.spent.service { member.applied = 1; }
         self.after_decode(turn, pos, generated)
     }
 
@@ -392,6 +416,7 @@ impl Driver<'_, '_> {
             None => {}
         }
         // The token goes to Emit (text, stop sequences, her caller) and the engine goes on.
+        if let Some(member) = &mut turn.spent.service { member.emitted = 1; }
         self.emit.send(emit::Out::Token { answer: turn.answer, token });
         let generated = generated + 1;
         if generated >= turn.req.max_tokens {

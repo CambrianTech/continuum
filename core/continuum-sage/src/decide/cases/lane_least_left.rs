@@ -68,6 +68,7 @@ mod tests {
 
     fn mind(id: u8, left: u64, step: Duration, switch: Duration) -> Mind<u8> {
         Mind {
+            request: None,
             mind: id,
             urgency: Urgency::Want,
             waited: Duration::ZERO,

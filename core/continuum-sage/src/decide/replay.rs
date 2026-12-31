@@ -37,7 +37,7 @@ pub fn replay<'r, U: UseCase>(recorded: impl IntoIterator<Item = (&'r U::Situati
         let (situation, record) = recorded[index];
         if is_outcome {
             if replayed[index].chosen == record.action() {
-                replayed[index].outcome = record.outcome;
+                replayed[index].outcome = record.outcome.clone();
                 policy.learn(record);
             }
             continue;

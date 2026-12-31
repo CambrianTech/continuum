@@ -152,6 +152,7 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     situation: Situation<K>,
     open: Option<Open>,
     /// Tokens the Core moved since the open decision: its outcome's throughput.
+    members: Vec<lane::Member<K>>,
     moved: u64,
     /// Of the time since the open decision, what bringing a mind in took.
     switching: Duration,
@@ -181,6 +182,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             history: LaneHistory::new(Views::default()),
             situation: Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
             open: None,
+            members: Vec::new(), // cold: created with the lane, each closed slot returns its buffer on reuse
             moved: 0,
             switching: Duration::ZERO,
             dreams: Debt::default(),
@@ -341,6 +343,11 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.history.observe(observation);
     }
 
+    /// One participant in this physical step, including zero progress.
+    pub fn member(&mut self, member: lane::Member<K>) {
+        if self.open.is_some() { self.members.push(member); }
+    }
+
     /// A new step's offer begins: no mind offered yet.
     pub fn begin(&mut self, owner: Option<K>) {
         self.owner = owner;
@@ -350,7 +357,13 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
 
     /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot.
     pub fn offer(&mut self, seen: Seen<K>, running: bool) {
-        let mind = self.history.mind_from(seen, Fraction::HALF, self.owner);
+        self.offer_request(seen, running, None);
+    }
+
+    /// Bind the offer to the actual request before its slot can be reused.
+    pub fn offer_request(&mut self, seen: Seen<K>, running: bool, request: Option<lane::Request>) {
+        let mut mind = self.history.mind_from(seen, Fraction::HALF, self.owner);
+        mind.request = request;
         if running {
             self.situation.running = Some(mind);
         } else {
@@ -374,7 +387,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             self.dreams.pays(engine);
         }
         let switching = std::mem::take(&mut self.switching);
-        let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
+        let outcome = lane::Outcome { members: std::mem::take(&mut self.members), tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
         if self.decider.outcome(id, outcome).is_none() {
             continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
         }
@@ -416,7 +429,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let sharing = head.zip(NonZeroU32::new(acts as u32)); // usize to u32: minds on one node
         let head_rows = sharing.map(|((at, mind), acts)| (at, owed_time >= lane::background_price(situation, acts, at, mind) && !owed_time.is_zero(), mind.rows_within(owed_time, situation.batch_tokens)));
         situation.background_owed = head_rows.is_some_and(|(_, owed, _)| owed);
-        let (id, action) = match self.decider.decide(&self.situation, &[]) {
+        let (id, action) = match self.decider.decide_reusing(&self.situation, &[], |mut old| {
+            old.members.clear();
+            self.members = old.members;
+        }) {
             Decided::Act(id, action) => (id, action),
             Decided::Defer(..) | Decided::Full { .. } => {
                 continuum_base::probe!(class = "persona.lane.undecided", "the lane answered no action: the oldest turn steps");
@@ -844,6 +860,8 @@ mod tests {
         core.batch_carries(NonZeroU32::new(2048).expect("a batch")); // expect: a nonzero literal
         core
     }
+
+    mod service;
 
     /// One decision at `millis` with `turn` running and `waiting` learning jobs queued.
     fn stepped(core: &mut LaneCore<u8>, turn: Seen<u8>, millis: u64, waiting: usize) {

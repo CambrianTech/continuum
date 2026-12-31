@@ -167,6 +167,16 @@ mod read_cost;
 mod resume;
 mod intake;
 mod step;
+use continuum_sage::decide::cases::lane::StepEnd;
+
+fn step_end(step: &Result<Advanced, TurnError>) -> StepEnd {
+    match step {
+        Ok(Advanced::Continues) => StepEnd::Continues,
+        Ok(Advanced::Done { .. }) => StepEnd::Done,
+        Err(TurnError::CallerReleased) => StepEnd::Withdrawn,
+        Err(_) => StepEnd::Failed,
+    }
+}
 mod batch_step;
 mod facts;
 mod switch;
@@ -625,6 +635,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 let mut failed = None;
                 let mut carried = Vec::new();
                 for (at, outcome) in outcomes {
+                    if !outcome.as_ref().is_err_and(|why| why.device_failed()) {
+                        driver.lane.credit(&mut turns[at], step_end(&outcome));
+                    }
                     match outcome {
                         Ok(Advanced::Continues) => {
                             driver.stepped_since_recovery();
@@ -645,6 +658,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some((recover::Recovery::Up(why), reason)) => Some(format!("{reason}; {why}")),
                     Some((recover::Recovery::Resumed, _)) | None => None,
                 };
+                for at in carried {
+                    driver.lane.credit(&mut turns[at], if failed.is_some() { StepEnd::Failed } else { StepEnd::Retry });
+                }
                 ended.sort_by(|a, b| b.0.cmp(&a.0));
                 for (at, ending) in ended {
                     driver.end(turns.remove(at), ending);
@@ -667,14 +683,18 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
             Ok(arrival::Admit::Waits) => continue,
             Err(refused) => Err(refused),
         };
+        if !advanced.as_ref().is_err_and(|why| why.device_failed()) {
+            driver.lane.credit(&mut turns[index], step_end(&advanced));
+        }
         let ending = match advanced {
             Ok(Advanced::Continues) => {
                 driver.stepped_since_recovery();
                 continue;
             }
             Ok(Advanced::Done { tokens_generated, end, held }) => Ending::Answered { tokens_generated, end, held },
-            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => continue, // cold: only a device failure, which ends or recovers the incarnation
+            Err(refused) if refused.device_failed() && matches!(driver.recover_from_failure(&mut turns, &[index], &refused.to_string()), recover::Recovery::Resumed) => { driver.lane.credit(&mut turns[index], StepEnd::Retry); continue; } // cold: only a device failure, which ends or recovers the incarnation
             Err(refused) if refused.device_failed() => {
+                driver.lane.credit(&mut turns[index], StepEnd::Failed);
                 // The device refuses every later step on this context: end this incarnation, with why, rather
                 // than refuse each turn after it. Serving recreates the engine and resumes every mind from what
                 // her checkpoints kept (`InProcessEngine::serve`).

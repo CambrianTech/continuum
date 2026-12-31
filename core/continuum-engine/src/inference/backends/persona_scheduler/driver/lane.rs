@@ -121,6 +121,13 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    pub(super) fn credit(&mut self, turn: &mut Turn, end: lane::StepEnd) {
+        if let Some(mut member) = turn.spent.service.take() {
+            member.end = end;
+            self.core.member(member);
+        }
+    }
+
     /// The lane running the algorithm registered as `algorithm`; refused when no such one exists.
     pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
@@ -347,10 +354,10 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                lanes.core.offer(seen(turn, holding), true);
+                lanes.core.offer_request(seen(turn, holding), true, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
                 continue;
             }
-            lanes.core.offer(seen(turn, holding), false);
+            lanes.core.offer_request(seen(turn, holding), false, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
             lanes.slots.push(index);
         }
         let closed = lanes.core.decide(lanes.origin.elapsed(), learning_waiting);

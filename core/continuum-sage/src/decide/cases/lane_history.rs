@@ -388,6 +388,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         };
         Mind {
             mind: seen.mind,
+            request: None,
             urgency: seen.urgency,
             waited: seen.waited,
             deadline: seen.deadline,
