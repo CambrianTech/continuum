@@ -260,10 +260,10 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario
 }
 
 /// The 5090's directed camera run of 2026-12-31 (Codex's sealed capture 8686): one viewer, four scenes about 200 s
-/// apart. Source offsets and her Ready delays are Codex's, in ms from the run's source clock; her first frame landed
-/// as 2,944 native rows and the frame of her second read as 283 (read as the third scene's: it was consumed at
-/// +587.8 s, after the third was sent and before the fourth). The second and fourth scenes' rows were not measured and
-/// stay unpriced, and no tool-syntax spans were kept, so an append here is a lower bound. Her first turn was ready at
+/// apart. Source offsets and her Ready delays are Codex's, in ms from the run's source clock. A frame's own rows were
+/// not kept: what the node recorded for a read (2,944 rows, then 283) is its whole visual walk with the text after the
+/// image, the cost of the original read and not of appending the frame alone. So every scene's rows are unmeasured and
+/// unpriced until the physical rows are recovered, and no tool-syntax spans were kept, so an append here is a lower bound. Her first turn was ready at
 /// source +147.564 s (admitted at +147.777 s having waited 213 ms, to the millisecond): the anchor that places the
 /// source clock on the record's.
 pub fn directed_5090_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario, NotThisRun> {
@@ -280,7 +280,7 @@ pub fn directed_5090_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scen
         rows,
         prep: Measured::Value(Duration::from_millis(ready)),
     };
-    let sent = [(8_770, 6_032, Measured::Value(2_944)), (209_136, 506, Measured::Unmeasured), (409_468, 509, Measured::Value(283)), (609_754, 505, Measured::Unmeasured)];
+    let sent = [(8_770, 6_032, Measured::Unmeasured), (209_136, 506, Measured::Unmeasured), (409_468, 509, Measured::Unmeasured), (609_754, 505, Measured::Unmeasured)];
     Ok(Scenario {
         arrival: Arrival::Recorded,
         delivery: super::delivery::Delivery::TurnEnd,
