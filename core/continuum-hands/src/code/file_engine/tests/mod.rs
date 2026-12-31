@@ -996,3 +996,5 @@
 
 mod filesystem;
 mod refusal_hint;
+
+mod batch;

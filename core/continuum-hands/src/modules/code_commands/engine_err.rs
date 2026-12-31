@@ -12,6 +12,9 @@ pub(super) fn engine_err(e: crate::code::file_engine::FileEngineError) -> Comman
         E::Security(_) => CommandError::Denied(said),
         E::NotFound(_) => CommandError::NotFound(said),
         E::EditFailed(_) => CommandError::Invalid(said),
+        // A batch overlap is a "fix your call" too: the spans name where, re-anchor one edit and
+        // resend. Never a substrate fault.
+        E::EditConflict { .. } => CommandError::Invalid(said),
         E::Io(_) => CommandError::Internal(said),
     }
 }

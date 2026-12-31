@@ -183,70 +183,281 @@ pub(super) fn apply_edit(content: &str, edit_mode: &EditMode) -> Result<String, 
             result.push_str(new_content);
             Ok(result)
         }
-        EditMode::Batch { edits } => {
-            // Iteratively flatten all nested batches into leaf edits.
-            let mut leaves: Vec<(&EditMode, u32)> = Vec::new();
-            let mut stack: Vec<&[EditMode]> = vec![edits];
+        EditMode::Batch { edits } => apply_batch(content, edits),
+    }
+}
 
-            while let Some(slice) = stack.pop() {
-                for edit in slice.iter().rev() {
-                    match edit {
-                        EditMode::Batch { edits } => stack.push(edits),
-                        other => leaves.push((other, edit_start_line(other))),
-                    }
-                }
-            }
+/// One leaf edit resolved against the ORIGINAL content: a half-open byte range plus its replacement.
+/// `line_rebuilt` marks LineRange/InsertAt — the two kinds whose single-edit form preserves a file's
+/// trailing-newline state by popping one trailing newline when the original had none (Append and
+/// SearchReplace never did), so a batch reproduces each kind's own rule instead of inventing one.
+struct ResolvedEdit {
+    start: usize,
+    end: usize,
+    replacement: String,
+    line_rebuilt: bool,
+}
 
-            // Sort by start line descending so applying bottom-to-top doesn't shift positions of remaining edits.
-            let mut sorted = leaves.clone();
-            sorted.sort_by(|a, b| b.1.cmp(&a.1));
+/// The file as she read it: its content plus the line map resolution needs. What travels together is
+/// one struct (contract_shape's advice), so no resolver signature carries a loose primitive pair.
+struct FileAsRead<'a> {
+    content: &'a str,
+    line_starts: Vec<usize>,
+    total: usize,
+}
 
-            // Validate no overlapping ranges on the ORIGINAL content.
-            for i in 0..sorted.len() {
-                for j in (i + 1)..sorted.len() {
-                    let a_range = edit_line_range(sorted[i].0, content);
-                    let b_range = edit_line_range(sorted[j].0, content);
-                    if let (Some(a), Some(b)) = (a_range, b_range) {
-                        if ranges_overlap(&a, &b) {
-                            return Err(FileEngineError::EditFailed(format!(
-                                "Overlapping edits in batch: line range {:?} overlaps with {:?}",
-                                a, b
-                            )));
-                        }
-                    }
-                }
-            }
+/// Why one leaf could not be resolved against the file as read: text for HER to correct, which the
+/// caller wraps with the edit's number and mode into a FileEngineError. Internal plumbing between the
+/// private resolvers — nothing outside this module matches on it, so it carries no facts of its own.
+struct Unresolvable(String);
 
-            // Apply sequentially bottom-to-top.
-            sorted.into_iter().map(|(edit, _)| edit).try_fold(content.to_string(), |text, edit| apply_edit(&text, edit))
+/// A batch applies against the file as it was READ (card d3aa8219, design by Fable 2026-12-29): every
+/// leaf edit resolves — against the ORIGINAL content — into a byte range plus its replacement; overlapping
+/// ranges are refused naming both edits; the result is spliced once. No edit shifts under another, so each
+/// means what it meant when she wrote it whatever order the batch lists them in, and any refusal leaves the
+/// file untouched (the caller writes nothing on Err).
+///
+/// What this replaces: sequential application against shifting line numbers — the defect the card names.
+/// The bottom-to-top order that came before traded one corruption for another (it broke a batch's own
+/// order-dependence), gave edits without a line anchor a made-up position (`_ => 1`), and underflowed
+/// `line - 1` for an InsertAt at line 0.
+fn apply_batch(content: &str, edits: &[EditMode]) -> Result<String, FileEngineError> {
+    // Byte offset of each line's first byte. A trailing newline does not start a new line (the same rule
+    // `str::lines` uses), so an unterminated last line ends at content.len().
+    let mut line_starts: Vec<usize> = vec![0];
+    for (at, b) in content.bytes().enumerate() {
+        if b == b'\n' && at + 1 < content.len() {
+            line_starts.push(at + 1);
         }
     }
-}
+    let file = FileAsRead { content, line_starts, total: content.lines().count() };
 
-/// Extract the start-line position of a non-batch edit.
-fn edit_start_line(edit: &EditMode) -> u32 {
-    match edit {
-        EditMode::LineRange { start_line, .. } => *start_line,
-        EditMode::InsertAt { line, .. } => *line,
-        _ => 1, // SearchReplace/Search and Append have no line anchor; sort first.
+    // Resolve every leaf against the ORIGINAL before any byte moves: an Err here means nothing is spliced.
+    let mut resolved: Vec<ResolvedEdit> = Vec::new();
+    resolve_leaves(&file, edits, &mut resolved)?;
+
+    // Order for splicing AND refusing: by start; at an equal start a zero-width insert goes before any
+    // range starting there ("insert at line N" means before line N); ties keep written order (stable).
+    resolved.sort_by(|a, b| {
+        a.start
+            .cmp(&b.start)
+            .then(((a.end == a.start) as u8).cmp(&((b.end == b.start) as u8)))
+    });
+
+    // Refuse overlapping spans. Sorted by start, adjacent pairs are all that can overlap: if every pair
+    // passes (one end never runs past the next start), no later edit starts inside an earlier one.
+    for pair in resolved.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        if a.end > b.start {
+            // Typed, not prose: the caller can match the conflict and re-anchor. The spans are lines of
+            // the file AS READ — what she can act on; an internal byte offset is not.
+            let span = |e: &ResolvedEdit| {
+                let last = if e.end > e.start { e.end - 1 } else { e.end };
+                (line_at(content, e.start), line_at(content, last))
+            };
+            return Err(FileEngineError::EditConflict { first_lines: span(a), second_lines: span(b) });
+        }
     }
-}
 
-/// Extract the (start_line, end_line) range of a non-batch edit on the original content.
-fn edit_line_range(edit: &EditMode, _content: &str) -> Option<(u32, u32)> {
-    match edit {
-        EditMode::LineRange { start_line, end_line, .. } => Some((*start_line, *end_line)),
-        EditMode::InsertAt { line, .. } => Some((*line, *line - 1)), // insert is a zero-width range
-        _ => None, // SearchReplace and Append don't use line ranges.
+    // Splice once: copy the untouched bytes and emit each replacement where the original said it goes.
+    let mut out = String::with_capacity(content.len());
+    let mut cursor = 0usize;
+    for edit in &resolved {
+        out.push_str(&content[cursor..edit.start]);
+        out.push_str(&edit.replacement);
+        if edit.end > cursor {
+            cursor = edit.end;
+        }
     }
+    out.push_str(&content[cursor..]);
+
+    // Trailing-newline preservation, exactly as the single LineRange/InsertAt arms do it: a file that did
+    // not end in a newline does not gain one from an edit that rebuilt its tail. Append and SearchReplace
+    // never popped, so they do not here (their edits carry line_rebuilt = false).
+    if !content.ends_with('\n')
+        && out.ends_with('\n')
+        && resolved.iter().any(|e| e.line_rebuilt && e.end == content.len())
+    {
+        out.pop();
+    }
+    Ok(out)
 }
 
-/// Check whether two inclusive-exclusive line ranges overlap.
-fn ranges_overlap(a: &(u32, u32), b: &(u32, u32)) -> bool {
-    // Both are (start, end) pairs where end can be past EOF for inserts.
-    let a_start = if a.1 < a.0 { 0 } else { a.0 }; // zero-width insert
-    let b_start = if b.1 < b.0 { 0 } else { b.0 };
-    (a_start <= b.0 && a.0 > b_start) || (b_start <= a.0 && b.0 > a_start)
+/// Flatten nested batches (written order) and resolve every leaf against the ORIGINAL content. The match
+/// is exhaustive over the five modes — no wildcard arm, so a mode added later fails to compile here
+/// instead of defaulting to something. Each leaf's `order` is its position in this flattened sequence:
+/// what a refusal names when it says which edit.
+fn resolve_leaves(
+    file: &FileAsRead<'_>,
+    edits: &[EditMode],
+    out: &mut Vec<ResolvedEdit>,
+) -> Result<(), FileEngineError> {
+    for edit in edits {
+        match edit {
+            EditMode::Batch { edits } => resolve_leaves(file, edits, out)?,
+            EditMode::LineRange { start_line, end_line, new_content } => {
+                let order = out.len() + 1;
+                match resolve_line_range(file, *start_line, *end_line, new_content) {
+                    Ok(resolved_edit) => out.push(resolved_edit),
+                    Err(detail) => return Err(batch_refusal(format!("#{order} (line_range): {}", detail.0))),
+                }
+            }
+            EditMode::SearchReplace { search, replace, all } => {
+                let order = out.len() + 1;
+                match resolve_search_replace(file, search, replace, *all) {
+                    Ok(ranges) => out.extend(ranges),
+                    Err(detail) => return Err(batch_refusal(format!("#{order} (search_replace): {}", detail.0))),
+                }
+            }
+            EditMode::InsertAt { line, content: inserted } => {
+                let order = out.len() + 1;
+                match resolve_insert_at(file, *line, inserted) {
+                    Ok(resolved_edit) => out.push(resolved_edit),
+                    Err(detail) => return Err(batch_refusal(format!("#{order} (insert_at): {}", detail.0))),
+                }
+            }
+            EditMode::Append { content: added } => {
+                out.push(resolve_append(file.content, added));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Resolve one LineRange against the original: a byte range covering lines start..=end through their
+/// terminators, or a zero-width range at start when end < start (a pure insert before line N). The same
+/// clamping and inversion laws as the single arm. An Err is the bare detail; the caller names the edit.
+fn resolve_line_range(
+    file: &FileAsRead<'_>,
+    start_line: u32,
+    end_line: u32,
+    new_content: &str,
+) -> Result<ResolvedEdit, Unresolvable> {
+    let total = file.total;
+    if start_line == 0 || start_line > total as u32 + 1 {
+        return Err(Unresolvable(format!("start_line {start_line} out of range (1-{})", total + 1)));
+    }
+    // end_line past EOF is the universal "to end of file" idiom — clamp, as the single arm does.
+    let end = end_line.min(total as u32);
+    if end + 1 < start_line {
+        return Err(Unresolvable(format!("end_line {end_line} is below start_line {start_line} (inverted range)")));
+    }
+    let start_byte = if start_line <= total as u32 {
+        file.line_starts[(start_line - 1) as usize]
+    } else {
+        file.content.len() // an insert past the last line lands at EOF
+    };
+    let end_byte = if end >= start_line {
+        // Cover the replaced lines through their terminators.
+        let last = (end - 1) as usize;
+        if last + 1 < file.line_starts.len() { file.line_starts[last + 1] } else { file.content.len() }
+    } else {
+        start_byte // an empty range is a pure insert before start_line
+    };
+    let mut replacement = String::new();
+    if !new_content.is_empty() {
+        replacement.push_str(new_content);
+        if !replacement.ends_with('\n') {
+            replacement.push('\n');
+        }
+    }
+    Ok(ResolvedEdit { start: start_byte, end: end_byte, replacement, line_rebuilt: true })
+}
+
+/// Resolve one SearchReplace against the original: every match becomes its own range. Missing text is
+/// the same miss report the single edit gives; an ambiguous anchor without all=true refuses there too —
+/// applying to the first would be a guess. (The indent-tolerant fallback stays out of batches: it
+/// rewrites whole files, which is not what a resolved byte range can do.) An Err is the bare detail;
+/// the caller names the edit.
+fn resolve_search_replace(
+    file: &FileAsRead<'_>,
+    search: &str,
+    replace: &str,
+    all: bool,
+) -> Result<Vec<ResolvedEdit>, Unresolvable> {
+    let content = file.content;
+    if search.is_empty() {
+        return Err(Unresolvable("empty search text".to_string()));
+    }
+    let sites: Vec<usize> = content.match_indices(search).map(|(at, _)| at).collect();
+    if sites.is_empty() {
+        // The same miss report the single edit gives — near-miss line numbers, never silence.
+        return Err(Unresolvable(search_miss_report(content, search)));
+    }
+    if !all && sites.len() > 1 {
+        // An ambiguous anchor is a guess too — the same law the single SearchReplace arm holds.
+        let shown: Vec<String> = sites
+            .iter()
+            .map(|at| (content[..*at].matches('\n').count() + 1).to_string())
+            .collect();
+        return Err(Unresolvable(format!(
+            "SEARCH TEXT matches {} locations verbatim (starting at lines {}) — applying to the first would be a guess; include more surrounding lines so the anchor is unique, or pass all=true to change every occurrence on purpose",
+            sites.len(),
+            shown.join(", ")
+        )));
+    }
+    Ok(sites
+        .into_iter()
+        .map(|start| ResolvedEdit {
+            start,
+            end: start + search.len(),
+            replacement: replace.to_string(),
+            line_rebuilt: false,
+        })
+        .collect())
+}
+
+/// Resolve one InsertAt against the original: a zero-width range at the byte before which she inserts.
+/// An Err is the bare detail; the caller names the edit.
+fn resolve_insert_at(
+    file: &FileAsRead<'_>,
+    line: u32,
+    inserted: &str,
+) -> Result<ResolvedEdit, Unresolvable> {
+    if line == 0 {
+        // Refused here as in the single edit — and with no `line - 1` anywhere near a u32 underflow.
+        return Err(Unresolvable("line 0 is invalid — lines are 1-based".to_string()));
+    }
+    // A line past EOF means "append at the end" (the same idiom as the single edit): clamp.
+    let at = line.min(file.total as u32 + 1);
+    let pos = if at <= file.total as u32 { file.line_starts[(at - 1) as usize] } else { file.content.len() };
+    // An insert landing right after an unterminated last line needs its own separator: the splice
+    // preserves the file's bytes instead of re-joining lines with newlines.
+    let mut replacement = String::new();
+    if pos == file.content.len() && !file.content.is_empty() && !file.content.ends_with('\n') {
+        replacement.push('\n');
+    }
+    let mut inserted_text = String::from(inserted);
+    if !inserted_text.ends_with('\n') {
+        inserted_text.push('\n');
+    }
+    replacement.push_str(&inserted_text);
+    Ok(ResolvedEdit { start: pos, end: pos, replacement, line_rebuilt: true })
+}
+
+/// Resolve one Append against the original: a zero-width range at EOF. The single Append arm never
+/// popped a trailing newline and added no terminator after its text; neither does this.
+fn resolve_append(content: &str, added: &str) -> ResolvedEdit {
+    let mut replacement = String::new();
+    if !content.ends_with('\n') && !content.is_empty() {
+        replacement.push('\n');
+    }
+    replacement.push_str(added);
+    ResolvedEdit { start: content.len(), end: content.len(), replacement, line_rebuilt: false }
+}
+
+/// A batch refusal that says which edit and why, and states the one fact she needs after a refusal:
+/// nothing was changed. These are dead ends for her to correct, not outcomes for a caller to match;
+/// the overlap conflict IS typed ([`FileEngineError::EditConflict`]) because a caller can act on it.
+fn batch_refusal(detail: String) -> FileEngineError {
+    let message = format!("{detail} — the batch changed nothing");
+    FileEngineError::EditFailed(message)
+}
+
+/// The 1-based line a byte offset falls on. An offset at content.len() after a trailing newline names
+/// the phantom line after EOF — an append's position, per [`FileEngineError::EditConflict`]'s contract.
+fn line_at(content: &str, at: usize) -> u32 {
+    (content[..at].matches('\n').count() + 1) as u32
 }
 
 /// Simple reverse diff application.

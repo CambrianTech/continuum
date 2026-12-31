@@ -118,10 +118,11 @@ pub enum EditMode {
     },
     /// Append content to end of file.
     Append { content: String },
-    /// Several edits applied together, each to the result of the one before, and checked once on
-    /// the final result: all land or none does. For a fix that is only valid whole (move a brace,
-    /// rename at two sites), whose halves would each be refused as unparseable (Benchy on the M5,
-    /// 2026-11-11: ~25 minutes of refused halves moving one closing brace).
+    /// Several edits applied together against the file AS SHE READ IT — never against the result of
+    /// the one before: every leaf resolves to a span of the original, overlapping spans are refused
+    /// naming both (typed: `FileEngineError::EditConflict`), and all land or none does. For a fix that
+    /// is only valid whole (move a brace, rename at two sites), whose halves would each be refused as
+    /// unparseable (Benchy on the M5, 2026-11-11: ~25 minutes of refused halves moving one closing brace).
     Batch { edits: Vec<EditMode> },
 }
 

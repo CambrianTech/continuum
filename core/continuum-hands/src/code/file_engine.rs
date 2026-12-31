@@ -54,6 +54,15 @@ pub enum FileEngineError {
     Io(std::io::Error),
     NotFound(String),
     EditFailed(String),
+    /// Two edits in one batch resolve to overlapping regions of the file AS READ;
+    /// nothing lands. Typed, not prose: the caller can match the conflict and
+    /// re-anchor. The facts are 1-based inclusive line spans (of the file as read)
+    /// of the two conflicting edits; a zero-width edit reports its insertion-point
+    /// line twice, and an append reports the phantom line after EOF.
+    EditConflict {
+        first_lines: (u32, u32),
+        second_lines: (u32, u32),
+    },
 }
 
 impl std::fmt::Display for FileEngineError {
@@ -63,6 +72,13 @@ impl std::fmt::Display for FileEngineError {
             Self::Io(e) => write!(f, "I/O: {}", e),
             Self::NotFound(path) => write!(f, "File not found: {}", path),
             Self::EditFailed(msg) => write!(f, "Edit failed: {}", msg),
+            Self::EditConflict { first_lines, second_lines } => write!(
+                f,
+                "Edit failed: two edits in this batch overlap — lines {}-{} and lines {}-{} of \
+                 the file as you read it. Nothing was changed; re-read the region and move one \
+                 edit's anchor so the two cover different lines.",
+                first_lines.0, first_lines.1, second_lines.0, second_lines.1
+            ),
         }
     }
 }
