@@ -130,6 +130,32 @@ impl Kimi {
     }
 }
 
+// what this catches: a mind who chose to sleep, woken every few seconds by other citizens' act receipts and
+// passing again in the same words (the M5, 2026-12-31 15:04-16:04Z: 49 of 134 engine turns, three streams each at
+// one length). A receipt is a trace for whoever reads the room, known by its header: it is not news that ends her
+// rest, and not a line she has not read. A line said to the room still reaches her.
+#[tokio::test]
+async fn another_citizens_act_receipt_does_not_end_her_sleep() {
+    // her own id: minds are one per id in a process, and other tests here run beside this one
+    let kimi = Kimi::start(Uuid::from_u128(0x51));
+    kimi.tell(Sensed::TurnEnded(crate::persona::perception_region::TurnEnd::Slept)).await;
+    kimi.settled().await;
+    assert_eq!(kimi.calling_now(), None, "she slept: nothing calls her");
+
+    let mut receipt = speech(ROOM_A, PEER, "⚙ code/read src/lib.rs ✓");
+    continuum_airc_protocol::LineKind::Receipt.declare(&mut receipt);
+    let told = heard(receipt, 1);
+    assert!(matches!(&told, Sensed::Heard(event) if event.value.0.fed == Fed::Receipt), "a receipt by its header, never its glyph");
+    kimi.tell(told).await;
+    kimi.settled().await;
+    assert_eq!(kimi.calling_now(), None, "a peer's trace of work is not news to her");
+    assert_eq!(kimi.unread(ROOM_A), Some(0), "and not a line she has not read");
+
+    kimi.tell(heard(speech(ROOM_A, PEER, "the parser is done"), 2)).await;
+    kimi.settled().await;
+    assert!(kimi.calling_now().is_some(), "a line said to the room reaches her");
+}
+
 // what this catches: the one feed's contract, now on her senses worker. A line in a room she is
 // not in reaches nothing; a human's line in her room calls her (Addressed); a typed PASS on her
 // held card from another peer is a board change that calls her (the 2026-10-04 defect: a PASS

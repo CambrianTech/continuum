@@ -23,6 +23,9 @@ use crate::cognition::conversation::salience::BoardChange;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Fed {
     Speech,
+    /// A citizen's trace of her own work, by its header ([`continuum_airc_protocol::LineKind::Receipt`]): in the
+    /// room's transcript for whoever reads it, never news to a mind.
+    Receipt,
     Board(BoardChange),
     /// A work fact the mind does not yet render as a board change.
     OtherWork(String),
@@ -49,8 +52,8 @@ pub struct Worked {
 /// Where every room's work events are said: a topic on the node's bus.
 pub const WORK: TopicName = TopicName("node/work");
 
-/// Classify once: a typed work fact first, else speech if the event is a room line, else not
-/// perception. Pure.
+/// Classify once: a typed work fact first, else a room line by what its publisher declared it (spoken, or a
+/// receipt of her own work), else not perception. Pure.
 pub fn classify(event: &TranscriptEvent) -> Fed {
     taken(event).0
 }
@@ -67,7 +70,10 @@ fn taken(event: &TranscriptEvent) -> (Fed, Option<airc_work::WorkEvent>) {
         Ok(Some(work)) => fed_of(Ok(work)),
         Err(reason) => Fed::NotPerception(reason),
         Ok(None) => match crate::cognition::conversation::room_event::room_content_from_event(event) {
-            Ok(_) => Fed::Speech,
+            Ok(_) => match continuum_airc_protocol::LineKind::of(event.kind, &event.headers) {
+                continuum_airc_protocol::LineKind::Spoken => Fed::Speech,
+                continuum_airc_protocol::LineKind::Receipt => Fed::Receipt,
+            },
             Err(reason) => Fed::NotPerception(reason),
         },
     };
