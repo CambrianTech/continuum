@@ -41,7 +41,7 @@ pub async fn grade(instance: &SweInstance, model_patch: Option<&str>) -> SweVerd
     // passes here the checkout does not contain the bug, and nothing measured against it can
     // distinguish a fix from a no-op.
     if let Err(e) = apply_patch(repo_dir, &instance.test_patch, "gate-test").await {
-        verdict.error = Some(e);
+        verdict.error = Some(e.to_string());
         return verdict;
     }
     let (pre, pre_report) = run_harness(repo_dir, &harness, &f2p, &test_files).await;
@@ -122,7 +122,7 @@ pub async fn grade(instance: &SweInstance, model_patch: Option<&str>) -> SweVerd
         return verdict;
     }
     if let Err(e) = apply_patch(repo_dir, &instance.test_patch, "test").await {
-        verdict.error = Some(e);
+        verdict.error = Some(e.to_string());
         return verdict;
     }
 
@@ -160,7 +160,7 @@ pub async fn grade(instance: &SweInstance, model_patch: Option<&str>) -> SweVerd
     if verdict.p2p_total > 0 && verdict.p2p_passed < verdict.p2p_total {
         reset_worktree(repo_dir).await;
         if let Err(e) = apply_patch(repo_dir, &instance.test_patch, "p2p-gate").await {
-            verdict.error = Some(e);
+            verdict.error = Some(e.to_string());
             return verdict;
         }
         let (pristine_p2p, pristine_report) =

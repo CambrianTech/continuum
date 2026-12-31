@@ -656,8 +656,19 @@ diff --git a/odd name.py b/odd name.py
         let err = apply_patch(tmp.path(), damaged, "model")
             .await
             .expect_err("a patch not ending in a newline was stripped in transit");
-        assert!(err.contains("not byte-faithful"), "{err}");
-        assert!(err.contains("model"), "the refusal names WHICH patch: {err}");
+        // The refusal is TYPED and matchable (card aa1a81ca part 2): which patch, and the last
+        // byte transit actually left behind — facts a caller matches on, never text to grep.
+        match &err {
+            PatchApplyRefusal::NotByteFaithful { what, last_byte } => {
+                assert_eq!(what, "model", "the refusal names WHICH patch: {err}");
+                // The damaged hunk ends 'line3' — the byte transit left behind.
+                assert_eq!(*last_byte, b'3', "and the byte transit left behind: {err}");
+            }
+            other => panic!("expected the byte-faithfulness refusal, got: {other}"),
+        }
+        // The rendered sentence still carries both facts for the verdict's readers.
+        let rendered = err.to_string();
+        assert!(rendered.contains("not byte-faithful"), "{rendered}");
         // The refusal happens BEFORE staging — no rung is spent, no file left behind.
         assert!(!tmp.path().join(".model.patch").exists());
     }
@@ -690,12 +701,20 @@ diff --git a/odd name.py b/odd name.py
         let err = apply_patch(repo, mismatch, "model")
             .await
             .expect_err("a preimage the tree does not hold cannot apply");
-        assert!(err.contains("could not apply model patch"), "{err}");
-        assert!(err.contains("git said:"), "the failure carries git's own words: {err}");
-        assert!(
-            err.contains("f.txt") || err.contains("corrupt"),
-            "and names the file git refused, not just the tree: {err}"
-        );
+        // Typed and matchable: which patch, and git's own words as a FIELD — the rung
+        // diagnostic is a fact here, never text to grep.
+        match &err {
+            PatchApplyRefusal::TreeMismatch { what, git_word } => {
+                assert_eq!(what, "model", "the refusal names WHICH patch: {err}");
+                let word = git_word.as_deref().expect("git's words ride the variant — that is this test's whole point");
+                assert!(!word.is_empty(), "and they are not empty: {err}");
+                assert!(
+                    word.contains("f.txt") || word.contains("corrupt"),
+                    "and they name the file git refused, not just the tree: {err}"
+                );
+            }
+            other => panic!("expected the tree-mismatch refusal, got: {other}"),
+        }
     }
 
 mod part_2;

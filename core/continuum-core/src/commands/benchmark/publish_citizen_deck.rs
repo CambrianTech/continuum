@@ -283,7 +283,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     // either of two worked copies scores one citizen's diff against another's card.
     let resolved_workspace: Option<String> = match p.workspace.clone() {
         Some(ws) => Some(ws),
-        None if p.gold.unwrap_or(false) || p.patch.is_some() => None,
+        None if p.gold.unwrap_or(false) || p.patch.is_some() => None, // gold absent means this is not the control arm — false IS that fact, not a stand-in
         None => {
             use crate::persona::staged_workspace::{grade_target, owners_of, GradeTarget};
             let copies = owners_of(&instance.instance_id);
@@ -320,14 +320,14 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
         }
     };
 
-    let candidate: Option<String> = if p.gold.unwrap_or(false) {
+    let candidate: Option<String> = if p.gold.unwrap_or(false) { // gold absent selects the real-candidate path; false here is the fact that no control was asked for
         Some(instance.patch.clone())
     } else if let Some(ws) = resolved_workspace.as_ref() {
         Some(workspace_candidate_diff_from(ws, Some(&instance.base_commit))?)
     } else {
         p.patch.clone()
     };
-    let patch_bytes = candidate.as_ref().map(|c| c.len()).unwrap_or(0);
+    let patch_bytes = candidate.as_ref().map(|c| c.len()).unwrap_or(0); // no candidate means zero bytes graded — that IS the measurement (the absence guard below), not a stand-in
 
     // AN EMPTY CANDIDATE IS AN ABSENCE, NOT A ZERO — refuse before spending a clone on it.
     //
@@ -346,7 +346,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     //
     // Also stops the experience stream teaching "you failed" from a tree that was wiped: the
     // append below gates on `error.is_none()`, so an absence correctly teaches nothing.
-    if !p.gold.unwrap_or(false) && patch_bytes == 0 {
+    if !p.gold.unwrap_or(false) && patch_bytes == 0 { // gold absent: this arm judges a real attempt, so an empty patch is exactly the absence it must refuse
         return Ok(SweGradeResult::from((
             SweVerdict {
                 instance_id: instance.instance_id.clone(),
@@ -385,7 +385,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     // addressed to a human and enforced by nobody. `gold_gate` stamps the verdict's `error`
     // with WHY, and an `error` is contractually an ABSENCE, never a tallied failure
     // (see `SweVerdict::error`). One path, so every caller inherits the labelling.
-    let verdict = if p.gold.unwrap_or(false) {
+    let verdict = if p.gold.unwrap_or(false) { // gold absent selects the candidate path; false here is the fact that no control run was asked for
         swe_bench::gold_gate(&instance).await
     } else {
         swe_bench::grade(&instance, candidate.as_deref()).await
@@ -398,7 +398,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     // resolved row could never say who resolved it.
     let verdict = {
         let mut verdict = verdict;
-        verdict.benchmark = p.dataset.clone().unwrap_or_default();
+        verdict.benchmark = p.dataset.clone().unwrap_or_default(); // an operator grade of a bare patch names no dataset; the empty string is that honest absence
         // The staged checkout's own path names its owner; `citizen_peer_dir_of` is the
         // inverse of the layout `resolve_solver_dir` builds, so writer and reader cannot
         // drift. An operator grade of a bare patch has no citizen dir and stays empty —
@@ -409,7 +409,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
             .map(std::path::Path::new)
             .and_then(citizen_peer_dir_of)
             .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .unwrap_or_default();
+            .unwrap_or_default(); // no citizen dir (an operator's bare-patch grade) names no solver — the empty string is that absence, never a guessed name
         verdict
     };
 
@@ -420,7 +420,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     // stated from anything the system held. A measurement the system cannot remember is not a
     // measurement. `record_verdict` itself refuses gold and errored verdicts, so the board can
     // never be laundered by a positive control or an env fault (see its doc).
-    let recorded = swe_bench::record_verdict(&verdict, p.gold.unwrap_or(false));
+    let recorded = swe_bench::record_verdict(&verdict, p.gold.unwrap_or(false)); // gold absent means a real verdict to persist; false IS the fact this arm grades for
     let verdict_written = matches!(recorded, Ok(Some(_)));
     // A close that does NOT happen must be a row, never an absence (IntelMac,
     // batch8 read): a fix that makes the system say less ships the probe for its
@@ -453,11 +453,11 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
     // moves anything: an ungradeable result (record_verdict → Ok(None)) leaves the card
     // where it was — on 7d22a26e6 the first sweep closed 13346/26323/14983's cards on
     // refusals and a citizen's real patch vanished from the deck without a grade.
-    if verdict_written && !p.gold.unwrap_or(false) {
+    if verdict_written && !p.gold.unwrap_or(false) { // only a real (non-control) graded verdict moves the board; control runs never do
         crate::modules::verdict_board::follow(&verdict).await;
     }
     if let Some(reason) = board_close_skipped {
-        if !p.gold.unwrap_or(false) {
+        if !p.gold.unwrap_or(false) { // the skip probe speaks for real grades only — a control run closes no card by design
             continuum_base::probe!(
                 class = "benchmark.verdict.board_close_skipped",
                 instance = verdict.instance_id.as_str(),
@@ -505,7 +505,7 @@ pub(crate) async fn grade_swe(p: SweGradeParams) -> Result<SweGradeResult, Comma
             );
             let episode = crate::cognition::experience::ExperienceRecord::from_kanban_grade(
                 &task,
-                candidate.as_deref().unwrap_or(""),
+                candidate.as_deref().unwrap_or(""), // every arm reaching here holds a candidate (the empty-patch absence returned above); the default is unreachable, kept total
                 verdict.resolved,
                 &detail,
             );
