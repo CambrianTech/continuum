@@ -161,6 +161,12 @@ where
         &self.tier
     }
 
+    /// The tier, for bringing a preserved mind's blocks back from storage: what it returns is no unit's until its
+    /// caller parks it, so nothing bound moves behind the pipeline.
+    pub fn storage(&mut self) -> &mut T {
+        &mut self.tier
+    }
+
     /// New blocks for `mind`, for the unit that will carry them (the tier allocates them; the engine
     /// never hands the tier itself out, so nothing moves a mind behind the pipeline).
     pub fn blocks_for(&mut self, mind: MindId) -> Result<T::Blocks, TierRefusal> {

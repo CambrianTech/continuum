@@ -50,6 +50,9 @@ pub(super) enum TurnError {
     NoRoom(#[from] admission::NoRoom),
     #[error("no mind is active after the switch")]
     NoneActive,
+    /// She is preserved and on her way back (driver/restoring.rs): nothing is built for her until that settles.
+    #[error("her preserved blocks are being restored")]
+    Restoring,
     #[error(transparent)]
     ContinuationLost(super::ContinuationLost),
     #[error("her history is longer than a context position holds")]
@@ -178,6 +181,8 @@ mod residency;
 #[cfg(test)]
 pub(in crate::inference::backends) use residency::limit_parked_room;
 mod recover;
+mod restoring;
+pub(super) use restoring::Step as RestoreStep;
 use turn::{Advanced, Phase, Spent, Turn};
 pub(crate) use learning::{Job as LearningJob, Lesson as LearningLesson, Measuring as LearningMeasuring};
 
@@ -227,6 +232,10 @@ struct Driver<'c, 'm> {
     capacity: admission::Capacity,
     engine: PersonaEngine<Mind, UnifiedTier<'c, 'm>>,
     parked: HashMap<PersonaId, Mind>,
+    /// Every preserved stream not yet back, and the turns waiting on each (driver/restoring.rs).
+    waiting: restoring::Waiting<GenerationRequest<llama::ProjectedVisual>>,
+    /// The worker that takes preserved files over and reads them (`None`: this node maps no files of minds').
+    restorer: Option<continuum_sage::component::Running<restoring::Restorer>>,
     /// Admitted anonymous turns that still own their native blocks, across all transfer states.
     live_one_offs: HashSet<PersonaId>,
     /// The lesson streams reading pages of the stream their turn was lived on (`driver/lesson_head.rs`).
@@ -284,58 +293,26 @@ struct Driver<'c, 'm> {
     recovering: bool,
 }
 
-/// The root resume: every mind the last stop published, held Warm (in RAM, bound when scheduled),
-/// each verified first (her model through the manifest, her token history's length and checksum
-/// here, her owner, epoch and memory layout in the fork). A mind may have several entries (one an
-/// earlier core held): the latest publication is tried first, and the first that verifies is hers. An entry that
-/// does not verify is named and held, so it stays on disk and in every manifest this core publishes;
-/// with none verified she starts cold.
-fn resume(tier: &mut UnifiedTier<'_, '_>, preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> HashMap<PersonaId, Mind> {
+/// The root resume: every stream the last stop published waits, as its manifest entries, for her first touch
+/// (driver/restoring.rs); a start restores nobody. A mind may have several entries (one an earlier core held): the
+/// latest publication is tried first, and the first that verifies is hers. An entry that does not verify is named
+/// and held, so it stays on disk and in every manifest this core publishes; with none verified she starts cold.
+fn resume(preserved: &mut preserve::Preserved, model: &str, log: &runtime::ModuleLogger) -> Vec<preserve::PreservedMind> {
     // The saved-state contract's verdict: anything but a matched value resumes nobody,
     // and the store probes which verdict it was (`state.load.<outcome>`). Every outcome is also
     // logged: at boot the probe sink may not be up yet (none of these probes reached the probe file
     // on the M5's first restore, 2026-11-19 04:03Z), and a restore that fails silently is the defect.
     let minds = match preserved.store.load(&continuum_saved_state::Singleton, &preserve::ServedModel { model: model.to_owned() }) {
         continuum_saved_state::Loaded::Matched(minds) => std::sync::Arc::unwrap_or_clone(minds).0,
-        continuum_saved_state::Loaded::Absent => return HashMap::new(),
+        continuum_saved_state::Loaded::Absent => return Vec::new(),
         other => {
             log.warn(&format!("no preserved mind resumes: the saved minds load as {}", other.describe()));
-            return HashMap::new();
+            return Vec::new();
         }
     };
     // the last complete generation: what a mind whose next write fails keeps (preserve.rs)
     preserved.remember(&minds);
-    preserve::resume_published(minds, |id, mind| {
-        let epoch = Epoch(mind.epoch);
-        match preserved.restore(tier, &mind) {
-            Ok(preserve::Restored { blocks, held, checkpoints }) => {
-                continuum_base::probe!(class = "persona.engine.resumed", persona = %mind.persona, tokens = held.len() as u64, in_place = mind.kv.is_some(), marked = mind.answered.is_some(), basis = %mind.basis, checkpoints = checkpoints.len() as u64,
-                    "a mind came back from her preserved files, under the genes her blocks were computed with");
-                // a mind resumed from disk keeps her genes and their files, never the adapters themselves
-                let genome = Basis::resumed(mind.basis, mind.genes).applied(basis::Holder::Resident(mind.persona)); let mut tokens = History::from(held).with_checkpoints(checkpoints, &genome);
-                if let Err(past) = tokens.ending_with(mind.answered.clone().map(|answer| (answer.request, answer.end))) { // cold: a restore from disk at engine start
-                    continuum_base::probe!(class = "persona.engine.mark_refused", persona = %mind.persona, why = %past, "her preserved mark names tokens she did not come back with: her next act is sent whole");
-                }
-                let parts = Parts { blocks, tokens, genome, learning: (), decode: Tenure::Resident };
-                Some(Mind::new(id, epoch, parts))
-            }
-            // an entry whose history is gone holds nothing of hers: it leaves the manifest at the next publish, so it is
-            // not tried again at every start (the M5 2026-12-12: entries naming .tok files deleted at 14:02Z were
-            // refused at each of the day's starts)
-            Err(refused) if refused.names_nothing() => {
-                continuum_base::probe!(class = "persona.engine.entry_retired", persona = %mind.persona, tokens = mind.tokens.count, why = %refused,
-                    "a preserved entry names a history that is gone: it is retired, and another of hers, or her context, serves her");
-                preserved.retire(&mind);
-                None
-            }
-            Err(refused) => {
-                log.warn(&format!("preserved mind {} did not verify; her entry is held: {refused}", mind.persona));
-                continuum_base::probe!(class = "persona.engine.resume_refused", persona = %mind.persona, tokens = mind.tokens.count, why = %refused, "a preserved entry did not verify; it is held on disk and in every manifest, and another of hers, or a cold start, serves her");
-                preserved.hold(mind);
-                None
-            }
-        }
-    })
+    minds
 }
 
 /// What the driver thread starts with: the incarnation it serves as, where it publishes what the engine
@@ -382,6 +359,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                 Submission::RoomChanged => {} // no engine reads the room
                 Submission::Eye(_) => {} // the next start reads its projector from the disk
                 Submission::NeedsChanged => {} // no engine to host them: the next incarnation registers and reads the latest
+                Submission::Restore(_) => {} // no engine publishes her: what was prepared drops, and her file stays where it was
                 Submission::Suspend(reply) => {
                     report(reply, Suspended::default());
                 }
@@ -458,10 +436,20 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         None => continuum_base::probe!(class = "persona.engine.device_account", incarnation = ?incarnation,
             "this device says nothing of its allocations"),
     }
-    let mut tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(files));
-    let parked = resume(&mut tier, &mut store, &config.model, &log);
-    crate::inference::applied_basis::begin(&parked.keys().map(|id| id.0).collect::<Vec<_>>()); // the minds not resumed hold no blocks now
-    log.info(&format!("persona scheduler ready: {geometry:?} ({} streams, bound minds decode in one step; {} minds resumed)", config.streams, parked.len()));
+    let tier = UnifiedTier::new(&mut ctx, KvHome::Mapped(files));
+    let restorer = tier.preparer().map(|preparer| restoring::worker(preparer, &wake, &stages_on));
+    let waiting = restoring::Waiting::of(resume(&mut store, &config.model, &log));
+    // every waiting stream holds her blocks, in her files: only the others hold none now. What each was computed
+    // under is said from her entry, so the composer holds her scales against it before she is back.
+    crate::inference::applied_basis::begin(&waiting.ids().map(|id| id.0).collect::<Vec<_>>());
+    let (mut tokens, mut entries) = (0_u64, 0_u64);
+    for mind in waiting.heads() {
+        let basis = mind.basis.clone(); // cold: once per stream, at a start
+        let genes = mind.genes.clone(); // cold: as above
+        drop(Basis::resumed(basis, genes).applied(basis::Holder::Resident(mind.persona)));
+        (tokens, entries) = (tokens + mind.tokens.count, entries + 1);
+    }
+    log.info(&format!("persona scheduler ready: {geometry:?} ({} streams, bound minds decode in one step; {entries} preserved minds holding {tokens} tokens wait for their first touch)", config.streams));
     state.replace(EngineState::Ready(geometry));
     let mut driver = Driver {
         model,
@@ -470,7 +458,9 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
         streams: config.streams.get() as usize, // u32 to usize: lossless on every target this runs on
         capacity,
         engine: PersonaEngine::new(tier),
-        parked,
+        parked: HashMap::new(),
+        waiting,
+        restorer,
         live_one_offs: HashSet::new(),
         heads: Vec::new(),
         emit: Outbox::new(emit),
@@ -562,6 +552,7 @@ pub(super) fn run(model: &Model, config: &SchedulerConfig, start: Start) {
                     Some(Some(Submission::NeedsChanged)) => "needs",
                     Some(Some(Submission::RoomChanged)) => "room",
                     Some(Some(Submission::Eye(_))) => "eye",
+                    Some(Some(Submission::Restore(_))) => "restore",
                     Some(None) => "closed",
                     None => "stage_space",
                 };

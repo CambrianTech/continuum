@@ -39,6 +39,11 @@ pub(in crate::inference::backends::persona_scheduler) enum RestoreRefusal {
     /// can come back.
     #[error("her KV file {} is gone", path.display())]
     KvGone { path: PathBuf },
+    #[error("her KV file {} could not be taken over and mapped: {source}", path.display())]
+    Map { path: PathBuf, source: io::Error },
+    /// The worker that reads her files ended before it answered: the runtime is going down.
+    #[error("the restore worker ended before her files were read")]
+    Worker,
     #[error(transparent)]
     Tier(#[from] TierRefusal),
 }
@@ -50,7 +55,7 @@ impl RestoreRefusal {
         match self {
             Self::Tokens { source, .. } => source.kind() == io::ErrorKind::NotFound,
             Self::KvGone { .. } => true,
-            Self::Custody(_) | Self::TokenLength { .. } | Self::Tier(_) => false,
+            Self::Custody(_) | Self::TokenLength { .. } | Self::Map { .. } | Self::Worker | Self::Tier(_) => false,
         }
     }
 }
@@ -86,6 +91,34 @@ pub(in crate::inference::backends::persona_scheduler) struct LeavingCheckpoint {
     pub end: usize,
     pub slot: CheckpointSlot,
     pub body: CheckpointBody,
+}
+
+/// Where one manifest entry's files are, under her custody: what a worker reads of them needs nothing else.
+#[derive(Debug)]
+pub(in crate::inference::backends::persona_scheduler) struct MindFiles {
+    pub record: PathBuf,
+    /// Her KV file, known to exist when her custody was taken. `None`: her record carries her rows.
+    pub kv: Option<PathBuf>,
+    tokens: PathBuf,
+    count: u64,
+    /// Her checkpoints' companion records, in her entry's order.
+    companions: Vec<PathBuf>,
+}
+
+/// What was read of her files, off the engine's thread: her token history and each companion record's bytes.
+#[derive(Debug)]
+pub(in crate::inference::backends::persona_scheduler) struct FilesRead {
+    pub held: Vec<i32>,
+    companions: Vec<io::Result<Vec<u8>>>,
+}
+
+impl MindFiles {
+    /// Her history and her companion records, read whole. No file of hers is changed.
+    pub(in crate::inference::backends::persona_scheduler) fn read(&self) -> Result<FilesRead, RestoreRefusal> {
+        let held = read_tokens(&self.tokens, self.count)?;
+        let companions = self.companions.iter().map(std::fs::read).collect(); // cold: a restore from disk, once per mind
+        Ok(FilesRead { held, companions })
+    }
 }
 
 /// What a restore brings back: her blocks, her token history, and each of her checkpoints that came back too.
@@ -158,6 +191,23 @@ fn sealed_header_without_rows(header_has_state: Option<bool>, handle_bytes: usiz
     header_has_state == Some(true) && handle_bytes == 0
 }
 
+/// Her history from `path`: exactly `count` raw tokens, refused by the file's length before any byte is read,
+/// then read straight into her token buffer (one read, no staging copy, no per-token decode).
+fn read_tokens(path: &std::path::Path, count: u64) -> Result<Vec<i32>, RestoreRefusal> {
+    use std::io::Read;
+    let refused = |source| RestoreRefusal::Tokens { path: path.to_path_buf(), source }; // cold: built only when a restore is refused
+    let mut file = std::fs::File::open(path).map_err(refused)?;
+    let found = file.metadata().map_err(refused)?.len();
+    let expected = count.saturating_mul(TOKEN_BYTES as u64);
+    if found != expected {
+        return Err(RestoreRefusal::TokenLength { path: path.to_path_buf(), found, count, expected });
+    }
+    let mut held = vec![0_i32; count as usize];
+    file.read_exact(bytemuck::cast_slice_mut(&mut held)).map_err(refused)?;
+    Ok(held)
+}
+
+
 impl Preserved {
     /// Hold `persona`'s custody for the rest of this process: an OS lock beside her files, taken without
     /// waiting, so a core that finds it held leaves her files alone. Held already is held.
@@ -170,16 +220,30 @@ impl Preserved {
         Ok(())
     }
 
-    /// Her blocks and token history back from the files `mind` names, under her custody.
-    pub(in crate::inference::backends::persona_scheduler) fn restore(&mut self, tier: &mut UnifiedTier<'_, '_>, mind: &PreservedMind) -> Result<Restored, RestoreRefusal> {
+    /// Her custody taken and her files named: the part of a restore that reads nothing.
+    pub(in crate::inference::backends::persona_scheduler) fn files(&mut self, mind: &PreservedMind) -> Result<MindFiles, RestoreRefusal> {
         self.take_custody(mind.persona).map_err(RestoreRefusal::Custody)?;
-        let held = self.read_tokens(&mind.tokens.name, mind.tokens.count)?;
-        let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
         let kv = mind.kv.as_deref().map(|name| self.path(name));
         if let Some(path) = kv.as_ref().filter(|path| matches!(path.try_exists(), Ok(false))) {
             return Err(RestoreRefusal::KvGone { path: path.clone() }); // cold: refusal path of a restore
         }
-        let mut blocks = tier.restore(id, &self.path(&mind.record), kv.as_deref(), mind.generation)?;
+        let companions = mind.checkpoints.iter().map(|kept| self.path(&companion_name(&kept.file))).collect(); // cold: a restore from disk, once per mind
+        Ok(MindFiles { record: self.path(&mind.record), kv, tokens: self.path(&mind.tokens.name), count: mind.tokens.count, companions })
+    }
+
+    /// Her blocks and token history back from the files `mind` names, under her custody, all on this thread: the
+    /// three parts a demand restore runs apart (`files`, `MindFiles::read`, `checkpoints_back`), composed.
+    pub(in crate::inference::backends::persona_scheduler) fn restore(&mut self, tier: &mut UnifiedTier<'_, '_>, mind: &PreservedMind) -> Result<Restored, RestoreRefusal> {
+        let files = self.files(mind)?;
+        let read = files.read()?;
+        let id = MindId { persona: PersonaId(mind.persona), epoch: Epoch(mind.epoch) };
+        let blocks = tier.restore(id, &files.record, files.kv.as_deref(), mind.generation)?;
+        Ok(self.checkpoints_back(blocks, mind, read))
+    }
+
+    /// Her checkpoints read back into her restored `blocks`, and the whole of what came back.
+    pub(in crate::inference::backends::persona_scheduler) fn checkpoints_back(&self, mut blocks: Blocks, mind: &PreservedMind, read: FilesRead) -> Restored {
+        let FilesRead { held, companions } = read;
         // each checkpoint alone: one that does not come back is a probe, and the rest still do. A sealed point's
         // companion record — derived from her `.ckp` name through the one file owner (Codex's Q2 ruling) — says which
         // slab file its rows lie in, and it must NAME THIS ENTRY: slot and end are compared here, before `restore_kept`
@@ -192,9 +256,9 @@ impl Preserved {
         }; // cold: a restore-time loss, once per point that does not come back — the ONE site every refusal names
         let mut restored: Vec<Option<RestoredCheckpoint>> = mind.checkpoints.iter().map(|_| None).collect(); // cold: sized to her entries at a restore from disk
         let mut sealed_ats: Vec<(usize, KeptAt)> = Vec::new();
-        for (at, kept) in mind.checkpoints.iter().enumerate() {
+        for ((at, kept), companion) in mind.checkpoints.iter().enumerate().zip(companions) {
             let end = kept.end as usize;
-            match std::fs::read(self.path(&companion_name(&kept.file))) {
+            match companion {
                 Ok(bytes) => match classify_companion(&bytes, kept.slot.index(), kept.end) {
                     CompanionClass::Sealed(record) => sealed_ats.push((at, record)), // her rows are adopted below, once for the stream
                     CompanionClass::Refused(why) => lost(kept.slot.index(), end, why),
@@ -236,7 +300,7 @@ impl Preserved {
                 }
             }
         }
-        Ok(Restored { blocks, held, checkpoints: restored.into_iter().flatten().collect() }) // cold: a restore from disk at engine start
+        Restored { blocks, held, checkpoints: restored.into_iter().flatten().collect() } // cold: a restore from disk, once per mind
     }
 
     /// Her checkpoint from `kept`, read into her restored blocks and holding exactly its end within her history.
@@ -245,23 +309,6 @@ impl Preserved {
         blocks.restore_checkpoint(&mut checkpoint, &self.path(&kept.file), generation)?;
         holds_exactly(&checkpoint, kept.end as usize, held)?;
         Ok(checkpoint)
-    }
-
-    /// Her history from `name`: exactly `count` raw tokens, refused by the file's length before any byte is read,
-    /// then read straight into her token buffer (one read, no staging copy, no per-token decode).
-    fn read_tokens(&self, name: &str, count: u64) -> Result<Vec<i32>, RestoreRefusal> {
-        use std::io::Read;
-        let path = self.path(name);
-        let refused = |source| RestoreRefusal::Tokens { path: path.clone(), source }; // cold: built only when a restore is refused
-        let mut file = std::fs::File::open(&path).map_err(refused)?;
-        let found = file.metadata().map_err(refused)?.len();
-        let expected = count.saturating_mul(TOKEN_BYTES as u64);
-        if found != expected {
-            return Err(RestoreRefusal::TokenLength { path, found, count, expected });
-        }
-        let mut held = vec![0_i32; count as usize];
-        file.read_exact(bytemuck::cast_slice_mut(&mut held)).map_err(refused)?;
-        Ok(held)
     }
 
     /// Hand one mind over in `generation`: her history, then her blocks (record durable, KV file synced,
@@ -383,12 +430,12 @@ mod tests {
         let preserved = Preserved::at(dir.path().to_path_buf()).expect("test: a store"); // expect: the test's own precondition
         let held: [i32; 3] = [151_644, -1, 7];
         std::fs::write(preserved.path("her.tok"), bytemuck::cast_slice(&held)).expect("test: write"); // expect: the test's own precondition
-        assert_eq!(preserved.read_tokens("her.tok", 3).expect("test: whole"), held); // expect: the test's own precondition
-        let torn = preserved.read_tokens("her.tok", 4).expect_err("test: torn is refused"); // expect: the test's own precondition
+        assert_eq!(read_tokens(&preserved.path("her.tok"), 3).expect("test: whole"), held); // expect: the test's own precondition
+        let torn = read_tokens(&preserved.path("her.tok"), 4).expect_err("test: torn is refused"); // expect: the test's own precondition
         assert!(matches!(torn, RestoreRefusal::TokenLength { found: 12, count: 4, expected: 16, .. }), "{torn}");
         assert!(!torn.names_nothing(), "a torn history is still on disk: its entry is held");
         // regression for the M5 2026-12-12: entries naming histories deleted at 14:02Z were refused and held at every start
-        let gone = preserved.read_tokens("gone.tok", 3).expect_err("test: a missing history is refused"); // expect: the test's own precondition
+        let gone = read_tokens(&preserved.path("gone.tok"), 3).expect_err("test: a missing history is refused"); // expect: the test's own precondition
         assert!(gone.names_nothing(), "a history that is gone names nothing: its entry is retired, never held");
         assert!(RestoreRefusal::KvGone { path: preserved.path("gone.kv") }.names_nothing(), "a KV file that is gone names nothing either");
     }

@@ -26,6 +26,11 @@ impl Driver<'_, '_> {
             self.engine.swap_active(id)?;
             return Ok(());
         }
+        // preserved and not yet back: her restore starts, and nothing is built for her meanwhile (driver/restoring.rs)
+        if self.whereabouts(id) == restoring::Whereabouts::Coming {
+            self.wanted(id);
+            return Err(TurnError::Restoring);
+        }
         self.a_stream_for(id)?; // before her unit leaves the parked minds: a refusal here leaves her where she waits
         let mind = match self.parked.remove(&id) {
             Some(parked) => parked,

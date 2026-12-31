@@ -342,6 +342,8 @@ pub(super) enum Submission {
     Suspend(tokio::sync::oneshot::Sender<Suspended>),
     /// What the trainer told (IN-PROCESS-LEARNING.md, L2): worked between her turns.
     Learning(driver::LearningJob),
+    /// A preserved mind's files, taken over and read by the restore worker: published by the driver (driver/restoring.rs).
+    Restore(Box<driver::RestoreStep>),
 }
 
 /// What a stop can say about the records of the turns it ended. The record stage confirms it

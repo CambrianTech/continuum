@@ -34,7 +34,16 @@ impl Driver<'_, '_> {
                 None
             }
             Submission::Turn(req) => {
-                self.admit(req, turns);
+                // a turn for a preserved mind not yet back waits on her entry (driver/restoring.rs)
+                if let Some(req) = self.held_for_restore(req) {
+                    self.admit(req, turns);
+                }
+                self.admit_settled(turns);
+                None
+            }
+            Submission::Restore(step) => {
+                self.restored(*step);
+                self.admit_settled(turns);
                 None
             }
             Submission::Learning(job) if self.stopping => {
@@ -67,6 +76,13 @@ impl Driver<'_, '_> {
         }
     }
 
+    /// Admit the turns whose mind has settled since they came: back from her files, or with no entry left.
+    fn admit_settled(&mut self, turns: &mut Vec<Turn>) {
+        for req in self.waiting.ready() {
+            self.admit(req, turns);
+        }
+    }
+
     /// The root suspend (CONTINUUM-ENGINE 4.16): no new turn is taken, turns in flight end (what her
     /// blocks computed stays hers), and every mind is preserved: bound, rewound to her view's
     /// checkpoint (so a restart resumes exactly at her view), retired through the pipeline, then her
@@ -77,6 +93,8 @@ impl Driver<'_, '_> {
         for turn in std::mem::take(turns) {
             self.end(turn, Ending::Stopping);
         }
+        // a mind not yet back is preserved already: her entry stands as loaded, and the turns waiting on her end
+        self.end_waiting();
         let minds: Vec<_> = self.parked.values().chain(self.engine.units())
             .filter(|mind| resident(mind)).map(|mind| mind.id()).collect(); // cold: once, at a stop
         let blocked = |cause: Uuid, why: String| {
