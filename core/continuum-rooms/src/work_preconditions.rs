@@ -337,8 +337,9 @@ pub fn review(
 
 /// A new verdict on `review_card`: its state still takes one. A review card in Review, Merged or Closed is settled to
 /// the work store, which rejects every new verdict on it; a retry of a verdict it already holds is not a new one and
-/// is its to acknowledge. Without this the verb was offered and published on a card that could never take it, and the
-/// rejection came back worded as a retry (the M5, 2026-12-30: one review card held in Review, its verdict refused for
+/// is its to acknowledge, so the verb stays offered on such a card (`check`) and only execution of a verdict with no
+/// review id asks this. Without it a new verdict was published on a card that could never take it, and the rejection
+/// came back worded as a retry (the M5, 2026-12-30: one review card held in Review, its verdict refused for
 /// hours, landed minutes after a second card was claimed).
 pub fn new_verdict(review_card: &WorkCard) -> Result<(), Unmet> {
     if review_card.state.is_settled() {
@@ -409,7 +410,7 @@ pub fn check(verb: WorkVerb, card: &WorkCard, actor: PeerId, now_ms: u64) -> Res
             .reduce(|first, next| first.or(next))
             .unwrap_or(Err(Unmet::NotHeld)), // unwrap_or: STATE_TARGETS is never empty
         WorkVerb::Note => Ok(()), // any card on a board she stands in takes a ledger note
-        WorkVerb::Review => review(card, actor, None, None).and_then(|_| new_verdict(card)),
+        WorkVerb::Review => review(card, actor, None, None).map(|_| ()),
         WorkVerb::Submission => submission(card),
         WorkVerb::Submit => submit(card, actor, &Request::any(now_ms)).map(|_| ()),
     }
@@ -659,13 +660,14 @@ mod tests {
         let stated = ClaimId::from_u128(5);
         assert_eq!(review(&review_card, other(), Some(parent()), Some(stated)), Ok((stated, parent())), "an out-of-band review states its claim");
         assert_eq!(submission(&review_card), Err(Unmet::NoSubmission));
-        // what this catches (the M5, 2026-12-30): work/review offered and published on a review card in Review, which
-        // the work store rejects for good; her way on is the state verb, which her surface then offers.
+        // what this catches (the M5, 2026-12-30): a new verdict published on a review card in Review, which the work
+        // store rejects for good. A new verdict is refused with her way on (the state verb, which her surface offers);
+        // the verb itself stays offered, because a retry of a verdict the board holds is still acknowledged there.
         assert_eq!(new_verdict(&review_card), Ok(()));
         for settled in [S::Review, S::Merged, S::Closed] {
             let card = fixture_card(settled, Some(her()), Some(parent()), "r");
             assert_eq!(new_verdict(&card), Err(Unmet::VerdictSettled(settled)), "{settled:?}");
-            assert_eq!(check(WorkVerb::Review, &card, her(), NOW), Err(Unmet::VerdictSettled(settled)), "{settled:?}: not offered");
+            assert_eq!(check(WorkVerb::Review, &card, her(), NOW), Ok(()), "{settled:?}: a retry under its review id stays reachable");
         }
         let in_review = fixture_card(S::Review, Some(her()), Some(parent()), "r");
         assert_eq!(state(&in_review, her(), S::InProgress, NOW), Ok(StateRoute::ResumeReview), "her way back to a state that takes it");
