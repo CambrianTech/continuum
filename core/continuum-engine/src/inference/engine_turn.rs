@@ -51,7 +51,7 @@ impl Start {
 /// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTurn {
-    /// Cumulative unassigned physical members on this lane through completion.
+    /// Cumulative unassigned physical members through this answered turn. A lane with only failures emits no sample.
     pub unassigned_members: u64,
     pub request: RequestId,
     pub served: Served,

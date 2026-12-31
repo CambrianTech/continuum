@@ -130,7 +130,7 @@ mod tests {
             previous = out;
         }
     }
-    // A visual prefill can finish at a logical position before its last physical chunk began.
+    // what this catches: packing the physical row count as the logical continuation of a visual walk.
     #[test]
     fn physical_write_and_logical_continuation_round_trip_independently() {
         let visual = Member {

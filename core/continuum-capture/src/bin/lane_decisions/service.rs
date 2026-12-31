@@ -189,7 +189,7 @@ mod tests {
         assert!(service.breaks.is_empty(), "every continuing step met the next: {:?}", service.breaks);
     }
 
-    // A real visual transition and a one-position error must remain distinguishable.
+    // what this catches: a real visual transition being confused with a one-position error.
     #[test]
     fn visual_rows_keep_physical_credit_across_a_logical_position_change() {
         for at in [23413, 23414] {
@@ -200,6 +200,22 @@ mod tests {
             service.observe(&step(&[member((1, 1), at, (1, 1), StepEnd::Done)], 1));
             assert_eq!(service.of(last.request).map(|r| r.prefilled), Some(8));
             assert_eq!(service.breaks.len(), usize::from(at != 23413));
+        }
+    }
+
+    // what this catches: switching to logical positions at the image boundary when text still follows.
+    #[test]
+    fn trailing_text_stays_physical_until_the_whole_walk_completes() {
+        for text_at in [23559, 23405] {
+            let mut service = Service::default();
+            let image = member((1, 1), 23359, (200, 0), StepEnd::Continues);
+            let mut text = member((1, 1), text_at, (8, 0), StepEnd::Continues);
+            text.expected = 23413;
+            service.observe(&step(&[image], 200));
+            service.observe(&step(&[text], 8));
+            service.observe(&step(&[member((1, 1), 23413, (1, 1), StepEnd::Done)], 1));
+            assert_eq!(service.of(text.request).map(|r| r.prefilled), Some(208));
+            assert_eq!(service.breaks.len(), usize::from(text_at != 23559));
         }
     }
 
