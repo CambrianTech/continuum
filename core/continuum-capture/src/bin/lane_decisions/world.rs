@@ -196,6 +196,8 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut last_issue = 0.0f64;
     let mut decode_at: Vec<(Duration, PersonaId, f64)> = Vec::new();
     let mut empty_switches = 0u64;
+    // decode outcomes that moved more than one token, by the lead they are charged to: one outcome sums every member's tokens
+    let mut wide: HashMap<PersonaId, (u64, u64, u64)> = HashMap::new();
     let (mut present_sum, mut issues) = (0u64, 0u64);
     let mut hourly: Vec<(u64, u64)> = Vec::new();
     let (mut engine_all, mut engine_decode, mut engine_prefill) = (0.0f64, 0.0f64, 0.0f64);
@@ -303,6 +305,12 @@ fn record(windows: &[&Window]) -> Recorded {
                                 }
                                 Phase::Decode => {
                                     decode_steps += 1;
+                                    let lead = wide.entry(mind.mind).or_default();
+                                    lead.0 += 1;
+                                    if tokens > 1 {
+                                        lead.1 += 1;
+                                        lead.2 += tokens;
+                                    }
                                     decode_at.push((Duration::from_secs_f64((t - origin.unwrap_or(t)).max(0.0)), mind.mind, took.as_secs_f64())); // unwrap_or: origin is set above
                                     decode.entry(mind.mind).or_default().push(took.as_secs_f64());
                                     if let Some((turn, _)) = open.get_mut(&mind.mind).and_then(|entry| entry.turn.as_mut()) {
@@ -346,6 +354,12 @@ fn record(windows: &[&Window]) -> Recorded {
         let q = |p: f64| all.get(((all.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: none
         let over = |cut: f64| (all.iter().filter(|&&s| s > cut).count(), all.iter().filter(|&&s| s > cut).sum::<f64>());
         println!("  recorded decode steps: p50 {:.1} ms, p90 {:.1}, p99 {:.1}, p99.9 {:.0}, max {:.0} ms; over 0.5 s {:?}, over 5 s {:?} (count, seconds)", q(0.5) * 1e3, q(0.9) * 1e3, q(0.99) * 1e3, q(0.999) * 1e3, q(1.0) * 1e3, over(0.5), over(5.0));
+    }
+    println!("  recorded batch decisions: {} (widths seen {})", batch.values().map(Vec::len).sum::<usize>(), batch.len());
+    for (lead, (steps, over_one, tokens)) in &wide {
+        if *over_one > 0 {
+            println!("  decode outcomes charged to lead {}: {steps}, of them {over_one} moved more than one token ({tokens} tokens, {} a step)", lead.0, shown(per(*tokens, *over_one), 2));
+        }
     }
     // A recorded step's time runs to the next decision, so the step before an idle stretch or a learning job carries
     // it. A step past OUTSIDE times her own median is that, not decode (the M5: 91 steps over 5 s, 4,563 s, against
@@ -753,10 +767,33 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
     let mut recorded = record(windows);
     let anchor = |prefix: &str| {
         let (stream, turns) = recorded.turns.iter().find(|(stream, _)| stream.0.to_string().starts_with(prefix))?;
-        let longest = turns.iter().max_by_key(|turn| turn.decode)?;
-        Some(super::stimuli::Anchor { stream: *stream, ready_at: longest.ready_at, decoded: longest.decode })
+        let first = turns.first()?;
+        Some(super::stimuli::Anchor { stream: *stream, ready_at: first.ready_at, prefilled: first.prompt })
     };
-    let Some(scenario) = super::stimuli::m5_camera_run(anchor) else { return false };
+    let scenario = match super::stimuli::m5_camera_run(anchor) {
+        Ok(scenario) => scenario,
+        Err(super::stimuli::NotThisRun::NoStream(_)) => return false,
+        Err(super::stimuli::NotThisRun::First { stream, prefilled }) => {
+            // the stream is here and its turns are not the run's as the fixture has them: shown, so the fixture is corrected against the record
+            println!("  stream {} is in this record; its first turn prefilled {prefilled}. Its turns (ready s, prefill tokens, from, decoded):", stream.0);
+            for turn in recorded.turns.get(&stream).into_iter().flatten() {
+                println!("    {:.0} {} {} {}", turn.ready_at.as_secs_f64(), turn.prompt, turn.at, turn.decode);
+            }
+            return false;
+        }
+    };
+    // a watched stream's turns decode what the engine counted, never the lane's partial count of them
+    for watched in &scenario.watched {
+        let Some(turns) = recorded.turns.get_mut(&watched.stream) else { continue };
+        if turns.len() != watched.decoded.len() {
+            println!("  stream {}: {} turns in the record, {} in the fixture: decoded tokens left as the lane recorded them", watched.stream.0, turns.len(), watched.decoded.len());
+            continue;
+        }
+        for (turn, decoded) in turns.iter_mut().zip(&watched.decoded) {
+            println!("  stream {}: turn ready at {:.0} s decoded {} in the lane's record, {decoded} by the engine's count: replayed at the engine's", watched.stream.0, turn.ready_at.as_secs_f64(), turn.decode);
+            turn.decode = *decoded;
+        }
+    }
     let Some(most) = NonZeroU64::new(2048) else { return false };
     for arrival in [super::stimuli::Arrival::Recorded, super::stimuli::Arrival::PerActivity] {
         recorded.watch = Some(super::stimuli::Scenario { arrival, watched: scenario.watched.to_vec() });

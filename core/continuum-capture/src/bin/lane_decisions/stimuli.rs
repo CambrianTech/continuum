@@ -59,6 +59,10 @@ pub struct Watched {
     pub stream: PersonaId,
     pub sent: Vec<(Duration, Stimulus)>,
     pub native: Vec<Native>,
+    /// The tokens each of her turns generated, in order, by the engine's own count (`persona.engine.turn`). The lane's
+    /// record holds only the steps it decided: a mind decoding with nobody else ready is not in it (the M5,
+    /// 2026-12-31: 3,405 of a turn's 7,328 tokens, 14 of another's 552).
+    pub decoded: Vec<u64>,
 }
 
 /// The second record, and the rule a run reads it by.
@@ -167,25 +171,34 @@ pub fn report(scenario: &Scenario, spans: &[Span], boundaries: &[(PersonaId, Dur
     }
 }
 
-/// A stream found in the record by the start of its id, with the arrival and decoded tokens of its longest turn.
+/// A stream found in the record by the start of its id, with its first turn's arrival and prefilled tokens.
 #[derive(Debug, Clone, Copy)]
 pub struct Anchor {
     pub stream: PersonaId,
     pub ready_at: Duration,
-    pub decoded: u64,
+    pub prefilled: u64,
+}
+
+/// Why a record is not the run a scenario was sent in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotThisRun {
+    /// No stream of the record has an id starting so.
+    NoStream(&'static str),
+    /// The anchoring stream is there, and its first turn prefilled this many tokens, not the run's.
+    First { stream: PersonaId, prefilled: u64 },
 }
 
 /// The M5's camera run of 2026-12-31 (build 59762675af, 01:11:40Z to 01:26:40Z): one camera track before two viewers,
 /// four scenes of 225 s each and the same line said 60 s into each. Times are seconds from 01:11:47Z, when the first
 /// viewer's opening turn was admitted (`persona.engine.admitted`, read to the second), so the record's own clock
-/// places everything: that turn is found in the record as her stream's longest. The frames' Ready times were not kept
-/// (the probe files had rotated) and are not invented here. `None` when the record is not that run.
-pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Option<Scenario> {
-    let first = anchor("77b00329")?;
-    let second = anchor("c4c555e0")?;
-    // her opening turn decoded 7,328 tokens (`persona.engine.turn`); another session's longest turn is not it
-    if first.decoded.abs_diff(7_328) > 64 {
-        return None;
+/// places everything: that turn is her stream's first in the record. The frames' Ready times were not kept
+/// (the probe files had rotated) and are not invented here.
+pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario, NotThisRun> {
+    let first = anchor("77b00329").ok_or(NotThisRun::NoStream("77b00329"))?;
+    let second = anchor("c4c555e0").ok_or(NotThisRun::NoStream("c4c555e0"))?;
+    // her opening turn prefilled its whole 15,951-token prompt (`persona.engine.turn`: reused 0); the record holds 15,956
+    if first.prefilled.abs_diff(15_951) > 64 {
+        return Err(NotThisRun::First { stream: first.stream, prefilled: first.prefilled });
     }
     let at = |seconds: i64| match u64::try_from(seconds) {
         Ok(after) => first.ready_at + Duration::from_secs(after),
@@ -207,11 +220,11 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Option<Scenario
     let native = |rows: &[(i64, i64, i64)]| -> Vec<Native> {
         rows.iter().map(|&(captured, consumed, ended)| Native { captured: at(captured), consumed: at(consumed), ended: at(ended) }).collect()
     };
-    Some(Scenario {
+    Ok(Scenario {
         arrival: Arrival::Recorded,
         watched: vec![
-            Watched { stream: first.stream, sent: sent.clone(), native: native(&[(0, 92, 557), (557, 564, 600), (669, 680, 720), (720, 749, 824)]) },
-            Watched { stream: second.stream, sent, native: native(&[(-2, 98, 232), (235, 242, 266)]) },
+            Watched { stream: first.stream, sent: sent.clone(), native: native(&[(0, 92, 557), (557, 564, 600), (669, 680, 720), (720, 749, 824)]), decoded: vec![7_328, 552, 542, 756] },
+            Watched { stream: second.stream, sent, native: native(&[(-2, 98, 232), (235, 242, 266)]), decoded: vec![1_947, 549] },
         ],
     })
 }
@@ -248,7 +261,7 @@ mod tests {
     fn per_activity_readiness_is_the_first_unseen_thing_never_before_the_stream_is_free() {
         let scenario = |arrival| Scenario {
             arrival,
-            watched: vec![Watched { stream: stream(1), sent: vec![(s(100), Stimulus::Scene), (s(160), Stimulus::Line), (s(400), Stimulus::Scene)], native: Vec::new() }],
+            watched: vec![Watched { stream: stream(1), sent: vec![(s(100), Stimulus::Scene), (s(160), Stimulus::Line), (s(400), Stimulus::Scene)], native: Vec::new(), decoded: Vec::new() }],
         };
         let standing = Standing { recorded: s(900), last_began: Some(s(120)), free: s(300) };
         assert_eq!(scenario(Arrival::Recorded).ready(stream(1), standing), s(900));
