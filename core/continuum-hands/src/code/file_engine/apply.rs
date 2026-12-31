@@ -264,6 +264,15 @@ fn apply_batch(content: &str, edits: &[EditMode]) -> Result<String, FileEngineEr
     let mut cursor = 0usize;
     for edit in &resolved {
         out.push_str(&content[cursor..edit.start]);
+        // The end-of-file separator is decided HERE, once (Fable's review of ff1c2762): an edit landing
+        // at the end of an unterminated file needs a newline before its replacement — but only if what
+        // has been written so far (the original's tail plus any earlier edits' output) does not already
+        // end with one. Each resolver deciding this alone against the ORIGINAL double-counted it (two
+        // inserts at EOF each prepended "\n": a blank line nobody wrote), and a LineRange insert past
+        // the last line got none at all (it fused onto the unterminated tail: "a\nb" became "a\bc").
+        if edit.start == content.len() && !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
         out.push_str(&edit.replacement);
         if edit.end > cursor {
             cursor = edit.end;
@@ -421,29 +430,21 @@ fn resolve_insert_at(
     // A line past EOF means "append at the end" (the same idiom as the single edit): clamp.
     let at = line.min(file.total as u32 + 1);
     let pos = if at <= file.total as u32 { file.line_starts[(at - 1) as usize] } else { file.content.len() };
-    // An insert landing right after an unterminated last line needs its own separator: the splice
-    // preserves the file's bytes instead of re-joining lines with newlines.
-    let mut replacement = String::new();
-    if pos == file.content.len() && !file.content.is_empty() && !file.content.ends_with('\n') {
-        replacement.push('\n');
-    }
+    // The end-of-file separator is NOT decided here — the splice loop owns that fact, so two inserts at
+    // an unterminated EOF cannot each prepend a newline. This resolver supplies only the text.
     let mut inserted_text = String::from(inserted);
     if !inserted_text.ends_with('\n') {
         inserted_text.push('\n');
     }
-    replacement.push_str(&inserted_text);
-    Ok(ResolvedEdit { start: pos, end: pos, replacement, line_rebuilt: true })
+    Ok(ResolvedEdit { start: pos, end: pos, replacement: inserted_text, line_rebuilt: true })
 }
 
-/// Resolve one Append against the original: a zero-width range at EOF. The single Append arm never
-/// popped a trailing newline and added no terminator after its text; neither does this.
+/// Resolve one Append against the original: a zero-width range at EOF carrying exactly the text. The
+/// separator before it on an unterminated file is decided by the splice loop — the single owner of that
+/// fact — so an append after another end-of-file edit cannot double the newline, and nothing is added
+/// after the text (as the single Append arm never did).
 fn resolve_append(content: &str, added: &str) -> ResolvedEdit {
-    let mut replacement = String::new();
-    if !content.ends_with('\n') && !content.is_empty() {
-        replacement.push('\n');
-    }
-    replacement.push_str(added);
-    ResolvedEdit { start: content.len(), end: content.len(), replacement, line_rebuilt: false }
+    ResolvedEdit { start: content.len(), end: content.len(), replacement: added.to_string(), line_rebuilt: false }
 }
 
 /// A batch refusal that says which edit and why, and states the one fact she needs after a refusal:

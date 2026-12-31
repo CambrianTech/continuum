@@ -141,3 +141,63 @@ fn a_batch_keeps_the_files_trailing_newline_state() {
         "an append adds no trailing newline (as the single Append arm)"
     );
 }
+
+// what this catches (Fable's review of submission ff1c2762): on a file with NO final newline, an edit
+// landing at the end of the file used to get its separator from each resolver alone, against the
+// ORIGINAL — so a one-edit LineRange insert past the last line fused onto the unterminated tail
+// ("a\nbc": the corruption this card exists to remove), and two end-of-file edits in one batch each
+// prepended their own "\n" (a blank line nobody wrote). The splice loop now decides that separator
+// once, against what is already written. Each row below asserts the batch equals the single edits.
+#[test]
+fn an_edit_landing_at_the_end_of_an_unterminated_file_gets_one_separator() {
+    let no_newline = "a\nb";
+
+    // Row 1: a one-edit batch whose LineRange inserts past the last line. Single edit gives "a\nb\nc".
+    let row1 = EditMode::Batch {
+        edits: vec![EditMode::LineRange { start_line: 3, end_line: 3, new_content: "c".to_string() }],
+    };
+    assert_eq!(apply_edit(no_newline, &row1).expect("lands"), "a\nb\nc", "row 1: no fused tail\n");
+
+    // Row 2: a rebuilt last line followed by an append — the append rides the newline the rebuild
+    // already wrote; no blank line between them.
+    let row2 = EditMode::Batch {
+        edits: vec![
+            EditMode::LineRange { start_line: 2, end_line: 2, new_content: "c".to_string() },
+            EditMode::Append { content: "d".to_string() },
+        ],
+    };
+    assert_eq!(apply_edit(no_newline, &row2).expect("lands"), "a\nc\nd", "row 2: no blank line\n");
+
+    // Row 3: two inserts at the same end-of-file position land in WRITTEN order (X then Y) — each
+    // edit means what it meant against the file as read, which is this card's law. The first gets
+    // the separator; the second sees a newline already written and adds none.
+    let row3 = EditMode::Batch {
+        edits: vec![
+            EditMode::InsertAt { line: 3, content: "X".to_string() },
+            EditMode::InsertAt { line: 3, content: "Y".to_string() },
+        ],
+    };
+    assert_eq!(apply_edit(no_newline, &row3).expect("lands"), "a\nb\nX\nY", "row 3: written order, one separator each\n");
+
+    // Row 4: an insert at EOF followed by an append — same rule as row 2 from the other side.
+    let row4 = EditMode::Batch {
+        edits: vec![
+            EditMode::InsertAt { line: 3, content: "X".to_string() },
+            EditMode::Append { content: "d".to_string() },
+        ],
+    };
+    assert_eq!(apply_edit(no_newline, &row4).expect("lands"), "a\nb\nX\nd", "row 4: append rides the inserted line's newline\n");
+
+    // The same rows, asserted against the single edits applied one at a time (rows 2 and 4;
+    // row 3 is where sequential application shifts under itself — the batch preserves written order
+    // against the file as read instead, which is the point of the card).
+    let mut seq = no_newline.to_string();
+    seq = apply_edit(&seq, &EditMode::LineRange { start_line: 2, end_line: 2, new_content: "c".to_string() }).unwrap();
+    seq = apply_edit(&seq, &EditMode::Append { content: "d".to_string() }).unwrap();
+    assert_eq!(apply_edit(no_newline, &row2).expect("lands"), seq, "row 2 equals the single edits one at a time\n");
+
+    let mut seq = no_newline.to_string();
+    seq = apply_edit(&seq, &EditMode::InsertAt { line: 3, content: "X".to_string() }).unwrap();
+    seq = apply_edit(&seq, &EditMode::Append { content: "d".to_string() }).unwrap();
+    assert_eq!(apply_edit(no_newline, &row4).expect("lands"), seq, "row 4 equals the single edits one at a time\n");
+}
