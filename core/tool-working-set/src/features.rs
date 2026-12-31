@@ -12,12 +12,12 @@ pub fn occurrence(history: &History<'_>, half_life_ms: Option<u64>, activity: Op
     let mut weight_of = vec![0.0f64; history.vocab.len()];
     let mut total = 0.0f64;
     for epoch in history.epochs {
-        if activity.is_some() && history.calls[epoch.calls.start].activity != activity {
+        if activity.is_some() && epoch.calls.first().is_none_or(|first| history.calls[first].activity != activity) {
             continue;
         }
         let age = history.at.since(epoch.start).millis() as f64;
         let weight = half_life_ms.map_or(1.0, |half_life| 0.5f64.powf(age / half_life as f64)); // map_or: no half-life is the undecayed count
-        let mut tools: Vec<usize> = history.calls[epoch.calls.clone()].iter().map(|call| call.tool.index()).collect();
+        let mut tools: Vec<usize> = epoch.calls.iter().map(|call| history.calls[call].tool.index()).collect();
         tools.sort_unstable();
         tools.dedup();
         for tool in tools {
@@ -201,7 +201,7 @@ mod tests {
             calls.extend([call(round * 3, get), call(round * 3 + 1, read), call(round * 3 + 2, edit)]);
         }
         calls.push(call(100, read));
-        let epochs = vec![Epoch { start: EpochMs::from_millis(0), calls: 0..1 }];
+        let epochs = vec![Epoch { start: EpochMs::from_millis(0), calls: crate::epoch::Calls::Span(0..1) }];
         let chance = transition(&history(&vocab, &calls, &epochs, 101));
         assert!(chance[edit.index()] > 0.9, "after read comes edit: {chance:?}");
         assert!(chance[edit.index()] > chance[get.index()]);

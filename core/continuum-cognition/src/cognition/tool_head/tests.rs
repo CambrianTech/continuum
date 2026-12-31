@@ -50,7 +50,7 @@ fn the_head_changes_only_at_a_turnover_and_to_the_head_that_was_reserved() {
     assert_eq!(head.held(here), None, "nothing is adopted before a turnover");
     head.note(at(7), room, &verbs(&["code/read"]), &[], "code/read(file_path=b.rs)");
     assert_eq!(head.held(here), None, "an act inside the epoch never moves the head");
-    head.turn_over(at(8), here, Some(&next));
+    head.turn_over(at(8), here, Some(&names(&next, &vocab())[..]));
     assert_eq!(head.held(here), Some(names(&next, &vocab())));
 }
 
@@ -62,10 +62,10 @@ fn a_found_verb_is_loaded_until_the_epoch_ends() {
     head.set_vocabulary(vocab());
     let vocab = vocab();
     let held = HeadSet::of(&vocab, vec![vocab.id("commands/help").expect("listed"), vocab.id("code/read").expect("listed")]);
-    head.turn_over(at(0), None, Some(&held));
+    head.turn_over(at(0), None, Some(&names(&held, &vocab)[..]));
     head.note(at(1), None, &verbs(&["commands/help"]), &verbs(&["web/fetch", "code/read"]), "commands/help(name=web/fetch)");
     assert_eq!(head.loaded(None), verbs(&["web/fetch"]));
-    head.turn_over(at(2), None, Some(&held));
+    head.turn_over(at(2), None, Some(&names(&held, &vocab)[..]));
     assert!(head.loaded(None).is_empty());
 }
 
@@ -77,11 +77,11 @@ fn an_ended_epoch_reports_its_misses_and_waste_against_the_head_it_held() {
     head.set_vocabulary(vocab());
     let vocab = vocab();
     let held = HeadSet::of(&vocab, vec![vocab.id("commands/help").expect("listed"), vocab.id("code/edit").expect("listed")]);
-    head.turn_over(at(0), None, Some(&held));
+    head.turn_over(at(0), None, Some(&names(&held, &vocab)[..]));
     for minute in 1..4 {
         head.note(at(minute), None, &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
     }
-    let cost = head.turn_over(at(5), None, Some(&held)).expect("an epoch with calls ended");
+    let cost = head.turn_over(at(5), None, Some(&names(&held, &vocab)[..])).expect("an epoch with calls ended");
     assert_eq!((cost.calls, cost.misses, cost.waste_tokens, cost.head_tokens, cost.learned), (3, 1, 400, 400, true));
 }
 
@@ -107,10 +107,10 @@ async fn her_head_survives_a_restart_through_her_store() {
 }
 
 /// Two activities of one mind, and the two heads the tests hold: the finder with `code/read`, the finder with `code/edit`.
-fn two_activities() -> (Option<ActivityId>, Option<ActivityId>, HeadSet, HeadSet) {
+fn two_activities() -> (Option<ActivityId>, Option<ActivityId>, Vec<String>, Vec<String>) {
     let vocab = vocab();
     let head = |verb: &str| HeadSet::of(&vocab, vec![vocab.id(FINDER).expect("listed"), vocab.id(verb).expect("listed")]);
-    (Some(ActivityId(Uuid::from_u128(1))), Some(ActivityId(Uuid::from_u128(2))), head("code/read"), head("code/edit"))
+    (Some(ActivityId(Uuid::from_u128(1))), Some(ActivityId(Uuid::from_u128(2))), names(&head("code/read"), &vocab), names(&head("code/edit"), &vocab))
 }
 
 // what this catches: one activity's turnover clearing the verbs another loaded or the required fields another's
@@ -121,24 +121,24 @@ fn a_turnover_changes_only_its_own_activitys_hold() {
     let head = ToolHead::default();
     head.set_vocabulary(vocab());
     let (a, b, reads, edits) = two_activities();
-    head.turn_over(at(0), a, Some(&reads));
-    head.turn_over(at(0), b, Some(&edits));
+    head.turn_over(at(0), a, Some(&reads[..]));
+    head.turn_over(at(0), b, Some(&edits[..]));
     head.note(at(1), b.map(|b| b.0), &verbs(&["commands/help"]), &verbs(&["web/fetch"]), "commands/help(name=web/fetch)");
     let lacked = Unmet { verb: "code/edit".into(), field: "added_by_this_build".into() };
     head.refused_for(b, &lacked);
     head.load(a, &verbs(&["code/edit"]));
     // A turns over twice while she is away from B
-    head.turn_over(at(2), a, Some(&reads));
-    head.turn_over(at(3), a, Some(&reads));
+    head.turn_over(at(2), a, Some(&reads[..]));
+    head.turn_over(at(3), a, Some(&reads[..]));
     assert_eq!(head.loaded(b), verbs(&["web/fetch"]), "what B loaded rides B's tail until B turns");
     assert!(head.any_unmet(b, |unmet| *unmet == lacked), "the field B's call lacked is still B's to judge");
-    assert_eq!(head.held(b), Some(names(&edits, &vocab())), "B holds the head B adopted");
+    assert_eq!(head.held(b).as_deref(), Some(&edits[..]), "B holds the head B adopted");
     assert!(head.loaded(a).is_empty() && !head.any_unmet(a, |_| true), "A's own turnover cleared A's tail, and B's refusal was never A's");
     // B turns: its tail and its refusal end with its epoch, and A is as she left it
     head.load(a, &verbs(&["web/fetch"]));
-    head.turn_over(at(4), b, Some(&edits));
+    head.turn_over(at(4), b, Some(&edits[..]));
     assert!(head.loaded(b).is_empty() && !head.any_unmet(b, |_| true));
-    assert_eq!((head.held(a), head.loaded(a)), (Some(names(&reads, &vocab())), verbs(&["web/fetch"])), "her return to A finds A's hold");
+    assert_eq!((head.held(a).as_deref(), head.loaded(a)), (Some(&reads[..]), verbs(&["web/fetch"])), "her return to A finds A's hold");
 }
 
 // what this catches: a turnover adopting the head another activity's later act reserved (one slot, overwritten by
@@ -171,22 +171,88 @@ fn learning_is_hers_and_each_epoch_is_charged_to_the_head_its_activity_held() {
     let head = ToolHead::default();
     head.set_vocabulary(vocab());
     let (a, b, reads, edits) = two_activities();
-    head.turn_over(at(0), a, Some(&reads));
-    head.turn_over(at(0), b, Some(&edits));
+    head.turn_over(at(0), a, Some(&reads[..]));
+    head.turn_over(at(0), b, Some(&edits[..]));
     for minute in 1..4 {
         head.note(at(minute), a.map(|a| a.0), &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
         head.note(at(minute), b.map(|b| b.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=x)");
     }
     let untaught = head.snapshot().model;
-    let in_a = head.turn_over(at(5), a, Some(&reads)).expect("A's epoch had calls");
+    let in_a = head.turn_over(at(5), a, Some(&reads[..])).expect("A's epoch had calls");
     assert_eq!((in_a.calls, in_a.misses, in_a.waste_tokens), (3, 0, 100), "A's three reads against A's head: only the finder unused");
     let after_a = head.snapshot().model;
     assert_ne!(after_a, untaught, "her one model learned from A's epoch");
-    let in_b = head.turn_over(at(6), b, Some(&edits)).expect("B's epoch had calls");
+    let in_b = head.turn_over(at(6), b, Some(&edits[..])).expect("B's epoch had calls");
     assert_eq!((in_b.calls, in_b.misses, in_b.waste_tokens), (3, 1, 400), "B's fetches missed B's head, which held the finder and an unused edit");
     assert_ne!(head.snapshot().model, after_a, "and from B's, the same model");
     let uses = head.snapshot().uses;
     assert_eq!(uses.iter().filter(|record| record.room == a.map(|a| a.0)).map(|record| record.epoch).max(), uses.iter().filter(|record| record.room == a.map(|a| a.0)).map(|record| record.epoch).min(), "A's calls fell in A's one epoch, whatever B did meanwhile");
+}
+
+// what this catches: her calls regrouped by epoch (A1 B1 A2 read as A1 A2 B1), so her call-to-call chain learns a
+// step she never made and her latest act is not her last; or an epoch counting another activity's calls as its
+// own. Equal clock stamps keep the order she made them in.
+#[test]
+fn her_calls_stay_in_the_order_she_made_them_and_each_epoch_lists_its_own() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, ..) = two_activities();
+    head.note(at(1), a.map(|a| a.0), &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
+    head.note(at(1), b.map(|b| b.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=x)");
+    head.note(at(1), a.map(|a| a.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=a.rs)");
+    let vocab = vocab();
+    let (calls, epochs) = replayable(&head.snapshot(), &vocab, None);
+    let made: Vec<&str> = calls.iter().map(|call| vocab.name(call.tool)).collect();
+    assert_eq!(made, ["code/read", "web/fetch", "code/edit"], "as she made them");
+    let theirs: Vec<Calls> = epochs.into_iter().map(|epoch| epoch.calls).collect();
+    assert_eq!(theirs, [Calls::Among(vec![0, 2]), Calls::Span(1..2)], "A's two calls with B's between, and B's one");
+    // A turns over at the same stamp: its ended epoch learns from nothing made in it, and B's call by then is known
+    head.turn_over(at(1), a, None);
+    let ended = head.snapshot().epochs[0];
+    let (before, _) = replayable(&head.snapshot(), &vocab, Some(ended));
+    assert!(before.is_empty(), "nothing was made before her first epoch began");
+}
+
+// what this catches: a reserved head resolved against a vocabulary rebuilt after the act that reserved it: a tool
+// id is a place in the vocabulary it was chosen from, so a reorder holds the wrong verb and a shrink reads past
+// the end. The verbs her vocabulary still has are held, by name.
+#[test]
+fn a_reservation_survives_her_vocabulary_being_rebuilt() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, ..) = two_activities();
+    for minute in 0..6 {
+        head.note(at(minute), a.map(|a| a.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=x)");
+    }
+    let reserved = names(&head.next(at(6), a, 10_000, &cost()).expect("a call to learn from"), &vocab());
+    assert!(reserved.contains(&"web/fetch".to_owned()), "fixture: the last verb of the vocabulary is reserved");
+    // while she is in B, her tool set is rebuilt smaller and in another order
+    let schema = |name: &str| ToolSchema { name: name.into(), description: format!("{name} does one thing"), tokens: 100 };
+    head.set_vocabulary(Vocabulary::new(vec![schema("web/fetch"), schema("commands/help")]).expect("small vocabulary"));
+    head.note(at(7), b.map(|b| b.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=y)");
+    head.turn_over_reserved(at(8), a);
+    let held = head.held(a).expect("A adopted its reservation");
+    assert!(held.contains(&"web/fetch".to_owned()) && held.contains(&FINDER.to_owned()), "the verbs she still has, by name: {held:?}");
+    assert!(held.iter().all(|verb| verb == "web/fetch" || verb == FINDER), "a verb her tool set lost is not held: {held:?}");
+}
+
+// what this catches: the hold and current epoch of a one-off activity kept forever, or an activity she still acts
+// in losing its hold.
+#[test]
+fn an_activity_she_left_long_ago_gives_up_its_hold() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, reads, edits) = two_activities();
+    head.turn_over(at(0), a, Some(&reads[..]));
+    head.turn_over(at(0), b, Some(&edits[..]));
+    head.note(at(1), b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=a.rs)");
+    let much_later = EpochMs::from_millis(at(0).millis() + 5 * LONG_HALF_LIFE_MS);
+    head.note(much_later, a.map(|a| a.0), &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
+    head.turn_over(much_later, a, Some(&reads[..]));
+    let state = head.snapshot();
+    assert_eq!(state.holds.iter().map(|hold| hold.activity).collect::<Vec<_>>(), [a], "B's hold went with its last call");
+    assert!(state.epochs.iter().all(|start| start.activity == a), "and its epochs");
+    assert_eq!(head.held(a), Some(reads), "the activity she is in keeps its hold");
 }
 
 // what this catches: a row saved before holds were per activity failing to read, or reading with her calls or her
