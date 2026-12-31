@@ -13,6 +13,7 @@ use std::num::NonZeroU32;
 use continuum_frame::{Range, Rotation};
 
 use crate::fit::frame::upright;
+use crate::fit::planes::level;
 use crate::resample::{Filter, Lattice, Taps, PRECISION_BITS};
 
 /// The luma plane as the decoder holds it.
@@ -111,21 +112,6 @@ impl LumaPlan {
 
 fn to_axis(samples: usize) -> Result<NonZeroU32, LumaRefused> {
     u32::try_from(samples).ok().and_then(NonZeroU32::new).ok_or(LumaRefused::TooLarge)
-}
-
-/// A stored sample's full-range value: limited range puts black at 16 and white at 235.
-fn level(range: Range) -> [u8; 256] {
-    let mut level = [0u8; 256];
-    for (sample, full) in level.iter_mut().enumerate() {
-        *full = match (range, sample) {
-            (Range::Full, _) => sample as u8, // 0..256
-            (Range::Limited, ..=16) => 0,
-            (Range::Limited, 235..) => 255,
-            // rounded: (sample - 16) * 255 / 219, at most 254 below 235
-            (Range::Limited, _) => (((sample - 16) * 255 + 109) / 219) as u8,
-        };
-    }
-    level
 }
 
 /// A weighted sum in the tables' fixed point, as a sample.
@@ -281,5 +267,29 @@ mod tests {
         assert_eq!(reduce(&mut plan, &y, &mut into[..47]), Err(LumaRefused::IntoLen { holds: 47, writes: 48 }));
         assert_eq!(reduce(&mut plan, &y, &mut into), Ok(()));
         assert_eq!(LumaPlan::new(Stored { stride: 63, ..padded }.from(Rotation::R0, Range::Full), (n(8), n(6))).err(), Some(LumaRefused::StrideShort { stride: 63, width: 64 }));
+    }
+
+    // what this catches: a device's luma plane differing from this reduction, which it replaces (a tap table for
+    // the wrong axis of a turned surface, a limited-range level missed, a pitch read as a width). Every planar
+    // proof layout, upright and turned, limited and full range, at a thumbnail and at an odd size.
+    #[test]
+    fn a_devices_luma_plane_is_this_reductions_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::fit::proof::{luma_of, Luma, CASES};
+        use continuum_blocks::{fixtures::Pages, TierKind};
+        let mut planar = 0;
+        for case in &CASES {
+            for to in [(n(64), n(36)), (n(37), n(53))] {
+                let Some(Luma { made, framed, plane, frame }) = luma_of(&crate::Cpu, &Pages(TierKind::Unified), case, to)? else { continue };
+                let Some(yuv) = case.pixels.yuv() else { continue };
+                let mut plan = LumaPlan::new(LumaFrom { size: framed.size, stride: plane.stride, turn: framed.rotation, range: yuv.range }, to)?;
+                let mut reduced = vec![0u8; made.len()];
+                reduce(&mut plan, &frame.as_slice()[plane.offset as usize..], &mut reduced)?;
+                assert!(made == reduced, "{}: the device's luma at {to:?} differs from the reduction's", case.name);
+                assert!(made.iter().any(|sample| *sample != made[0]), "{}: a flat plane proves nothing", case.name);
+                planar += 1;
+            }
+        }
+        assert_eq!(planar, 10, "five planar proof layouts, two sizes each");
+        Ok(())
     }
 }

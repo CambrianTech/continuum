@@ -184,6 +184,9 @@ pub enum DeclinedEviction {
     /// The deletion owner cannot establish an unredirected path inside its root.
     UnsafePath(String),
     CitizenBusy(String),
+    /// Commands or workspaces of this core hold the tree (`disk_reporters::registry::tree_use`): a build's output
+    /// belongs to the work it was made for, which outlasts the command that built it.
+    WriterHolds { commands: usize, workspaces: usize },
     /// A process is EXECUTING an image under a profile (a test binary, a tool cargo built
     /// and ran). Cargo releases its locks at "Finished" and then runs what it built, so
     /// the locks say nothing about that window, and deleting a running image is a
@@ -218,6 +221,7 @@ impl DeclinedEviction {
             Self::ReleaseInputsRetained { .. } => 8,
             Self::AwaitingMeasurement => 9,
             Self::CitizenBusy(_) => 10,
+            Self::WriterHolds { .. } => 11,
         }
     }
 
@@ -238,6 +242,7 @@ impl DeclinedEviction {
             }
             Self::UnsafePath(_) => "a cache path is redirected or unverifiable — refusing reclamation",
             Self::CitizenBusy(_) => "citizen-owned build residue waits for hands and node quiescence",
+            Self::WriterHolds { .. } => "a command or a workspace of this core holds the tree: its build output is in use",
             Self::ProfileInUse { .. } => {
                 "a process is executing an image under this Cargo profile — its output closure stands down"
             }

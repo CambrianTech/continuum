@@ -213,6 +213,16 @@ impl CargoTargetPool {
                 Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
             }
         }
+        // The registry's exclusive side first (card ab539e70): no command or workspace of this core holds the
+        // tree, and none is admitted until this pass returns. Cargo's lock files below guard every other writer.
+        let physical = match std::fs::canonicalize(&root) {
+            Ok(physical) => physical,
+            Err(error) => return PassEnd::settled(self.declined(DeclinedEviction::UnsafePath(error.to_string()))),
+        };
+        let _evicting = match crate::system_resources::disk_reporters::evict_cargo_tree(&physical) {
+            Ok(evicting) => evicting,
+            Err(held) => return PassEnd::open(self.declined(DeclinedEviction::WriterHolds { commands: held.commands, workspaces: held.workspaces })),
+        };
         // Safety invariant 1: hold cargo's lock files exclusively for the
         // whole eviction, or do nothing. Guards held in scope until return.
         let _root_lock = match try_exclusive_flock_detailed(&root.join(".cargo-lock")) {

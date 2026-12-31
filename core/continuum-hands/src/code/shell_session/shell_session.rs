@@ -32,6 +32,9 @@ impl ShellSession {
                 .map_err(|_| "shell session environment requires a UTF-8 Cargo target; refusing to alter its native path".to_string())?;
             env.insert("CARGO_TARGET_DIR".to_string(), value);
         }
+        // These hands are open on the workspace until the session drops: a build of its commands holds its cargo
+        // tree for that long (card ab539e70). Nothing below this line fails.
+        crate::system_resources::disk_reporters::cargo_workspace_opened(&canonical_root);
         Ok(Self {
             id: session_id.to_string(),
             persona_id: persona_id.to_string(),
@@ -187,6 +190,7 @@ impl ShellSession {
         let confinement = self.confinement.clone();
         let who = self.persona_id.clone();
         let actor = resident;
+        let workspace = self.workspace_root.clone();
 
         // This task can outlive the command. Release must reach the existing
         // shell kill path before waiting for the task's process/output lifetime.
@@ -226,6 +230,8 @@ impl ShellSession {
                 ChildSpec { confinement: confinement.as_ref(), who: &who, cargo_grant: cargo_grant.grant(), identity: &identity },
             )
             .await;
+            // What it built is its workspace's until the workspace is released (card ab539e70).
+            cargo_grant.finished_for(&workspace).await;
             custody.completed = true;
             })).await;
             if let Err(error) = result {
@@ -581,4 +587,12 @@ pub(super) fn collect_and_classify(state: &mut ExecutionState) -> Vec<Classified
     state.stderr_cursor = state.stderr_lines.len();
 
     lines
+}
+
+impl Drop for ShellSession {
+    /// The hands close with the session, however it ends (released, or never stored): its workspace's builds hold
+    /// their tree only while some session is open on that root.
+    fn drop(&mut self) {
+        crate::system_resources::disk_reporters::cargo_workspace_released(&self.workspace_root);
+    }
 }

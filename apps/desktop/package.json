@@ -1,6 +1,7 @@
 {
   "name": "@continuum/desktop",
   "version": "0.1.0",
+  "license": "MIT OR Apache-2.0",
   "private": true,
   "description": "Native desktop shell for Continuum (Tauri) — system tray, OS notifications, window management, local hotkeys. A thin embodiment that wraps the apps/web UI over the headless Rust core; it does NOT host substrate logic. Sits next to apps/web; one of many equal clients. Replaces the transitional src/server-index.ts Electron-ish crutch.",
   "type": "module",

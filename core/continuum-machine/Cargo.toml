@@ -2,6 +2,7 @@
 name = "continuum-machine"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "What this machine has and who holds it: the governor's pressure policy, paging pools and their relief, throughput standing, a drive's hardware profile — cut out of continuum-kernel (card 8c8508cf). Names nothing above itself; links neither airc nor rusqlite."
 
 [dependencies]

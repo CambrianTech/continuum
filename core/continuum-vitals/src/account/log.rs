@@ -31,7 +31,10 @@ pub struct Malformed;
 
 // One tag per record kind. The layout of 2026-12-10 (a turn keyed by its request id's 16 bytes, every record of a kind
 // one shape) starts its tags at 20: a record of an earlier layout reads as `Malformed`, never as this one.
-const FINISHED: u8 = 20;
+/// A finished turn, naming the model that served it (card de235c12). The layout without the model (tag 20, before
+/// 2026-12-30) reads as `Malformed`: a shape change takes a new tag, never an upgrade reader — an empty string standing
+/// in for "no model" is a sentinel, and this repo keeps no backward compatibility (DEVELOPMENT-DOCTRINE.md).
+const FINISHED: u8 = 31;
 const SWAPPED: u8 = 21;
 const DIVERGED: u8 = 22;
 const SEGMENT: u8 = 23;
@@ -78,6 +81,11 @@ impl Out {
         for v in counts.into_iter().flatten() {
             self.u64(v);
         }
+    }
+    /// A length-prefixed string — the same shape [`In::text`] reads (bytes stay bytes).
+    fn text(&mut self, v: &str) {
+        self.u64(v.len() as u64);
+        self.0.extend_from_slice(v.as_bytes());
     }
     fn loss(&mut self, loss: Loss) {
         match loss {
@@ -206,6 +214,9 @@ pub(super) fn encode(record: &Record<RequestId>) -> Vec<u8> {
                 out.u64(v);
             }
             out.counts(t.encodes.map(|e| [e.replayed, e.unrecorded, e.other_graph, e.buffers_freed, e.frees]));
+            // The model this turn was served on (card de235c12), last as length-prefixed text — the shape change from
+            // tag 20 takes this new tag; see the constant's comment.
+            out.text(&t.model);
         }
         Record::Swapped { at, persona, took, copied } => {
             out.u8(SWAPPED);
@@ -296,9 +307,13 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Record<RequestId>, Malformed> {
             }
             let [prompt_tokens, reused_tokens, shared_prefix_tokens, checkpoint_ms, longest_service_gap_ms, switches, switch_ms, prefill_ms, decode_ms, forward_ms, graphs_reused, gpu_ms, sample_ms, generated, total_ms] = v;
             let encodes = b.counts()?.map(|[replayed, unrecorded, other_graph, buffers_freed, frees]| EncodeCounts { replayed, unrecorded, other_graph, buffers_freed, frees });
+            // The model (card de235c12) is required here — records of tag 20 never reach this arm, so a finished turn
+            // that reads carries the model it was served on. No empty-string stand-in: the doctrine keeps no upgrade reader.
+            let model = b.text()?;
             let measured = Served {
                 persona,
                 one_off,
+                model,
                 prompt_tokens,
                 reused_tokens,
                 shared_prefix_tokens,
@@ -431,6 +446,7 @@ mod tests {
         Served {
             persona,
             one_off: false,
+            model: "ggml-org/fixture-GGUF".to_string(),
             prompt_tokens: 127_505,
             reused_tokens: 9_713,
             shared_prefix_tokens: 9_713,
@@ -489,6 +505,23 @@ mod tests {
         let mut earlier = encode(&records[0]);
         earlier[0] = 1;
         assert_eq!(decode(&earlier), Err(Malformed));
+    }
+
+    // what this catches (card de235c12): the shape change smuggling in an upgrade reader. The layout before the model
+    // ends at its counts under tag 20; read by THIS build it is refused as Malformed — never a finished turn with no
+    // model named, because an empty string standing in for "no model" is a sentinel (DEVELOPMENT-DOCTRINE.md: this repo
+    // keeps no backward compatibility; Fable, 2026-12-30). Same convention as CORE_TIME's tag-29 spans.
+    #[test]
+    fn a_record_of_the_layout_before_model_is_refused() {
+        let her = Uuid::from_u128(0x8044);
+        let model = "ggml-org/fixture-GGUF";
+        let said = Record::Finished { at: 1, turn: RequestId::mint(), measured: Served { model: model.to_string(), ..turn(her) } };
+        let mut bytes = encode(&said);
+        // Reconstruct the earlier layout exactly: strip the trailing text — its length's 8 bytes FOLLOWED BY the
+        // bytes, so the length is not at the end — then restore tag 20, what this build wrote before de235c12.
+        bytes.truncate(bytes.len() - 8 - model.len());
+        bytes[0] = 20;
+        assert_eq!(decode(&bytes), Err(Malformed), "a record of the earlier layout never reads as this one");
     }
 
     // what this catches (the M5's before/after windows straddle a deploy): a store that starts empty in every process, so

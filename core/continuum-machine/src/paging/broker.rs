@@ -31,17 +31,16 @@
 //!
 //! See: docs/architecture/RESOURCE-ARCHITECTURE.md (Phase 7)
 
+// The clog's target is named once in continuum-base, below this crate and the kernel alike: machine
+// cannot name kernel, so emit_alert takes its target from the floor instead of mirroring the string
+// (#6747 cut-4 follow-up on Cormac's verdict for submission 4c3b350a).
+use continuum_base::clog_target::CLOG_TARGET;
 use crate::paging::pool::{PoolStats, ResourcePool};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
 use ts_rs::TS;
-
-/// The clog's target. Kernel's logging/clog_layer.rs owns the name and machine cannot
-/// name kernel, so the string is mirrored here: if that one changes, this line must
-/// change with it, or the alert leaves the channel operators watch.
-const CLOG_TARGET: &str = "continuum::clog";
 
 /// Target pressure the broker aims to drop to after an eviction pass.
 /// Below the Warning threshold (0.60) so post-eviction the pool sits in

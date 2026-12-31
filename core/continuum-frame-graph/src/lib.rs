@@ -10,7 +10,7 @@
 mod backend;
 pub use backend::{Backend, Input, Tile};
 mod graph;
-pub use graph::{Batch, FrameGraph, Pipeline, Port, Step};
+pub use graph::{Applied, Batch, FrameGraph, Pipeline, Port};
 
 use continuum_frame::{FrameView, PixelCrop, Pixels, Preview, Region, SurfaceDesc};
 use std::num::NonZeroU32;
@@ -125,29 +125,32 @@ impl<K: Eq> Planner<K> {
     {
         self.views.clear();
         for (reader, request) in due {
-            let (input, crop) = request.scale.resolve(source, request.region);
-            let existing = self.views.iter().position(|view| {
-                view.crop == crop
-                    && view.input.size == input.size
-                    && view.channels == request.channels
-                    && view.output == request.output
-            });
-            let slot = match existing {
-                Some(slot) => slot,
-                None => {
-                    let slot = self.views.len();
-                    self.views.push(View {
-                        input,
-                        crop,
-                        channels: request.channels,
-                        output: request.output,
-                    });
-                    slot
-                }
-            };
-            bind(reader, slot);
+            bind(reader, self.slot(source, request));
         }
         &self.views
+    }
+
+    /// The slot of one request in the capture being planned: an equal view already asked for, or a new one.
+    pub(crate) fn slot(&mut self, source: SurfaceDesc, request: Request<K>) -> usize {
+        let (input, crop) = request.scale.resolve(source, request.region);
+        let existing = self.views.iter().position(|view| {
+            view.crop == crop
+                && view.input.size == input.size
+                && view.channels == request.channels
+                && view.output == request.output
+        });
+        match existing {
+            Some(slot) => slot,
+            None => {
+                self.views.push(View {
+                    input,
+                    crop,
+                    channels: request.channels,
+                    output: request.output,
+                });
+                self.views.len() - 1
+            }
+        }
     }
 }
 

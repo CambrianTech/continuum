@@ -2,6 +2,7 @@
 name = "source-hygiene"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = """
 The source-scanning hygiene ratchets as a leaf crate. These rules open `.rs`

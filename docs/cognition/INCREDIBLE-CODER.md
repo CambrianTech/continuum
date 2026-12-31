@@ -95,7 +95,7 @@ Bar per slice: a persona does a **real coding task over airc** and we measure it
 - **Headless Rust.** No Node. airc is the substrate. Clients (iOS/Android/CLI/web) thin over the SDK.
 - **Microkernel.** Tiny core (primitives + scheduler); everything a composable server; one
   interface per concern; no monoliths; no parallel allocators; compose via the executor.
-- **Rethink, don't copy.** The old TS persona is lessons, not a template. Both repos AGPL, so
-  unsloth's approach is adaptable — but its `cat>EOF`-and-flail isn't worth copying; we do
+- **Rethink, don't copy.** The old TS persona is lessons, not a template. Adapt unsloth's approach, not its
+  code (we are MIT OR Apache-2.0; check its licence before lifting anything): the approach is adaptable — but its `cat>EOF`-and-flail isn't worth copying; we do
   structured + coordinated, natively.
 - **Measure, don't claim.** No "personas can code" until a live task is *seen* + scored.

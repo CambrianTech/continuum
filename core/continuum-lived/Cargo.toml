@@ -2,6 +2,7 @@
 name = "continuum-lived"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "A mind's own record of her turns in tokens (IN-PROCESS-LEARNING.md, \"A lesson is the tokens she lived\"): one sealed append-only file per chain of turns, and the typed name of a turn in it, read by who stages a lesson and by who teaches it. Owns the file, its seal's binding and when it may be let go; never what a turn means, and never a plain id."
 

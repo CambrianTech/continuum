@@ -198,14 +198,93 @@ fn branching_filters_share_only_the_same_input_and_parameters() {
         outputs[r] = Some(port)
     });
     assert_eq!(batch.views.len(), 2);
-    assert_eq!(batch.steps.len(), 6);
+    assert_eq!(batch.steps().len(), 6);
     assert_eq!(outputs, [0, 1, 2, 4, 5, 1].map(|i| Some(Port::Filter(i))));
-    assert_eq!(batch.steps[1].input, Port::Filter(0));
-    assert_eq!(batch.steps[2].input, Port::Filter(0));
-    assert_eq!(batch.steps[4].input, Port::Filter(3));
-    assert_eq!(batch.steps[5].input, Port::View(1));
+    assert_eq!(batch.step(1).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
+    assert_eq!(batch.step(2).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
+    assert_eq!(batch.step(4).map(|step| step.inputs), Some(&[Port::Filter(3)][..]));
+    assert_eq!(batch.step(5).map(|step| step.inputs), Some(&[Port::View(1)][..]));
     let idle = graph.plan(camera(), [], |_: usize, _| {});
-    assert!(idle.views.is_empty() && idle.steps.is_empty());
+    assert!(idle.views.is_empty() && idle.steps().len() == 0);
+}
+
+// what this catches: a two-input filter whose inputs are stored in the wrong order (a mask applied the wrong way
+// round), a swapped order shared as if it were the same step, and a chain two joins share being planned twice.
+#[test]
+fn a_join_reads_its_chains_in_port_order_and_a_shared_chain_is_one_step() {
+    use std::sync::Arc;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Filter {
+        Blur,
+        Edge,
+        Mask,
+    }
+    use Filter::*;
+    let soft = Arc::new(Pipeline::new(preview()).then(Blur));
+    let lines = Arc::new(Pipeline::new(preview()).then(Blur).then(Edge));
+    let masked = Pipeline::join(Mask, [Arc::clone(&soft), Arc::clone(&lines)]);
+    let swapped = Pipeline::join(Mask, [Arc::clone(&lines), Arc::clone(&soft)]);
+    let again = Pipeline::join(Mask, [Arc::clone(&soft), Arc::clone(&lines)]).then(Edge);
+    let mut graph = FrameGraph::default();
+    let mut outputs = [None; 3];
+    let due = [&masked, &swapped, &again];
+    let batch = graph.plan(camera(), due.into_iter().enumerate(), |r, port| outputs[r] = Some(port));
+    // One view; Blur and Edge once each (the diamond); Mask twice (two orders); the third chain's own Edge.
+    assert_eq!((batch.views.len(), batch.steps().len()), (1, 5));
+    let [Some(Port::Filter(first)), Some(Port::Filter(second)), Some(Port::Filter(third))] = outputs else {
+        panic!("test: every reader is bound to a step");
+    };
+    assert_ne!(first, second, "a swapped port order is other work");
+    assert_eq!(batch.step(first).map(|step| step.inputs), Some(&[Port::Filter(0), Port::Filter(1)][..]));
+    assert_eq!(batch.step(second).map(|step| step.inputs), Some(&[Port::Filter(1), Port::Filter(0)][..]));
+    assert_eq!(batch.step(third).map(|step| step.inputs), Some(&[Port::Filter(first)][..]), "an equal join is the same step");
+    for (index, step) in batch.steps().enumerate() {
+        let earlier = |port: &Port| matches!(port, Port::View(_)) || matches!(port, Port::Filter(at) if *at < index);
+        assert!(step.inputs.iter().all(earlier), "step {index} reads only what is made before it");
+    }
+    // Also caught here: a backend told the wrong ports leave the batch, so it leases an intermediate or holds an
+    // output. The first join is bound to a reader AND read by the third chain; the others are only bound.
+    assert_eq!(batch.bound(), [Port::Filter(first), Port::Filter(second), Port::Filter(third)]);
+    assert!(batch.feeds(Port::View(0)) && batch.feeds(Port::Filter(first)));
+    assert!(!batch.feeds(Port::Filter(second)) && !batch.feeds(Port::Filter(third)));
+}
+
+// what this catches (Codex on #6761): a chain reached by several paths walked once per PATH. A chain joined with
+// itself twenty deep is 21 distinct chains and 2^20 paths; planned per path it made a million leaf requests for one view.
+#[test]
+fn a_chain_joined_with_itself_twenty_deep_is_planned_once_per_chain() {
+    use std::sync::Arc;
+    let mut chain = Arc::new(Pipeline::new(preview()));
+    for depth in 0..20u8 {
+        chain = Arc::new(Pipeline::join(depth, [Arc::clone(&chain), Arc::clone(&chain)]));
+    }
+    let mut graph = FrameGraph::default();
+    let mut bound = None;
+    let batch = graph.plan(camera(), [((), &*chain)], |(), port| bound = Some(port));
+    assert_eq!((batch.views.len(), batch.steps().len(), bound), (1, 20, Some(Port::Filter(19))));
+    assert_eq!(batch.step(0).map(|step| step.inputs), Some(&[Port::View(0), Port::View(0)][..]));
+    assert_eq!(batch.step(19).map(|step| step.inputs), Some(&[Port::Filter(18), Port::Filter(18)][..]));
+    assert!(batch.step(20).is_none(), "a position past the batch names no step");
+    assert_eq!(graph.met.len(), 21, "scratch is linear in distinct chains, not in paths");
+}
+
+// what this catches (Codex on #6761): a plan that walks its readers twice binding one reader to another's view when
+// the two walks differ (subscriptions changing under a filter, shared state in a map). The readers come from an
+// iterator that can be walked once only, and each is bound to the view its own chain asked for.
+#[test]
+fn readers_are_walked_once_and_each_is_bound_to_its_own_view() {
+    let small = Pipeline::<u8, u8>::new(preview());
+    let native = Pipeline::<u8, u8>::new(Request { scale: Scale::Native, ..preview() });
+    let mut left = vec![(1u8, &native), (0u8, &small)];
+    let once = std::iter::from_fn(|| left.pop());
+    let mut graph = FrameGraph::default();
+    let mut bound = [None; 2];
+    let batch = graph.plan(camera(), once, |reader, port| bound[usize::from(reader)] = Some(port));
+    assert_eq!(bound, [Some(Port::View(0)), Some(Port::View(1))]);
+    let size = |slot: usize| batch.views[slot].input.size;
+    let asked = |scale: Scale| scale.view(camera(), preview().region).size;
+    assert_eq!((size(0), size(1)), (asked(preview().scale), asked(Scale::Native)), "each reader got the view it asked for");
+    assert_ne!(size(0), size(1));
 }
 
 // what this catches: materializing color, or keeping the previous filter chain
@@ -220,13 +299,13 @@ fn unsubscribed_branch_disappears_even_when_another_reader_stays() {
     .then(42_u8);
     let mut graph = FrameGraph::default();
     let active = graph.plan(camera(), [(0, &plain), (1, &detail)], |_, _| {});
-    assert_eq!((active.views.len(), active.steps.len()), (2, 1));
+    assert_eq!((active.views.len(), active.steps().len()), (2, 1));
     let next = graph.plan(camera(), [(0, &plain)], |_, port| {
         assert_eq!(port, Port::View(0))
     });
     assert_eq!(next.views.len(), 1);
     assert_eq!(next.views[0].planes(), 1);
-    assert!(next.steps.is_empty());
+    assert!(next.steps().len() == 0);
 }
 
 // what this catches: a narrow inspection importing unrelated cameras, a

@@ -118,7 +118,7 @@ impl<D: FrameDevice> FrameFits<D> {
         frame: Framed,
         target: Target,
     ) -> Result<Arc<Layout<D::Workspace>>, MediaError> {
-        let matches = |layout: &&Arc<Layout<D::Workspace>>| layout.plan.matches(frame, target);
+        let matches = |layout: &&Arc<Layout<D::Workspace>>| layout.plan.is_for(&frame, &target);
         if let Some(found) = self.warm.lock().as_ref().filter(matches) {
             return Ok(found.clone());
         }

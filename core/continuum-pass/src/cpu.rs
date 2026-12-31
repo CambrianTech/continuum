@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use crate::{Access, Device, Grid, On, Ran, Refused, Scope, Slot, Step};
 
+pub mod filter;
 pub mod fit;
 
 /// The CPU.

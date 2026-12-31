@@ -2,6 +2,7 @@
 name = "continuum-client"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "Shared client library for connecting to a continuum substrate. Consumed by the CLI directly and by per-language SDKs (Flutter, Swift, Kotlin) via FFI."
 
 [dependencies]

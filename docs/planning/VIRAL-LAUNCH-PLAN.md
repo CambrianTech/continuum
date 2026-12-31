@@ -170,7 +170,7 @@ build are stamped on every verdict. Same weights under the maker's own scaffold 
 on the same sample — the delta is the system, and that chart generates from an
 append-only ledger you can re-run. The decontaminated number (SWE-rebench, monthly-fresh)
 is Y% — we publish it because static-set numbers flatter everyone's, ours included. It's
-AGPL, it runs on one Mac with no API key, and the personas keep their memories between
+open source (MIT OR Apache-2.0), it runs on one Mac with no API key, and the personas keep their memories between
 tasks — that last part is the actual thesis.*
 
 **X thread openers:** *"Your laptop can grow software engineers now. Not run — grow."*

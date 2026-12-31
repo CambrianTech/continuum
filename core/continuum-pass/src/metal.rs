@@ -16,6 +16,7 @@ use metal::{
 
 use crate::{Access, Device, Lands, NotAddressable, On, Queues, Ran, Read, Refused, Scope, Slot, Step, Writable};
 
+mod filter;
 mod fit;
 mod registered;
 
@@ -67,6 +68,14 @@ impl Metal {
     }
 }
 
+/// A kernel compiled for this device: its pipeline, and whether its source takes the grid after its parameters
+/// ([`Kernel::GRID`](crate::Kernel::GRID)). Reflection proved the two agree when it was compiled, so a step binds a
+/// grid exactly where its function reads one.
+pub struct Compiled {
+    pipeline: ComputePipelineState,
+    takes_grid: bool,
+}
+
 /// How a compiled function's reflection differs from what its kernel declares.
 enum Differs {
     Buffer(usize),
@@ -91,7 +100,7 @@ const THREADGROUP_MEMORY: u64 = 1;
 /// buffer (a texture's index 0 is another table's, and would read as buffer 0), a bind the function does not
 /// report, one it can write that the kernel only reads (the regions other submissions read meanwhile), one it
 /// cannot write that the kernel holds alone to write, parameters it can write, and any buffer past the parameters.
-fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<Differs> {
+fn differs(says: &ComputePipelineReflectionRef, binds: &[Access], grid: bool) -> Option<Differs> {
     let arguments = says.arguments();
     let all: Vec<_> = (0..arguments.count()).filter_map(|at| arguments.object_at(at)).collect();
     if let Some(other) = all.iter().find(|argument| !matches!(kind(argument), Some(BUFFER | THREADGROUP_MEMORY))) {
@@ -101,8 +110,12 @@ fn differs(says: &ComputePipelineReflectionRef, binds: &[Access]) -> Option<Diff
     let said: Vec<(usize, bool)> = all.iter().filter(|argument| kind(argument) == Some(BUFFER)).map(|argument| (argument.index() as usize, argument.access() == MTLArgumentAccess::ReadOnly)).collect();
     let reads = |buffer: usize| said.iter().find(|(index, _)| *index == buffer).map(|(_, reads)| *reads);
     let bind = binds.iter().enumerate().find_map(|(buffer, access)| (reads(buffer) != Some(*access == Access::Read)).then_some(buffer));
-    let past = said.iter().find_map(|(buffer, reads)| (*buffer > binds.len() || (*buffer == binds.len() && !reads)).then_some(*buffer));
-    bind.or(past).map(Differs::Buffer)
+    // after the binds: the parameters and, for a kernel that says so, the grid; both only read
+    let last = binds.len() + usize::from(grid);
+    let past = said.iter().find_map(|(buffer, reads)| (*buffer > last || (*buffer >= binds.len() && !reads)).then_some(*buffer));
+    // a kernel that is handed the grid has a source that takes it
+    let untaken = (grid && reads(last).is_none()).then_some(last);
+    bind.or(past).or(untaken).map(Differs::Buffer)
 }
 
 /// A range of a buffer on this device that another owner holds, lent to one submission to write.
@@ -184,24 +197,24 @@ impl Metal {
 
 impl Device for Metal {
     type Source = &'static str;
-    type Compiled = ComputePipelineState;
+    type Compiled = Compiled;
     type Lent<'a> = Lent<'a>;
 
     fn lent_len(lent: &Lent<'_>) -> usize {
         lent.len
     }
 
-    fn compile<K: On<Self>>(&self) -> Result<ComputePipelineState, Refused> {
+    fn compile<K: On<Self>>(&self) -> Result<Compiled, Refused> {
         let refused = |why: String| Refused::Compile { kernel: K::NAME, why };
         let library = self.device.new_library_with_source(K::SOURCE, &CompileOptions::new()).map_err(refused)?;
         let function = library.get_function(K::NAME, None).map_err(refused)?;
         let described = ComputePipelineDescriptor::new();
         described.set_compute_function(Some(&function));
-        let (compiled, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
-        match differs(&says, K::BINDS) {
+        let (pipeline, says) = self.device.new_compute_pipeline_state_with_reflection(&described, MTLPipelineOption::ArgumentInfo).map_err(refused)?;
+        match differs(&says, K::BINDS, K::GRID) {
             Some(Differs::Buffer(buffer)) => Err(Refused::BindsDiffer { kernel: K::NAME, buffer }),
             Some(Differs::NotABuffer(name)) => Err(Refused::NotABuffer { kernel: K::NAME, name }),
-            None => Ok(compiled),
+            None => Ok(Compiled { pipeline, takes_grid: K::GRID }),
         }
     }
 
@@ -272,13 +285,17 @@ impl Metal {
         let commands = queue.new_command_buffer();
         let encoder = commands.new_compute_command_encoder();
         for (step, binds) in steps.iter().zip(&bound) {
-            encoder.set_compute_pipeline_state(step.compiled);
+            encoder.set_compute_pipeline_state(&step.compiled.pipeline);
             for (bind, (buffer, offset)) in binds.iter().enumerate() {
                 encoder.set_buffer(bind as u64, Some(buffer), *offset);
             }
             encoder.set_bytes(step.slots.len() as u64, step.params.len() as u64, step.params.as_ptr().cast());
-            let across = step.compiled.thread_execution_width();
-            let down = (step.compiled.max_total_threads_per_threadgroup() / across).max(1);
+            if step.compiled.takes_grid {
+                let grid = [step.grid.width, step.grid.height];
+                encoder.set_bytes(step.slots.len() as u64 + 1, std::mem::size_of_val(&grid) as u64, grid.as_ptr().cast());
+            }
+            let across = step.compiled.pipeline.thread_execution_width();
+            let down = (step.compiled.pipeline.max_total_threads_per_threadgroup() / across).max(1);
             let groups = MTLSize { width: u64::from(step.grid.width).div_ceil(across), height: u64::from(step.grid.height).div_ceil(down), depth: 1 };
             encoder.dispatch_thread_groups(groups, MTLSize { width: across, height: down, depth: 1 });
         }
@@ -388,11 +405,15 @@ mod tests {
     /// A kernel over one region and a source for it, to hold against each other.
     macro_rules! kernel {
         ($kernel:ident, $name:literal, $access:expr, $arguments:literal) => {
+            kernel!($kernel, $name, $access, $arguments, false);
+        };
+        ($kernel:ident, $name:literal, $access:expr, $arguments:literal, $grid:literal) => {
             struct $kernel;
             impl Sealed for $kernel {}
             impl Kernel for $kernel {
                 const NAME: &'static str = $name;
                 const BINDS: &'static [Access] = &[$access];
+                const GRID: bool = $grid;
                 type Params = u32;
             }
             impl On<Metal> for $kernel {
@@ -416,6 +437,10 @@ mod tests {
     kernel!(TakesTexture, "takes_texture", Access::Read, "texture2d<float> seen [[texture(0)]], device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
     kernel!(SharesAGroup, "shares_a_group", Access::Read, "threadgroup uint *scratch, device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]");
     kernel!(BindsElsewhere, "binds_elsewhere", Access::Read, "device const uchar *bytes [[buffer(1)]], constant uint &p [[buffer(2)]]");
+    kernel!(TakesGrid, "takes_grid", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], constant uint2 &grid [[buffer(2)]]", true);
+    kernel!(GridUntold, "grid_untold", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], constant uint2 &grid [[buffer(2)]]");
+    kernel!(GridUntaken, "grid_untaken", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]]", true);
+    kernel!(WritesGrid, "writes_grid", Access::Read, "device const uchar *bytes [[buffer(0)]], constant uint &p [[buffer(1)]], device uint2 &grid [[buffer(2)]]", true);
 
     fn compiled<K: On<Metal>>() -> Result<(), Refused> {
         match Metal::system() {
@@ -436,6 +461,11 @@ mod tests {
         assert_eq!(compiled::<WritesParams>(), Err(Refused::BindsDiffer { kernel: "writes_params", buffer: 1 }));
         assert_eq!(compiled::<BindsPast>(), Err(Refused::BindsDiffer { kernel: "binds_past", buffer: 2 }));
         assert_eq!(compiled::<BindsElsewhere>(), Err(Refused::BindsDiffer { kernel: "binds_elsewhere", buffer: 0 }));
+        // the grid, after the parameters: taken exactly when the kernel says it is handed one, and only read
+        assert_eq!(compiled::<TakesGrid>(), Ok(()));
+        assert_eq!(compiled::<GridUntold>(), Err(Refused::BindsDiffer { kernel: "grid_untold", buffer: 2 }), "nothing binds a grid its kernel never declared");
+        assert_eq!(compiled::<GridUntaken>(), Err(Refused::BindsDiffer { kernel: "grid_untaken", buffer: 2 }));
+        assert_eq!(compiled::<WritesGrid>(), Err(Refused::BindsDiffer { kernel: "writes_grid", buffer: 2 }));
     }
 
     // what this catches: a fit wrapping its plan's tables and its own scratch again on every run, as it did before an
@@ -471,6 +501,64 @@ mod tests {
 
     // what this catches: a range lent at an offset a kernel's float pointer cannot address, or reaching past its
     // owner's buffer, getting as far as a device.
+    // what this catches: the Metal source of the luma pass down making other bytes than the reference device, whose
+    // bytes are the CPU reduction's (`luma::tests`)
+    // (a channel other than the first read from a working pixel, a level looked up outside the table).
+    #[test]
+    fn metals_luma_plane_is_the_cpu_reductions_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::fit::proof::{luma_of, Luma, CASES};
+        use continuum_blocks::{fixtures::Pages, TierKind};
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let to = std::num::NonZeroU32::new(64).zip(std::num::NonZeroU32::new(36)).ok_or("test: a size")?;
+        let mut planar = 0;
+        for case in &CASES {
+            let (Some(Luma { made, .. }), Some(reference)) = (luma_of(&metal, &Pages(TierKind::Unified), case, to)?, luma_of(&crate::Cpu, &Pages(TierKind::Unified), case, to)?) else { continue };
+            assert!(made == reference.made, "{}: Metal's luma differs from the reference device's", case.name);
+            planar += 1;
+        }
+        assert_eq!(planar, 5);
+        Ok(())
+    }
+
+    // what this catches: the Metal source of a built-in filter making other bytes than its CPU body (a neighbour
+    // read past an edge, a sum or bias that wraps in 32 bits, a shift of a word or more undefined on the GPU), and a
+    // kernel handed the wrong grid after its parameters. Width 37 also proves the kernel indexes by the plane's
+    // width, not the dispatch's (which is rounded up to the thread group).
+    #[test]
+    fn metals_convolution_is_its_cpu_bodys_bytes() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::filter::convolve::{Convolve3, Weights};
+        use crate::filter::{Filtered, Over};
+        use crate::{Cpu, Grid};
+        use continuum_blocks::{fixtures::Pages, Regions, TierKind};
+        let metal = match Metal::system() {
+            Ok(metal) => metal,
+            Err(refused) => panic!("test: no Metal device: {refused}"),
+        };
+        let grid = Grid { width: 37, height: 53 };
+        let len = 37 * 53;
+        let page = || Pages(TierKind::Unified).region(len);
+        let mut source = page()?;
+        for (at, sample) in source.as_mut_slice().iter_mut().enumerate() {
+            *sample = (at * 37 % 251) as u8;
+        }
+        let (reference, device) = (Filtered::<Convolve3, Cpu>::on(&Cpu)?, Filtered::<Convolve3, Metal>::on(&metal)?);
+        let centre = |tap: i32, shift: u32, bias: i32| Weights { taps: [0, 0, 0, 0, tap, 0, 0, 0, 0], shift, bias };
+        let edge = Weights { taps: [-1, 0, 1, -2, 0, 2, -1, 0, 1], shift: 0, bias: 128 };
+        let cases = [Weights::SAME, Weights::SOFT, edge, Weights { taps: [i32::MAX; 9], shift: 0, bias: i32::MAX }, Weights { taps: [i32::MIN; 9], shift: 0, bias: i32::MIN }, centre(i32::MAX, 31, 0), centre(i32::MAX, 200, 7), centre(-1, 1, 3)];
+        for weights in cases {
+            let (mut expected, mut made) = (page()?, page()?);
+            made.as_mut_slice().fill(0xEE);
+            reference.run(&Cpu, Over { inputs: &[&source], output: &mut expected, grid, params: &weights })?;
+            device.run(&metal, Over { inputs: &[&source], output: &mut made, grid, params: &weights })?;
+            assert!(made.as_slice()[..len] == expected.as_slice()[..len], "{weights:?}");
+            assert!(made.as_slice()[len..].iter().all(|byte| *byte == 0xEE) && made.len() > len, "nothing past the plane is written: {weights:?}");
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_lent_range_lies_on_whole_words_inside_its_buffer() {
         let metal = match Metal::system() {

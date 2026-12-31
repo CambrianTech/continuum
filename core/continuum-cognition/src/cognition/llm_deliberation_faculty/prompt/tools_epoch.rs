@@ -29,9 +29,10 @@
 //!   window now holds them at more detail (the allocation's rise: both ways, no collapse is
 //!   permanent), at the next start of her view that funds what the new head adds, never mid-epoch:
 //!   a card's transition is a new epoch of her hands, one cached prefix (STATE-DRIVEN-SURFACE.md);
-//!   on a server that takes no `tail_tools`, at once when a card's deciding move (`work/review`,
-//!   `work/submit`) names a verb the head lacks (`delib.tools.epoch_turned_for_moves`): with no
-//!   tail to carry it she could not do the card's work at all; her other moves wait for the epoch;
+//!   at once when a card's deciding move (`work/review`, `work/submit`) names a verb the head lacks
+//!   (`delib.tools.epoch_turned_for_moves`), whether or not her server takes `tail_tools`: the served
+//!   model calls what its template's tools block renders, and a deciding verb left to the tail was
+//!   named and never called (below); her other moves wait for the epoch;
 //! - when her surface is rebuilt (`rebuild_tool_surface` clears it).
 //!
 //! # The template puts her hands at the head
@@ -42,7 +43,18 @@
 //! transition re-selected the set at once, mid-epoch, and the whole prompt went cold. So a changed
 //! set waits for her view's next start, where everything after the system text is re-rendered
 //! anyway; until then the epoch keeps its set, and the verbs the new moves add ride the tail
-//! (`tail_tools`, after her messages, outside the prefix), callable natively at once.
+//! (`tail_tools`, after her messages, outside the prefix): the engine reads a call of one as a
+//! native call, and her view names them ([`TAIL_MOVES`]).
+//!
+//! # A deciding move never waits on the tail
+//!
+//! The tail makes a verb callable; it does not make her call it. The M5, 2026-12-30 19:26Z-21:20Z on
+//! d074cc4b87 (`inference.generate.exit`): 83 turns carried tail verbs and none called one; a resident
+//! holding a review claim carried `work/review` in 23 turns, named it in 21, and every turn's one call
+//! was a head verb (the same shape as 2026-12-19, before her view named tail verbs at all). Her
+//! verdict, and the merge verbs beside it, were unreachable until her head's next epoch. So the one
+//! move a card cannot be done without turns her head over in the act that meets it: one re-read of
+//! that one stream, paid when she holds the card, never at a deploy.
 //!
 //! # A build's changes wait for the epoch too
 //!
@@ -104,6 +116,9 @@ pub(in super::super) struct ToolsOffer {
 /// 2026-12-19 03:17Z, build 2b75c83685: Benchy held a review card whose `work/review` had ridden her tail since
 /// 02:26Z, reported the verb absent, and went to the shell).
 pub(in super::super) struct Hands {
+    /// The activity these hands are for, and when: her tool head's hold is read by both.
+    activity: ActivityId,
+    at: continuum_base::time::EpochMs,
     surface: SelectedSurface,
     kept: bool,
     moves: Vec<String>,
@@ -217,17 +232,21 @@ pub(in super::super) struct ToolsChoice {
 /// Why her head turned over before its epoch ended: the two changes that leave her unable to act.
 #[derive(Clone, Copy, Debug)]
 enum HeadTurned {
-    /// A held card's deciding move names a verb her head lacks, on a server that takes no tail.
+    /// A held card's deciding move names a verb her head lacks.
     Moves,
     /// A call of hers was refused for a parameter its verb now requires and the text she holds never declared.
     Uncallable,
 }
 
-/// Whether a card's deciding move (`work/review` on a review card, `work/submit` on her own) names
-/// a verb missing from `head`: the one move whose absence leaves her unable to do the card's work.
-fn deciding_verb_missing(head: &[String], moves: &[String]) -> bool {
+/// Whether turning her head over gives her a card's deciding move (`work/review` on a review card,
+/// `work/submit` on her own): her `moves` name it, `head` lacks it, and `fresh` (the set her moves
+/// select now) lists it. It is the one move whose absence leaves her unable to do the card's work.
+/// A deciding verb no turnover would add (her surface does not list it) turns nothing: her stream
+/// would be re-read at every change of her moves and the verb would still not be hers.
+fn deciding_verb_gained(head: &[String], moves: &[String], fresh: &[String]) -> bool {
     let deciding = [WorkVerb::Review.command(), WorkVerb::Submit.command()];
-    moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !head.iter().any(|name| name == mv))
+    let lists = |set: &[String], verb: &String| set.iter().any(|name| name == verb);
+    moves.iter().any(|mv| deciding.contains(&mv.as_str()) && !lists(head, mv) && lists(fresh, mv))
 }
 
 impl LlmDeliberationFaculty {
@@ -235,7 +254,9 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
-        let KeptHead { tools: held, sent: sent_head } = self.held_head(crate::cognition::context_streams::activity::of_step(ws));
+        let activity = crate::cognition::context_streams::activity::of_step(ws);
+        let at = super::super::tool_surface::now_of(ws);
+        let KeptHead { tools: held, sent: sent_head } = self.held_head(activity);
         let moves = ws.moves();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -247,29 +268,30 @@ impl LlmDeliberationFaculty {
         // turning the head over for it re-prefills her whole context (the M5, 2026-12-16 02:20Z,
         // Aiko and Aris: a card's heartbeat and state verbs turned 340k-token heads over that had
         // resumed warm).
-        let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_missing(&held.names, &moves));
+        let missing = held.as_ref().is_some_and(|held| changed && deciding_verb_gained(&held.names, &moves, &self.surface.names_of(&fresh)));
         // A call of hers refused for a field this build requires and the head she holds never declared: said in her
         // view it is still not in her tool list, and she writes the call her list shows, refused every time (Aris on
         // the M5, 2026-12-27, `work/note` for hours). Her head turns when SHE meets it, never when the build changes:
         // turned at the deploy, every stream of every mind was re-read whole for a verb most of them never called (the
         // M5, 2026-12-27: 700k tokens, two acts by four residents in 54 minutes).
         let uncallable = held.as_ref().zip(sent_head.as_ref()).zip(self.working_memory.as_deref()).is_some_and(|((held, sent), memory)| {
-            memory.tool_head().any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
+            memory.tool_head().hold_at(at, Some(activity)).any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
         });
         let turned = if uncallable {
             Some(HeadTurned::Uncallable)
-        } else if missing && !tail_rides {
+        } else if missing {
+            // tail or no tail: a deciding verb left to ride it was never called (the module doc's receipts)
             Some(HeadTurned::Moves)
         } else {
             None
         };
         let mut riding = 0;
         let (surface, kept, adopt) = match (held.as_ref(), turned) {
-            // A move needs a verb her head lacks and the server takes no tail: it would reach her
-            // only at her head's next epoch, hours away on a long context (Atlas on the M5,
-            // 2026-12-16: a held review card, `work/review` absent, two refused `work/submit`s and
-            // no way to give her verdict). A move she cannot make, or a verb she cannot call, costs
-            // more than one cold prefill, so her head turns over now.
+            // A card's deciding move needs a verb her head lacks: in her head it would arrive only at
+            // its next epoch, hours away on a long context (Atlas on the M5, 2026-12-16: a held review
+            // card, `work/review` absent, two refused `work/submit`s and no way to give her verdict).
+            // A move she cannot make, or a verb she cannot call, costs more than one cold prefill, so
+            // her head turns over now.
             (Some(held), Some(why)) => {
                 continuum_base::probe!(
                     class = "delib.tools.epoch_turned_for_moves",
@@ -277,7 +299,7 @@ impl LlmDeliberationFaculty {
                     why = ?why,
                     held_moves = %held.moves.join(","),
                     moves = %moves.join(","),
-                    "her head cannot do what she holds (a deciding move it lacks with no tail, or a verb that now requires a parameter it never declared): it adopts this build's set now"
+                    "her head cannot do what she holds (a deciding move it lacks, or a verb that now requires a parameter it never declared): it adopts this build's set now"
                 );
                 (fresh, false, None)
             }
@@ -332,13 +354,13 @@ impl LlmDeliberationFaculty {
         if !tail_rides {
             riding = 0; // a server that takes no tail makes none of them callable: nothing to say
         }
-        Hands { surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
+        Hands { activity, at, surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
     }
 
     /// `hands` as the allocation's consumer, its verbs leveled at this act's price.
     pub(in super::super) fn offer_of(&self, hands: Hands, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
-        let Hands { surface, kept, moves, adopt, levels, .. } = hands;
-        let set = self.tool_set_of(&surface, &moves);
+        let Hands { activity, at, surface, kept, moves, adopt, levels, .. } = hands;
+        let set = self.tool_set_of((at, activity), &surface, &moves);
         let leveled = set.leveled(charge);
         // Her held levels price her head in the act that turns it over too, as they always have for the `Moves`
         // turnover. What pricing a turned head as new would change is not measured (#6630).
@@ -393,9 +415,9 @@ impl LlmDeliberationFaculty {
         Some(said)
     }
 
-    /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
-    fn tool_set_of(&self, surface: &SelectedSurface, moves: &[String]) -> ToolSet {
-        let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().held()).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
+    /// `surface` as a consumer, its verbs ranked by her held cards' moves and the head her tool head holds for `activity`.
+    fn tool_set_of(&self, (at, activity): (continuum_base::time::EpochMs, ActivityId), surface: &SelectedSurface, moves: &[String]) -> ToolSet {
+        let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().hold_at(at, Some(activity)).head).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
         self.surface.tool_set(surface, moves, &head)
     }
 
@@ -444,7 +466,7 @@ impl LlmDeliberationFaculty {
         // its rise, buys) or her held set risen, and her menu risen or as it is.
         let next = match adopt {
             Some(fresh) => {
-                let fresh_set = self.tool_set_of(&fresh, &moves);
+                let fresh_set = self.tool_set_of((super::super::tool_surface::now_of(ws), crate::cognition::context_streams::activity::of_step(ws)), &fresh, &moves);
                 let fresh_leveled = fresh_set.leveled(charge);
                 let target = act.rise(id::TOOLS).map_or(leveled.leveled.cost_of(&rungs), |rise| rise.cost); // map_or: no rise keeps this act's cost
                 let fresh_levels = fresh_set.levels_of(&fresh_leveled, &fresh_leveled.leveled.reduce(target).rungs);
@@ -606,14 +628,23 @@ mod review_growth_tests {
 
     // what this catches (card ff072ca1): a turnover on a move that is not the card's deciding one
     // (Aiko and Aris on the M5, 2026-12-16 02:20Z: heartbeat and state verbs re-prefilled 340k-token
-    // heads), and no turnover when the deciding verb is missing (Atlas: no `work/review`).
+    // heads), no turnover when the deciding verb is missing (Atlas: no `work/review`), and a head
+    // that turns again and again: for a verb the turnover cannot add, or one it already lists.
     #[test]
     fn only_a_missing_deciding_verb_turns_her_head_over() {
         let names = |v: &[&str]| v.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
         let head = names(&["code/read", "work/submit", "work/note"]);
-        assert!(deciding_verb_missing(&head, &names(&["work/review", "work/note"])), "a review card without work/review");
-        assert!(!deciding_verb_missing(&head, &names(&["work/submit", "work/heartbeat", "work/state"])), "her own card: submit held, the rest waits");
-        assert!(!deciding_verb_missing(&head, &names(&["work/heartbeat"])), "no deciding move, no turnover");
+        let fresh = names(&["code/read", "work/submit", "work/note", "work/review", "code/github/pr-merge"]);
+        assert!(deciding_verb_gained(&head, &names(&["work/review", "work/note"]), &fresh), "a review card without work/review");
+        assert!(!deciding_verb_gained(&head, &names(&["work/submit", "work/heartbeat", "work/state"]), &fresh), "her own card: submit held, the rest waits");
+        assert!(!deciding_verb_gained(&head, &names(&["work/heartbeat"]), &fresh), "no deciding move, no turnover");
+        // the 2026-12-30 case: the review verb's grants arrive with it, and only the verdict decides
+        assert!(!deciding_verb_gained(&head, &names(&["code/github/pr-merge"]), &fresh), "a merge verb alone waits for her epoch");
+        assert!(deciding_verb_gained(&head, &names(&["code/github/pr-merge", "work/review"]), &fresh), "it joins her head with the verdict it follows");
+        // a turnover that would not add the verb buys a re-read and nothing else, at every change of her moves
+        assert!(!deciding_verb_gained(&head, &names(&["work/review"]), &head), "her surface does not list it: nothing turns");
+        // once her head lists it, holding the card again or beside another turns nothing
+        assert!(!deciding_verb_gained(&fresh, &names(&["work/review", "work/heartbeat"]), &fresh), "no second turnover");
     }
 
     #[test]

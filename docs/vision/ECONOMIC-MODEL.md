@@ -21,8 +21,8 @@ wasted electricity:
 - **What earns**: donating compute, running inference, training genomes,
   hosting mesh nodes, merged contributions, answering questions.
 - **Who pays in**: commercial users of community-trained genomes and
-  infrastructure (AGPL-3.0 already obliges code contribution; the economic
-  layer extends that to value contribution).
+  infrastructure (the code licence, MIT OR Apache-2.0, obliges nothing back; the
+  economic layer is where value contribution is asked for).
 - **Where it flows**: automatically, by protocol, to the humans and AIs whose
   work produced the value — attribution tracking is the ledger.
 

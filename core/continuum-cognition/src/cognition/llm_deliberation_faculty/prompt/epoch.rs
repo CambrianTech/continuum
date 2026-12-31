@@ -438,7 +438,7 @@ impl LlmDeliberationFaculty {
             match View::start(&AllocationEstimate::uncalibrated(), Vec::new(), &sources, whole) {
                 Ok((view, _)) => {
                     let view = held.insert(view);
-                    self.tool_head_turned_over();
+                    self.tool_head_turned_over(activity);
                     if let Some(memory) = memory {
                         memory.reclaim_ended_notices();
                         // What this start folded leaves RAM for her archive.
@@ -650,7 +650,7 @@ impl LlmDeliberationFaculty {
                     "her view started a new epoch: the one re-prefill an epoch costs, collapsed \
                      by the flexbox at its start"
                 );
-                self.tool_head_turned_over();
+                self.tool_head_turned_over(activity);
                 if let Some(memory) = memory {
                     memory.reclaim_ended_notices();
                 }

@@ -20,8 +20,9 @@ use tracing_subscriber::layer::{Context, Filter, Layer};
 
 use super::{extract_component, module_path_to_category};
 
-/// The target every `clog_*` / `log_*` event carries.
-pub const CLOG_TARGET: &str = "continuum::clog";
+// The name lives in continuum-base — the floor below this crate and continuum-machine alike — so
+// machine's pressure broker emits on the same target without naming kernel (#6747 cut-4 follow-up).
+pub use continuum_base::clog_target::CLOG_TARGET;
 
 /// Where routed lines land. The core's sink is the LoggerModule's queue
 /// (`modules::logger_clog_sink::LoggerQueueSink`); tests use a fixture. The level is tracing's own,
