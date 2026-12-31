@@ -8,6 +8,10 @@
 //! Read as the producer writes it, nothing repaired:
 //! - a position is checked only across two consecutive members of one request when the first ended `Continues`; a
 //!   failed, withdrawn or retried step says nothing about the rows it left, and neither does another request;
+//! - `applied` is physical rows and `at` the position the member reports, so where a prompt's rows and positions
+//!   differ (a visual span, the 5090 2026-12-31: all 12 breaks sat at prefill to decode on requests that consumed
+//!   frames) the two do not meet. Such a break is counted apart by where it falls, never hidden: until the member
+//!   carries the logical end the engine expected, it cannot be told from a real discontinuity;
 //! - `bound` marks an entry onto the Core, never a proven copy;
 //! - a step's engine and switching time are the group's, counted once a decision, never per member.
 
@@ -39,10 +43,20 @@ pub struct Served {
 /// next began at `next`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Break {
+    pub seam: Seam,
     pub stream: PersonaId,
     pub from: u64,
     pub applied: u64,
     pub next: u64,
+}
+
+/// Where a break falls.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Seam {
+    /// Between two steps of one phase.
+    Within,
+    /// From her last prefill step to her first decode step.
+    PrefillToDecode,
 }
 
 /// Every request's service over a record.
@@ -83,7 +97,8 @@ impl Service {
         let key = member.request.0;
         if let Some(before) = self.continuing.get(&key) {
             if before.at + before.applied != member.at {
-                self.breaks.push(Break { stream: member.stream, from: before.at, applied: before.applied, next: member.at });
+                let seam = if before.phase == StepPhase::Prefill && member.phase == StepPhase::Decode { Seam::PrefillToDecode } else { Seam::Within };
+                self.breaks.push(Break { seam, stream: member.stream, from: before.at, applied: before.applied, next: member.at });
             }
         }
         match member.end {
@@ -130,9 +145,12 @@ impl Service {
         for (request, served) in self.requests() {
             lines.push(format!("    request {} stream {}: prefill from {:?} +{} rows, {} emitted, {} steps, {} entries, {}", uuid::Uuid::from_bytes(request.0), served.stream.0, served.began_at, served.prefilled, served.decoded, served.steps, served.entries, name(served.end)));
         }
-        lines.push(format!("  position breaks between consecutive continuing steps of one request: {}", self.breaks.len()));
-        for found in self.breaks.iter().take(SHOWN) {
-            lines.push(format!("    stream {}: at {} +{} then {}", found.stream.0, found.from, found.applied, found.next));
+        let at_seam = self.breaks.iter().filter(|found| found.seam == Seam::PrefillToDecode).count();
+        lines.push(format!("  position breaks between consecutive continuing steps of one request: {} within a phase, {at_seam} from prefill to decode (rows against positions: unproven either way)", self.breaks.len() - at_seam));
+        let mut shown: Vec<&Break> = self.breaks.iter().collect();
+        shown.sort_by_key(|found| found.seam);
+        for found in shown.into_iter().take(SHOWN) {
+            lines.push(format!("    {:?} stream {}: at {} +{} then {} ({:+})", found.seam, found.stream.0, found.from, found.applied, found.next, found.next as i64 - (found.from + found.applied) as i64));
         }
         println!("{}", lines.join("\n"));
     }
@@ -198,6 +216,10 @@ mod tests {
         service.observe(&step(&[member((1, 1), 0, (64, 0), StepEnd::Retry)], 0));
         service.observe(&step(&[member((1, 1), 64, (64, 0), StepEnd::Done)], 64));
         service.observe(&step(&[member((1, 3), 500, (8, 0), StepEnd::Continues)], 8));
-        assert_eq!(service.breaks, [Break { stream: stream(1), from: 0, applied: 64, next: 70 }], "the one gap after a continuing step");
+        assert_eq!(service.breaks, [Break { seam: Seam::Within, stream: stream(1), from: 0, applied: 64, next: 70 }], "the one gap after a continuing step");
+        // her prompt's last chunk lands 64 rows, her first decode step reports a position 40 short of them
+        service.observe(&step(&[member((1, 3), 508, (64, 0), StepEnd::Continues)], 64));
+        service.observe(&step(&[member((1, 3), 532, (1, 1), StepEnd::Continues)], 1));
+        assert_eq!(service.breaks.last().map(|found| found.seam), Some(Seam::PrefillToDecode), "counted where it falls, not hidden");
     }
 }
