@@ -334,7 +334,9 @@ mod tests {
         let mut items = vec![read(1, "a.rs", "fn a() {}")];
         rereads.start::<String>(&[("actions", &items)]);
         items.push(thought);
-        acts(&mut rereads, &items, 3);
+        // Four acts: both are exposed at age 3 and now stand at age 4, the same bucket (ages 3 to 6).
+        acts(&mut rereads, &items, 4);
+        assert!(matches!(rereads.hazard(rereads.age(items[1].id())), Hazard::Measured { .. }), "the thought's age is a measured one");
         assert!(rereads.chance(&items[0]).is_some_and(|chance| chance > 0.0), "a read at a measured age");
         assert_eq!(rereads.chance(&items[1]), None, "nothing counts her asking for a thought again");
     }
