@@ -1327,6 +1327,30 @@ never changes standing. Nothing infers standing from a path, a clock or how long
 7. *`Released` is not in this design's first slices.* Nothing here removes an entry; ending the ability to restore
    is its owner's explicit act and gets its own review.
 
+**Restore is on demand for every stream, whatever its standing (agreed with Codex, 2026-12-31).** Traced at canary
+4e3c8b5df6: a start loads the manifest and restores every entry before any owner could have published a standing,
+and nothing in production publishes one at all (`Request::Release` has no sender; `PerceptionRegion::leave` is
+called only by tests). So restore must not depend on standing: a start restores nothing, and a stream is restored at
+her first touch or ahead of it on readiness's forecast. Standing only ranks relief. Measured on the M5's 13:45Z
+start: 43 entries restored in 5.1 s on the engine's thread, of which 19 had a turn in the next 34 minutes; the
+5090's full start is about 4 minutes (Codex).
+- *States of a stream's entry:* `Deferred` (named by the manifest, nothing mapped), `Preparing`, then parked or bound
+  as today; `Held` when her restore is refused and `Retired` when her entry names nothing, exactly today's outcomes
+  moved from the start to her first touch.
+- *Preparation is a worker's, from the first slice.* The clone, the mapping, her token history and her kept points'
+  records are prepared off the engine's thread with their source pinned. The driver is the one publisher: it commits
+  a prepared result only after checking her identity and revision again, and a failure or a cancellation leaves her
+  `Deferred` or `Held`, never absent. The lane steps another mind while hers prepares.
+- *No false absence.* A mind is reached by id through one owner whose answer is exhaustive (parked, deferred, or
+  absent), and a cold mind is built only from absent: a path that missed a deferred entry would build her cold and
+  the next stop's entry would replace her preserved one. Every reach resolves it first: the switch, intake's prefix
+  reuse, a lesson's head, gene selection. A read of her metadata alone never activates her.
+- *Bytes.* Each deferred entry's stored bytes are charged on the one authority from the manifest at load. A
+  restore's transient is one claim taken before it starts and returned at its fence, never multiplied by the number
+  of deferred owners; simultaneous restores are bounded by that claim.
+- *Validators added:* a stop during a preparation; each restore failure; no touch path answers absent for a deferred
+  stream; an unrelated resident keeps stepping while slow storage holds another's preparation.
+
 **Validators** (seconds, the tiny fixtures, before any runtime change):
 - a start over N entries with M dormant clones, maps and attaches N - M, and touching a dormant one resumes her with
   tokens equal to the control's;
