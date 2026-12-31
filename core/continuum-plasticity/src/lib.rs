@@ -17,6 +17,12 @@
 //! | 0.7 - 0.9   | Full precision | BF16      | Target |
 //! | > 0.9       | Split (future) | BF16 × 2  | Both   |
 
+// The kernel's runtime, command substrate and paths, and the model registry, under the names this domain
+// used inside the engine and the core (the continuum-models pattern).
+pub use continuum_kernel::*;
+pub use continuum_model_registry as model_registry;
+
+pub mod commands;
 pub mod compactor;
 pub mod gguf_writer;
 pub mod pipeline;

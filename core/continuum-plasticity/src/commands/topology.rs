@@ -4,8 +4,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use ts_rs::TS;
 
-use crate::modules::plasticity::topology as topology_io;
-use crate::modules::plasticity::types::HeadTopology;
+use crate::topology as topology_io;
+use crate::types::HeadTopology;
 
 /// Params for `plasticity/topology`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

@@ -5,8 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use ts_rs::TS;
 
-use crate::modules::plasticity::pipeline::{self, CompressConfig};
-use crate::modules::plasticity::types::CompressionPipelineResult;
+use crate::pipeline::{self, CompressConfig};
+use crate::types::CompressionPipelineResult;
 
 /// Params for `plasticity/compress`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS, schemars::JsonSchema)]

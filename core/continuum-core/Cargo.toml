@@ -112,6 +112,7 @@ continuum-engine = { workspace = true }
 continuum-capability = { workspace = true } # named for its vulkan feature: the hardware probe implements that backend query
 continuum-service = { workspace = true }  # each resident's window judged, and the alarm the beacon carries (card 1c157668)
 continuum-models = { workspace = true }
+continuum-plasticity = { workspace = true }
 continuum-serving = { workspace = true }
 continuum-gateway = { workspace = true }
 continuum-embedding = { workspace = true }
@@ -412,7 +413,7 @@ ts-codegen = ["continuum-kernel/ts-codegen"]
 # set (macOS: metal,accelerate; Linux NVIDIA: cuda,load-dynamic-ort; Linux AMD: rocm or vulkan; Windows:
 # directml, with cuda on NVIDIA). The engine, the kernel and live implement them; nothing in between repeats one.
 metal = ["continuum-engine/metal", "continuum-live/metal", "llama/metal"]
-cuda = ["continuum-engine/cuda", "continuum-capability/cuda", "continuum-live/cuda", "continuum-kernel/cuda", "llama/cuda"]
+cuda = ["continuum-engine/cuda", "continuum-capability/cuda", "continuum-plasticity/cuda", "continuum-live/cuda", "continuum-kernel/cuda", "llama/cuda"]
 # llama only (candle has no Vulkan backend): Linux hosts with libvulkan, and the Mac container path, where
 # Podman + krunkit route Vulkan to MoltenVK on the host.
 vulkan = ["continuum-capability/vulkan", "continuum-kernel/vulkan", "llama/vulkan"]
