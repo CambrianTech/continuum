@@ -53,7 +53,12 @@ pub enum FileEngineError {
     Security(PathSecurityError),
     Io(std::io::Error),
     NotFound(String),
-    EditFailed(String),
+    /// Multiple sites match an edit anchor — apply to the first or refuse with line numbers
+    AmbiguousAnchor { locations: Vec<usize> },
+    /// The edit would land inside a string literal, so it is TEXT, not code (card #317)
+    InertInsertion(String),
+    /// Edit ends inside an open construct — the range must widen to close it
+    OrphanedTail { end_line: u32 },
 }
 
 impl std::fmt::Display for FileEngineError {
@@ -67,6 +72,46 @@ impl std::fmt::Display for FileEngineError {
     }
 }
 
+impl std::fmt::Display for FileEngineError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Security(e) => write!(f, "Security: {}", e),
+            Self::Io(e) => write!(f, "I/O: {}", e),
+            Self::NotFound(path) => write!(f, "File not found: {}", path),
+            Self::AmbiguousAnchor { locations } => write!(
+                f,
+                "EDIT REFUSED — {} candidate site(s) match this anchor verbatim. Including more context to make the anchor unique or address one by number with a line_range edit.",
+                locations.len()
+            ),
+            Self::InertInsertion(where_) => write!(f, "EDIT REFUSED — code would land INSIDE A STRING LITERAL, so it is TEXT, not code. {}", where_),
+            Self::OrphanedTail { end_line } => write!(
+                f,
+                "EDIT REFUSED — the orphaned tail ends at line {}. Widen your range to cover the whole construct, or anchor on the text itself with a search_replace edit instead of counting lines.",
+                end_line
+            ),
+        }
+    }
+}
+
+impl std::error::Error for FileEngineError {}
+
+impl From<PathSecurityError> for FileEngineError {
+    fn from(e: PathSecurityError) -> Self {
+        match e {
+            // In-sandbox ENOENT is not a security event and must never render with
+            // the "Security:" prefix — that framing reads as FORBIDDEN and stops a
+            // persona from correcting the path (the bitflags-exam 58-dead-reads bug).
+            PathSecurityError::NotFound { .. } => Self::NotFound(e.to_string()),
+            other => Self::Security(other),
+        }
+    }
+}
+
+impl From<std::io::Error> for FileEngineError {
+    fn from(e: std::io::Error) -> Self {
+        Self::Io(e)
+    }
+}
 impl std::error::Error for FileEngineError {}
 
 impl From<PathSecurityError> for FileEngineError {
