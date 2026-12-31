@@ -497,20 +497,26 @@ impl From<&airc_work::WorkSubmissionReview> for WorkReviewResult {
 /// Why her verdict was not published: the typed cause her refusal carries. The board's own rejection is decided from
 /// what it holds, so the same review sent again is rejected again and is never worded as a retry (the M5, 2026-12-30:
 /// a permanent rejection read "retry the same review_id", and she looked for a record to retry). Anything else left
-/// the publication unacknowledged, and the same review under the same id is safe to send again.
+/// the publication unacknowledged, and the same review under the id it was sent with is safe to send again.
 #[derive(Debug, thiserror::Error)]
 pub(super) enum ReviewUnpublished {
     #[error("the board rejected this review, and the same review sent again is rejected the same way")]
     Rejected(#[source] airc_work::WorkReviewRejectionReason),
-    #[error("the review was not acknowledged: the same review_id and judgement are safe to send again")]
-    Unacknowledged(#[source] airc_lib::AircError),
+    /// The id it was sent under, whole: minted here when she named none, so it is the only place she can learn it.
+    #[error("the review was not acknowledged: if the card does not show it, send the same judgement again with review_id={review_id}")]
+    Unacknowledged {
+        review_id: Uuid,
+        #[source]
+        cause: airc_lib::AircError,
+    },
 }
 
-impl From<airc_lib::AircError> for ReviewUnpublished {
-    fn from(refused: airc_lib::AircError) -> Self {
+impl ReviewUnpublished {
+    /// `refused`, for the review sent under `review_id`.
+    fn of(refused: airc_lib::AircError, review_id: Uuid) -> Self {
         match refused {
             airc_lib::AircError::WorkReview(reason) => Self::Rejected(reason),
-            unacknowledged => Self::Unacknowledged(unacknowledged),
+            cause => Self::Unacknowledged { review_id, cause },
         }
     }
 }
@@ -518,14 +524,14 @@ impl From<airc_lib::AircError> for ReviewUnpublished {
 impl crate::sdk_codegen::RefusalCause for ReviewUnpublished {
     fn category(&self) -> crate::sdk_codegen::Category {
         match self {
-            Self::Rejected(_) | Self::Unacknowledged(_) => crate::sdk_codegen::Category::Invalid,
+            Self::Rejected(_) | Self::Unacknowledged { .. } => crate::sdk_codegen::Category::Invalid,
         }
     }
 }
 
-/// The refusal for a verdict that was not published on `review_card`. Either way her next call reads that card as the
-/// board holds it now: whether her verdict is on it, its state, and what she can do on it.
-pub(super) fn review_unpublished(refused: airc_lib::AircError, review_card: WorkCardId) -> CommandError {
+/// The refusal for a verdict sent under `review_id` that was not published on `review_card`. Either way her next call
+/// reads that card as the board holds it now: whether her verdict is on it, its state, and what she can do on it.
+pub(super) fn review_unpublished(refused: airc_lib::AircError, review_card: WorkCardId, review_id: Uuid) -> CommandError {
     use crate::sdk_codegen::{NextCall, NextMoves, Refusal};
     let read = NextCall::new(
         WORK_GET,
@@ -533,7 +539,7 @@ pub(super) fn review_unpublished(refused: airc_lib::AircError, review_card: Work
         "the review card as the board holds it now: its state, its reviews and what you can do on it",
     );
     match read {
-        Ok(read) => Refusal::new(ReviewUnpublished::from(refused), NextMoves::call(read)).into(),
+        Ok(read) => Refusal::new(ReviewUnpublished::of(refused, review_id), NextMoves::call(read)).into(),
         Err(unwritable) => CommandError::Internal(unwritable.to_string()),
     }
 }
@@ -695,7 +701,7 @@ impl ActionCommand for WorkReview {
                 },
             )
             .await
-            .map_err(|refused| review_unpublished(refused, WorkCardId::from_uuid(review_uuid)))?;
+            .map_err(|refused| review_unpublished(refused, WorkCardId::from_uuid(review_uuid), review_id))?;
         // Re-read accepted signed projection even on the local command path.
         // Publication alone is not permission to bypass replay validation.
         let credit = async {
