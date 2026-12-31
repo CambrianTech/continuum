@@ -346,6 +346,8 @@ mod wire_tests {
     fn camera_after_tool_replies_is_scoped_and_requires_an_unambiguous_observation() {
         struct Pending;
         impl FrameSource for Pending {
+            fn opening_live(&self) -> bool { true }
+
             fn acquire(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<Acquired, continuum_frame_block::Unacquired> {
                 panic!("early acquisition")
             }
@@ -392,6 +394,8 @@ mod wire_tests {
         use crate::ai::NativeToolSpec;
         struct Cold;
         impl FrameSource for Cold {
+            fn opening_live(&self) -> bool { true }
+
             fn acquire(&self, _: uuid::Uuid, _: uuid::Uuid) -> Result<Acquired, continuum_frame_block::Unacquired> {
                 panic!("leased in queue")
             }

@@ -146,7 +146,7 @@ async fn publish(citizen: &dyn crate::persona::airc_citizen::AircCitizen, person
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Momentum {
     /// Her turn ended acting, on an act she had not already made since she last answered.
-    Continue,
+    Continue(Option<uuid::Uuid>),
     /// Anything else: she rests until her senses call her (`Calling`), the one owner of what wakes her.
     Rest,
     /// She passed, her own choice (no gate made it for her): she sleeps until something new reaches her, as a pass on
@@ -163,6 +163,7 @@ pub(super) struct SelfCycle<'a> {
     pub(super) opts: &'a ServeOptions,
     /// The room her own mind woke her in (a Perceive wake): she works there this cycle,
     /// and that room counts as perceived. `None` = her held claim's room, else home.
+    pub(super) mind: &'a mut MindWakeState,
     pub(super) wake_room: Option<uuid::Uuid>,
     pub(super) pending: &'a mut crate::persona::wake_backlog::PendingInput,
 }
@@ -172,7 +173,7 @@ pub(super) struct SelfCycle<'a> {
 /// takes; its generation asks the lane at ambient priority. Nothing here judges whether she has
 /// something to attend to: her senses did, when they called her.
 pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
-    let SelfCycle { ctx, conversation, opts, wake_room, pending } = request;
+    let SelfCycle { ctx, conversation, opts, wake_room, mind, pending } = request;
     let now_ms = (opts.now_ms)();
     // A self-cycle IS cognition: the claim-renewal pump reads this pulse, and it
     // was stamped only on message turns — a holder working her card for thirty
@@ -207,17 +208,6 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         },
         None => None,
     } };
-    if let Some(room) = focus_room {
-        if room != ctx.identity.default_room {
-            continuum_base::probe!(
-                class = "persona.selftick.focused",
-                persona = %ctx.identity.agent_name,
-                room = %room,
-                "self-tick bound to the held claim's room instead of home — \
-                 focus holds until the card settles",
-            );
-        }
-    }
     // ONE TURN (THE-WHOLE-MIND law 9: free will is structural, never prompted). There is no
     // held-work turn and no initiative offer: whatever woke her, she perceives her whole world
     // through her view and chooses (a card, a review, a room, a thought, rest). Her hands stand
@@ -324,6 +314,10 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .any(|item| identity.mentions(&item.content));
     continuum_base::probe!(
         class = "persona.selftick.perceive",
+        focus = ?focus_room,
+        wake_room = ?wake_room,
+        viewer = %ctx.identity.peer_id.as_uuid(),
+        room = %tick_room,
         persona = %ctx.identity.agent_name,
         addressed,
         "self-tick addressing perception — input-derived fact, not a force-respond gate"
@@ -474,7 +468,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             &stimulus,
             burst,
             crate::cognition::workspace::TurnFraming::self_thread(false),
-            LIVE_MAX_ACTS,
+            Some(&mut || mind.after_act(tick_room, pending, camera.as_ref())),
             conversation,
         )
         .await;
@@ -483,6 +477,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
     };
     cycle.set_token_sink(None);
     if let Some(camera) = camera {
+        if let Some(view) = camera.observed_view() { mind.record_view(view); }
         camera.finish().await;
     }
     if let Err(lost) = forwarder.await {
@@ -496,7 +491,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
         .and_then(|runs| runs.repeating)
         .is_some_and(|run| run.last_was_a_repeat());
     let momentum = match (&step, repeated) {
-        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue,
+        (crate::cognition::act_observe::SettleStep::Acted { .. }, false) => Momentum::Continue(mind.return_room(wake_room, tick_room)),
         (crate::cognition::act_observe::SettleStep::Passed { by: crate::cognition::workspace::PassBy::Her | crate::cognition::workspace::PassBy::Empty, .. }, _) => Momentum::Slept,
         (crate::cognition::act_observe::SettleStep::Acted { .. }, true) => {
             continuum_base::probe!(

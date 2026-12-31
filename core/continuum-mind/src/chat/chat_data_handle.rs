@@ -121,7 +121,7 @@ impl ChatModule {
     /// shares the anchor's millisecond (see `keyset_page.rs`).
     /// Rows come back chronological whichever way the query ran.
     pub async fn poll(&self, params: ChatPollParams) -> Result<ChatPollResult, String> {
-        let limit = params.limit.unwrap_or(DEFAULT_POLL_LIMIT); // JUSTIFIED: an omitted limit is the poll's documented default page
+        let limit = params.page_size();
 
         // The two anchors are opposite scroll directions — both at once
         // has no coherent ordering. Fail loud, never guess.
@@ -215,6 +215,7 @@ impl ChatModule {
         match wire {
             WireLeg::Envelope => self.broadcast_envelope(message_id, &params, now_ms).await,
             WireLeg::CallerSpeaks => Ok(ChatSendResult {
+                room_id: params.room_id,
                 message_id,
                 event_id: None,
                 warning: None,
@@ -305,12 +306,14 @@ impl ChatModule {
                     .and_then(|v| v.as_str())
                     .map(String::from);
                 Ok(ChatSendResult {
+                    room_id: params.room_id,
                     message_id,
                     event_id,
                     warning: None,
                 })
             }
             Err(airc_err) => Ok(ChatSendResult {
+                room_id: params.room_id,
                 message_id,
                 event_id: None,
                 warning: Some(format!(

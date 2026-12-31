@@ -390,13 +390,32 @@ mod sight {
         }
 
         async fn look(&self, room: Uuid) -> Option<Uuid> {
-            Some(self.resident.handle().glance(room).await?.consumption().0)
+            Some(self.resident.handle().clone().glance(room).await?.1.consumption().0)
         }
 
         async fn looked(&self, room: Uuid, id: Uuid, looked: Looked) {
             self.tell(Sensed::Looked { room, id, looked }).await;
             self.landed().await;
         }
+    }
+
+    // A new opening of the same camera must not keep an earlier detour alive.
+    #[tokio::test]
+    async fn a_visit_sees_its_own_grant_end_before_the_turn_settles() {
+        let me = Uuid::new_v4();
+        let kimi = Kimi::start(me);
+        let mut camera = CameraCall::open(me, ROOM_A, 44, "visit-door");
+        kimi.frame(&mut camera, 1).await;
+        let (turn, _views) = kimi.resident.handle().clone().glance(ROOM_A).await.expect("first opening"); // expect: the fixture just delivered a frame to this open camera
+        assert_eq!(turn.outcome(), None);
+        continuum_live::media::luma_ring::rings().close(&camera.channel.of, camera.channel.opening);
+        drop(camera);
+        let mut replacement = CameraCall::open(me, ROOM_A, 44, "visit-door");
+        kimi.frame(&mut replacement, 2).await;
+        assert_eq!(turn.outcome(), Some(Looked::Missed(Missed::Withdrawn)));
+        turn.finish().await;
+        kimi.landed().await;
+        assert_eq!(kimi.camera_calls(), Some(ROOM_A));
     }
 
     // what this catches: the rule run on the worker with a real CameraSignal, not on a model. A camera's first

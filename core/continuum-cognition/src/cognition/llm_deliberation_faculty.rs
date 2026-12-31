@@ -536,15 +536,9 @@ impl LlmDeliberationFaculty {
         let Some(wm) = &self.working_memory else {
             return Ok(None);
         };
-        let Some((seq, _)) = wm.active_action_full() else {
+        let Some((seq, images)) = wm.active_images(|images| images.cloned().collect::<Vec<_>>()) else {
             return Ok(None);
         };
-        let images: Vec<_> = wm
-            .active_action_observations(seq)
-            .into_iter()
-            .flat_map(|act| act.output.image.into_iter()
-                .chain(act.output.additional_images.into_iter().flatten()))
-            .collect();
         if images.is_empty() {
             return Ok(None);
         }

@@ -10,7 +10,7 @@ pub(super) async fn settle_to_outcome<'c>(
     mut conversation: Option<&mut dyn crate::cognition::conversation::PersonaConversation>,
     owner: TurnOwner<'_, 'c>,
 ) -> SettleOutcome {
-    let TurnOwner { mut credit, mut hands } = owner;
+    let TurnOwner { mut credit, mut hands, mut rotate } = owner;
     // The turn's room comes FROM the burst — witnessed non-nil at construction,
     // so the drive can no longer disagree with the rendered header (#425).
     let room_id: Uuid = burst.room.as_uuid();
@@ -351,7 +351,10 @@ pub(super) async fn settle_to_outcome<'c>(
         // Elapse → loud infra outcome; the drive ends; the hold RELEASES; resume
         // retries; nothing stays silently becalmed again.
         let acting_persona = cycle.acting().map(|body| body.persona_id);
-        let sight = if let Some(persona) = acting_persona.filter(|_| between_actions && burst.can_refresh_view()) {
+        let sight = if let Some(body) = cycle.acting().filter(|body| {
+            between_actions && burst.can_refresh_after_action(&body.working_memory)
+        }) {
+            let persona = body.persona_id;
             let speaker = burst.fresh_view_source(prior_updates);
             crate::cognition::extensions::refresh_sight(persona, &mut burst, speaker).await
         } else {
@@ -423,7 +426,11 @@ pub(super) async fn settle_to_outcome<'c>(
         // Capacity is an assembly refusal, not a lane wait or a pace sample, and a deferral
         // dispatched nothing: neither is classified or timed. Both return in the match below
         // with all prior work preserved.
+        // A withdrawn selection cannot recover by fitting the same burst again.
+        // Preserve the original failure and let the senses owner settle the offer.
+        let withdrawn = matches!(&step, SettleStep::InferenceFailed { .. }) && burst.lost_opening();
         let act_class = match &step {
+            SettleStep::InferenceFailed { .. } if withdrawn => None,
             SettleStep::CapacityRefused { .. } | SettleStep::DeferredBeforeDispatch => None,
             _ => Some(classify_act(act_model_ms, act_generations)),
         };
@@ -558,7 +565,7 @@ pub(super) async fn settle_to_outcome<'c>(
                     turn_acts: turn_acts.clone(),
                 };
             }
-            SettleStep::Acted { calls, intent } => {
+            SettleStep::Acted { calls, intent, origin } => {
                 acts += 1;
                 turn_acts.push((intent.clone(), calls.clone()));
                 if let Some(capture) = credit.as_deref_mut() {
@@ -625,8 +632,10 @@ pub(super) async fn settle_to_outcome<'c>(
                 });
                 let yielded = super::super::perception::chose_to_yield(evidence.as_deref());
                 prior_evidence = evidence;
-                if yielded || (repeated && stateless) {
-                    if !yielded {
+                let cycle_ended = repeated && stateless;
+                let rotating = !yielded && !cycle_ended && rotate.as_mut().is_some_and(|choose| choose());
+                if yielded || cycle_ended || rotating {
+                    if !yielded && cycle_ended {
                         // A CYCLE ENDS THE TURN (CONTINUUM-ENGINE §6: a cycle cannot be presented as
                         // progress). The same calls with the same results as the act before: the next
                         // generation sees the same input and, decoding greedily, makes the same act
@@ -645,7 +654,7 @@ pub(super) async fn settle_to_outcome<'c>(
                     }
                     return SettleOutcome {
                         room: room_id,
-                        decision: Decision::pass(),
+                        decision: if rotating { Decision::Act { calls, intent, origin } } else { Decision::pass() },
                         spoken: None,
                         acts,
                         world_state: burst.rendered.clone(),
@@ -792,7 +801,7 @@ pub(super) async fn settle_to_outcome<'c>(
                 // A generation her condemned engine dropped is retried the same way, on the engine
                 // that replaces it: giving the turn up would throw away her thought for nothing
                 // (Joel, 2026-12-13: "aborts are just wasted compute").
-                if budget.allows(acts + non_act_steps + 1) {
+                if !withdrawn && budget.allows(acts + non_act_steps + 1) {
                     delib_retries += 1;
                     non_act_steps += 1;
                     continuum_base::probe!(

@@ -11,9 +11,10 @@
  */
 export type ChatSendWireParams = { 
 /**
- * Destination room (already-resolved UUID; name lookup is `room/join`'s world).
+ * Omit to reply in the current activity. Supply a room UUID to address another
+ * room or when calling without an activity.
  */
-roomId: string, 
+roomId?: string, 
 /**
  * Sender identity. Omit to speak as yourself: the calling peer, or — for
  * the substrate-local operator at the CLI — the operator self-peer.

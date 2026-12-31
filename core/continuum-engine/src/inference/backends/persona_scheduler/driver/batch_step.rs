@@ -41,6 +41,7 @@ impl<'d, 'e> Driver<'d, 'e> {
     /// so a prefill no longer stalls every decoding mind behind it. A chunk that samples (her prompt's last) or learns
     /// goes alone: its row and its lesson are hers only. The lead's outcome is among those returned.
     pub(super) fn prefill_beside(&mut self, turns: &mut [Turn], lead: usize, pos: usize) -> Vec<Stepped> {
+        turns[lead].entering(false);
         // the lead is one of the minds the step carries: her riders are the rest
         let riders: Vec<usize> = self.bound_decoding(turns).filter(|&index| index != lead).take(self.step_minds.get() as usize - 1).collect();
         let chunk = match self.plan_chunk(&turns[lead], pos, riders.len()) {
@@ -77,6 +78,7 @@ impl<'d, 'e> Driver<'d, 'e> {
         };
         for &index in members {
             let turn = &mut turns[index];
+            turn.entering(false);
             if turn.req.response_tx.is_closed() {
                 outcomes.push((index, Err(TurnError::CallerReleased)));
                 continue;
@@ -108,6 +110,7 @@ impl<'d, 'e> Driver<'d, 'e> {
                     Ok(()) => {
                         let took = stepping.elapsed();
                         if let Some((index, chunk)) = &lead {
+                            turns[*index].landed_rows(chunk.end - chunk.pos);
                             let landed = self.chunk_landed(&mut turns[*index], chunk.pos, chunk.end, chunk.labelled, took);
                             outcomes.push((*index, landed.map(|()| Advanced::Continues)));
                         }
@@ -124,11 +127,10 @@ impl<'d, 'e> Driver<'d, 'e> {
             let kind = match &lead {
                 Some((at, chunk)) if at == index => Kind { moved: Moved::Prefill { from: chunk.pos }, at: chunk.pos, switched: false },
                 _ => {
+                    // A waiting turn rejected before entry has no physical step to charge.
+                    let Some(member) = turn.spent.service.as_ref() else { continue };
+                    let at = member.at as usize;
                     turn.spent.gpu += took;
-                    let at = match turn.phase {
-                        Phase::Decoding { pos, .. } => usize::from(pos),
-                        Phase::Waiting | Phase::Prefilling { .. } => 0,
-                    };
                     Kind { moved: Moved::Decode, at, switched: false }
                 }
             };
@@ -139,6 +141,7 @@ impl<'d, 'e> Driver<'d, 'e> {
 
     /// Once the batch landed: her token is hers, and her next is sampled from her own row of the step's output.
     fn finish_member(&mut self, turn: &mut Turn, row: usize, pos: Pos, generated: usize, token: i32) -> Result<Advanced, TurnError> {
+        turn.landed_rows(1);
         self.engine.bound_mut(turn.id).ok_or(TurnError::NoneActive)?.parts_mut().tokens.push(token);
         let row = i32::try_from(row).map_err(|_| TurnError::TooLong)?;
         let sampling = Instant::now();

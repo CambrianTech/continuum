@@ -44,7 +44,7 @@ impl Component for Sight {
         }
         let id = event.value.id;
         if let Some(signal) = CameraSignal::receive(self.viewer, event.value, &self.opened) {
-            Stage::Received.trace(Some(self.viewer), signal.channel_grant().room(), id, None);
+            Stage::Received.trace(self.viewer, signal.channel_grant().room(), id, None);
             ctx.emit(&mut self.changes, signal);
         }
     }
@@ -196,8 +196,8 @@ pub(super) enum Stage {
 }
 
 impl Stage {
-    pub(super) fn trace(self, persona: Option<Uuid>, room: Uuid, id: Uuid, why: Option<&(dyn std::fmt::Display + Sync)>) {
-        continuum_base::probe!(class = "mind.sight", stage = ?self, looked = self.looked().map(tracing::field::debug), persona = persona.map(tracing::field::display), %room, %id,
+    pub(super) fn trace(self, persona: Uuid, room: Uuid, id: Uuid, why: Option<&(dyn std::fmt::Display + Sync)>) {
+        continuum_base::probe!(class = "mind.sight", stage = ?self, looked = self.looked().map(tracing::field::debug), %persona, %room, %id,
             why = why.map(tracing::field::display), "a camera offer moved");
     }
 
@@ -266,11 +266,13 @@ impl CameraChanges {
     }
 }
 
-/// Only a receipt survives rendering. The scheduler owns all surface leases.
+/// Keep the original audience signal and receipt. Neither retains a surface.
+/// A replacement camera opening cannot finish an old visit.
 pub(crate) struct TurnSight {
     mind: super::Handle,
     room: Uuid,
     id: Uuid,
+    signal: Arc<CameraSignal>,
     receipt: continuum_frame_block::delivery::Consumption,
 }
 
@@ -285,35 +287,50 @@ impl TurnSight {
             return None;
         }
         let mind = super::of(persona)?;
-        let views = mind.glance(room).await?;
-        let (id, receipt) = views.consumption();
+        let (turn, views) = mind.glance(room).await?;
         let result = match speaker {
             Some(source) => burst.attach_view(source, views),
             None => burst.attach_notice(views),
         };
         if let Err(error) = result {
-            mind.looked(room, id, Looked::Missed(Missed::Unplaced), Some(&error)).await;
+            turn.mind.looked(room, turn.id, Looked::Missed(Missed::Unplaced), Some(&error)).await;
             return None;
         }
-        Stage::Bound.trace(Some(persona), room, id, None);
-        Some(Self { mind, room, id, receipt })
+        Stage::Bound.trace(persona, room, turn.id, None);
+        Some(turn)
+    }
+
+    pub(crate) fn observed_view(&self) -> Option<(Uuid, Uuid)> {
+        self.receipt.observed().then_some((self.room, self.id))
+    }
+
+    pub(crate) fn outcome(&self) -> Option<Looked> {
+        if self.receipt.observed() {
+            Some(Looked::Read)
+        } else if self.signal.current().is_none() {
+            Some(Looked::Missed(Missed::Withdrawn))
+        } else {
+            None
+        }
     }
 
     pub(crate) async fn finish(self) {
-        let Self { mind, room, id, receipt } = self;
-        let looked = if receipt.observed() { Looked::Read } else { Looked::Missed(Missed::Unfinished) };
-        mind.looked(room, id, looked, None).await;
+        let looked = self.outcome().unwrap_or(Looked::Missed(Missed::Unfinished)); // JUSTIFIED: the turn ended before its live view landed
+        self.mind.looked(self.room, self.id, looked, None).await;
     }
 }
 
 impl super::Handle {
     /// Selection borrows the offer. It cannot acknowledge delivery.
-    pub(crate) async fn glance(&self, room: Uuid) -> Option<NoticedViews> {
+    pub(crate) async fn glance(self, room: Uuid) -> Option<(TurnSight, NoticedViews)> {
         let offer = self.cameras().while_open()?.value.next(room)?;
 
         let id = offer.id;
         match offer.signal.glance(offer.observation.clone()) {
-            Ok(views) => Some(views),
+            Ok(views) => {
+                let (notice, receipt) = views.consumption();
+                Some((TurnSight { mind: self, room, id: notice, signal: offer.signal.clone(), receipt }, views))
+            }
             Err(error) => {
                 self.looked(room, id, Looked::Missed(Missed::Withdrawn), Some(&error)).await;
                 None
@@ -323,9 +340,9 @@ impl super::Handle {
 
     /// How her look at offer `id` ended, told to her senses: the one place an offer is settled.
     async fn looked(&self, room: Uuid, id: Uuid, looked: Looked, why: Option<&(dyn std::fmt::Display + Sync)>) {
-        Stage::Settled(looked).trace(None, room, id, why);
+        Stage::Settled(looked).trace(self.viewer, room, id, why);
         if !self.tell(super::Sensed::Looked { room, id, looked }).await {
-            Stage::Unclaimed.trace(None, room, id, None);
+            Stage::Unclaimed.trace(self.viewer, room, id, None);
         }
     }
 }

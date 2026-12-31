@@ -32,7 +32,7 @@ pub struct Step {
     pub action: Action,
     /// The decision offered a batch (the executor books what was offered against what was chosen).
     pub batch_offered: bool,
-    /// The most prompt rows this step may prefill: what a background turn's class is owed, while acts wait. `None`: the
+    /// The most prompt rows this step may prefill: background credit or a restore competing with bounded peers. `None`: the
     /// whole batch.
     pub rows: Option<NonZeroU32>,
 }
@@ -147,9 +147,13 @@ pub struct Prefilled {
 /// The lane on one Core: its algorithm's decider, the history it reads, and the situation refilled in place at every step (no allocation past its high-water mark).
 pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     decider: Decider<Lane<K>>,
+    owner: Option<K>,
     history: LaneHistory<K>,
     situation: Situation<K>,
     open: Option<Open>,
+    members: Vec<lane::Member<K>>,
+    /// Physical participants without an open decision, cumulative for this incarnation.
+    unassigned: u64,
     /// Tokens the Core moved since the open decision: its outcome's throughput.
     moved: u64,
     /// Of the time since the open decision, what bringing a mind in took.
@@ -176,9 +180,12 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn new(decider: Decider<Lane<K>>) -> Self {
         Self {
             decider,
+            owner: None,
             history: LaneHistory::new(Views::default()),
             situation: Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
             open: None,
+            unassigned: 0,
+            members: Vec::new(), // cold: created with the lane, each closed slot returns its buffer on reuse
             moved: 0,
             switching: Duration::ZERO,
             dreams: Debt::default(),
@@ -339,15 +346,35 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         self.history.observe(observation);
     }
 
+    /// One participant in this physical step, including zero progress.
+    pub fn member(&mut self, member: lane::Member<K>) {
+        if self.open.is_some() {
+            self.members.push(member);
+        } else {
+            self.unassigned += 1;
+        }
+    }
+
+    pub fn unassigned_members(&self) -> u64 {
+        self.unassigned
+    }
+
     /// A new step's offer begins: no mind offered yet.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, owner: Option<K>) {
+        self.owner = owner;
         self.situation.ready.clear();
         self.situation.running = None;
     }
 
     /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot.
     pub fn offer(&mut self, seen: Seen<K>, running: bool) {
-        let mind = self.history.mind(seen, Fraction::HALF);
+        self.offer_request(seen, running, None);
+    }
+
+    /// Bind the offer to the actual request before its slot can be reused.
+    pub fn offer_request(&mut self, seen: Seen<K>, running: bool, request: Option<lane::Request>) {
+        let mut mind = self.history.mind_from(seen, Fraction::HALF, self.owner);
+        mind.request = request;
         if running {
             self.situation.running = Some(mind);
         } else {
@@ -371,7 +398,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             self.dreams.pays(engine);
         }
         let switching = std::mem::take(&mut self.switching);
-        let outcome = lane::Outcome { tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
+        let outcome = lane::Outcome { members: std::mem::take(&mut self.members), tokens: Measured::Value(moved), engine, waited, switching, served: match left { Some(left) => lane::served(moved, left), None => Measured::Unmeasured } };
         if self.decider.outcome(id, outcome).is_none() {
             continuum_base::probe!(class = "persona.lane.outcome_unclosed", decision = id.0, "a lane decision closed nothing");
         }
@@ -384,7 +411,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// nothing for the next two hours of turns, and a dream's last step was charged the idle hour after it (Cormac on
     /// #6583 2463326290).
     pub fn rest(&mut self, now: Duration) {
-        self.begin();
+        self.begin(None);
         self.close(now);
         self.dreams.rests();
         self.lessons.rests();
@@ -413,7 +440,10 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let sharing = head.zip(NonZeroU32::new(acts as u32)); // usize to u32: minds on one node
         let head_rows = sharing.map(|((at, mind), acts)| (at, owed_time >= lane::background_price(situation, acts, at, mind) && !owed_time.is_zero(), mind.rows_within(owed_time, situation.batch_tokens)));
         situation.background_owed = head_rows.is_some_and(|(_, owed, _)| owed);
-        let (id, action) = match self.decider.decide(&self.situation, &[]) {
+        let (id, action) = match self.decider.decide_reusing(&self.situation, &[], |mut old| {
+            old.members.clear();
+            self.members = old.members;
+        }) {
             Decided::Act(id, action) => (id, action),
             Decided::Defer(..) | Decided::Full { .. } => {
                 continuum_base::probe!(class = "persona.lane.undecided", "the lane answered no action: the oldest turn steps");
@@ -430,7 +460,15 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
         let rows = match (head_rows, action) {
             (Some((lane::Head::Running, _, rows)), Action::Continue) => Some(rows),
             (Some((lane::Head::Ready(at), _, rows)), Action::Switch(slot)) if at == slot => Some(rows),
-            _ => None, // an act leads, or no act shares the Core: the whole batch
+            // A forced follow-up can use the queue's slack, with one bind's worth
+            // of progress even in overload. The executor still respects every seam.
+            (_, Action::Continue) if self.situation.batch_width == 1 => stepped
+                .filter(|mind| mind.visit == lane::DecodeVisit::SecondDue && matches!(mind.phase, lane::Phase::Prefill { .. }))
+                .and_then(|mind| {
+                    let room = lane::room(&self.situation, Some(&mind.mind))?;
+                    Some(mind.rows_within(room.max(mind.switch_in.value()), self.situation.batch_tokens))
+                }),
+            _ => None,
         };
         Closed::Decided(Step { action, batch_offered, rows })
     }
@@ -467,6 +505,195 @@ fn take_part(from: &[u8]) -> (Option<&[u8]>, &[u8]) {
 mod tests {
     use super::*;
     use super::lane::Phase;
+
+    // Only the lead can step. A token taken on her own lead cannot establish service beside another.
+    fn single_stream(acts: usize, switch_ms: impl Fn(usize) -> u64, prompts: &[u64]) -> (Vec<usize>, Vec<usize>, Duration) {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        core.batch_carries(NonZeroU32::new(512).expect("nonzero batch"));
+        let mut now = Duration::ZERO;
+        let mut since = vec![now; acts + prompts.len()];
+        let mut on = None;
+        let mut first_decode = false;
+        let mut bound_at = now;
+        let mut visits = vec![0; since.len()];
+        let mut tokens = vec![0; since.len()];
+        let mut worst = Duration::ZERO;
+        let mut remaining = vec![0; acts];
+        remaining.extend_from_slice(prompts);
+        while now < Duration::from_secs(60) {
+            core.begin(None);
+            for (mind, &last) in since.iter().enumerate() {
+                let (urgency, deadline) = if mind < acts { (Urgency::Want, Some(Duration::from_secs(1))) } else { (Urgency::Content, None) };
+                let phase = match remaining[mind] {
+                    0 => Phase::Decode,
+                    left => Phase::Prefill { remaining: left, at: prompts[mind - acts] - left },
+                };
+                let held = if on == Some(mind) { now - bound_at } else { Duration::ZERO };
+                core.offer(Seen { mind, urgency, waited: now - last, deadline, phase, held }, on == Some(mind));
+            }
+            let Closed::Decided(step) = core.decide(now, 0) else { panic!("no decision") };
+            let lead = match step.action {
+                Action::Switch(slot) => (0..since.len()).filter(|&mind| Some(mind) != on).nth(slot).expect("ready slot"),
+                Action::Continue => on.expect("a running mind"),
+                _ => panic!("expected one decoder"),
+            };
+            let switched = on != Some(lead);
+            // Every offered decoder stays live throughout this single-lane fixture.
+            assert!(!(switched && first_decode), "evicted {on:?} after a single token at {now:?}");
+            first_decode = switched && remaining[lead] == 0;
+            if switched {
+                let switch = Duration::from_millis(switch_ms(lead));
+                core.observe(Observation::SwitchedIn { from: None, mind: lead, took: switch });
+                now += switch;
+                bound_at = now;
+                visits[lead] += 1;
+            }
+            let rows = remaining[lead].min(step.rows.map_or(512, |n| u64::from(n.get())));
+            let at = if rows > 0 { prompts[lead - acts] - remaining[lead] } else { 0 };
+            let took = Duration::from_millis(if rows == 0 { 25 } else { 20 + rows * 3 });
+            core.observe(Observation::Stepped { mind: lead, took, tokens: rows.max(1), at, prefill: rows > 0, switched });
+            remaining[lead] -= rows;
+            now += took;
+            if lead < acts {
+                worst = worst.max(now - since[lead]);
+            }
+            if rows == 0 {
+                tokens[lead] += 1;
+            }
+            since[lead] = now;
+            on = Some(lead);
+        }
+        (visits, tokens, worst)
+    }
+
+    // 5090 5d68dbb01df14680, 0/6692. A restore advanced only one prompt row
+    // before the next boundary. The charged turn must still get useful service.
+    #[test]
+    fn a_one_row_restore_buys_one_more_prefill_step() {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        core.batch_carries(NonZeroU32::new(2048).expect("batch"));
+        let ms = Duration::from_millis;
+        core.observe(Observation::SwitchedIn { from: None, mind: 2, took: ms(54) });
+        core.observe(Observation::Stepped { mind: 2, took: ms(25), tokens: 1, at: 0, prefill: false, switched: false });
+        core.observe(Observation::Stepped { mind: 1, took: ms(270), tokens: 1024, at: 15065, prefill: true, switched: false });
+        core.observe(Observation::SwitchedIn { from: None, mind: 1, took: ms(122) });
+        for (i, expected) in [Action::Continue, Action::Switch(0)].into_iter().enumerate() {
+            core.observe(Observation::Stepped { mind: 1, took: ms(24), tokens: 1, at: 16089 + i as u64, prefill: true, switched: i == 0 });
+            core.begin(None);
+            let seen = Seen { mind: 1, urgency: Urgency::Urgent, waited: Duration::ZERO, deadline: Some(ms(1000)), phase: Phase::Prefill { remaining: 1604 - i as u64, at: 16090 + i as u64 }, held: ms(24 + i as u64 * 24) };
+            core.offer(seen, true);
+            core.offer(Seen { mind: 2, phase: Phase::Decode, waited: ms(1500), held: Duration::ZERO, ..seen }, false);
+            let Closed::Decided(step) = core.decide(ms(146 + i as u64 * 24), 0) else { panic!("no decision") };
+            assert_eq!(step.action, expected);
+            if i == 0 {
+                assert!(step.rows.is_some_and(|rows| (2..2048).contains(&rows.get())), "a waiting peer cannot owe a whole unpriced batch");
+            }
+        }
+    }
+
+    #[test]
+    fn first_decode_after_prefill_is_protected_only_until_turn_end() {
+        use crate::component::Urgency;
+        let policy = lane::algorithms::<usize>().expect("registered policies").create(lane::SERVING).expect("serving policy");
+        let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
+        let took = Duration::from_millis(25);
+        let seen = || Seen { mind: 1, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: took };
+        core.observe(Observation::Stepped { mind: 1, took, tokens: 132, at: 0, prefill: true, switched: true });
+        core.observe(Observation::Stepped { mind: 1, took, tokens: 1, at: 132, prefill: false, switched: false });
+        core.begin(None);
+        core.offer(seen(), true);
+        assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::SecondDue));
+        core.observe(Observation::TurnEnded { mind: 1, decoded: 1 });
+        core.begin(None);
+        assert!(core.situation().running.is_none());
+        core.offer(seen(), true);
+        assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::Open));
+    }
+
+    #[test]
+    fn decode_visit_survives_a_competing_long_prefill() {
+        let costs = [288, 251, 30, 165];
+        let (visits, tokens, _) = single_stream(2, |i| costs[i], &[0, 10_000]);
+        assert!(visits.iter().all(|&n| n > 1));
+        assert!(tokens[..3].iter().all(|&n| n > 1));
+    }
+
+    #[test]
+    fn a_paid_decode_visit_survives_its_first_token() {
+        for (acts, switch_ms) in [(1, 160), (2, 80), (3, 20), (2, 3)] {
+            let (visits, tokens, worst) = single_stream(acts, |_| switch_ms, &[0]);
+            assert!(visits[acts] > 1 && tokens[acts] > visits[acts], "the decoder was evicted after every token");
+            assert!(worst <= Duration::from_secs(1), "resident service gap {worst:?}");
+        }
+    }
+
+    #[test]
+    fn alternating_background_prices_do_not_starve_the_cheaper_decoder() {
+        // 5090 median switch costs, 2026-12-30 12:55–13:10 UTC.
+        let costs = [401, 402, 64, 251];
+        let (visits, tokens, worst) = single_stream(2, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().zip(&tokens).all(|(&n, &t)| n > 1 && t > n), "{visits:?} {tokens:?}");
+        assert!(worst <= Duration::from_secs(2), "service gap {worst:?}");
+    }
+
+    #[test]
+    fn near_capacity_every_decoder_gets_plain_steps_and_peers_return() {
+        // Two bounded turns and a rotating background decoder. At 300 ms
+        // three binds and first tokens fit in 1 s, three plain steps do not.
+        for ms in [296, 300, 304, 310] {
+            let (visits, tokens, worst) = single_stream(2, |_| ms, &[0, 0]);
+            for (v, t) in visits.iter().zip(&tokens) {
+                assert!(*v > 1 && t > v, "{ms} ms visits {visits:?}, tokens {tokens:?}");
+            }
+            let circuit = Duration::from_millis(3 * (ms + 25));
+            assert!(worst <= Duration::from_secs(1) + circuit, "{ms} ms service gap {worst:?}");
+        }
+    }
+
+    #[test]
+    fn different_bind_costs_do_not_buy_a_late_turn_or_a_single_token() {
+        // The four streams on the 5090, 06:14 to 06:29 UTC on 2026-12-29. Replay the
+        // median and p95 switch costs separately, with every stream continuously decoding.
+        for costs in [[137, 136, 273, 51], [285, 146, 303, 55]] {
+            let (visits, tokens, worst) = single_stream(2, |i| costs[i], &[0, 0]);
+            assert!(worst <= Duration::from_secs(1), "{costs:?} service gap {worst:?}");
+            for i in 2..4 {
+                assert!(visits[i] > 1 && tokens[i] > visits[i], "{costs:?} visits {visits:?}, tokens {tokens:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_round_includes_the_earned_background_decode() {
+        // Two residents, each working and watching, plus two background decoders.
+        // A one-token circuit of the four alone fits in one second. Including
+        // even the cheaper background visit makes that circuit impossible.
+        let costs = [301, 127, 307, 97, 55, 245];
+        let (visits, tokens, _) = single_stream(4, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().all(|&n| n > 1), "visits {visits:?}");
+        assert!(tokens.iter().zip(&visits).all(|(&t, &v)| t > v), "tokens {tokens:?}, visits {visits:?}");
+    }
+
+    #[test]
+    fn a_round_that_cannot_fit_still_pays_every_decoder() {
+        // Two return binds alone exhaust the bound. Deferring to whichever resident
+        // is closest to it would leave both background decoders waiting indefinitely.
+        let costs = [530, 510, 275, 50];
+        let (visits, tokens, _) = single_stream(2, |i| costs[i], &[0, 0]);
+        assert!(visits.iter().zip(&tokens).all(|(&n, &count)| n > 1 && count > n), "visits {visits:?}, tokens {tokens:?}");
+    }
+
+    #[test]
+    fn small_reads_make_progress_beside_a_long_consolidation() {
+        let (visits, tokens, _) = single_stream(2, |_| 20, &[277_866, 589, 262_388, 753, 25]);
+        assert!(visits.iter().all(|&n| n > 0), "never visited: {visits:?}");
+        assert!([3, 5, 6].iter().all(|&i| tokens[i] > 0), "small reads never reached decode: {tokens:?}");
+        assert_eq!((tokens[2], tokens[4]), (0, 0), "both long reads must still be in progress");
+    }
 
     /// A node whose residents never stop, and what each class got: two acts at Want always decoding (a resident's turn is
     /// 400 tokens, her next begins at once), and `dreams` cold background turns of 5,000 prompt rows and 300 tokens, all
@@ -505,7 +732,7 @@ mod tests {
                 continue;
             }
             let live: Vec<usize> = (0..ACTS + dreams).filter(|&mind| left[mind] > 0).collect();
-            core.begin();
+            core.begin(None);
             for &mind in &live {
                 let phase = if prefill[mind] == 0 { Phase::Decode } else { Phase::Prefill { remaining: prefill[mind], at: 5_000 - prefill[mind] } };
                 let (urgency, deadline) = if mind < ACTS { (crate::component::Urgency::Want, Some(Duration::from_secs(1))) } else { (crate::component::Urgency::Content, None) };
@@ -644,9 +871,11 @@ mod tests {
         core
     }
 
+    mod service;
+
     /// One decision at `millis` with `turn` running and `waiting` learning jobs queued.
     fn stepped(core: &mut LaneCore<u8>, turn: Seen<u8>, millis: u64, waiting: usize) {
-        core.begin();
+        core.begin(None);
         core.offer(turn, true);
         core.decide(Duration::from_millis(millis), waiting);
     }
@@ -672,13 +901,13 @@ mod tests {
         // a dream alone on the Core prefills a chunk, the Core empties, and an hour later a resident and the dream are back
         let dream = Seen { mind: 2, urgency: crate::component::Urgency::Content, waited: Duration::from_secs(9), deadline: None, phase: Phase::Prefill { remaining: 4_000, at: 1_000 }, held: Duration::ZERO };
         let mut core = serving_core();
-        core.begin();
+        core.begin(None);
         core.offer(dream, true);
         core.decide(Duration::ZERO, 0);
         core.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(25), tokens: 64, at: 1_000, prefill: true, switched: false });
         core.rest(Duration::from_millis(25));
         for millis in [HOUR, HOUR + 100] {
-            core.begin();
+            core.begin(None);
             core.offer(want(1), true);
             core.offer(dream, false);
             core.decide(Duration::from_millis(millis), 0);
@@ -698,7 +927,7 @@ mod tests {
         for (name, company, members) in companies {
             let mut core = serving_core();
             let decide = |core: &mut LaneCore<u8>, millis: u64| {
-                core.begin();
+                core.begin(None);
                 for (at, seen) in company.iter().enumerate() {
                     core.offer(*seen, at == 0);
                 }

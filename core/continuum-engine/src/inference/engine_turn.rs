@@ -51,6 +51,8 @@ impl Start {
 /// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTurn {
+    /// Cumulative unassigned physical members through this answered turn. A lane with only failures emits no sample.
+    pub unassigned_members: u64,
     pub request: RequestId,
     pub served: Served,
 }
@@ -196,6 +198,7 @@ pub fn say_turn(turn: EngineTurn) {
     let served = &turn.served;
     continuum_base::probe!(
         class = "persona.engine.turn",
+        unassigned_members = turn.unassigned_members,
         request = %turn.request,
         persona = %served.persona,
         model = %served.model,

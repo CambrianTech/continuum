@@ -85,7 +85,9 @@ impl<'b> Bytes<'b> {
         Self { rest: bytes }
     }
 
-    fn take<const N: usize>(&mut self) -> Result<[u8; N], Unpackable> {
+    pub(crate) fn remaining(&self) -> usize { self.rest.len() }
+
+    pub(crate) fn take<const N: usize>(&mut self) -> Result<[u8; N], Unpackable> {
         let (head, rest) = self.rest.split_first_chunk::<N>().ok_or(Unpackable::Malformed)?;
         self.rest = rest;
         Ok(*head)

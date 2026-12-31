@@ -25,7 +25,8 @@ pub(super) struct SpokenTurn {
 
 /// What the cycle needs beyond the trigger: the burst it reasons over and the engram of
 /// the message that woke the turn.
-pub(super) struct CycleInput {
+pub(super) struct CycleInput<'a> {
+    pub(super) mind: &'a mut MindWakeState,
     pub(super) workspace_burst: crate::cognition::workspace::Burst,
     pub(super) wake_engram: Option<Uuid>,
 }
@@ -39,7 +40,7 @@ pub(super) async fn run_turn_cycle(
     deferred_input: &mut crate::persona::wake_backlog::PendingInput,
     phase_timings: &mut PhaseTimings,
     trigger: TurnTrigger<'_>,
-    input: CycleInput,
+    input: CycleInput<'_>,
 ) -> CycleVerdict {
     let TurnTrigger {
         msg,
@@ -48,6 +49,7 @@ pub(super) async fn run_turn_cycle(
     } = trigger;
     let turn_room = room.as_uuid();
     let CycleInput {
+        mind,
         workspace_burst,
         wake_engram,
     } = input;
@@ -175,7 +177,7 @@ pub(super) async fn run_turn_cycle(
             &msg.render_content(),
             workspace_burst,
             framing,
-            LIVE_MAX_ACTS,
+            Some(&mut || mind.after_message_act(turn_room, deferred_input, camera.as_ref())),
             conversation,
         )
         .await;
@@ -190,6 +192,7 @@ pub(super) async fn run_turn_cycle(
         (step, metrics, receipts, credit, card_sync)
     };
     if let Some(camera) = camera {
+        if let Some(view) = camera.observed_view() { mind.record_view(view); }
         camera.finish().await;
     }
     // The credit is the turn's held CARD, captured with it, NOT read back out of

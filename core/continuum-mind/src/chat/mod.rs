@@ -57,7 +57,7 @@ pub mod types;
 /// import it, so one string names the event (compression principle).
 pub const CHAT_POSTED: &str = "chat:posted";
 
-use types::{ChatPollParams, ChatPollResult, ChatSendParams, ChatSendResult, CHAT_MESSAGES_COLLECTION, DEFAULT_POLL_LIMIT};
+use types::{ChatPollParams, ChatPollResult, ChatSendParams, ChatSendResult, CHAT_MESSAGES_COLLECTION};
 
 pub mod arrival;
 pub mod line_store;

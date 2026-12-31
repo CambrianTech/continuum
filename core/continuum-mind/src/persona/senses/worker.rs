@@ -129,7 +129,7 @@ impl Component for Senses {
             Sensed::Camera(event) => return self.cameras.notice(event, ctx),
             Sensed::Surface(Ok(Some((signal, observation)))) => {
                 let Some((room, id)) = self.cameras.ready(signal, observation, now, ctx) else { return };
-                super::sight::Stage::Ready.trace(Some(self.identity.id), room, id, None);
+                super::sight::Stage::Ready.trace(self.identity.id, room, id, None);
                 // A publication made ready again keeps where it stood: a kept offer does not call her.
                 self.region.camera_pending(room, self.cameras.selected(room).is_some(), now);
             }
@@ -167,7 +167,7 @@ impl Component for Senses {
                     // may already be ready and no later frame need ever arrive.
                     self.region.join_observed(room, name, selected, now);
                     if let Some(id) = selected {
-                        super::sight::Stage::Joined.trace(Some(self.identity.id), room, id, None);
+                        super::sight::Stage::Joined.trace(self.identity.id, room, id, None);
                     }
                 }
                 crate::cognition::room::feed::attach_rooms(&self.region.activities());
@@ -355,7 +355,10 @@ impl Senses {
             Some(Wake::Perceive { activity, .. }) => self.cameras.selected(*activity),
             _ => None,
         };
-        let calling = Calling { wake, camera, pending: self.pending() };
+        let visit = self.region.waiting_view().and_then(|room| {
+            self.cameras.selected(room).map(|notice| (room, notice))
+        });
+        let calling = Calling { wake, camera, visit, pending: self.pending() };
         if calling == self.published {
             return;
         }

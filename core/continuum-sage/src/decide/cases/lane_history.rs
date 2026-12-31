@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::super::measured::{Basis, Chunk, ChunkCost, ChunkFit, Ewma, Fraction, Known, Measured, Seconds, Window};
 use super::super::policy::Refused;
 use super::super::ridge::{Forgetting, Ridge};
-use super::lane::{Mind, Phase, Seen};
+use super::lane::{DecodeVisit, Mind, Phase, Seen};
 
 /// What the executor saw happen to one mind.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -21,7 +21,7 @@ pub enum Observation<K> {
     /// `at`: the position her step began at (a prefill chunk's first token, or the decoded one), read when it moved tokens.
     Stepped { mind: K, took: Duration, tokens: u64, at: u64, prefill: bool, switched: bool },
     /// She was brought onto the Core: how long the bind took.
-    SwitchedIn { mind: K, took: Duration },
+    SwitchedIn { from: Option<K>, mind: K, took: Duration },
     /// Her turn ended after decoding this many tokens.
     TurnEnded { mind: K, decoded: u64 },
     /// Her turn began reusing `reused` of `prompt` tokens she already held.
@@ -68,6 +68,32 @@ impl Default for Views {
     }
 }
 
+/// The preceding owner influences how many of the destination's rows survived.
+/// Compare the two forecasts before either learns the outcome. A new route uses
+/// the destination's price until its own forecast has won on repeat visits.
+#[derive(Debug, Clone)]
+struct Route<K> {
+    from: K,
+    bind: Ewma,
+    local_error: Ewma,
+    pooled_error: Ewma,
+}
+
+impl<K> Route<K> {
+    fn observe(&mut self, pooled: Measured<f64>, seconds: f64) {
+        if let (Measured::Value(local), Measured::Value(all)) = (self.bind.mean(), pooled) {
+            self.local_error.observe((local - seconds).abs());
+            self.pooled_error.observe((all - seconds).abs());
+        }
+        self.bind.observe(seconds);
+    }
+
+    fn preferred(&self) -> bool {
+        matches!((self.local_error.mean(), self.pooled_error.mean()),
+            (Measured::Value(local), Measured::Value(all)) if local < all)
+    }
+}
+
 /// One mind's track.
 #[derive(Debug, Clone)]
 struct Track<K> {
@@ -84,6 +110,7 @@ struct Track<K> {
     /// shrank under a crowd toward one token, each paying a full step: 3,197 tokens in 57.6 s).
     chunks: ChunkFit,
     switch_in: Ewma,
+    routes: Vec<Route<K>>,
     /// What a switched step took beyond her plain steps at the same count of tokens: the rest of a
     /// switch's cost (the M5, 2026-11-25: binds 0.28 ms, the graph rebuild after them 5.6 ms a step).
     rebuild: Ewma,
@@ -92,6 +119,7 @@ struct Track<K> {
     turn_tokens: Window,
     /// Tokens decoded in her current turn so far.
     decoded: u64,
+    visit: DecodeVisit,
     kv_bytes: Measured<u64>,
     cold_bytes: Measured<u64>,
     /// What bringing her in copies: all the attention rows she holds and her recurrent state. Set by her move in,
@@ -203,7 +231,8 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
+                let routes = Vec::new(); // cold: an empty table only when a mind first arrives, populated on the first bind from each owner
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), routes, rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, visit: DecodeVisit::Open, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -249,6 +278,13 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let frame = self.frame;
                 let track = self.track(mind);
                 track.stepped_at = Measured::Value(frame);
+                // The last prefill (including a projected view) can pay the bind just
+                // before decoding starts. Count the first decoded token in either case.
+                track.visit = if tokens == 1 && (switched || (!prefill && track.decoded == 0)) {
+                    DecodeVisit::SecondDue
+                } else {
+                    DecodeVisit::Open
+                };
                 if !prefill {
                     track.decoded += tokens;
                 }
@@ -275,8 +311,24 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                     (true, Measured::Unmeasured) => {}
                 }
             }
-            Observation::SwitchedIn { mind, took } => {
-                self.track(mind).switch_in.observe(took.as_secs_f64());
+            Observation::SwitchedIn { from, mind, took } => {
+                let smoothing = self.views.smoothing;
+                let seconds = took.as_secs_f64();
+                // A completed transient may already have left the history.
+                let source = from.filter(|&id| id != mind && self.tracks.iter().any(|track| track.mind == id));
+                let track = self.track(mind);
+                if let Some(from) = source {
+                    let at = match track.routes.iter().position(|r| r.from == from) {
+                        Some(at) => at,
+                        None => {
+                            let price = || Ewma::new(smoothing);
+                            track.routes.push(Route { from, bind: price(), local_error: price(), pooled_error: price() });
+                            track.routes.len() - 1
+                        }
+                    };
+                    track.routes[at].observe(track.switch_in.mean(), seconds);
+                }
+                track.switch_in.observe(seconds);
             }
             Observation::Moved { mind, out, kv, rs } => {
                 self.moved += kv + rs;
@@ -295,6 +347,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let track = self.track(mind);
                 track.turn_tokens.observe(decoded as f64);
                 track.decoded = 0;
+                track.visit = DecodeVisit::Open;
             }
             Observation::Reused { mind, reused, prompt } => {
                 if prompt > 0 {
@@ -309,6 +362,9 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Observation::Left { mind } => {
                 if let Some(at) = self.tracks.iter().position(|track| track.mind == mind) {
                     self.tracks.swap_remove(at);
+                    for track in &mut self.tracks {
+                        track.routes.retain(|route| route.from != mind);
+                    }
                 }
             }
         }
@@ -319,6 +375,11 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     /// ([`Known`]). Every mind is answered, tracked or not: a mind not seen since a restart is priced as this Core prices
     /// a mind, never as free.
     pub fn mind(&self, seen: Seen<K>, typical: Fraction) -> Mind<K> {
+        self.mind_from(seen, typical, None)
+    }
+
+    /// Price a direct switch from the actual owner, who may have no queued turn.
+    pub(super) fn mind_from(&self, seen: Seen<K>, typical: Fraction, owner: Option<K>) -> Mind<K> {
         let track = self.tracks.iter().find(|track| track.mind == seen.mind);
         let (step, overhead, depth) = self.step_cost(track, seen.phase);
         let (kv_bytes, cold_bytes, prefix_hit) = match track {
@@ -327,6 +388,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
         };
         Mind {
             mind: seen.mind,
+            request: None,
             urgency: seen.urgency,
             waited: seen.waited,
             deadline: seen.deadline,
@@ -335,7 +397,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             cold_bytes,
             remaining: self.remaining(track, seen.phase, typical),
             step,
-            switch_in: self.switch_in(track),
+            switch_in: self.switch_in(track, owner),
             // her tenure in whole milliseconds, the resolution a switch's cost is said in (`SWITCH_UNIT`), so a
             // decision record keeps it exactly
             on_core: Known::new(seen.held.saturating_sub(Duration::from_nanos(u64::from(seen.held.subsec_nanos() % 1_000_000))), Basis::Hers),
@@ -343,6 +405,7 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             depth,
             prefix_hit,
             unserved: self.unserved(&seen.mind),
+            visit: track.map_or(DecodeVisit::Open, |track| track.visit),
             switch_unpriced: track.is_none_or(|track| matches!(track.plain[usize::from(matches!(seen.phase, Phase::Decode))].mean(), Measured::Unmeasured)),
         }
     }
@@ -411,10 +474,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
     /// typical mind does here, at the bytes a move out copies on this Core (twice: hers in, the other's out). Hers
     /// when any part is hers, this Core's when only its fit prices her, the initial only on a Core that has measured
     /// no switch.
-    fn switch_in(&self, track: Option<&Track<K>>) -> Known<Duration> {
+    fn switch_in(&self, track: Option<&Track<K>>, owner: Option<K>) -> Known<Duration> {
         let fit = |bytes: f64| self.switch_fit.predict(&[1.0, bytes / GIB]).mean[0].max(0.0);
         let (holds, own_rebuild, bind) = match track {
-            Some(track) => (track.holds, track.rebuild.mean(), track.switch_in.mean()),
+            Some(track) => {
+                let route = owner.and_then(|id| track.routes.iter().find(|r| r.from == id && r.preferred()));
+                let bind = route.map_or_else(|| track.switch_in.mean(), |r| r.bind.mean());
+                (track.holds, track.rebuild.mean(), bind)
+            }
             None => (Measured::Unmeasured, Measured::Unmeasured, Measured::Unmeasured),
         };
         let fitted = matches!(self.switch_fit.scale(0), Measured::Value(_));

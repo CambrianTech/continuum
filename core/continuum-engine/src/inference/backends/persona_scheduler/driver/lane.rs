@@ -121,6 +121,13 @@ pub(super) struct Lanes {
 }
 
 impl Lanes {
+    pub(super) fn credit(&mut self, turn: &mut Turn, end: lane::StepEnd) {
+        if let Some(mut member) = turn.spent.service.take() {
+            member.end = end;
+            self.core.member(member);
+        }
+    }
+
     /// The lane running the algorithm registered as `algorithm`; refused when no such one exists.
     pub(super) fn new(algorithm: &'static str, capture: &super::super::lane_capture::LaneCapture) -> Result<Self, Unknown> {
         let policy = lane::algorithms::<PersonaId>()?.create(algorithm)?;
@@ -179,7 +186,7 @@ impl Lanes {
         self.learned.is_some() && self.core.verdicts() != self.kept_verdicts
     }
 
-    /// The most prompt rows the step just picked may prefill: a background turn's share while acts wait. `None`: the
+    /// The most prompt rows the step just picked may prefill: background credit or a short restore beside bounded peers. `None`: the
     /// whole batch.
     pub(super) fn prefill_rows(&self) -> Option<std::num::NonZeroU32> {
         self.rows
@@ -252,6 +259,10 @@ impl Lanes {
             Measured::Unmeasured => None,
         };
         Some((self.core.depth_cost()?, write))
+    }
+
+    pub(super) fn unassigned_members(&self) -> u64 {
+        self.core.unassigned_members()
     }
 
     /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
@@ -336,7 +347,7 @@ impl Driver<'_, '_> {
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
         lanes.core.batch_carries(self.batch);
-        lanes.core.begin();
+        lanes.core.begin(engine.active());
         lanes.slots.clear();
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
@@ -347,10 +358,10 @@ impl Driver<'_, '_> {
                 continue;
             }
             if running == Some(index) {
-                lanes.core.offer(seen(turn, holding), true);
+                lanes.core.offer_request(seen(turn, holding), true, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
                 continue;
             }
-            lanes.core.offer(seen(turn, holding), false);
+            lanes.core.offer_request(seen(turn, holding), false, Some(lane::Request(*turn.req.request.as_uuid().as_bytes())));
             lanes.slots.push(index);
         }
         let closed = lanes.core.decide(lanes.origin.elapsed(), learning_waiting);
@@ -412,7 +423,7 @@ mod tests {
         lanes.observe(Observation::Stepped { mind: idle, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 1, prefill: false, switched: false });
-        lanes.core.begin();
+        lanes.core.begin(None);
         lanes.core.offer(seen(leading, lane::Phase::Prefill { remaining: 9, at: 3 }), true);
         lanes.core.offer(seen(decoding, lane::Phase::Decode), false);
         lanes.core.offer(seen(prefilling, lane::Phase::Prefill { remaining: 12, at: 12 }), false);

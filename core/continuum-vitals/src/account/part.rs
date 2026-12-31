@@ -459,6 +459,7 @@ mod tests {
         let from = EpochMs::now().millis();
         let her = Uuid::new_v4();
         say_turn(EngineTurn {
+            unassigned_members: 0,
             request: continuum_engine::ai::RequestId::mint(),
             served: Served {
                 persona: her,

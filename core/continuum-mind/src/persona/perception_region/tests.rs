@@ -402,6 +402,18 @@ fn her_surprise_is_a_number_with_its_counts_and_only_her_expectations_move_it() 
 }
 
 #[test]
+fn an_older_address_can_win_the_wake_without_hiding_another_rooms_view() {
+    let mut r = region();
+    r.observe_speech(A, line(&event(A, PERSON, airc_core::MentionTarget::All, 1, "ready?")), 1_001);
+    r.camera_pending(B, true, 1_002);
+    assert!(matches!(r.wake_for(1_003), Some(Wake::Perceive { activity: A, .. })));
+    assert_eq!(r.waiting_view(), Some(B));
+    r.camera_pending(B, false, 1_004);
+    assert_eq!(r.waiting_view(), None);
+    assert!(matches!(r.wake_for(1_005), Some(Wake::Perceive { activity: A, .. })));
+}
+
+#[test]
 fn reading_chat_between_actions_does_not_rotate_an_unseen_camera() {
     let mut r = region();
     r.join(A, "studio");

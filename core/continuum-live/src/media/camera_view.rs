@@ -29,6 +29,8 @@ impl ChosenView {
 }
 
 impl FrameSource for CameraView {
+    fn opening_live(&self) -> bool { self.opening.keeps_view(self.grant) }
+
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired> {
         use super::perception_registry::Refused;
         let choice = &self.choice;

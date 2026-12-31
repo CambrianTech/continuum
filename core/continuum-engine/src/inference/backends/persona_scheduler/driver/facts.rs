@@ -22,14 +22,15 @@ impl Driver<'_, '_> {
         }
     }
 
-    pub(super) fn row(turn: &Turn, generated: usize, model: &str) -> crate::inference::engine_turn::EngineTurn {
+    pub(super) fn row(&self, turn: &Turn, generated: usize) -> crate::inference::engine_turn::EngineTurn {
         let ms = record::whole_ms;
         crate::inference::engine_turn::EngineTurn {
             request: turn.req.request,
+            unassigned_members: self.lane.unassigned_members(),
             served: crate::inference::engine_turn::Served {
                 persona: turn.id.0,
                 one_off: !turn.tenure().resident(),
-                model: model.to_string(), // cold: once per answered turn at her ending, not a step; the row must OWN the id it carries into the record
+                model: self.model_id.clone(), // cold: once per answered turn at her ending, not a step; the row must OWN the id it carries into the record
                 prompt_tokens: turn.rows as u64,
                 reused_tokens: turn.spent.reused as u64,
                 shared_prefix_tokens: turn.spent.shared_prefix_tokens as u64,

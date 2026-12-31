@@ -137,6 +137,8 @@ struct Shown {
 }
 
 impl FrameSource for Shown {
+    fn opening_live(&self) -> bool { true }
+
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired> {
         let permit = self.audience.permit(&(viewer, room)).ok_or(Unacquired::Audience)?.tracked(&self.read);
         let Arrived { view, framed, memory, bytes } = &self.frame;

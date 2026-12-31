@@ -21,6 +21,8 @@ pub trait TurnHands: Send {
 /// an eval, a fixture), which then keeps the hands its burst began with.
 #[derive(Default)]
 pub struct TurnOwner<'r, 'o> {
+    /// Reconsider attention after an executed act, before the next input drain.
+    pub rotate: Option<&'r mut (dyn FnMut() -> bool + Send + 'o)>,
     pub credit: Option<&'r mut (dyn TurnCredit + 'o)>,
     pub hands: Option<&'r mut (dyn TurnHands + 'o)>,
 }

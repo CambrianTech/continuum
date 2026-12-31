@@ -139,6 +139,7 @@ fn seen(id: u8) -> lane::Seen<u8> {
 /// A decoding mind that has waited `waited_ms`, 60 MB deep and warm.
 fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
     Mind {
+        request: None,
         mind: id,
         urgency: Urgency::Want,
         waited: Duration::from_millis(waited_ms),
@@ -154,6 +155,7 @@ fn mind(id: u8, waited_ms: u64) -> Mind<u8> {
         depth: initial(0.0),
         prefix_hit: Measured::Unmeasured,
         unserved: Measured::Unmeasured,
+        visit: lane::DecodeVisit::Open,
         switch_unpriced: false,
     }
 }
@@ -162,6 +164,41 @@ fn envelope<U: UseCase>(situation: &U::Situation) -> (Gate<U::Action>, Vec<U::Ac
     let mut admissible = Vec::new();
     let gate = U::envelope(situation, &mut admissible);
     (gate, admissible)
+}
+
+fn active_decoder(s: &mut lane::Situation<u8>) -> &mut Mind<u8> {
+    s.running.as_mut().expect("decoder fixture has an active visit") // JUSTIFIED: both fixtures set Some and only change its costs
+}
+
+#[test]
+fn a_waiting_call_is_not_a_new_interruption_on_every_paid_step() {
+    let ms = Duration::from_millis;
+    // 5090, 2026-12-29: once admitted beside a sustained urgent stream,
+    // the camera stream paid 138 ms to get one 26 ms step, repeatedly.
+    let running = Mind { switch_in: hers(ms(138)), on_core: hers(ms(26)), ..mind(1, 0) };
+    let call = Mind { urgency: Urgency::Urgent, switch_in: hers(ms(130)), ..mind(2, 180) };
+    let mut s = lane::Situation { running: Some(running), ready: vec![call], batch_width: 1, batch_tokens: 2_048, background_owed: false };
+    let protected = |s: &lane::Situation<u8>| matches!(envelope::<Lane<u8>>(s).0, Gate::Forced(lane::Action::Continue));
+    assert!(protected(&s), "the same request was already waiting at admission");
+    // Replayed 5090 case. An additional costly peer takes the projected
+    // circuit over one second while the actual call still has room.
+    s.ready.push(Mind { switch_in: hers(ms(760)), ..mind(3, 0) });
+    assert!(protected(&s), "a projected overload did not create a new call");
+    s.ready[0].waited = ms(10);
+    assert!(!protected(&s), "a new call interrupts even under overload");
+    s.ready[0].waited = ms(840);
+    assert!(!protected(&s), "a call at risk still goes first");
+    s.ready.pop();
+    s.ready[0].waited = ms(10);
+    assert!(!protected(&s), "a new call can interrupt");
+    s.ready[0].waited = ms(840);
+    assert!(!protected(&s), "the return bind and next step must fit");
+    s.ready[0].waited = ms(400);
+    active_decoder(&mut s).on_core = hers(ms(156));
+    assert!(!protected(&s), "the visit repaid its bind");
+    active_decoder(&mut s).on_core = hers(ms(26));
+    active_decoder(&mut s).switch_in = hers(ms(3));
+    assert!(!protected(&s), "a pointer swap was already repaid");
 }
 
 // what this catches: the lane's envelope letting a policy starve a mind past her deadline, offering a
@@ -185,10 +222,10 @@ fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core()
     // the record ring, on one stream (where continuing is offered): what it keeps is the point, not the batch
     let steady = lane::Situation { batch_width: 1, ..open.clone() };
     let mut decider: Decider<Lane<u8>> = Decider::new(Box::new(Baseline), capacity(4));
-    let step = lane::Outcome { tokens: Measured::Value(1), engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(20), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
+    let step = || lane::Outcome { members: Vec::new(), tokens: Measured::Value(1), engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(20), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
     for _ in 0..16 {
         let Decided::Act(id, lane::Action::Continue) = decider.decide(&steady, &read(1)) else { panic!("test: the baseline continues") };
-        assert!(decider.outcome(id, step).is_some(), "each step's outcome closes its record");
+        assert!(decider.outcome(id, step()).is_some(), "each step's outcome closes its record");
     }
     assert_eq!(decider.records().count(), 4, "the ring keeps what it declared");
 }
@@ -365,7 +402,7 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
         let holds = (i % 4 + 1) * 256 * MIB;
         history.observe(Observation::Moved { mind: going, out: true, kv: leaving, rs: 0 });
         history.observe(Observation::Moved { mind: coming, out: false, kv: holds, rs: 0 });
-        history.observe(Observation::SwitchedIn { mind: coming, took: Duration::from_micros(10) });
+        history.observe(Observation::SwitchedIn { from: None, mind: coming, took: Duration::from_micros(10) });
         // a real switch's cost jitters (a noiseless line would read every tiny residual as a change in the world)
         let jitter = if i % 3 == 0 { Duration::from_micros(300) } else { Duration::ZERO };
         history.observe(Observation::Stepped { mind: coming, took: Duration::from_millis(10) + line(holds + leaving) + jitter, tokens: 1, at: 1, prefill: false, switched: true });
@@ -398,7 +435,7 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     history.save(&mut saved);
     let mut resumed = LaneHistory::new(Views::default());
     resumed.load(&saved).expect("test: its own saved state loads"); // expect: the test's own assertion
-    resumed.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    resumed.observe(Observation::SwitchedIn { from: None, mind: 1, took: Duration::from_micros(10) });
     assert_eq!(priced(&mut resumed, 1, 1024 * MIB), big, "a resumed Core prices a switch as the one that saved it");
     assert!(resumed.load(&saved[..saved.len() - 1]).is_err(), "a truncated state is refused whole");
 }
@@ -413,7 +450,7 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     }
     history.observe(Observation::Stepped { mind: 1, took: Duration::from_millis(260), tokens: 10, at: 0, prefill: false, switched: false });
     history.observe(Observation::Stepped { mind: 1, took: Duration::from_micros(31_600), tokens: 1, at: 10, prefill: false, switched: true });
-    history.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    history.observe(Observation::SwitchedIn { from: None, mind: 1, took: Duration::from_micros(10) });
     history.observe(Observation::Reused { mind: 1, reused: 900, prompt: 1_000 });
     history.observe(Observation::Resident { mind: 1, kv_bytes: 64 << 20, cold_bytes: Measured::Value(0) });
     let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition
@@ -507,6 +544,20 @@ fn a_switch_is_paid_for_only_once_the_running_mind_was_served_as_long() {
 // more step, even against a waiter at her bound; once priced the bound decides as before; a more urgent mind (a live
 // call) and a dream's yield are untouched.
 #[test]
+fn a_pressed_waiter_yields_only_the_second_decode_then_leads() {
+    let mut s = lane::Situation {
+        running: Some(lane::Mind { visit: lane::DecodeVisit::SecondDue, ..mind(1, 0) }),
+        ready: vec![mind(2, 990)],
+        batch_width: 1,
+        batch_tokens: 2_048,
+        background_owed: false,
+    };
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Continue));
+    s.running = Some(mind(1, 0));
+    assert_eq!(envelope::<Lane<u8>>(&s).0, Gate::Forced(lane::Action::Switch(0)));
+}
+
+#[test]
 fn an_unpriced_mind_keeps_the_core_one_step_so_her_switch_can_be_priced() {
     let overdue = lane::Mind { waited: Duration::from_millis(990), ..mind(2, 0) };
     let at = |running| lane::Situation { running: Some(running), ready: vec![overdue], batch_width: 1, batch_tokens: 2_048, background_owed: false };
@@ -540,7 +591,7 @@ fn the_cost_models_margin_is_a_control_loop_both_ways_and_survives_a_restart() {
     let contended = lane::Situation { running: Some(mind(1, 0)), ready: vec![mind(2, 100)], batch_width: 1, batch_tokens: 2_048, background_owed: false };
     let read = |decider: &mut Decider<Lane<u8>>, situation: &lane::Situation<u8>, waited_ms: u64| {
         let Decided::Act(id, _) = decider.decide(situation, &[]) else { panic!("test: the lane acts") };
-        let outcome = lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(waited_ms), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
+        let outcome = lane::Outcome { members: Vec::new(), tokens: Measured::Unmeasured, engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(waited_ms), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
         decider.outcome(id, outcome);
     };
     let start = margin(&decider);
@@ -618,6 +669,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
     let bound = Duration::from_secs(1);
     let as_mind = |id: usize, state: &State, now: Duration| match *state {
         State::Ready { since, prompt, decode: left, .. } => Some(Mind {
+            request: None,
             mind: id as u8,
             urgency: Urgency::Want,
             waited: now.saturating_sub(since),
@@ -633,6 +685,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
             depth: initial(0.0),
             prefix_hit: Measured::Unmeasured,
             unserved: Measured::Unmeasured,
+            visit: lane::DecodeVisit::Open,
             switch_unpriced: false, // the simulated switch cost is given, never learned
         }),
         State::Thinking(_) => None,
@@ -660,7 +713,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         };
         let Some(who) = stepped else {
             let wake = minds.iter().filter_map(|state| if let State::Thinking(until) = state { Some(*until) } else { None }).min().unwrap_or(now + decode); // unwrap_or: the simulation's own clock
-            decider.outcome(id, lane::Outcome { tokens: Measured::Unmeasured, engine: Duration::ZERO, waited: lane::Waited::Bounded { wait: Duration::ZERO, bound: bound }, switching: Duration::ZERO, served: Measured::Unmeasured });
+            decider.outcome(id, lane::Outcome { members: Vec::new(), tokens: Measured::Unmeasured, engine: Duration::ZERO, waited: lane::Waited::Bounded { wait: Duration::ZERO, bound: bound }, switching: Duration::ZERO, served: Measured::Unmeasured });
             now = wake.max(now + Duration::from_micros(1));
             continue;
         };
@@ -690,7 +743,7 @@ fn simulate(policy: Box<dyn Policy<Lane<u8>>>, seconds: u64) -> (f64, f64, Optio
         let waits = minds.iter().enumerate().filter(|(other, _)| Some(*other) != running).filter_map(|(_, state)| if let State::Ready { since, .. } = state { Some(now - *since) } else { None });
         let longest = waits.max().unwrap_or(Duration::ZERO); // unwrap_or: nobody waiting
         worst = worst.max(longest.as_secs_f64() / bound.as_secs_f64());
-        decider.outcome(id, lane::Outcome { tokens: Measured::Value(moved), engine, waited: lane::Waited::Bounded { wait: longest, bound: bound }, switching, served: lane::served(moved, hers(left_before)) });
+        decider.outcome(id, lane::Outcome { members: Vec::new(), tokens: Measured::Value(moved), engine, waited: lane::Waited::Bounded { wait: longest, bound: bound }, switching, served: lane::served(moved, hers(left_before)) });
     }
     latencies.sort();
     let median = latencies.get(latencies.len() / 2).map(Duration::as_millis); // none when no turn finished
@@ -710,7 +763,7 @@ fn the_stock_linear_learner_learns_the_lane_and_keeps_the_bound() {
     let (_, worst, _, _, decider) = simulate(registry.create("linear-ucb").expect("test: registered"), 300); // expect: the test's own precondition
     assert!(worst <= 1.1, "the envelope keeps every wait near its bound: {worst}");
     // chronological prediction error of the chosen actions' throughput, early against late
-    let errors: Vec<f64> = decider.records().filter_map(|record| match (record.verdict, record.outcome) {
+    let errors: Vec<f64> = decider.records().filter_map(|record| match (record.verdict, record.outcome.clone()) {
         (Verdict::Chosen { expected: Some(expected), .. }, Some(lane::Outcome { engine, served: Measured::Value(served), .. })) if engine > Duration::ZERO => Some((served / engine.as_secs_f64() - expected).abs() / (served / engine.as_secs_f64()).max(f64::MIN_POSITIVE)),
         _ => None,
     }).collect();
