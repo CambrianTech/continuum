@@ -140,6 +140,9 @@ pub enum Unmet {
     NotAReviewCard,
     /// The review card reviews `reviews`, not the card named.
     ReviewsAnother { reviews: WorkCardId },
+    /// A new verdict on a review card whose state takes none (Review, Merged, Closed): the work store rejects it
+    /// for good, whatever id it is sent under (`airc_work` `WorkReviewRejectionReason::SettledReviewCard`).
+    VerdictSettled(CardState),
     /// The card has no submission to read.
     NoSubmission,
     /// `work/state open` from the card's own holder would drop her claim and leave her diff.
@@ -168,6 +171,12 @@ impl std::fmt::Display for Unmet {
             ),
             Unmet::NotAReviewCard => write!(f, "the card you named is not a review card (it reviews nothing)"),
             Unmet::ReviewsAnother { reviews } => write!(f, "this review card reviews card {}, not the one named", shown(reviews.as_uuid())),
+            Unmet::VerdictSettled(CardState::Review) => write!(
+                f,
+                "this review card is in review, a state that takes no new verdict, and sending the verdict again is refused the same way: \
+                 return the card to in_progress (work/state), then give your verdict"
+            ),
+            Unmet::VerdictSettled(state) => write!(f, "this review card is {}: its review is over and it takes no verdict", crate::card_facts::state_str(state)),
             Unmet::NoSubmission => write!(f, "the card has no submission yet"),
             Unmet::StaleClaim { current: Some(current) } => write!(
                 f,
@@ -324,6 +333,19 @@ pub fn review(
         None => holder_claim(review_card, actor, &Request::any(0))?,
     };
     Ok((claim, parent))
+}
+
+/// A new verdict on `review_card`: its state still takes one. A review card in Review, Merged or Closed is settled to
+/// the work store, which rejects every new verdict on it; a retry of a verdict it already holds is not a new one and
+/// is its to acknowledge, so the verb stays offered on such a card (`check`) and only execution of a verdict with no
+/// review id asks this. Without it a new verdict was published on a card that could never take it, and the rejection
+/// came back worded as a retry (the M5, 2026-12-30: one review card held in Review, its verdict refused for
+/// hours, landed minutes after a second card was claimed).
+pub fn new_verdict(review_card: &WorkCard) -> Result<(), Unmet> {
+    if review_card.state.is_settled() {
+        return Err(Unmet::VerdictSettled(review_card.state));
+    }
+    Ok(())
 }
 
 /// `work/submission`: the card carries a submission to read.
@@ -638,6 +660,18 @@ mod tests {
         let stated = ClaimId::from_u128(5);
         assert_eq!(review(&review_card, other(), Some(parent()), Some(stated)), Ok((stated, parent())), "an out-of-band review states its claim");
         assert_eq!(submission(&review_card), Err(Unmet::NoSubmission));
+        // what this catches (the M5, 2026-12-30): a new verdict published on a review card in Review, which the work
+        // store rejects for good. A new verdict is refused with her way on (the state verb, which her surface offers);
+        // the verb itself stays offered, because a retry of a verdict the board holds is still acknowledged there.
+        assert_eq!(new_verdict(&review_card), Ok(()));
+        for settled in [S::Review, S::Merged, S::Closed] {
+            let card = fixture_card(settled, Some(her()), Some(parent()), "r");
+            assert_eq!(new_verdict(&card), Err(Unmet::VerdictSettled(settled)), "{settled:?}");
+            assert_eq!(check(WorkVerb::Review, &card, her(), NOW), Ok(()), "{settled:?}: a retry under its review id stays reachable");
+        }
+        let in_review = fixture_card(S::Review, Some(her()), Some(parent()), "r");
+        assert_eq!(state(&in_review, her(), S::InProgress, NOW), Ok(StateRoute::ResumeReview), "her way back to a state that takes it");
+        assert!(available(&in_review, her(), NOW).contains(&WorkVerb::State));
         let mine = fixture_card(S::InProgress, Some(her()), None, "x");
         assert_eq!(state(&mine, her(), S::Open, NOW), Err(Unmet::OpenByHolder));
         assert_eq!(state(&mine, her(), S::Review, NOW), Ok(StateRoute::Direct));
