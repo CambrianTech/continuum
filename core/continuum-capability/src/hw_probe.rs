@@ -255,6 +255,17 @@ fn try_detect_vulkan() -> Option<(u64, String)> {
 mod tests {
     use super::*;
 
+    // This crate deliberately has no tracing dependency. Exercise the same
+    // expansion as the CUDA and Vulkan probes even on CPU-only CI.
+    #[test]
+    fn hardware_probes_need_only_the_base_crate() {
+        let enabled = continuum_base::probe_enabled!();
+        continuum_base::probe!(class = "fixture.probe", enabled, "ordinary");
+        continuum_base::probe!(target: "fixture", class = "fixture.probe", "target");
+        assert_eq!(continuum_base::time_sync!("fixture", 42), 42);
+        let _future = async { continuum_base::time_probe!("fixture", async {}) };
+    }
+
     // ===== build_hardware_profile — pure derivation =====
 
     /// What this catches: Metal-only host (typical Mac) gets the flags
