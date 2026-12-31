@@ -6,7 +6,18 @@ use continuum_sage::decide::cases::lane::{Member, Request, StepPhase};
 impl Turn {
     /// Credit the confirmed device write before any later sampling or bookkeeping failure.
     pub(super) fn landed_rows(&mut self, rows: usize) {
-        if let Some(member) = &mut self.spent.service { member.applied = rows as u64; }
+        self.landed_at(rows, None);
+    }
+
+    /// The last visual segment supplies the next logical position directly from the walk.
+    pub(super) fn landed_at(&mut self, rows: usize, next: Option<Pos>) {
+        if let Some(member) = &mut self.spent.service {
+            member.applied = rows as u64;
+            member.expected = match next {
+                Some(pos) => u64::from(pos.get()),
+                None => member.at + member.applied,
+            };
+        }
     }
 
     /// Take the entry position before sampling, rollback or completion changes the turn.
@@ -18,7 +29,7 @@ impl Turn {
         };
         self.spent.service = Some(Member {
             stream: self.id, request: Request(*self.req.request.as_uuid().as_bytes()), bound,
-            phase, at: at as u64, applied: 0, emitted: 0,
+            phase, at: at as u64, expected: at as u64, applied: 0, emitted: 0,
             end: continuum_sage::decide::cases::lane::StepEnd::Continues,
         });
     }
@@ -116,7 +127,7 @@ impl Driver<'_, '_> {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
             if let Some(account) = self.engine.tier().device_account() {
                 self.cost.reported(&self.model_id, account.context, account.compute);
-                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", unassigned_members = self.lane.unassigned_members(), allocated = account.allocated, context = account.context, compute = account.compute, kept_graphs = self.engine.tier().kept_graph_bytes(), bound = self.bound() as u64, at_tokens = at as u64,
+                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated, context = account.context, compute = account.compute, kept_graphs = self.engine.tier().kept_graph_bytes(), bound = self.bound() as u64, at_tokens = at as u64,
                     working_set = account.working_set, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
                     "the device at a turn's end: what it holds beyond this engine's own model, context and compute");
             }

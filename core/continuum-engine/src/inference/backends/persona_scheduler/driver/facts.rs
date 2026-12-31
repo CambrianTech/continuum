@@ -22,10 +22,11 @@ impl Driver<'_, '_> {
         }
     }
 
-    pub(super) fn row(turn: &Turn, generated: usize) -> crate::inference::engine_turn::EngineTurn {
+    pub(super) fn row(&self, turn: &Turn, generated: usize) -> crate::inference::engine_turn::EngineTurn {
         let ms = record::whole_ms;
         crate::inference::engine_turn::EngineTurn {
             request: turn.req.request,
+            unassigned_members: self.lane.unassigned_members(),
             served: crate::inference::engine_turn::Served {
                 persona: turn.id.0,
                 one_off: !turn.tenure().resident(),

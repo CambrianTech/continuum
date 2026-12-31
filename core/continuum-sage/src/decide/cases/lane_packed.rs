@@ -172,7 +172,7 @@ impl<K> Packed for Lane<K>
 where
     K: Copy + Debug + PartialEq + Send + 'static + Into<[u8; 16]> + From<[u8; 16]>,
 {
-    const VERSION: u16 = 8; // request identity and physical step membership
+    const VERSION: u16 = 9; // separate physical row credit from the next entry coordinate
     /// Initial allocation for the head and a running mind. The frame grows with the offer.
     const SITUATION: usize = 16 + MIND;
     /// A flag word, tokens, engine, worst wait, worst deadline, switching, served.

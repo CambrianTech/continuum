@@ -54,7 +54,7 @@ impl Driver<'_, '_> {
         {
             return Err(SightError::Stale.into());
         }
-        turn.landed_rows(end - at);
+        turn.landed_at(end - at, landed.completed.as_ref().map(|(pos, _)| *pos));
         if let Some((span, text)) = landed.settled {
             self.engine
                 .active_mut()

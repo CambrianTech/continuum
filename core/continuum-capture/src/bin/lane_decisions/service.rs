@@ -35,13 +35,14 @@ pub struct Served {
     pub end: StepEnd,
 }
 
-/// Two consecutive members of one request whose positions do not meet: the first continued at `from + applied`, the
+/// Two consecutive members of one request whose positions do not meet: the first continued at `expected`, the
 /// next began at `next`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Break {
     pub stream: PersonaId,
     pub from: u64,
     pub applied: u64,
+    pub expected: u64,
     pub next: u64,
 }
 
@@ -82,8 +83,8 @@ impl Service {
     fn credit(&mut self, member: &Member<PersonaId>) {
         let key = member.request.0;
         if let Some(before) = self.continuing.get(&key) {
-            if before.at + before.applied != member.at {
-                self.breaks.push(Break { stream: member.stream, from: before.at, applied: before.applied, next: member.at });
+            if before.expected != member.at {
+                self.breaks.push(Break { stream: member.stream, from: before.at, applied: before.applied, expected: before.expected, next: member.at });
             }
         }
         match member.end {
@@ -132,7 +133,7 @@ impl Service {
         }
         lines.push(format!("  position breaks between consecutive continuing steps of one request: {}", self.breaks.len()));
         for found in self.breaks.iter().take(SHOWN) {
-            lines.push(format!("    stream {}: at {} +{} then {}", found.stream.0, found.from, found.applied, found.next));
+            lines.push(format!("    stream {}: at {} wrote {} expected {} then {}", found.stream.0, found.from, found.applied, found.expected, found.next));
         }
         println!("{}", lines.join("\n"));
     }
@@ -164,7 +165,7 @@ mod tests {
     /// A member of request `of.1` on stream `of.0` at `at`, moving `(applied, emitted)`.
     fn member(of: (u128, u8), at: u64, moved: (u64, u64), end: StepEnd) -> Member<PersonaId> {
         let phase = if moved.1 > 0 || moved == (0, 0) { StepPhase::Decode } else { StepPhase::Prefill };
-        Member { stream: stream(of.0), request: Request([of.1; 16]), bound: false, at, phase, applied: moved.0, emitted: moved.1, end }
+        Member { stream: stream(of.0), request: Request([of.1; 16]), bound: false, at, phase, applied: moved.0, expected: at + moved.0, emitted: moved.1, end }
     }
 
     fn step(members: &[Member<PersonaId>], tokens: u64) -> Outcome<PersonaId> {
@@ -188,6 +189,20 @@ mod tests {
         assert!(service.breaks.is_empty(), "every continuing step met the next: {:?}", service.breaks);
     }
 
+    // A real visual transition and a one-position error must remain distinguishable.
+    #[test]
+    fn visual_rows_keep_physical_credit_across_a_logical_position_change() {
+        for at in [23413, 23414] {
+            let mut service = Service::default();
+            let mut last = member((1, 1), 23559, (8, 0), StepEnd::Continues);
+            last.expected = 23413;
+            service.observe(&step(&[last], 8));
+            service.observe(&step(&[member((1, 1), at, (1, 1), StepEnd::Done)], 1));
+            assert_eq!(service.of(last.request).map(|r| r.prefilled), Some(8));
+            assert_eq!(service.breaks.len(), usize::from(at != 23413));
+        }
+    }
+
     // what this catches: a position gap between two continuing steps going unseen, or one invented after a step that
     // failed, was withdrawn or is retried (those say nothing about the rows they left) or across two requests.
     #[test]
@@ -198,6 +213,6 @@ mod tests {
         service.observe(&step(&[member((1, 1), 0, (64, 0), StepEnd::Retry)], 0));
         service.observe(&step(&[member((1, 1), 64, (64, 0), StepEnd::Done)], 64));
         service.observe(&step(&[member((1, 3), 500, (8, 0), StepEnd::Continues)], 8));
-        assert_eq!(service.breaks, [Break { stream: stream(1), from: 0, applied: 64, next: 70 }], "the one gap after a continuing step");
+        assert_eq!(service.breaks, [Break { stream: stream(1), from: 0, applied: 64, expected: 64, next: 70 }], "the one gap after a continuing step");
     }
 }

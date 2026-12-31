@@ -732,7 +732,7 @@ mod tests {
         let (Decided::Act(a, _), Decided::Act(_, _)) = (decider.decide(&warm, &[]), decider.decide(&warm, &[])) else { panic!("the lane decides") };
         let member = lane::Member {
             stream: mind(2).mind, request: lane::Request([3; 16]), at: 37, phase: lane::StepPhase::Decode,
-            applied: 1, emitted: 1, bound: false, end: lane::StepEnd::Continues,
+            applied: 1, expected: 38, emitted: 1, bound: false, end: lane::StepEnd::Continues,
         };
         let outcome = || lane::Outcome { members: vec![member], tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
         assert!(decider.outcome(a, outcome()).is_some());

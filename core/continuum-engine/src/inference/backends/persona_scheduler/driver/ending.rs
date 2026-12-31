@@ -63,7 +63,7 @@ impl Driver<'_, '_> {
         let event = match ending {
             Ending::Answered { tokens_generated, end, held } => {
                 self.mark_answered(&turn);
-                self.record.send(record::Fact::Turn(Self::row(&turn, tokens_generated)));
+                self.record.send(record::Fact::Turn(self.row(&turn, tokens_generated)));
                 self.say_read_cost();
                 TokenEvent::Done(Self::facts(&turn, tokens_generated, end, held))
             }

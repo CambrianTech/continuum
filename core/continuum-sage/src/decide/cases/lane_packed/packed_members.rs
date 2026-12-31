@@ -1,4 +1,4 @@
-//! Packed lane terminal extension. Two UUIDs, position, applied rows, and one tag byte per member.
+//! Packed lane terminal extension. Two UUIDs, position, applied rows, next entry, and one tag byte per member.
 use super::lane::Request;
 use super::lane::{Member, StepEnd, StepPhase};
 use super::{put_u64, Bytes, Unpackable};
@@ -31,7 +31,11 @@ pub(super) fn write<K: Copy + Into<[u8; 16]>>(
         out.extend_from_slice(&m.stream.into());
         out.extend_from_slice(&m.request.0);
         put_u64(out, m.at);
-        put_u64(out, m.applied);
+        // Native batches and positions fit u32. Keep the 49-byte stride and reject wider inputs.
+        for value in [m.applied, m.expected] {
+            let word = u32::try_from(value).map_err(|_| Unpackable::Malformed)?;
+            out.extend_from_slice(&word.to_le_bytes());
+        }
         out.push(phase | emitted | (end << 3) | (u8::from(m.bound) << 2));
     }
     Ok(())
@@ -47,7 +51,8 @@ pub(super) fn read<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Vec<Member<K>
             let stream = K::from(b.take()?);
             let request = Request(b.take()?);
             let at = b.u64()?;
-            let applied = b.u64()?;
+            let applied = u64::from(u32::from_le_bytes(b.take()?));
+            let expected = u64::from(u32::from_le_bytes(b.take()?));
             let tag = b.u8()?;
             let phase = if tag & 1 == 0 {
                 StepPhase::Prefill
@@ -70,6 +75,7 @@ pub(super) fn read<K: From<[u8; 16]>>(b: &mut Bytes<'_>) -> Result<Vec<Member<K>
                 at,
                 phase,
                 applied,
+                expected,
                 emitted,
                 end,
             })
@@ -89,6 +95,7 @@ mod tests {
             at: 43000,
             phase: StepPhase::Decode,
             applied: 1,
+            expected: 43001,
             emitted: 1,
             end: StepEnd::Continues,
         }
@@ -101,12 +108,14 @@ mod tests {
                 Member {
                     phase: StepPhase::Prefill,
                     applied: 32,
+                    expected: 43032,
                     emitted: 0,
                     ..decode(1)
                 },
                 decode(peer),
                 Member {
                     applied: 0,
+                    expected: 43000,
                     end: StepEnd::Done,
                     ..decode(4)
                 },
@@ -121,6 +130,26 @@ mod tests {
             previous = out;
         }
     }
+    // A visual prefill can finish at a logical position before its last physical chunk began.
+    #[test]
+    fn physical_write_and_logical_continuation_round_trip_independently() {
+        let visual = Member {
+            phase: StepPhase::Prefill,
+            at: 23559,
+            applied: 8,
+            expected: 23413,
+            emitted: 0,
+            ..decode(7)
+        };
+        let mut out = Vec::new();
+        assert_eq!(write(&[visual], &mut out), Ok(()));
+        assert_eq!(out.len(), 8 + STRIDE);
+        assert_eq!(read(&mut Bytes::new(&out)), Ok(vec![visual]));
+        for wide in [Member { expected: 1 << 32, ..visual }, Member { applied: 1 << 32, ..visual }] {
+            assert_eq!(write(&[wide], &mut Vec::new()), Err(Unpackable::Malformed));
+        }
+    }
+
     #[test]
     fn rejects_short_trailing_impossible_count_and_unknown_tag() {
         let mut out = Vec::new();
@@ -150,12 +179,14 @@ mod tests {
         };
         let idle = Member {
             applied: 0,
+            expected: 43000,
             emitted: 0,
             end: StepEnd::Withdrawn,
             ..decode(2)
         };
         let rollback = Member {
             applied: 0,
+            expected: 43000,
             emitted: 1,
             end: StepEnd::Retry,
             ..decode(3)

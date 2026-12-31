@@ -51,6 +51,8 @@ impl Start {
 /// it cost.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EngineTurn {
+    /// Cumulative unassigned physical members on this lane through completion.
+    pub unassigned_members: u64,
     pub request: RequestId,
     pub served: Served,
 }
@@ -180,6 +182,7 @@ pub fn say_turn(turn: EngineTurn) {
     let served = &turn.served;
     continuum_base::probe!(
         class = "persona.engine.turn",
+        unassigned_members = turn.unassigned_members,
         request = %turn.request,
         persona = %served.persona,
         one_off = served.one_off,

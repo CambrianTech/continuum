@@ -13,6 +13,7 @@ fn physical_service_belongs_to_the_closed_step_even_after_slot_reuse() {
         at: 42,
         phase: lane::StepPhase::Decode,
         applied: 1,
+        expected: 43,
         emitted: 1,
         bound: false,
         end: lane::StepEnd::Continues,
