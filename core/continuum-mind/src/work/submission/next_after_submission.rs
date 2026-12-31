@@ -494,7 +494,6 @@ impl From<&airc_work::WorkSubmissionReview> for WorkReviewResult {
     }
 }
 
-#[async_trait]
 /// Why her verdict was not published: the typed cause her refusal carries. The board's own rejection is decided from
 /// what it holds, so the same review sent again is rejected again and is never worded as a retry (the M5, 2026-12-30:
 /// a permanent rejection read "retry the same review_id", and she looked for a record to retry). Anything else left
@@ -539,6 +538,7 @@ pub(super) fn review_unpublished(refused: airc_lib::AircError, review_card: Work
     }
 }
 
+#[async_trait]
 impl ActionCommand for WorkReview {
     const NAME: &'static str = "work/review";
     // In hand only on a review card she holds (`work_preconditions::in_hand`): never offered on
