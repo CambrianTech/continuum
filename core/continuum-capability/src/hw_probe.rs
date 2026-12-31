@@ -178,7 +178,7 @@ fn try_detect_cuda() -> Option<(u64, String)> {
         // whichever of those runs first, and on a boot path that is the whole
         // startup. Same 10 s ceiling as the other driver queries: one number
         // for "how long may nvidia-smi take", not three.
-        let probed = crate::system_resources::bounded_command::probe(
+        let probed = continuum_kernel::system_resources::bounded_command::probe(
             "nvidia-smi",
             &[
                 "--query-gpu=memory.total,name",
@@ -220,7 +220,7 @@ fn try_detect_vulkan() -> Option<(u64, String)> {
         // above and reached when it declines, so on a host whose GPU stack is
         // unwell this is the SECOND unbounded wait in a row — the identical
         // shape #3733 fixed in `detect_gpu`, in a different file.
-        let probed = crate::system_resources::bounded_command::probe(
+        let probed = continuum_kernel::system_resources::bounded_command::probe(
             "vulkaninfo",
             &["--summary"],
             std::time::Duration::from_secs(10),
@@ -436,7 +436,7 @@ mod tests {
     /// type contract drifts, this fails.
     #[test]
     fn probed_profile_feeds_residency_gate() {
-        use crate::inference_capability::residency::{
+        use crate::residency::{
             check_residency_gate, QwenModelMetadata, ResidencyGateResult,
         };
 
@@ -468,7 +468,7 @@ mod tests {
     /// the no-CPU-fallback contract.
     #[test]
     fn cpu_only_probed_profile_blocks_gate() {
-        use crate::inference_capability::residency::{
+        use crate::residency::{
             check_residency_gate, BlockReason, QwenModelMetadata, ResidencyGateResult,
         };
 

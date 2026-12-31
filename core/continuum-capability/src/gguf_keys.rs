@@ -66,7 +66,7 @@ pub fn split(ct: &Content) -> Result<Option<Split>, SplitRefused> {
 /// header-shape check. Candle allocates strings/arrays from on-disk counts before
 /// a reader can report EOF, so a timeout or `Read::take` alone cannot bound it.
 /// This checks allocation sizes, not model semantics, and never reads tensors.
-pub(crate) fn read_bounded_header(
+pub fn read_bounded_header(
     file: &mut std::fs::File,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<Content, String> {

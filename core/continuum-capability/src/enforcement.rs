@@ -22,9 +22,9 @@
 //! - The helper stays callable for future scheduler-level rechecks when
 //!   hardware pressure changes between turns.
 
-use crate::inference_capability::gguf_loader::read_qwen_model_metadata;
-use crate::inference_capability::hw_probe::probe_hardware_profile;
-use crate::inference_capability::residency::{
+use crate::gguf_loader::read_qwen_model_metadata;
+use crate::hw_probe::probe_hardware_profile;
+use crate::residency::{
     check_residency_gate, BlockReason, QwenModelMetadata, ResidencyEvidence, ResidencyGateResult,
 };
 use continuum_machine::hardware_profile::HardwareProfile;
@@ -156,7 +156,7 @@ pub fn enforce_residency_with(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference_capability::residency::BackendChoice;
+    use crate::residency::BackendChoice;
 
     fn qwen_7b_test() -> QwenModelMetadata {
         QwenModelMetadata {

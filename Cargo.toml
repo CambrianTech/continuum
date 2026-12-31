@@ -81,6 +81,7 @@ members = [
 
     # On the kernel, below the engine.
     "core/continuum-kernel",
+    "core/continuum-capability",
     "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
@@ -163,6 +164,7 @@ continuum-persona-llama = { path = "core/continuum-persona-llama" }
 # On the kernel, below the engine.
 continuum-machine = { path = "core/continuum-machine" }
 continuum-kernel = { path = "core/continuum-kernel" }
+continuum-capability = { path = "core/continuum-capability" }
 continuum-experience = { path = "core/continuum-experience" }
 continuum-grounding = { path = "core/continuum-grounding" }
 continuum-process = { path = "core/continuum-process" }
