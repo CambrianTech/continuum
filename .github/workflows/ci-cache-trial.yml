@@ -1,0 +1,56 @@
+name: CI cache trial (measurement only)
+
+# A measurement, never a gate and never merged: it runs only on the pull request that carries this file.
+# It repeats the warm-up's build exactly and reports what the shared target is made of and how large its
+# archive is, because the saved archive (11.24 GiB on 2026-12-31) exceeds the repository's cache allowance
+# and is evicted minutes after each save.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/ci-cache-trial.yml
+      - tools/scripts/ci-target-breakdown.py
+
+env:
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  measure:
+    name: what the shared target is made of
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: ./.github/actions/rust-ci-setup
+        with:
+          restore-target: 'false'
+      - name: Build every crate job's tests and the CLI's (no run), as the warm-up does
+        run: |
+          start=$SECONDS
+          mapfile -t targets < <(node -e '
+            const { TEST_FEATURES } = require("./tools/scripts/ci-change-scope.cjs");
+            for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);')
+          for target in "${targets[@]}"; do
+            IFS=$'\t' read -r crate features <<< "$target"
+            t=$SECONDS
+            bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+              cargo test --locked -p "$crate" --lib --profile dev-fast --features "$features" --no-run --message-format=json
+            echo "build-seconds $crate $((SECONDS - t))"
+          done
+          core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
+          bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
+            cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
+          node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
+          echo "build-seconds total $((SECONDS - start))"
+      - name: What the target holds
+        run: python3 tools/scripts/ci-target-breakdown.py "$CARGO_TARGET_DIR"
+      - name: Archive size, whole and third-party only
+        run: |
+          cd "$CARGO_TARGET_DIR"
+          t=$SECONDS
+          echo "archive-bytes whole $(tar -cf - . | zstd -T0 -q | wc -c) in $((SECONDS - t)) s"
+          t=$SECONDS
+          # The same tree without our own crates' libraries and objects: what a dependencies-only cache would hold.
+          echo "archive-bytes without-our-crates $(tar -cf - --exclude='*continuum*' --exclude='*llama*' --exclude='*airc*' . | zstd -T0 -q | wc -c) in $((SECONDS - t)) s"
