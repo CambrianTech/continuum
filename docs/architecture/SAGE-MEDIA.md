@@ -403,12 +403,36 @@ token after them: peripheral vision that keeps her KV current, priced by the lan
 background work like a lesson tile, never ahead of a waiting turn. Whether it is worth its
 rows is hers to set per opening (cadence and size), and the lane's to price.
 
-**What it costs, said before it is built.** A directed view on the 5090 took a median of
-about 7 s over nine looks, most of it the walk of the picture's rows and their framing.
-So a step-rate append makes her react within one walk of a change; it does not make video
-fluid. Fluid comes from what is cheap and continuous (luma change, a detector, later a
-predictor) deciding which few views are worth rows, and from smaller forms of the same
-field. Those are the next levers and they are measured against this one.
+**What it costs, said before it is built** (Codex, the 5090, 14:21-14:36Z 2026-12-31 on
+bc4cc4b9b0, seven consumed views joined by request). Projection is not the cost: 594 ms
+for the first, then 11-16 ms, median 13.6 ms. From the end of projection to the frame
+starting on the Core: median 1.0 s. From there to consumed: median 4.3 s (1.5-10.7 s),
+and that span is 2,227-18,963 prompt tokens walked beyond what was reused, plus lane
+waits; the picture's own walk cannot be separated from it. So the seconds a look costs
+today are the price of making it a new request, whose prompt is fitted again and loses
+its prefix. An append pays for the picture's rows and nothing else. Continuity of the
+append and its row grant come before any smaller picture.
+
+**The contract both sides build to** (types in `continuum-live`, below her mind and the
+engine, so neither imports the other):
+
+* `Seen`: one opening's newest ready view. Stream (persona, activity), opening and its
+  generation, view id (the publication), capture time, what it is to her (`Change`,
+  `FirstView`, `Frame`, `Looked`: her own request), what the cheap eye noticed, and the
+  glanceable handle (`CameraSignal` + `Observation`), never pixels or rows.
+* `mind/seen`: `State<Seen>` keyed by stream and opening. The driver holds one reader per
+  bound stream and reads it at a settled step; nothing is queued per frame.
+* `Landed`: one outcome per started view. Stream, opening, view id, first and last
+  position, and how it ended: `Walked`, `Cut` (a started walk ended early), `NoGrant`
+  (her authorization failed at delivery; not a success), `Superseded` (never started,
+  a newer view stood).
+* `mind/seen/landed`: `Stream<Landed>`, heard by her Sight, which settles the offer with
+  that id and nothing else.
+
+**Order of the cut.** The old wake stays until a mind that is not generating can take a
+view without speaking (Codex: "Keep idle observation possible without speech before
+deleting old wake"). So: the contract and Sight's state first, beside today's path; the
+driver's append and `Landed`; the idle append; then the deletions below in one change.
 
 **What this deletes.** `camera_pending` as a cause of `Wake::Perceive`; `TurnSight`,
 `refresh_sight` and `can_refresh_view` (the one-view-per-act binding in turn assembly);
