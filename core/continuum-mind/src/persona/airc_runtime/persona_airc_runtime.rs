@@ -246,9 +246,36 @@ impl PersonaAircRuntime {
             // loop below resurrected already-lapsed claims faster than the 180s
             // lapsed-claim sweeper could observe them — an entire overnight round
             // (2026-08-16) sat "actively held" with zero turns because of it.
-            // Never-stamped ⇒ `idle_ms` is None ⇒ renewal denied ⇒ holds lapse
-            // within one TTL of boot unless she actually thinks. A citizen who
-            // wakes later can re-claim; a finished artifact gets swept and graded.
+            // No fresh disk evidence within one lease-length of boot (the bounded
+            // successor below) ⇒ never-stamped ⇒ `idle_ms` is None ⇒ renewal denied
+            // ⇒ holds lapse within one TTL of boot unless she actually thinks. A citizen
+            // who wakes later can re-claim; a finished artifact gets swept and graded.
+            let claims = crate::persona::held_claims::held(hb_airc.peer_id().as_uuid());
+            if !claims.is_empty() {
+                // What her disk still knows about work THIS process died mid-doing: one
+                // bounded HEAD-commit read per recorded held claim, off the async thread.
+                let stamped_at = tokio::task::spawn_blocking(move || {
+                    let times = crate::persona::bootstrap_grace::head_commit_times(&claims);
+                    crate::persona::bootstrap_grace::grace_stamp(
+                        &times,
+                        EpochMs::now().millis(),
+                        crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
+                    )
+                })
+                .await
+                .ok()
+                .flatten(); // a check that never ran vouches nothing — exactly the unstamped posture
+                if let Some(ts) = stamped_at {
+                    crate::persona::cognition_pulse::touch_from_evidence(hb_persona, ts);
+                    continuum_base::probe!(
+                        class = "persona.claim.grace_stamped",
+                        persona_id = %hb_persona,
+                        agent_name = %hb_name,
+                        stamped_at_ms = ts,
+                        "a held checkout committed within one lease-length of boot — her pulse carries that commit's own time until she thinks again"
+                    );
+                }
+            }
             let handle = tokio::spawn(async move {
                 let mut ticker = tokio::time::interval(DEFAULT_HEARTBEAT_INTERVAL);
                 let mut last: Option<airc_lib::AgentAvailabilityState> = None;
