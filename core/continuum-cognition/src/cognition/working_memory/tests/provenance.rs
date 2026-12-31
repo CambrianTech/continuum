@@ -69,7 +69,12 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
 
     // Native visual feedback must carry ALL calls of the same active batch,
     // never the last call alone or an earlier screenshot after settlement.
+    let burst = crate::cognition::workspace::Burst::from("continuation");
+    assert!(burst.can_refresh_after_action(&typed), "text leaves the visual placement open");
     let mut second = obs.clone();
+    second.output.additional_images = Some(vec![crate::media::artifact::ImageArtifact {
+        hash: "frame".into(), size_bytes: 1, mime: "image/png".into(), width: 1, height: 1,
+    }]);
     second.call.id = "call-43".into();
     second.output.result.tool_use_id = second.call.id.clone();
     let room = Uuid::new_v4();
@@ -80,6 +85,8 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     let (seq, _) = typed.active_action_full().unwrap();
     let batch = typed.active_action_observations(seq);
     assert_eq!(batch.len(), 2);
+    assert_eq!(typed.active_images(|images| images.count()), Some((seq, 1)));
+    assert!(!burst.can_refresh_after_action(&typed), "an additional frame owns this continuation");
     assert_eq!(batch[0].call.id, "call-42");
     assert_eq!(batch[1].call.id, "call-43");
     assert_eq!(typed.active_action_native_calls(seq).len(), 2);
@@ -103,10 +110,12 @@ fn typed_receipt_threads_the_act_by_field_and_keeps_text_byte_stable() {
     assert!(restored.active_action_native_calls(restored.active_action_full().unwrap().0).is_empty());
     assert!(typed.active_action_observations(seq - 1).is_empty());
     typed.set_scope(Some("another-workspace".into()));
+    assert!(burst.can_refresh_after_action(&typed), "a different scope does not occupy the placement");
     assert!(typed.active_action_observations(seq).is_empty());
     assert!(typed.active_action_native_calls(seq).is_empty());
     typed.set_scope(None);
     typed.answers("observed", None);
+    assert!(burst.can_refresh_after_action(&typed), "settled images release the placement");
     assert!(typed.active_action_observations(seq).is_empty());
     typed.record_receipt_typed(&[obs], "new result", None, crate::ai::types::ResultCustody::Unsaved);
     assert!(typed.active_action_observations(seq).is_empty());

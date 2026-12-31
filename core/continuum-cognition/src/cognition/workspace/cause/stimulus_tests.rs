@@ -118,3 +118,29 @@ fn silent_notice_and_speech_have_independent_identities() {
     turns.remove(0);
     assert_eq!(stimulus_position(&turns, selected), None);
 }
+
+#[tokio::test]
+async fn retry_depends_on_the_opening_only_until_native_consumption() {
+    use continuum_live::media::{noticing::fixture::CameraCall, CameraMoment};
+    for consumed in [false, true] {
+        let mut burst = Burst::from("silent view");
+        let viewer = Uuid::new_v4();
+        let room = burst.room.as_uuid();
+        let mut call = CameraCall::open(viewer, room, 6753 + u32::from(consumed), "retry");
+        let shot = call.shoot(42);
+        let signal = call.signal(shot.notice).expect("fixture opening"); // JUSTIFIED: just opened
+        call.show(shot.lease);
+        let head = signal.observation_for(CameraMoment::Latest).expect("fixture head"); // JUSTIFIED: just published
+        let views = signal.glance(head).expect("fixture audience"); // JUSTIFIED: same opening
+        assert!(burst.attach_notice(views).is_ok());
+        let retry = burst.clone();
+        assert!(!retry.lost_opening());
+        if consumed {
+            let camera = burst.camera.as_ref().expect("attached"); // JUSTIFIED: attachment succeeded
+            let frame = camera.selection.camera().views()[0].acquire(viewer, room).expect("live"); // JUSTIFIED: still open
+            frame.permit.consumed();
+        }
+        drop(call);
+        assert_eq!(retry.lost_opening(), !consumed);
+    }
+}

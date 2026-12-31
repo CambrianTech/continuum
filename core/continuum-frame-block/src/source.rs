@@ -35,6 +35,10 @@ pub enum Unacquired {
 /// track cannot advance between them; the audience and current access are checked again at acquisition, and a retired
 /// generation or a recycled slot refuses.
 pub trait FrameSource: Send + Sync {
+    /// Is the original opening still valid for a retry? No frame access.
+    /// A live opening does not guarantee a frame. Acquire still checks the grant.
+    fn opening_live(&self) -> bool;
+
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired>;
 }
 

@@ -92,6 +92,7 @@ impl RoomRoute {
 /// Where her verbs and readers reach her senses. Cheap to clone.
 #[derive(Clone)]
 pub struct Handle {
+    viewer: Uuid,
     route: RoomRoute,
     /// What she has open of her activities: told her memberships too.
     chooser: Teller<chooser::Chooser>,
@@ -333,7 +334,7 @@ pub fn start(
             built: continuum_sage::component::LastSeen::default(),
         })?;
     }
-    let handle = Handle { route: RoomRoute { senses, thread }, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
+    let handle = Handle { viewer: persona, route: RoomRoute { senses, thread }, chooser, bus, awareness, hearing, calling, profiler: parts.profiler() };
     RESIDENTS.write().insert(persona, handle.clone());
     continuum_base::probe!(class = "mind.feed.registered", persona = %persona, "her senses are on the one feed");
     Ok(Resident { persona, handle, parts, _hands: hands })

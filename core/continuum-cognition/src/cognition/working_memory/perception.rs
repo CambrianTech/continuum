@@ -101,10 +101,25 @@ impl WorkingMemory {
     /// Unlike `active_act`, this retains every call (including multiple images)
     /// and cannot replay evidence from a settled, replaced or different workspace.
     pub fn active_action_observations(&self, seq: u64) -> Vec<Observation> {
+        self.read_active_batch(seq, |acts| acts.to_vec()).unwrap_or_default() // An absent batch contributes no observations.
+    }
+
+    /// Both camera admission and prompt assembly consult the same scoped receipt.
+    /// The admission check borrows the descriptors without cloning result text or opening pixels.
+    pub(crate) fn active_images<T>(&self, read: impl FnOnce(&mut dyn Iterator<Item = &crate::media::artifact::ImageArtifact>) -> T) -> Option<(u64, T)> {
+        let seq = self.in_flight_action_seq()?;
+        self.read_active_batch(seq, |acts| {
+            let mut images = acts.iter().flat_map(|act| act.output.image.iter()
+                .chain(act.output.additional_images.iter().flatten()));
+            (seq, read(&mut images))
+        })
+    }
+
+    fn read_active_batch<T>(&self, seq: u64, read: impl FnOnce(&[Observation]) -> T) -> Option<T> {
         if self.last_action.lock().as_ref().map(|(n, _)| *n) != Some(seq)
             || seq < self.active_from_seq.load(Ordering::Relaxed)
         {
-            return Vec::new();
+            return None;
         }
         let scope = self.scope.lock().clone();
         self.entries
@@ -115,8 +130,7 @@ impl WorkingMemory {
                 matches!(entry.kind, WmKind::Receipt { n } if n == seq)
                     && entry.scope == scope
             })
-            .map(|entry| entry.acts.clone())
-            .unwrap_or_default() // No matching scoped receipt means no typed observations are eligible.
+            .map(|entry| read(&entry.acts))
     }
 
     /// Original native batch for this exact active receipt, if captured. An empty

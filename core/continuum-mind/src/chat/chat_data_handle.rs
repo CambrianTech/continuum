@@ -121,7 +121,7 @@ impl ChatModule {
     /// shares the anchor's millisecond (see `keyset_page.rs`).
     /// Rows come back chronological whichever way the query ran.
     pub async fn poll(&self, params: ChatPollParams) -> Result<ChatPollResult, String> {
-        let limit = params.limit.unwrap_or(DEFAULT_POLL_LIMIT); // JUSTIFIED: an omitted limit is the poll's documented default page
+        let limit = params.page_size();
 
         // The two anchors are opposite scroll directions — both at once
         // has no coherent ordering. Fail loud, never guess.

@@ -83,7 +83,7 @@ pub(super) async fn serve_persona_loop_inner(
             obligations.close(Some(answered)).await;
         }
         let (wake, pending_before_wake) = await_wake(
-            ctx,
+            ctx.identity.peer_id.as_uuid(),
             conversation,
             &mut outcome,
             &opts,
@@ -395,6 +395,7 @@ pub(super) async fn serve_persona_loop_inner(
             &mut phase_timings,
             trigger,
             CycleInput {
+                mind: &mut mind,
                 workspace_burst,
                 wake_engram,
             },

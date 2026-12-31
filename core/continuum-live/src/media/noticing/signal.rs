@@ -34,7 +34,7 @@ impl CameraSignal {
         permit.restricted(move || signal.keeps_view(grant))
     }
 
-    fn keeps_view(&self, grant: ChannelGrant) -> bool {
+    pub(in crate::media) fn keeps_view(&self, grant: ChannelGrant) -> bool {
         self.opened.while_open().is_some_and(|snapshot| {
             Self::grant(self.viewer, &self.event, &snapshot.value) == Some(self.grant)
                 && snapshot.value.keeps_camera(grant)

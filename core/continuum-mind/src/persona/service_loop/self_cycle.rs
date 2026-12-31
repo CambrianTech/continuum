@@ -468,7 +468,7 @@ pub(super) async fn run_self_cycle(request: SelfCycle<'_>) -> Momentum {
             &stimulus,
             burst,
             crate::cognition::workspace::TurnFraming::self_thread(false),
-            Some(&mut || mind.rotate(tick_room, pending)),
+            Some(&mut || mind.after_act(tick_room, pending, camera.as_ref())),
             conversation,
         )
         .await;

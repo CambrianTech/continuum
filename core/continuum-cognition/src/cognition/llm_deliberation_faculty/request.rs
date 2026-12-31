@@ -539,6 +539,8 @@ mod tests {
     /// must refuse before it reaches a frame.
     struct Unleased;
     impl FrameSource for Unleased {
+        fn opening_live(&self) -> bool { true }
+
         fn acquire(&self, _: Uuid, _: Uuid) -> Result<Acquired, Unacquired> {
             panic!("a frame was acquired")
         }

@@ -231,7 +231,8 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
             Some(at) => at,
             None => {
                 let ewma = || Ewma::new(views.smoothing);
-                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), routes: Vec::new(), rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, visit: DecodeVisit::Open, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
+                let routes = Vec::new(); // cold: an empty table only when a mind first arrives, populated on the first bind from each owner
+                self.tracks.push(Track { mind, prefill: ewma(), decode: ewma(), plain: [ewma(), ewma()], chunks: ChunkFit::new(views.smoothing), switch_in: ewma(), routes, rebuild: ewma(), prefix_hit: ewma(), turn_tokens: Window::new(views.turns), decoded: 0, visit: DecodeVisit::Open, kv_bytes: Measured::Unmeasured, cold_bytes: Measured::Unmeasured, holds: Measured::Unmeasured, stepped_at: Measured::Unmeasured });
                 self.tracks.len() - 1
             }
         };
@@ -317,11 +318,14 @@ impl<K: Copy + PartialEq> LaneHistory<K> {
                 let source = from.filter(|&id| id != mind && self.tracks.iter().any(|track| track.mind == id));
                 let track = self.track(mind);
                 if let Some(from) = source {
-                    let at = track.routes.iter().position(|r| r.from == from).unwrap_or_else(|| {
-                        let price = || Ewma::new(smoothing);
-                        track.routes.push(Route { from, bind: price(), local_error: price(), pooled_error: price() });
-                        track.routes.len() - 1
-                    });
+                    let at = match track.routes.iter().position(|r| r.from == from) {
+                        Some(at) => at,
+                        None => {
+                            let price = || Ewma::new(smoothing);
+                            track.routes.push(Route { from, bind: price(), local_error: price(), pooled_error: price() });
+                            track.routes.len() - 1
+                        }
+                    };
                     track.routes[at].observe(track.switch_in.mean(), seconds);
                 }
                 track.switch_in.observe(seconds);

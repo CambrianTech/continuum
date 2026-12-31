@@ -15,6 +15,8 @@ struct Held {
 }
 
 impl FrameSource for Held {
+    fn opening_live(&self) -> bool { true }
+
     fn acquire(&self, viewer: Uuid, room: Uuid) -> Result<Acquired, Unacquired> {
         let permit = self.audience.permit(&(viewer, room)).ok_or(Unacquired::Audience)?.tracked(&self.noticed);
         let surface = self.lease.frame().desc;

@@ -56,6 +56,7 @@ pub struct ChatPollParams {
     /// omits it.
     #[serde(default)]
     #[ts(optional, type = "number")]
+    #[schemars(default = "ChatPollParams::schema_limit")]
     pub limit: Option<usize>,
 }
 
@@ -219,9 +220,16 @@ pub struct ChatSendResult {
 /// a single-edit move.
 pub const CHAT_MESSAGES_COLLECTION: &str = "chat_messages";
 
-/// Default `limit` when the caller omits it on `chat/poll`. Matches
-/// the historical TS default (`params.limit || 50`).
-pub const DEFAULT_POLL_LIMIT: usize = 50;
+impl ChatPollParams {
+    /// The public page contract applies to both cursor directions and initial reads.
+    pub(super) fn page_size(&self) -> usize {
+        self.limit.unwrap_or(50) // JUSTIFIED: chat/poll promises 50 messages when limit is omitted.
+    }
+
+    fn schema_limit() -> Option<usize> {
+        Some(Self::default().page_size())
+    }
+}
 
 // The `chat/send` + `chat/poll` descriptors are now published by the typed
 // `ActionCommand`s in `crate::chat::commands` (each `action_command!` block
@@ -242,6 +250,15 @@ mod tests {
         assert!(p.room_id.is_none());
         assert!(p.after_message_id.is_none());
         assert!(p.limit.is_none());
+    }
+
+    #[test]
+    fn poll_schema_matches_the_page_requested_from_the_store() {
+        let schema = serde_json::to_value(schemars::schema_for!(ChatPollParams)).expect("poll schema");
+        let omitted: ChatPollParams = serde_json::from_str("{}").expect("empty request");
+        assert_eq!(schema["properties"]["limit"]["default"], omitted.page_size());
+        assert_eq!(omitted.page_size(), 50);
+        assert_eq!(ChatPollParams { limit: Some(0), ..omitted }.page_size(), 0);
     }
 
     #[test]

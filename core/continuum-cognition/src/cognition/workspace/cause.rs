@@ -104,6 +104,19 @@ impl Burst {
         self.camera.as_ref().is_none_or(|c| c.selection.pending().is_none())
     }
 
+    /// A continuation has one visual placement. Keep a fresh camera offer in
+    /// Senses while the active tool batch occupies it, even for additional frames.
+    pub(crate) fn can_refresh_after_action(&self, memory: &crate::cognition::working_memory::WorkingMemory) -> bool {
+        self.can_refresh_view() && !matches!(memory.active_images(|images| images.next().is_some()), Some((_, true)))
+    }
+
+    /// An unread selection must still have every opening it was assembled with.
+    /// A completed look never prevents a later thought from being retried.
+    pub(crate) fn lost_opening(&self) -> bool {
+        self.camera.as_ref().and_then(|c| c.selection.pending())
+            .is_some_and(|selection| selection.camera().views().iter().any(|view| !view.opening_live()))
+    }
+
     /// Only a newly admitted line in this activity can be the speaker.
     pub(crate) fn fresh_view_source(&self, start: usize) -> Option<TurnSource> {
         let room = self.room.as_uuid();
