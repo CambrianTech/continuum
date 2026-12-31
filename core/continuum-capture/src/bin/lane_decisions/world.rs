@@ -19,42 +19,14 @@ use std::time::Duration;
 
 use continuum_capture::decision_frames::RecordedVerdict;
 use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::component::Urgency;
 use continuum_sage::decide::capture::{Boundary, Side};
-use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase, Request, Seen, StepPhase};
+use continuum_sage::decide::cases::lane::{self, Action, Mind, Phase, Seen, StepPhase};
 use continuum_sage::decide::cases::lane_core::{Closed, LaneCore};
 use continuum_sage::decide::cases::lane_history::Observation;
 use continuum_sage::decide::{ChunkCurve, Chunk, ChunkFit, Decider, Fraction, Measured};
 
+use super::turns::{Ended, Sight, Turn, Turns};
 use super::Window;
-
-/// One recorded turn of one mind.
-#[derive(Debug, Clone, Copy)]
-struct Turn {
-    prompt: u64,
-    /// Where her prefill starts: what she reused.
-    at: u64,
-    decode: u64,
-    urgency: Urgency,
-    /// When she was ready in the record, since its origin.
-    ready_at: Duration,
-    /// The prefill she asked for when first seen (remaining, at): her demand even if the record never served it.
-    asked: Option<(u64, u64)>,
-    /// No step of hers moved anything in the record: her demand is `asked`, her decode length is unknown.
-    unstarted: bool,
-}
-
-impl Turn {
-    /// A turn the record never served replays at the demand it asked for (the M5, 2026-12-18: a 23-token one-off offered
-    /// in 29,863 decisions moved nothing, so its work read as zero and the world dropped it: a starved turn vanished from
-    /// the replay that was meant to show it). Her decode is not invented: it stays zero and she is reported apart.
-    fn as_asked(self) -> Self {
-        match self.asked {
-            Some((remaining, at)) if self.prompt == 0 && self.decode == 0 && remaining > 0 => Self { prompt: remaining, at, unstarted: true, ..self },
-            Some(_) | None => self,
-        }
-    }
-}
 
 /// Each mind's recorded turns and costs.
 struct Recorded {
@@ -172,15 +144,7 @@ fn median(values: &[f64]) -> Option<f64> {
 /// Read the work and its costs from the record: issues in time order, each mind's turns from her phases, her costs from
 /// her steps.
 fn record(windows: &[&Window]) -> Recorded {
-    #[derive(Default)]
-    struct Open {
-        turn: Option<(Turn, f64)>,
-        /// The request her open turn is.
-        request: Option<Request>,
-        last_seen: f64,
-    }
-    let mut open: HashMap<PersonaId, Open> = HashMap::new();
-    let mut turns: HashMap<PersonaId, Vec<Turn>> = HashMap::new();
+    let mut turns = Turns::default();
     let mut chunk: HashMap<PersonaId, ChunkFit> = HashMap::new();
     let mut curve: HashMap<PersonaId, ChunkCurve> = HashMap::new();
     let mut node_curve = ChunkCurve::new(Fraction::reciprocal(lane::DECISIONS));
@@ -188,13 +152,11 @@ fn record(windows: &[&Window]) -> Recorded {
     let mut batch: HashMap<u32, Vec<f64>> = HashMap::new();
     let mut switch_in: HashMap<PersonaId, Vec<Duration>> = HashMap::new();
     let mut origin: Option<f64> = None;
-    let mut latencies: Vec<f64> = Vec::new();
     let mut last_issue = 0.0f64;
     let mut decode_at: Vec<(Duration, PersonaId, f64)> = Vec::new();
     let mut empty_switches = 0u64;
-    // steps whose members were in both phases; outcomes that moved tokens and named no member; members of a request
-    // other than their stream's open turn; sightings of a mind that named no request (her turns cannot be told apart)
-    let (mut mixed, mut unaccounted, mut strays, mut unnamed) = (0u64, 0u64, 0u64, 0u64);
+    // steps whose members were in both phases; outcomes that moved tokens and named no member
+    let (mut mixed, mut unaccounted) = (0u64, 0u64);
     let (mut present_sum, mut issues) = (0u64, 0u64);
     let mut hourly: Vec<(u64, u64)> = Vec::new();
     let (mut engine_all, mut engine_decode, mut engine_prefill) = (0.0f64, 0.0f64, 0.0f64);
@@ -218,25 +180,8 @@ fn record(windows: &[&Window]) -> Recorded {
                     let situation = &issue.situation;
                     let present: Vec<&Mind<PersonaId>> = situation.running.iter().chain(situation.ready.iter()).collect();
                     for mind in &present {
-                        let entry = open.entry(mind.mind).or_default();
-                        unnamed += u64::from(mind.request.is_none());
-                        // a new turn is a new request
-                        if entry.turn.is_none() || mind.request != entry.request {
-                            entry.request = mind.request;
-                            if let Some((done, began)) = entry.turn.take() {
-                                turns.entry(mind.mind).or_default().push(done);
-
-                                latencies.push(entry.last_seen - began);
-                            }
-                            let ready_at = t - mind.waited.as_secs_f64();
-                            // her work is what her steps move (her prompt past what she reused, known only once she resumes)
-                            let asked = match mind.phase {
-                                Phase::Prefill { remaining, at } => Some((remaining, at)),
-                                Phase::Decode => None,
-                            };
-                            entry.turn = Some((Turn { asked, unstarted: false, prompt: 0, at: 0, decode: 0, urgency: mind.urgency, ready_at: Duration::from_secs_f64((ready_at - origin.unwrap_or(ready_at)).max(0.0)) }, ready_at)); // unwrap_or: origin is set above
-                        }
-                        entry.last_seen = t;
+                        let origin = origin.unwrap_or(t); // unwrap_or: origin is set above
+                        turns.sight(Sight { stream: mind.mind, request: mind.request, urgency: mind.urgency, phase: mind.phase, seen: t, ready: t - mind.waited.as_secs_f64(), origin });
                     }
                 }
                 Side::Terminal(outcome) => {
@@ -272,22 +217,7 @@ fn record(windows: &[&Window]) -> Recorded {
                     let prefilling = members.iter().filter(|member| member.phase == StepPhase::Prefill).count();
                     mixed += u64::from(prefilling > 0 && prefilling < members.len());
                     unaccounted += u64::from(members.is_empty() && matches!(outcome.tokens, Measured::Value(t) if t > 0));
-                    for member in members {
-                        let hers = open.get_mut(&member.stream).filter(|entry| entry.request == Some(member.request)).and_then(|entry| entry.turn.as_mut());
-                        let Some((turn, _)) = hers else {
-                            strays += 1;
-                            continue;
-                        };
-                        match member.phase {
-                            StepPhase::Prefill => {
-                                if turn.prompt == 0 {
-                                    turn.at = member.at;
-                                }
-                                turn.prompt += member.applied;
-                            }
-                            StepPhase::Decode => turn.decode += member.emitted,
-                        }
-                    }
+                    members.iter().for_each(|member| turns.credit(member));
                     // a step's time is its group's: it prices a mind's own step only when she was its one member
                     match members {
                         [one] => match one.phase {
@@ -313,18 +243,7 @@ fn record(windows: &[&Window]) -> Recorded {
             }
         }
     }
-    // turns still open when the record ends: censored at their age then, never dropped (the longest turns are the ones
-    // most likely open, so dropping them biases the tail low)
-    // her last turn ended when she was last seen, unless she was still in the record's last decision: then it is open
-    let mut censored = 0usize;
-    for (mind, entry) in open {
-        if let Some((done, began)) = entry.turn {
-            turns.entry(mind).or_default().push(done);
-            latencies.push(entry.last_seen - began);
-            censored += usize::from(entry.last_seen >= last_issue);
-        }
-    }
-    latencies.sort_by(f64::total_cmp);
+    let Ended { turns, latencies, censored, strays, unnamed } = turns.end(last_issue);
     let q = |p: f64| latencies.get(((latencies.len() as f64 - 1.0) * p) as usize).copied().unwrap_or(f64::NAN); // unwrap_or: no turn ended, NaN
     let prefill: u64 = turns.values().flatten().map(|t| t.prompt).sum();
     let decoded: u64 = turns.values().flatten().map(|t| t.decode).sum();
@@ -800,25 +719,4 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
         }
     }
     true
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // what this catches: a turn the record offered and never served (the M5, 2026-12-18: a 23-token Content one-off,
-    // 29,863 decisions) read as zero work and dropped from the world, so the replay could not show the starvation it
-    // was run to measure; and the opposite error, inventing work for a turn that asked for nothing.
-    #[test]
-    fn a_turn_the_record_never_served_replays_at_the_prefill_it_asked_for() {
-        let unserved = Turn { prompt: 0, at: 0, decode: 0, urgency: Urgency::Content, ready_at: Duration::ZERO, asked: Some((23, 23)), unstarted: false };
-        let replayed = unserved.as_asked();
-        assert_eq!((replayed.prompt, replayed.at, replayed.decode, replayed.unstarted), (23, 23, 0, true), "her demand, no invented decode");
-        let nothing = Turn { asked: None, ..unserved }.as_asked();
-        assert!(nothing.prompt == 0 && nothing.decode == 0 && !nothing.unstarted, "asked for nothing: still the skipped turn");
-        let reused = Turn { asked: Some((0, 4096)), ..unserved }.as_asked();
-        assert!(reused.prompt == 0 && !reused.unstarted, "nothing left to prefill is not a demand");
-        let served = Turn { prompt: 400, at: 1000, decode: 12, ..unserved }.as_asked();
-        assert_eq!((served.prompt, served.at, served.decode, served.unstarted), (400, 1000, 12, false), "what her steps moved stands");
-    }
 }

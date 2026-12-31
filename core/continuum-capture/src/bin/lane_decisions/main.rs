@@ -9,6 +9,7 @@ mod fits;
 mod gate;
 mod service;
 mod stimuli;
+mod turns;
 mod world;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
