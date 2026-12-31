@@ -136,7 +136,8 @@ impl Kimi {
 // rest, and not a line she has not read. A line said to the room still reaches her.
 #[tokio::test]
 async fn another_citizens_act_receipt_does_not_end_her_sleep() {
-    let kimi = Kimi::start(KIMI);
+    // her own id: minds are one per id in a process, and other tests here run beside this one
+    let kimi = Kimi::start(Uuid::from_u128(0x51));
     kimi.tell(Sensed::TurnEnded(crate::persona::perception_region::TurnEnd::Slept)).await;
     kimi.settled().await;
     assert_eq!(kimi.calling_now(), None, "she slept: nothing calls her");
