@@ -8,7 +8,6 @@ use super::types::Model;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub mod expert_placement;
 pub mod hot_tier;
 
 pub fn resolve_model_artifacts(model: &mut Model) {
@@ -118,7 +117,7 @@ pub fn resolve_gguf_for_model(model: &Model) -> Option<PathBuf> {
 }
 
 pub fn resolve_gguf_for_model_id(model_id: &str) -> Option<PathBuf> {
-    if let Some(registry) = crate::model_registry::try_global() {
+    if let Some(registry) = crate::try_global() {
         if let Some(model) = registry.model(model_id) {
             return resolve_gguf_for_model(model);
         }
@@ -275,7 +274,7 @@ fn find_mtp_draft_beside(dir: &Path) -> Option<PathBuf> {
 /// gap the caller must fix (add the field to the row), never silently
 /// reinterpreted as "the id is already an HF repo".
 pub fn resolve_hf_source_for_model_id(model_id: &str) -> Result<String, String> {
-    let registry = crate::model_registry::try_global().ok_or_else(|| {
+    let registry = crate::try_global().ok_or_else(|| {
         format!("cannot resolve hf_source for '{model_id}': model registry not initialized")
     })?;
     let model = registry.model(model_id).ok_or_else(|| {
@@ -301,10 +300,10 @@ pub fn resolve_hf_source_for_model_id(model_id: &str) -> Result<String, String> 
 /// in-engine trainer was filtered out for a separate trainer that needed the whole weights).
 /// Anchored at the SERVED row, so an HF repo two rows share never picks a row for the caller.
 pub fn names_the_same_base(served_id: &str, requested: &str) -> bool {
-    names_the_same_base_in(crate::model_registry::try_global(), served_id, requested)
+    names_the_same_base_in(crate::try_global(), served_id, requested)
 }
 
-fn names_the_same_base_in(registry: Option<&crate::model_registry::Registry>, served_id: &str, requested: &str) -> bool {
+fn names_the_same_base_in(registry: Option<&crate::Registry>, served_id: &str, requested: &str) -> bool {
     served_id == requested
         || registry
             .and_then(|registry| registry.model(served_id))
@@ -321,7 +320,7 @@ pub fn find_first_local_gguf() -> Option<PathBuf> {
     for dir in local_model_roots() {
         collect_ggufs_recursive(&dir, &mut candidates);
     }
-    if let Some(cache) = crate::paths::huggingface::huggingface_cache_root() {
+    if let Some(cache) = continuum_kernel::paths::huggingface::huggingface_cache_root() {
         collect_ggufs_recursive(&cache, &mut candidates);
     }
     pick_best_candidate(candidates)
@@ -390,36 +389,6 @@ fn resolve_from_local_model_roots(model_id: &str, form: Option<&str>) -> Option<
     None
 }
 
-/// Resolve a CACHED device-fit resident-override for `(model_id, usable_bytes)`.
-/// The device-fit foundry (`tools/moe-fit`) writes a precision-shrunk RESIDENT
-/// (non-expert) GGUF into a per-model cache dir plus a `resident-bytes` sidecar;
-/// this looks it up and returns it ONLY when its resident tier fits the caller's
-/// usable VRAM. Generation / HF discovery is #35 — absent a cached artifact this
-/// returns `None` and the caller falls to `Unfittable` (loud), never a hardcoded
-/// path. [[device-fit-repeatable-primitive]]
-pub fn resolve_device_fit_override(
-    model_id: &str,
-    usable_bytes: u64,
-) -> Option<crate::capacity::device_fit::ResidentOverride> {
-    let dir = device_fit_cache_dir(model_id)?;
-    if !dir.is_dir() {
-        return None;
-    }
-    let first_shard = first_gguf_in_dir(&dir)?;
-    // The foundry records the resident byte total the shrink produced, so the plan
-    // verifies fit without loading the GGUF. Missing sidecar = not our foundry's
-    // artifact → refuse rather than guess its size ([[no-masking-fallbacks-my-style-tell]]).
-    let resident_bytes: u64 = fs::read_to_string(dir.join("resident-bytes"))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()?;
-    (resident_bytes <= usable_bytes).then_some(crate::capacity::device_fit::ResidentOverride {
-        path: first_shard,
-        resident_bytes,
-    })
-}
-
 /// Per-user cache dir a device-fit override for `model_id` lives in:
 /// `<storage_root>/device-fit/<normalized id>/`. A convention (mirrors
 /// [`local_model_roots`]), never a hardcoded operator path. Public because the
@@ -441,8 +410,8 @@ pub fn device_fit_cache_dir(model_id: &str) -> Option<PathBuf> {
 fn local_model_roots() -> Vec<PathBuf> {
     // The home's model dir, then the configured storage tier's when it is elsewhere.
     let layouts = [
-        crate::paths::ContinuumLayout::home().ok(),
-        crate::paths::configured_storage_root().map(crate::paths::ContinuumLayout::at),
+        continuum_kernel::paths::ContinuumLayout::home().ok(),
+        continuum_kernel::paths::configured_storage_root().map(continuum_kernel::paths::ContinuumLayout::at),
     ];
     let mut out: Vec<PathBuf> = Vec::new();
     for models in layouts.into_iter().flatten().map(|layout| layout.genome_models()) {
@@ -457,7 +426,7 @@ fn local_model_roots() -> Vec<PathBuf> {
 /// (both resolved by `paths`, the one owner). `None` with neither: there is no root to
 /// write to, never a guessed `/tmp`.
 fn storage_root() -> Option<PathBuf> {
-    crate::paths::configured_storage_root().or_else(|| crate::paths::continuum_home().ok())
+    continuum_kernel::paths::configured_storage_root().or_else(|| continuum_kernel::paths::continuum_home().ok())
 }
 
 /// Split a model or directory name into normalized identity tokens: lowercase,
@@ -522,13 +491,13 @@ fn find_model_dir_in_root(model_id: &str, root: &Path) -> Option<PathBuf> {
 
 fn resolve_from_huggingface_hint(hint: &str, form: Option<&str>) -> Option<PathBuf> {
     let repo_slug = hf_repo_slug(hint)?;
-    let cache = crate::paths::huggingface::huggingface_cache_root()?;
+    let cache = continuum_kernel::paths::huggingface::huggingface_cache_root()?;
     let model_dir = find_hf_model_dir(&cache, &repo_slug)?;
     find_ggufs_under_snapshots(&model_dir, form)
 }
 
 fn resolve_from_huggingface_model_id(model_id: &str, form: Option<&str>) -> Option<PathBuf> {
-    let cache = crate::paths::huggingface::huggingface_cache_root()?;
+    let cache = continuum_kernel::paths::huggingface::huggingface_cache_root()?;
     let wanted = model_id.to_lowercase().replace('/', "--");
     let mut candidates = Vec::new();
     for entry in fs::read_dir(cache).ok()?.flatten() {
@@ -601,7 +570,8 @@ fn collect_ggufs_recursive(dir: &Path, out: &mut Vec<PathBuf>) {
     }
 }
 
-fn first_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
+/// The first main-model GGUF in `dir`: how a cache dir of one model names its file.
+pub fn first_gguf_in_dir(dir: &Path) -> Option<PathBuf> {
     gguf_in_dir(dir, None)
 }
 
@@ -709,12 +679,12 @@ pub fn write_empty_gguf(path: &Path) {
 
 #[cfg(test)]
 pub(crate) fn with_test_home<T>(home: &Path, f: impl FnOnce() -> T) -> T {
-    // ONE lock for the whole crate (`crate::paths::test_home`, #4082): the private ENV_LOCK
+    // ONE lock for the whole crate (`continuum_kernel::paths::test_home`, #4082): the private ENV_LOCK
     // that used to live here isolated model_registry tests from each other and from
     // nobody else — a citizen-layer clone under another test's home was torn down
     // mid-write. The pin-never-remove reasoning (BigMama, 2026-08-07: HF_HOME falls
     // back to config.env; USERPROFILE on Windows) lives in paths::test_home now.
-    crate::paths::test_home::with_test_home(home, f)
+    continuum_kernel::paths::test_home::with_test_home(home, f)
 }
 
 #[cfg(test)]

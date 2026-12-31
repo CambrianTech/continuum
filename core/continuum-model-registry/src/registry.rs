@@ -159,11 +159,11 @@ pub enum RegistryError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_registry::catalog;
+    use crate::catalog;
     // Canonical valid-empty-GGUF stand-in writer lives with the resolver it
     // supports (artifacts.rs) — one truth, shared by every resolution test.
-    use crate::model_registry::artifacts::write_empty_gguf;
-    use crate::model_registry::types::{Arch, Capability};
+    use crate::artifacts::write_empty_gguf;
+    use crate::types::{Arch, Capability};
 
     /// Catalog rows a node can SERVE a persona on but that have no trainable HF base to
     /// declare — each with the reason. Data, not a loophole: a row lands here only when
@@ -343,7 +343,7 @@ mod tests {
         // GGUF resolves, so the hand-authored catalog values (arch, context
         // window, sensory caps) stand on their own.
         let home = tempfile::tempdir().unwrap();
-        crate::model_registry::artifacts::with_test_home(home.path(), || {
+        crate::artifacts::with_test_home(home.path(), || {
             let reg = catalog::registry().expect("Rust catalog must always validate");
             assert!(reg.providers().count() >= 8);
             assert!(reg.models().count() >= 12);
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn resolves_gguf_hint_from_hf_cache_when_local_path_stale() {
         let home = tempfile::tempdir().unwrap();
-        crate::model_registry::artifacts::with_test_home(home.path(), || {
+        crate::artifacts::with_test_home(home.path(), || {
             let cached = home.path().join(
                 ".cache/huggingface/hub/models--continuum-ai--qwen3.5-4b-code-forged-GGUF/snapshots/abc",
             );
@@ -426,7 +426,7 @@ mod tests {
     #[test]
     fn coder_14b_resolves_by_id_derivation_without_hardcoded_path() {
         let home = tempfile::tempdir().unwrap();
-        crate::model_registry::artifacts::with_test_home(home.path(), || {
+        crate::artifacts::with_test_home(home.path(), || {
             // Place the GGUF where the provisioner lands it: genome/models/<dir>/.
             let dir = home
                 .path()

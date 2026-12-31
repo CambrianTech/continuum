@@ -10,7 +10,7 @@
 //! - Google Gemini (REST API with different response format)
 //! - Static providers (Anthropic — no listing API, pre-configured models)
 
-use crate::{log_error, log_info};
+use continuum_kernel::{log_error, log_info};
 use serde::{Deserialize, Serialize};
 
 /// Provider config sent from TypeScript via IPC
@@ -113,7 +113,7 @@ struct OpenAiArchitecture {
 }
 
 /// Map the authoritative fields of one OpenAI-compatible listing row to the
-/// canonical [`Capability`](crate::model_registry::types::Capability) kebab
+/// canonical [`Capability`](crate::types::Capability) kebab
 /// vocabulary. Reads ONLY what the API states — input `"image"`⇒`vision`,
 /// input `"audio"`⇒`audio-input`, output `"audio"`⇒`audio-output`, a
 /// `"tools"` param⇒`tool-use`. Returns `None` when the provider published
@@ -249,7 +249,7 @@ async fn discover_provider(config: &ProviderConfig) -> Vec<DiscoveredModel> {
 
 /// Fetch from OpenAI-compatible /v1/models endpoint
 async fn fetch_openai_compatible(config: &ProviderConfig) -> Result<Vec<DiscoveredModel>, String> {
-    let url = crate::ai::openai_endpoints::OpenAiBase::new(&config.base_url).models();
+    let url = crate::openai_endpoints::OpenAiBase::new(&config.base_url).models();
 
     let client = reqwest::Client::new();
     let response = client

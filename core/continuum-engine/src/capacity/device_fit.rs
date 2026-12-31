@@ -155,7 +155,7 @@ fn context_fitting(
     let per_lane = kv_budget_bytes / lanes as u64;
     let tokens = per_lane / kv_bytes_per_token;
     u32::try_from(tokens)
-        .unwrap_or(u32::MAX)
+        .unwrap_or(u32::MAX) // unwrap_or: a count past u32 saturates, and the model ceiling on the next line bounds it
         .min(model_max_context)
 }
 
@@ -235,6 +235,36 @@ pub fn plan_device_fit(
         context_window,
         expert_vram_budget_bytes,
     }
+}
+
+/// Resolve a CACHED device-fit resident-override for `(model_id, usable_bytes)`.
+/// The device-fit foundry (`tools/moe-fit`) writes a precision-shrunk RESIDENT
+/// (non-expert) GGUF into a per-model cache dir plus a `resident-bytes` sidecar;
+/// this looks it up and returns it ONLY when its resident tier fits the caller's
+/// usable VRAM. Generation / HF discovery is #35 — absent a cached artifact this
+/// returns `None` and the caller falls to `Unfittable` (loud), never a hardcoded
+/// path. [[device-fit-repeatable-primitive]]
+pub fn resolve_device_fit_override(
+    model_id: &str,
+    usable_bytes: u64,
+) -> Option<ResidentOverride> {
+    let dir = crate::model_registry::artifacts::device_fit_cache_dir(model_id)?;
+    if !dir.is_dir() {
+        return None;
+    }
+    let first_shard = crate::model_registry::artifacts::first_gguf_in_dir(&dir)?;
+    // The foundry records the resident byte total the shrink produced, so the plan
+    // verifies fit without loading the GGUF. Missing sidecar = not our foundry's
+    // artifact → refuse rather than guess its size ([[no-masking-fallbacks-my-style-tell]]).
+    let resident_bytes: u64 = std::fs::read_to_string(dir.join("resident-bytes"))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()?;
+    (resident_bytes <= usable_bytes).then_some(ResidentOverride {
+        path: first_shard,
+        resident_bytes,
+    })
 }
 
 #[cfg(test)]

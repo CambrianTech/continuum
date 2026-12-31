@@ -7,6 +7,7 @@ publish = false
 
 [dependencies]
 continuum-capability = { workspace = true }
+continuum-model-registry = { workspace = true }
 continuum-machine = { workspace = true } # cut 4: governor and paging moved here
 continuum-persona-engine = { workspace = true }
 continuum-persona-llama = { workspace = true }
@@ -97,7 +98,7 @@ default = []
 # Device backends (root Cargo.toml, "Features"): what this node's hardware runs. The engine owns them for llama
 # and for reading model files; ONNX Runtime and the voices' are continuum-live's; from any crate, `--features continuum-engine/<backend>` selects one.
 metal = ["candle-core/metal", "llama/metal", "continuum-frame-block/metal"] # Apple GPU
-cuda = ["candle-core/cuda", "llama/cuda", "continuum-kernel/cuda", "continuum-capability/cuda"] # NVIDIA
+cuda = ["candle-core/cuda", "llama/cuda", "continuum-kernel/cuda", "continuum-capability/cuda", "continuum-model-registry/cuda"] # NVIDIA
 accelerate = ["candle-core/accelerate"] # Apple's BLAS for candle on the CPU
 # Build kinds.
-test-fixtures = ["continuum-capability/test-fixtures", "continuum-kernel/test-fixtures", "continuum-types/test-fixtures", "continuum-embedding/test-fixtures", "dep:tempfile"]
+test-fixtures = ["continuum-capability/test-fixtures", "continuum-model-registry/test-fixtures", "continuum-kernel/test-fixtures", "continuum-types/test-fixtures", "continuum-embedding/test-fixtures", "dep:tempfile"]

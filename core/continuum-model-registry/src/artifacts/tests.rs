@@ -7,12 +7,12 @@
     #[test]
     fn a_request_naming_the_served_rows_hf_base_names_that_base() {
         const SERVED: &str = "ggml-org/Qwen3.8-27B-GGUF";
-        let row = crate::model_registry::catalog::models()
+        let row = crate::catalog::models()
             .into_iter()
             .find(|m| m.id == SERVED)
             .expect("the catalog serves Qwen3.8-27B");
         let hf = row.hf_source.clone().expect("the row declares its trainable base");
-        let registry = crate::model_registry::Registry::from_catalog(vec![row], crate::model_registry::catalog::providers())
+        let registry = crate::Registry::from_catalog(vec![row], crate::catalog::providers())
             .expect("one catalog row loads");
         assert!(names_the_same_base_in(Some(&registry), SERVED, SERVED), "the catalog id is its own base");
         assert!(names_the_same_base_in(Some(&registry), SERVED, &hf), "the row's HF base names the same base");
@@ -67,7 +67,7 @@
 
 
     use super::*;
-    use crate::model_registry::types::{Arch, Capability};
+    use crate::types::{Arch, Capability};
     use std::collections::BTreeSet;
 
     fn model(id: &str, hint: Option<&str>, explicit: Option<PathBuf>) -> Model {
@@ -96,7 +96,7 @@
             multi_party_strategy: Default::default(),
             stop_sequences: Vec::new(),
             parameter_count: 0,
-            sampling: crate::model_registry::types::ModelSampling::default(),
+            sampling: crate::types::ModelSampling::default(),
             persona_serving_eligible: true,
             serving: Default::default(), // test/fixture literal: substrate defaults (text-only main lane, unverified kv-shift)
         }

@@ -1,5 +1,17 @@
 use super::*;
 
+/// The registry id of the local OpenAI-compatible serving gateway: `llama-server`.
+/// ONE source of truth for the id string: this catalog entry, the registration path,
+/// the default generate route and every `from_registry(...)` caller name this const.
+pub const LLAMA_SERVER_PROVIDER_ID: &str = "llama-server";
+
+/// Compile-time default OpenAI `/v1` base of the local llama-server provider spec. A
+/// placeholder only: the adapter is repointed at the live snapshot `base_url` of the
+/// serving daemon at registration. Operator override is `LLAMA_SERVER_BASE_URL`.
+/// The server seam still holds its own copy (`llama_server::DEFAULT_BASE_URL`, no reader left):
+/// it goes when that seam is extracted (card on the engine cut).
+pub const LLAMA_SERVER_DEFAULT_BASE_URL: &str = "http://127.0.0.1:58057/v1";
+
 pub fn providers() -> Vec<Provider> {
     vec![
         provider(ProviderSpec {
@@ -185,9 +197,9 @@ pub fn providers() -> Vec<Provider> {
         // `default_model` is required by the adapter trait (it returns &str); it's
         // a fallback only — the real model is chosen per request.
         provider(ProviderSpec {
-            id: crate::inference::llama_server::PROVIDER_ID,
+            id: LLAMA_SERVER_PROVIDER_ID,
             name: "llama-server (local OpenAI-compatible gateway)",
-            base_url: crate::inference::llama_server::DEFAULT_BASE_URL,
+            base_url: LLAMA_SERVER_DEFAULT_BASE_URL,
             api_key_env: None,
             default_model: Some("continuum-ai/qwen3.5-4b-code-forged-GGUF"),
             auth: AuthKind::None,

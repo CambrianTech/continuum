@@ -11,13 +11,14 @@ pub use continuum_kernel::{
 pub use continuum_machine::{governor, paging};
 /// What the hardware of a node and a model file say can run where: its own crate.
 pub use continuum_capability as inference_capability;
+/// The one source of model and provider facts: its own crate.
+pub use continuum_model_registry as model_registry;
 
 pub use continuum_types::dispatch_without_thinking;
 
 pub mod ai;
 pub mod capacity;
 pub mod inference;
-pub mod model_registry;
 pub mod plasticity;
 pub mod sensory;
 pub mod serving_pin_store;

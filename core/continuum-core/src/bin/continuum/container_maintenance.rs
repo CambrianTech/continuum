@@ -6,7 +6,7 @@ use continuum_cli_lifecycle::supervisor_install::maintenance::{
     LegacyImageCustody, LegacyRestoration, LegacySchedulerWindow,
 };
 use continuum_core::inference::engine_slots::MaintenanceEngines;
-use continuum_core::model_registry::artifacts::expert_placement::{
+use continuum_core::capacity::expert_placement::{
     self as placement, ContainerMigrationCustody, MigrationStage,
 };
 struct Custody {

@@ -26,9 +26,9 @@ static GLOBAL: OnceLock<Registry> = OnceLock::new();
 /// callers can do one-liner boot:
 ///
 /// ```no_run
-/// let reg = continuum_core::model_registry::init_global()?;
+/// let reg = continuum_model_registry::init_global()?;
 /// println!("{} models loaded", reg.models().count());
-/// # Ok::<(), continuum_core::model_registry::RegistryError>(())
+/// # Ok::<(), continuum_model_registry::RegistryError>(())
 /// ```
 pub fn init_global() -> Result<&'static Registry, RegistryError> {
     init_global_with(catalog::registry)
@@ -75,7 +75,7 @@ pub fn try_global() -> Option<&'static Registry> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_registry::Capability;
+    use crate::Capability;
 
     #[test]
     fn init_once_picks_up_rust_catalog() {
@@ -93,7 +93,7 @@ mod tests {
         // mutation; the assertions here (Sonnet exists, has Vision) are
         // hand-authored catalog facts that hold under any HOME.
         let home = tempfile::tempdir().unwrap();
-        crate::model_registry::artifacts::with_test_home(home.path(), || {
+        crate::artifacts::with_test_home(home.path(), || {
             let reg = init_global().expect("Rust catalog must load");
             assert!(reg.models().count() > 0);
             assert!(reg.providers().count() > 0);

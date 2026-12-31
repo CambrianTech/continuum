@@ -282,7 +282,7 @@ impl ModelCatalog {
                     // the snapshot dir. So the correct action is to leave the main path
                     // alone and still re-hydrate — the hydration below resolves the real
                     // main artifact and stamps the right size.
-                    if crate::model_registry::artifacts::is_main_model_gguf(&gguf_path) {
+                    if crate::artifacts::is_main_model_gguf(&gguf_path) {
                         live.model.gguf_local_path = Some(gguf_path);
                     }
                     if mmproj_path.is_some() {
@@ -290,7 +290,7 @@ impl ModelCatalog {
                     }
                     // A path without its size is a row that forces every later estimate
                     // back to the filesystem. Attach both, in the one mutation.
-                    crate::model_registry::artifacts::hydrate_artifact_sizes(&mut live.model);
+                    crate::artifacts::hydrate_artifact_sizes(&mut live.model);
                     live.status.availability = Availability::Ready;
                 }
             });
@@ -371,7 +371,7 @@ fn seed_availability(model: &Model, reg: &Registry) -> Availability {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_registry::catalog;
+    use crate::catalog;
 
     // what this catches: the live catalog must seed one LiveModel per registry
     // model with generation 0, and a cloud model (Sonnet) must seed Ready
