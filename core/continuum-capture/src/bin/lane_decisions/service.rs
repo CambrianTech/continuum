@@ -115,7 +115,7 @@ impl Service {
         self.order.iter().filter_map(|request| self.served.get(&request.0).map(|served| (*request, served)))
     }
 
-    /// Under `heading`, counts and positions only: a request by its id's first bytes, a stream by its id.
+    /// Under `heading`, counts and positions only: a request and a stream by their ids.
     pub fn print(&self, heading: &str) {
         let steps: u64 = self.widths.values().sum();
         let mut ends: BTreeMap<&'static str, u64> = BTreeMap::new();
@@ -128,7 +128,7 @@ impl Service {
             format!("  requests by how their latest step ended: {ends:?}"),
         ];
         for (request, served) in self.requests() {
-            lines.push(format!("    request {:02x}{:02x}{:02x}{:02x} stream {}: prefill from {:?} +{} rows, {} emitted, {} steps, {} entries, {}", request.0[0], request.0[1], request.0[2], request.0[3], served.stream.0, served.began_at, served.prefilled, served.decoded, served.steps, served.entries, name(served.end)));
+            lines.push(format!("    request {} stream {}: prefill from {:?} +{} rows, {} emitted, {} steps, {} entries, {}", uuid::Uuid::from_bytes(request.0), served.stream.0, served.began_at, served.prefilled, served.decoded, served.steps, served.entries, name(served.end)));
         }
         lines.push(format!("  position breaks between consecutive continuing steps of one request: {}", self.breaks.len()));
         for found in self.breaks.iter().take(SHOWN) {
