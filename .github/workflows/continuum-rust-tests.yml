@@ -450,7 +450,7 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
           cache-workspace-crates: true
           cache-on-failure: true
-      - name: Run Windows cache custody fixtures (engine and kernel crates)
+      - name: Run Windows cache custody fixtures (engine, machine and kernel crates)
         if: needs.changes.outputs.rust != 'false'
         # Headless configuration: the crate's default (`default = []`: no LiveKit, no
         # bevy/wgpu), which every node without a profile and the CUDA CLI build (card
@@ -499,21 +499,25 @@ jobs:
             if ($result -ne 0) { exit $result }
             if (($output -join "`n") -notmatch '1 passed;') { throw "Fixture did not execute: $test" }
           }
-          # Disk eviction lives in the kernel crate (core/continuum-kernel); its native custody
-          # fixtures run from there.
-          foreach ($test in @(
-              'system_resources::drives::tests::cold_tier_excludes_the_resolved_system_volume_and_reverses_with_capacity',
-              'system_resources::drives::tests::the_drive_holding_a_path_is_the_longest_mount_prefix_never_a_named_root',
+          # Drive selection moved to continuum-machine. Eviction still belongs to the kernel.
+          function Test-CustodyFixtures([string]$Package, [string[]]$Cases, [string[]]$Options = @()) {
+            foreach ($test in $Cases) {
+              $output = & cargo test --locked -p $Package --lib --profile dev-fast @Options $test -- --exact --nocapture 2>&1
+              $result = $LASTEXITCODE
+              $output | Write-Output
+              if ($result -ne 0) { exit $result }
+              if (($output -join "`n") -notmatch 'test result: ok\. 1 passed;') { throw "Fixture did not execute in $Package - $test" }
+            }
+          }
+          Test-CustodyFixtures -Package continuum-machine -Cases @(
+            'drives::tests::cold_tier_excludes_the_resolved_system_volume_and_reverses_with_capacity',
+            'drives::tests::the_drive_holding_a_path_is_the_longest_mount_prefix_never_a_named_root'
+          )
+          Test-CustodyFixtures -Package continuum-kernel -Options @('--features', 'test-fixtures') -Cases @(
             'system_resources::disk_eviction::tests::broker_reclaims_release_incremental_only_after_profile_custody',
             'system_resources::disk_eviction::tests::redirected_profile_or_incremental_child_never_reaches_external_data',
             'system_resources::disk_eviction::tests::ladder_frees_in_order_and_preserves_release_outputs'
-          )) {
-            $output = & cargo test --locked -p continuum-kernel --lib --profile dev-fast --features test-fixtures $test -- --exact --nocapture 2>&1
-            $result = $LASTEXITCODE
-            $output | Write-Output
-            if ($result -ne 0) { exit $result }
-            if (($output -join "`n") -notmatch '1 passed;') { throw "Fixture did not execute: $test" }
-          }
+          )
       - name: Windows owned process custody and console fixtures
         if: needs.changes.outputs.rust != 'false'
         run: |
