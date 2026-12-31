@@ -444,7 +444,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             if let (Some(State::Ready { turn, prompt_left: 0, at, decode_left, ready_since, began, started: true }), Some(scenario)) = (state.get(mind).copied(), &recorded.watch) {
                 if let (Some(watched), Some(first)) = (scenario.appends_to(*mind), first_step.get(mind).copied()) {
                     let decoded = turn.decode - decode_left;
-                    let rows = out.deliveries.due(watched, scenario.append, super::delivery::Standing { turn: next_turn[mind], began: first, now, decoded });
+                    let rows = out.deliveries.due(watched, super::delivery::Standing { turn: next_turn[mind], began: first, now, decoded });
                     if rows > 0 {
                         state.insert(*mind, State::Ready { turn, prompt_left: rows, at: at.max(turn.at + turn.prompt + decoded), decode_left, ready_since, began, started: true });
                     }
@@ -690,21 +690,25 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
         let first = turns.first()?;
         Some(super::stimuli::Anchor { stream: *stream, ready_at: first.ready_at, prefilled: first.prompt })
     };
-    let scenario = match super::stimuli::m5_camera_run(anchor) {
-        Ok(scenario) => scenario,
-        Err(super::stimuli::NotThisRun::NoStream(_)) => return false,
-        Err(super::stimuli::NotThisRun::First { stream, prefilled }) => {
-            // the stream is here and its turns are not the run's as the fixture has them: shown, so the fixture is corrected against the record
-            println!("  stream {} is in this record; its first turn prefilled {prefilled}. Its turns (ready s, prefill tokens, from, decoded):", stream.0);
-            for turn in recorded.turns.get(&stream).into_iter().flatten() {
-                println!("    {:.0} {} {} {}", turn.ready_at.as_secs_f64(), turn.prompt, turn.at, turn.decode);
+    let mut found = None;
+    for fixture in super::stimuli::fixtures(&anchor) {
+        match fixture {
+            Ok(scenario) => found = Some(scenario),
+            Err(super::stimuli::NotThisRun::NoStream(_)) => {}
+            Err(super::stimuli::NotThisRun::First { stream, prefilled }) => {
+                // the stream is here and its turns are not the run's as the fixture has them: shown, so the fixture is corrected against the record
+                let shown: Vec<String> = recorded.turns.get(&stream).into_iter().flatten().map(|turn| format!("    {:.0} {} {} {}", turn.ready_at.as_secs_f64(), turn.prompt, turn.at, turn.decode)).collect();
+                println!("  stream {} is in this record; its first turn prefilled {prefilled}. Its turns (ready s, prefill tokens, from, decoded):\n{}", stream.0, shown.join("\n"));
             }
-            return false;
         }
-    };
+    }
+    let Some(mut scenario) = found else { return false };
     // a watched stream's turns decode what the engine counted, never the lane's partial count of them
     for watched in &scenario.watched {
         let Some(turns) = recorded.turns.get_mut(&watched.stream) else { continue };
+        if watched.decoded.is_empty() {
+            continue; // the fixture kept no engine count: the lane's own
+        }
         if turns.len() != watched.decoded.len() {
             println!("  stream {}: {} turns in the record, {} in the fixture: decoded tokens left as the lane recorded them", watched.stream.0, turns.len(), watched.decoded.len());
             continue;
@@ -719,17 +723,16 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
     let supplied = std::env::args().find_map(|arg| {
         let mut parts = arg.strip_prefix("--append=")?.split(',').map(str::parse::<u64>);
         match (parts.next()?, parts.next()?, parts.next()?) {
-            (Ok(scene), Ok(line), Ok(prep)) => Some(Append { scene_rows: Measured::Value(scene), line_rows: Measured::Value(line), prep: Measured::Value(Duration::from_millis(prep)) }),
+            (Ok(scene_rows), Ok(line_rows), Ok(prep)) => Some(Append { scene_rows, line_rows, prep: Duration::from_millis(prep) }),
             _ => None,
         }
     });
-    let append = match supplied {
-        Some(supplied) => supplied,
-        None => scenario.append,
-    };
-    println!("  an append's costs: {append:?}{}", if supplied.is_some() { " (supplied by --append, not this record's)" } else { "" });
+    if let Some(supplied) = supplied {
+        println!("  costs the fixture did not keep are supplied by --append, not this record's: {supplied:?}");
+        scenario.watched.iter_mut().flat_map(|watched| watched.sent.iter_mut()).for_each(|sent| *sent = supplied.supply(*sent));
+    }
     for (arrival, delivery) in [(super::stimuli::Arrival::Recorded, Delivery::TurnEnd), (super::stimuli::Arrival::PerActivity, Delivery::TurnEnd), (super::stimuli::Arrival::Recorded, Delivery::NextStep)] {
-        recorded.watch = Some(super::stimuli::Scenario { arrival, delivery, append, watched: scenario.watched.to_vec() });
+        recorded.watch = Some(super::stimuli::Scenario { arrival, delivery, watched: scenario.watched.to_vec() });
         let Some(mut result) = run(&recorded, costs, "linear-ucb", span, most, false) else {
             println!("  {arrival:?} {delivery:?}: could not run");
             continue;

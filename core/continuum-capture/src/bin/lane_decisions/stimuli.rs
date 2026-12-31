@@ -17,6 +17,7 @@
 use std::time::Duration;
 
 use continuum_persona_engine::persona::PersonaId;
+use continuum_sage::decide::Measured;
 
 /// When a watched stream's next turn can begin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,6 +36,23 @@ pub enum Stimulus {
     Scene,
     /// A line was said in the stream's room.
     Line,
+}
+
+/// One thing sent to a stream: when, what, and what appending it costs as the node measured it (the rows it lands as,
+/// and the time from sent to ready to append). A cost the node did not keep is unmeasured.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sent {
+    pub at: Duration,
+    pub kind: Stimulus,
+    pub rows: Measured<u64>,
+    pub prep: Measured<Duration>,
+}
+
+impl Sent {
+    /// A thing sent whose costs were not kept.
+    pub fn unpriced(at: Duration, kind: Stimulus) -> Self {
+        Self { at, kind, rows: Measured::Unmeasured, prep: Measured::Unmeasured }
+    }
 }
 
 /// One turn of a stream in a run of the world: its first step and its end, in the world's time.
@@ -57,7 +75,7 @@ pub struct Native {
 #[derive(Debug, Clone)]
 pub struct Watched {
     pub stream: PersonaId,
-    pub sent: Vec<(Duration, Stimulus)>,
+    pub sent: Vec<Sent>,
     pub native: Vec<Native>,
     /// The tokens each of her turns generated, in order, by the engine's own count (`persona.engine.turn`). The lane's
     /// record holds only the steps it decided: a mind decoding with nobody else ready is not in it (the M5,
@@ -72,9 +90,8 @@ pub struct Watched {
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub arrival: Arrival,
-    /// When a thing sent inside a running turn reaches her, and what appending it costs here.
+    /// When a thing sent inside a running turn reaches her.
     pub delivery: super::delivery::Delivery,
-    pub append: super::delivery::Append,
     pub watched: Vec<Watched>,
 }
 
@@ -111,7 +128,7 @@ impl Scenario {
         };
         let sooner = match self.arrival {
             Arrival::Recorded => None,
-            Arrival::PerActivity => self.of(stream).and_then(|watched| watched.sent.iter().map(|(at, _)| *at).find(unseen)),
+            Arrival::PerActivity => self.of(stream).and_then(|watched| watched.sent.iter().map(|sent| sent.at).find(unseen)),
         };
         match sooner {
             Some(at) => at.min(standing.recorded).max(standing.free),
@@ -154,7 +171,7 @@ pub fn report(scenario: &Scenario, spans: &[Span], boundaries: &[(PersonaId, Dur
         let steps: Vec<Duration> = boundaries.iter().filter(|(stream, _)| *stream == watched.stream).map(|(_, at)| *at).collect();
         println!("    stream {}: {} turns in the run, {} things sent", watched.stream.0, hers.len(), watched.sent.len());
         let mut answering: Vec<Duration> = Vec::new();
-        for (at, kind) in &watched.sent {
+        for Sent { at, kind, .. } in &watched.sent {
             let seen = fate(*at, &hers, &steps);
             if let Some(span) = hers.iter().find(|span| span.first_step >= *at) {
                 if answering.last() != Some(&span.first_step) {
@@ -215,7 +232,7 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario
         Ok(after) => first.ready_at + Duration::from_secs(after),
         Err(_) => first.ready_at.saturating_sub(Duration::from_secs(seconds.unsigned_abs())),
     };
-    let sent: Vec<(Duration, Stimulus)> = [
+    let sent: Vec<Sent> = [
         (-7, Stimulus::Scene),
         (53, Stimulus::Line),
         (218, Stimulus::Scene),
@@ -226,7 +243,8 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario
         (729, Stimulus::Line),
     ]
     .into_iter()
-    .map(|(seconds, kind)| (at(seconds), kind))
+    // the run's frame rows, line rows and prep were not kept (the probe files had rotated): `--append` supplies them
+    .map(|(seconds, kind)| Sent::unpriced(at(seconds), kind))
     .collect();
     let native = |rows: &[(i64, i64, i64)]| -> Vec<Native> {
         rows.iter().map(|&(captured, consumed, ended)| Native { captured: at(captured), consumed: at(consumed), ended: at(ended) }).collect()
@@ -234,13 +252,45 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario
     Ok(Scenario {
         arrival: Arrival::Recorded,
         delivery: super::delivery::Delivery::TurnEnd,
-        // the run's frame rows, line rows and prep were not kept (the probe files had rotated): supplied by `--append`
-        append: super::delivery::Append::UNMEASURED,
         watched: vec![
             Watched { stream: first.stream, sent: sent.clone(), native: native(&[(0, 92, 557), (557, 564, 600), (669, 680, 720), (720, 749, 824)]), decoded: vec![7_328, 552, 542, 756], blocked: Vec::new() },
             Watched { stream: second.stream, sent, native: native(&[(-2, 98, 232), (235, 242, 266)]), decoded: vec![1_947, 549], blocked: Vec::new() },
         ],
     })
+}
+
+/// The 5090's directed camera run of 2026-12-31 (Codex's sealed capture 8686): one viewer, four scenes about 200 s
+/// apart. Source offsets and her Ready delays are Codex's, in ms from the run's source clock; her first frame landed
+/// as 2,944 native rows and the frame of her second read as 283 (read as the third scene's: it was consumed at
+/// +587.8 s, after the third was sent and before the fourth). The second and fourth scenes' rows were not measured and
+/// stay unpriced, and no tool-syntax spans were kept, so an append here is a lower bound. Her first turn was ready at
+/// source +147.564 s (admitted at +147.777 s having waited 213 ms, to the millisecond): the anchor that places the
+/// source clock on the record's.
+pub fn directed_5090_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario, NotThisRun> {
+    let viewer = anchor("f59c3923").ok_or(NotThisRun::NoStream("f59c3923"))?;
+    // her opening turn prefilled 15,801 rows (12,857 of text and 2,944 native)
+    if viewer.prefilled.abs_diff(15_801) > 64 {
+        return Err(NotThisRun::First { stream: viewer.stream, prefilled: viewer.prefilled });
+    }
+    let first_ready = Duration::from_millis(147_564);
+    let scene = |(source, ready, rows): (u64, u64, Measured<u64>)| Sent {
+        // a thing sent before the record's origin is placed at the origin: its waits then read short by the difference
+        at: (viewer.ready_at + Duration::from_millis(source)).saturating_sub(first_ready),
+        kind: Stimulus::Scene,
+        rows,
+        prep: Measured::Value(Duration::from_millis(ready)),
+    };
+    let sent = [(8_770, 6_032, Measured::Value(2_944)), (209_136, 506, Measured::Unmeasured), (409_468, 509, Measured::Value(283)), (609_754, 505, Measured::Unmeasured)];
+    Ok(Scenario {
+        arrival: Arrival::Recorded,
+        delivery: super::delivery::Delivery::TurnEnd,
+        watched: vec![Watched { stream: viewer.stream, sent: sent.into_iter().map(scene).collect(), native: Vec::new(), decoded: Vec::new(), blocked: Vec::new() }],
+    })
+}
+
+/// Every run a scenario was recorded for: `--long-turn` replays the one the record is.
+pub fn fixtures(anchor: impl Fn(&str) -> Option<Anchor> + Copy) -> [Result<Scenario, NotThisRun>; 2] {
+    [m5_camera_run(anchor), directed_5090_run(anchor)]
 }
 
 #[cfg(test)]
@@ -276,8 +326,7 @@ mod tests {
         let scenario = |arrival| Scenario {
             arrival,
             delivery: super::super::delivery::Delivery::TurnEnd,
-            append: super::super::delivery::Append::UNMEASURED,
-            watched: vec![Watched { stream: stream(1), sent: vec![(s(100), Stimulus::Scene), (s(160), Stimulus::Line), (s(400), Stimulus::Scene)], native: Vec::new(), decoded: Vec::new(), blocked: Vec::new() }],
+            watched: vec![Watched { stream: stream(1), sent: vec![Sent::unpriced(s(100), Stimulus::Scene), Sent::unpriced(s(160), Stimulus::Line), Sent::unpriced(s(400), Stimulus::Scene)], native: Vec::new(), decoded: Vec::new(), blocked: Vec::new() }],
         };
         let standing = Standing { recorded: s(900), last_began: Some(s(120)), free: s(300) };
         assert_eq!(scenario(Arrival::Recorded).ready(stream(1), standing), s(900));
