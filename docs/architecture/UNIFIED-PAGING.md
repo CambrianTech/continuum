@@ -1280,6 +1280,9 @@ of 183.51 GB. A file's age says nothing: each restart rewrites every one of them
 **The fact, and who says it.** A stream's *standing* is typed, latest-wins state its activity's owner publishes, keyed
 by stream: `Open`, `Dormant` (she left the activity, or it ended; it can be opened again), `Released` (its owner ended
 it for good, by an explicit act). No standing published is `Unknown` and is placed as `Open`: absence proves nothing.
+Each standing carries a revision that only rises and the incarnation of the core that published it, and whoever acts
+on one revalidates it and her lease at the moment of the act: an older `Dormant` can never land after a reopen, and a
+standing from before a restart is provenance, not a current fact, until its owner publishes again.
 A track that disconnects (a camera closes, a peer drops, a call ends in a room that goes on) is a channel's fact and
 never changes standing. Nothing infers standing from a path, a clock or how long a stream has been quiet.
 
@@ -1295,13 +1298,23 @@ never changes standing. Nothing infers standing from a path, a clock or how long
    | record, token history, the genes it was computed under and their files, what she learned in work | `Only`, at any standing | her authoritative history and genome; small |
    | kept points (checkpoints, sealed slabs) | `Rebuild` | already optional for her return ("What a failure costs") |
    | K/V rows, stream `Open` or `Unknown` | `Only` | as today: a live context is never relief's to take |
-   | K/V rows over spans her tokens reproduce, stream `Dormant` | `Rebuild`, priced at her tokens over the node's measured prefill rate | a prefill under the same genes makes them again |
-   | K/V rows over native rows (a frame, heard audio) | `Only` unless the source block is kept by content key | tokens cannot make them again |
+   | K/V rows, stream `Dormant` | `Only` until a rebuild is proven equal (below) | a prefill is a restoration only under the exact basis she had |
+
+   *When a dormant stream's rows may become `Rebuild`* (Codex, 2026-12-31; none of it is assumed). A prefill restores
+   her rows only when everything they were computed under is pinned and immutable: the model, every adapter's exact
+   generation and weights, their scales and order, her positions, and the native preprocessing. A prefill under genes
+   that have since learned is a fresh basis, never an equivalent restoration. A native row (a frame, heard audio)
+   makes every row after it depend on it, recurrent state included, so a kept frame key alone guarantees nothing.
+   Until a validator shows a rebuilt stream's next tokens and saved state equal the control's under such a pinned
+   basis, her rows stay `Only` and the cooling rung does not exist.
 3. *The ladder for a dormant stream*, least worth first, each rung the one controller's move:
    restored on touch instead of at every start (her entry stands; a start pays nothing for her); demoted whole to a
-   colder volume where the node has one; her kept points let go; her reproducible K/V let go, so she cools to her
-   tokens. Reopening is the resume that exists, ahead of her step through readiness; a cooled stream's prefill is a
-   typed, counted miss (`DormantRebuilt`, with its tokens and seconds), never a refusal.
+   colder volume where the node has one; her kept points let go; and, only once proven as above, her rows let go so
+   she cools to her tokens (a typed, counted miss when reopened, never a refusal). Reopening is the resume that
+   exists, ahead of her step through readiness. Bytes deferred this way are still hers on the budget: a stream that
+   is not mapped is charged what restoring her will take, so admission never learns of them at her touch. On a
+   `Dedicated` device her restore reserves its measured peak first, transient staging included, relief honors every
+   completion fence before it takes anything, and no owner keeps a policy of its own.
 4. *Generations stay atomic.* Letting a form go is a new generation of that stream's entry: the entry naming the forms
    that remain is published last, and files leave only through the store's one sweep after that publish. A crash at
    any point leaves the previous generation whole. An entry that can say "cooled to tokens" is a format bump of the
@@ -1317,9 +1330,11 @@ never changes standing. Nothing infers standing from a path, a clock or how long
 **Validators** (seconds, the tiny fixtures, before any runtime change):
 - a start over N entries with M dormant clones, maps and attaches N - M, and touching a dormant one resumes her with
   tokens equal to the control's;
-- a dormant token-only stream cooled and reopened continues with tokens equal to the uninterrupted control's; one
-  holding native rows refuses cooling, typed, and stays whole;
-- a crash between the cooled write and its publish restores the previous generation whole;
+- concurrent touches of one deferred stream share one restore;
+- a stop before her first touch publishes her entry as it was, files intact;
+- a touch racing a retire, and an older `Dormant` racing a reopen: the higher revision wins and she is whole;
+- a deferred stream's bytes are on the budget before she is mapped;
+- a crash between a form let go and its publish restores the previous generation whole;
 - a track disconnect on an open stream changes no placement; an `Unknown` stream is never demoted;
 - a reader's lease held: the candidate is skipped and counted;
 - inside budget nothing moves.
@@ -1328,10 +1343,8 @@ never changes standing. Nothing infers standing from a path, a clock or how long
 of 52 new test rooms drains to budget with every `Only` form intact; each reopen's miss seconds reported.
 
 **Order.** (0) physical bytes per form and standing on both nodes (clones share extents, so file sizes overstate);
-(1) the standing fact and restore on touch, which removes no byte; (2) kept points of dormant streams; (3) cooling to
-tokens, with the format bump. Open, for review before slice 1: whether a prefill under genes that have since learned
-is an acceptable remake (it equals what a fresh mind would compute, not the rows she had), and what the `Dedicated`
-leaf needs beyond what "Every memory, one contract" already gives it.
+(1) the standing fact and restore on touch, which removes no byte (Codex: proceed, 2026-12-31); (2) kept points of
+dormant streams; (3) cooling to tokens, only after its equality validator, with the format bump.
 
 ## Drives are cache levels: every file is a block (Joel, 2026-12-11)
 
