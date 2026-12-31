@@ -20,6 +20,7 @@ use continuum_persona_engine::persona::MindId;
 use continuum_persona_engine::residency::{By, Completion, Direction, Execute, Fence, FenceTag, Native, OsFailure, OsStep, Recovered, Tier, TierRefusal, Traffic, DeviceTime, Landed, LANDED_PER_MOVE};
 use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, PersonaBlocks, PersonaCheckpoint, PersonaOwner, PersonaRefusal, Pos, TurnSampler};
 
+mod demand;
 mod kv_home;
 mod kept;
 mod visual;
@@ -35,6 +36,7 @@ mod paging;
 mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
+pub use demand::{Prepared, Preparer, Quote};
 pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
@@ -463,21 +465,11 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
             blocks.saved = Saved::Restored;
             return Ok(blocks);
         };
-        let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
-        // Rust drops locals in reverse declaration order. Keep the mapping alive on every
-        // refusal, including a record that fails verification after its storage is attached.
-        let mut memory;
-        let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
-        let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
-        let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
-        memory = mapped;
-        // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
-        // blocks that view it; nothing but the fork writes it.
-        unsafe { native.attach_storage(self.ctx, at, len) }.map_err(|refusal| self::native(mind, "the fork refused her KV file as her storage", refusal))?;
-        native.read_file(record, generation).map_err(|e| self::native(mind, "the fork refused her record", e))?;
-        memory.adopt(mind, files).map_err(|_| refused(mind, "her KV file could not be moved into this core's directory"))?;
-        let kept = self.kept_for(mind);
-        Ok(Blocks { native, saved: Saved::Restored, sight: visual::Boundary::default(), memory, _resident: self.graphs.resident(), paging: continuum_blocks::Paging::default(), reached: 0, kept })
+        // the three parts of a demand restore (unified_tier/demand.rs), run together where the caller has no worker
+        let preparer = self.preparer().ok_or_else(|| refused(mind, "her KV file needs a mapped home on this node"))?;
+        let quote = self.quote(mind, record, generation)?;
+        let prepared = preparer.prepare(quote, kv).map_err(|_| refused(mind, "her KV file is absent or not the length her storage maps"))?;
+        self.attach(prepared, record)
     }
 
     fn move_in(&mut self, mind: MindId, blocks: &mut Blocks) -> Result<(), TierRefusal> {

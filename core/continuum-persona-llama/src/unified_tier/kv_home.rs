@@ -63,7 +63,12 @@ impl LiveFiles {
 
     /// `mind`'s KV file here.
     pub(super) fn file(&self, mind: MindId) -> PathBuf {
-        self.dir().join(format!("{}.{}.kv", mind.persona.0, mind.epoch.0))
+        Self::file_in(self.dir(), mind)
+    }
+
+    /// `mind`'s KV file in a live directory `dir`: the one owner of the name.
+    pub(super) fn file_in(dir: &Path, mind: MindId) -> PathBuf {
+        dir.join(format!("{}.{}.kv", mind.persona.0, mind.epoch.0))
     }
 }
 
@@ -95,16 +100,25 @@ impl KvMemory {
 
     /// Her memory over what the last stop left at `kept`, to run in `home`. A file that is not exactly the length `bytes`
     /// of storage maps (another layout, a torn one) is refused before it is taken. No byte is read until a page is touched.
-    pub(super) fn restored(mind: MindId, kept: &Path, home: &LiveFiles, bytes: usize) -> io::Result<(Self, NonNull<u8>, usize)> {
+    /// `live` is how and where this core takes the file over (`LiveFiles::preparer`).
+    pub(super) fn restored(mind: MindId, kept: &Path, live: (&'static dyn Takeover, &Path), bytes: usize) -> io::Result<Self> {
         let len = Self::mapped_len(bytes).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "her storage's mapping is past what this node can address"))?;
         let found = std::fs::metadata(kept)?.len();
         if found != len as u64 {
             return Err(io::Error::new(io::ErrorKind::InvalidData, format!("{} holds {found} bytes, her storage maps {len}", kept.display())));
         }
-        let file = home.takeover.open(kept, &home.file(mind))?;
+        let (takeover, live) = live;
+        let file = takeover.open(kept, live)?;
         let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
-        let at = region.as_ptr();
-        Ok((Self::Mapped { block: Some(Block::new(mind, region)), file }, at, len))
+        Ok(Self::Mapped { block: Some(Block::new(mind, region)), file })
+    }
+
+    /// Where her mapped storage lies and its length; `None` when her storage is the fork's own.
+    pub(super) fn span(&self) -> Option<(NonNull<u8>, usize)> {
+        match self {
+            Self::Mapped { block: Some(block), .. } => Some((block.region().as_ptr(), block.region().len())),
+            Self::Mapped { block: None, .. } | Self::Native => None,
+        }
     }
 
     /// Her restore is verified: from here she runs on her file in `home`, and it is this core's.
@@ -157,10 +171,12 @@ mod tests {
         assert!(hers.hand_over(&kept).expect("handed over"));
 
         let dying = home(root.path(), "dying", takeover);
-        assert!(KvMemory::restored(mind, &kept, &dying, len * 2).is_err(), "another length is refused");
-        drop(KvMemory::restored(mind, &kept, &dying, len).expect("restored, then refused by its record"));
+        let taken = |home: &LiveFiles, len: usize| KvMemory::restored(mind, &kept, (home.takeover(), &home.file(mind)), len);
+        assert!(taken(&dying, len * 2).is_err(), "another length is refused");
+        drop(taken(&dying, len).expect("restored, then refused by its record"));
         assert!(kept.exists() && !dying.file(mind).exists(), "a refused restore leaves her file where the manifest names it");
-        let (mut hers, bytes, _) = KvMemory::restored(mind, &kept, &dying, len).expect("restored");
+        let mut hers = taken(&dying, len).expect("restored");
+        let (bytes, _) = hers.span().expect("mapped");
         hers.adopt(mind, &dying).expect("adopted");
         write(bytes, 2);
         std::mem::forget(hers); // the core ends without a stop: nothing of hers is dropped
@@ -169,7 +185,8 @@ mod tests {
         let next = home(root.path(), "next", takeover);
         assert_eq!(kept.exists(), survives);
         if survives {
-            let (mut hers, bytes, _) = KvMemory::restored(mind, &kept, &next, len).expect("restored again");
+            let mut hers = taken(&next, len).expect("restored again");
+            let (bytes, _) = hers.span().expect("mapped");
             assert_eq!(unsafe { bytes.as_ptr().read() }, 1, "what the stop wrote, never what the dead core did"); // SAFETY: as above
             hers.adopt(mind, &next).expect("adopted");
             write(bytes, 3);
