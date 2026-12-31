@@ -2,6 +2,7 @@
 name = "continuum-vitals"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "A mind's vitals: the health and turn ledgers, turn ingress, grid allocation, the vitals pulse, the activity gate, directed pending and mind events. A leaf of the cognition crate tree (docs/architecture/COGNITION-CRATE-TREE.md)."
 

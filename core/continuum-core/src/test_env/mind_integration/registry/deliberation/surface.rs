@@ -153,11 +153,11 @@ fn the_real_registry_declares_her_own_work_as_core_hands() {
     assert_eq!(
         core,
         [
-            "code/edit", "code/git/add", "code/git/commit", "code/git/diff", "code/git/push",
-            "code/git/status", "code/github/pr-comment", "code/github/pr-create", "code/list",
-            "code/read", "code/run", "code/search", "code/shell", "code/tree",
-            "code/write", "work/claim", "work/create", "work/get", "work/heartbeat", "work/list",
-            "work/note", "work/release", "work/state", "work/submit",
+            "code/edit", "code/git/add", "code/git/commit", "code/git/diff", "code/git/log",
+            "code/git/push", "code/git/status", "code/github/pr-comment",
+            "code/github/pr-create", "code/list", "code/read", "code/run", "code/search",
+            "code/shell", "code/tree", "code/write", "work/claim", "work/create", "work/get",
+            "work/heartbeat", "work/list", "work/note", "work/release", "work/state", "work/submit",
         ],
         "her core hands are exactly these; a new native command declares where it sits"
     );

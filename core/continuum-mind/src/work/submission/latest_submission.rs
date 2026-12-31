@@ -325,15 +325,24 @@ pub(super) fn submit_refused(cause: SubmitRefusal, card_id: Uuid) -> CommandErro
                 Ok((note, NextCall::new(WORK_STATE, &close, "closes the card once its finding is recorded")?))
             })
         }
-        SubmitRefusal::Uncommitted { paths, .. } => NextCall::new(
-            GIT_ADD,
-            &continuum_hands::commands::code::git::add::GitAddParams { paths: paths.clone() },
-            "stages the changes the commit does not carry",
-        )
-        .and_then(|add| {
-            let commit = continuum_hands::commands::code::git::commit::GitCommitParams { message: format!("card {}", short8(card_id)) };
-            Ok((add, NextCall::new(GIT_COMMIT, &commit, "commits them, with your own message; then submit again")?))
-        }),
+        SubmitRefusal::Uncommitted { paths, .. } => {
+            // The suggested commit's message is ours and never blank (it starts "card "), so it parses
+            // first try; the match gives the command's typed field its type where we build it.
+            let message = format!("card {}", short8(card_id));
+            let commit_message = match continuum_base::non_empty_text::NonEmptyText::try_from(message) {
+                Ok(m) => m,
+                Err(blank) => return CommandError::Internal(blank.to_string()),
+            };
+            NextCall::new(
+                GIT_ADD,
+                &continuum_hands::commands::code::git::add::GitAddParams { paths: paths.clone() },
+                "stages the changes the commit does not carry",
+            )
+            .and_then(|add| {
+                let commit = continuum_hands::commands::code::git::commit::GitCommitParams { message: commit_message };
+                Ok((add, NextCall::new(GIT_COMMIT, &commit, "commits them, with your own message; then submit again")?))
+            })
+        }
     };
     match calls {
         Ok((first, then)) => Refusal::new(cause, NextMoves::Calls { first, more: vec![then] }).into(),

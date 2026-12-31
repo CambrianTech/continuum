@@ -2,6 +2,7 @@
 name = "continuum-saved-state"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "The one contract for state that outlives a process: an owner declares its kind, format, typed key, validity contract, medium and retention; every load returns a typed Loaded verdict, probed when it changes, from the disk once per key per process, every save is one atomic envelope. Sits on continuum-base and continuum-host only, so every crate may use it."
 

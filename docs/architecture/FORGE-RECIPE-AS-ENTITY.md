@@ -416,7 +416,7 @@ proceed without re-litigating.
 
 10. **`licenseStrategy: "inherit_from_source" | "override"` —
     deferred.** Defaulting to `apache-2.0` matches Continuum's stated
-    AGPL+permissive posture, but artifacts publishing TO HuggingFace
+    permissive (MIT OR Apache-2.0) posture, but artifacts publishing TO HuggingFace
     need to honor the BASE model's license (qwen3.5 has a custom
     Tongyi Qianwen license). v1 = explicit `license` field on the
     recipe (caller responsibility to set correctly). v2 (when we hit

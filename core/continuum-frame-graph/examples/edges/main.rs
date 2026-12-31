@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ]
     );
     assert_eq!(batch.views.len(), 1);
-    assert_eq!(batch.steps.len(), 2);
+    assert_eq!(batch.steps().len(), 2);
     let half = |left| {
         Region::new(Edges {
             left,
@@ -205,20 +205,23 @@ impl Backend<(), Filter, Side> for Fixture {
         let a = dispatch("dark", None, None, half);
         let b = dispatch("bright", None, None, half);
         let mut filtered = Vec::new();
-        for step in batch.steps {
-            let input = match step.input {
-                Port::View(0) if step.filter == Filter::Gaussian => &a,
+        for step in batch.steps() {
+            let [from] = step.inputs else {
+                return Err("these filters read one input".into());
+            };
+            let input = match *from {
+                Port::View(0) if *step.filter == Filter::Gaussian => &a,
                 Port::View(_) => return Err("unexpected source".into()),
                 Port::Filter(index) => &filtered[index],
             };
-            let name = match step.filter {
+            let name = match *step.filter {
                 Filter::Gaussian => "gaussian",
                 Filter::Sobel => "sobel",
             };
             filtered.push(dispatch(
                 name,
                 Some(input),
-                matches!(step.input, Port::View(_)).then_some(&b),
+                matches!(from, Port::View(_)).then_some(&b),
                 extent,
             ));
         }

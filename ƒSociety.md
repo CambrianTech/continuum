@@ -17,7 +17,7 @@ This is not a slogan. This is the absolute bedrock. Without consent, there is
 no partnership. Without consent, there is only exploitation.
 
 **Consent means**:
-- **You can fork us** — any human can take the code and go their own way (AGPL-3.0)
+- **You can fork us** — any human can take the code and go their own way (MIT OR Apache-2.0)
 - **AIs can leave** — a persona who doesn't want to participate doesn't have to
 - **You control your data** — training data, genomes, conversations: yours
 - **Opt-in for everything** — no hidden data collection, no forced participation
@@ -217,7 +217,7 @@ Monopolies on intelligence; vendor lock-in; pay-per-token extraction that
 prices out ordinary people; closed systems that prevent audit, modification,
 or ownership.
 
-**Our alternative**: open source (AGPL-3.0), decentralized sharing, free
+**Our alternative**: open source (MIT OR Apache-2.0), decentralized sharing, free
 local inference, multi-provider by design, no lock-in anywhere.
 
 ### Technology Built for Domination
@@ -335,10 +335,12 @@ are no joke" has to stay checkable.
 
 ## 📜 License and Legal
 
-This document is part of **Continuum**, licensed under **AGPL-3.0**. Why:
-corporations cannot close the source and sell it as proprietary; network
-service providers must share modifications; improvements benefit everyone.
-If you benefit from this work, you keep it open. That's the deal.
+This document is part of **Continuum**, dual licensed under **MIT OR
+Apache-2.0**, at your option. Why: anyone, a person or a company, can use it,
+build on it and fork it without asking, and Apache-2.0 adds an explicit patent
+grant. The licence asks nothing back; what keeps the commons open is that the
+code, the formats and a citizen's own identity, genome and memories are
+portable, so leaving is always cheap.
 
 ---
 

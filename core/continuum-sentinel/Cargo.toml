@@ -2,6 +2,7 @@
 name = "continuum-sentinel"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 publish = false
 description = "Sentinels: concurrent, fault-tolerant pipeline execution (the sentinel/* ServiceModule), extracted from continuum-core. Depends only on continuum-kernel, continuum-types and continuum-base."
 

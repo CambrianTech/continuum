@@ -2,6 +2,7 @@
 name = "continuum-gateway"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "The driver gateway (docs/architecture/DRIVER-GATEWAY.md): one door every external agent calls, wire formats as adapters over the one engine."
 
 [dependencies]

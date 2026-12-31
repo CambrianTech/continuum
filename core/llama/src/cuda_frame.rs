@@ -55,7 +55,7 @@ impl FrameDevice for Adapter {
             workspace,
         } = fit;
         let device = self;
-        if !plan.matches(frame, target) || !workspace.0.allocation().belongs_to(device) {
+        if !plan.is_for(&frame, &target) || !workspace.0.allocation().belongs_to(device) {
             return Err(Refused::Malformed {
                 kernel: "camera fit",
             });

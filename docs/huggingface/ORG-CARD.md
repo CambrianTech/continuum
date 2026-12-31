@@ -53,7 +53,7 @@ Their trillion-dollar data centers optimize for the average. Our mesh of laptops
 
 ## Links
 
-- [GitHub](https://github.com/CambrianTech/continuum) — Full source (AGPL-3.0)
+- [GitHub](https://github.com/CambrianTech/continuum) — Full source (MIT OR Apache-2.0)
 - [sentinel-ai](https://github.com/CambrianTech/sentinel-ai) — Neural plasticity framework
 - [Experiential Plasticity Paper](https://github.com/CambrianTech/continuum/blob/main/docs/papers/EXPERIENTIAL-PLASTICITY.md) — Transformers that grow their own architecture
 - [Plasticity Compaction Paper](https://github.com/CambrianTech/continuum/blob/main/docs/papers/PLASTICITY-COMPACTION-MOE.md) — SOTA-to-COTS pipeline method

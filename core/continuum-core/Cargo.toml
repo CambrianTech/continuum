@@ -5,6 +5,7 @@ name = "continuum-core"
 repository = "https://github.com/CambrianTech/continuum"
 edition.workspace = true
 version.workspace = true
+license.workspace = true
 authors.workspace = true
 
 [lib]
@@ -295,8 +296,6 @@ regex = { workspace = true }                      # Regex search for code search
 # Linux continuum-core build (grid Docker images) while native macOS + a stale
 # Windows incremental cache masked it.
 scraper = { workspace = true }
-
-rustpython-parser = { workspace = true }
 
 # jemalloc EVERYWHERE EXCEPT windows-msvc. jemalloc-sys builds its vendored
 # jemalloc via an autotools `configure` shell script that fails under

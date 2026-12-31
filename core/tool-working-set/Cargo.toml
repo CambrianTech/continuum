@@ -2,6 +2,7 @@
 name = "tool-working-set"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = """
 A mind's tool working set, LEARNED from her own tool calls (plan goal 10, card ecd5dff3).
 Pure policy and evaluation, no continuum-core dependency: the policies decide which tool

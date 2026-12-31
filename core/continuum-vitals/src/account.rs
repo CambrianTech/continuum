@@ -590,6 +590,7 @@ mod tests {
         Served {
             persona,
             one_off: false,
+            model: "fixture".to_string(),
             prompt_tokens: 1_000,
             reused_tokens: 900,
             shared_prefix_tokens: 900,

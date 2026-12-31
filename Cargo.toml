@@ -72,6 +72,7 @@ members = [
     "core/continuum-pass",
     "core/llama",
     "core/continuum-frame-block",
+    "core/continuum-frame-exec",
     "core/livekit-bridge",
     "core/continuum-persona-llama",
 
@@ -116,6 +117,7 @@ members = [
 # What every crate inherits (`edition.workspace = true`).
 [workspace.package]
 edition = "2021"
+license = "MIT OR Apache-2.0" # LICENSE-MIT, LICENSE-APACHE at the root; every crate inherits it
 version = "0.1.0"
 authors = ["JTAG Team"]
 
@@ -303,7 +305,7 @@ earshot = "0.1"
 regex = "1"
 similar = "2.6"
 scraper = "0.21"
-rustpython-parser = "0.4.0"
+rustpython-parser = { version = "0.4.0", default-features = false, features = ["location", "num-bigint"] } # num-bigint (MIT OR Apache-2.0), never the default malachite-bigint (LGPL-3.0-only)
 
 # Proc macros
 syn = { version = "2", features = ["extra-traits", "full"] }

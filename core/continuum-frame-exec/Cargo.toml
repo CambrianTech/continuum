@@ -1,0 +1,22 @@
+[package]
+name = "continuum-frame-exec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository = "https://github.com/CambrianTech/continuum"
+description = "frame-graph's planned views run on continuum-pass's devices: one queued submission per capture, on the CPU reference and every GPU adapter."
+
+[dependencies]
+continuum-pass = { workspace = true } # the devices, and the fit each colour view is
+frame-graph = { workspace = true } # the plan: the distinct views of a capture (descriptors only)
+continuum-frame = { workspace = true } # what a view names
+continuum-blocks = { workspace = true } # the regions a plan's tables and working rows are claimed from
+thiserror = { workspace = true }
+
+[dev-dependencies]
+continuum-pass = { workspace = true, features = ["test-fixtures"] } # the proof frames and each device's stand-in owner
+continuum-blocks = { workspace = true, features = ["test-fixtures"] }
+bytemuck = { workspace = true } # a filter's parameters as the bytes a caller passes
+
+[features]
+metal = ["continuum-pass/metal"] # run the proof on the Apple GPU adapter too

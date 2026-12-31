@@ -60,6 +60,7 @@ pub(crate) fn refused(refusal: work_preconditions::Refusal) -> CommandError {
         | Unmet::ReviewCard { .. }
         | Unmet::NotAReviewCard
         | Unmet::ReviewsAnother { .. }
+        | Unmet::VerdictSettled(_)
         | Unmet::NoSubmission
         | Unmet::OpenByHolder
         | Unmet::StaleClaim { .. }

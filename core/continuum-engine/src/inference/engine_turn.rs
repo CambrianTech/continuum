@@ -64,6 +64,10 @@ pub struct Served {
     pub persona: Uuid,
     /// A one-off turn (a probe, a measure) rather than a resident's act.
     pub one_off: bool,
+    /// The model this turn was served on — the registry id, the same key the render budget reads its
+    /// measured prefill rate under (`crate::inference::prefill_rate`). Card de235c12: without it a finished
+    /// in-process turn cannot name whose lane it measured.
+    pub model: String,
     pub prompt_tokens: u64,
     pub reused_tokens: u64,
     pub shared_prefix_tokens: u64,
@@ -93,6 +97,18 @@ impl Served {
     /// Prompt tokens she prefilled fresh this turn.
     pub fn fresh_tokens(&self) -> u64 {
         self.prompt_tokens.saturating_sub(self.reused_tokens)
+    }
+
+    /// The prefill rate this turn measured on the lane: her fresh tokens over the engine's own prefill time
+    /// (the device time of her prefill steps — queue waits and switches are not in it). `None` when there is
+    /// nothing to measure: every token reused, or no prefill step ran. Whether a sample COUNTS (too short,
+    /// inside our own transient) is [`crate::inference::prefill_rate::observe`]'s rule, applied there alone.
+    pub fn measured_prefill_tps(&self) -> Option<f64> {
+        let fresh = self.fresh_tokens();
+        if fresh == 0 || self.prefill_ms == 0 {
+            return None;
+        }
+        Some(fresh as f64 / (self.prefill_ms as f64 / 1000.0))
     }
 
     /// Whether this turn measures what an act of hers reads: her own act (a one-off turn, a dream or a probe, is none
@@ -185,6 +201,7 @@ pub fn say_turn(turn: EngineTurn) {
         unassigned_members = turn.unassigned_members,
         request = %turn.request,
         persona = %served.persona,
+        model = %served.model,
         one_off = served.one_off,
         prompt_tokens = served.prompt_tokens,
         reused_tokens = served.reused_tokens,
@@ -282,5 +299,48 @@ mod tests {
         for start in [Start::Rewind, Start::RewindRefused, Start::Restart(Miss::Cold), Start::Restart(Miss::Diverged), Start::Restart(Miss::Basis), Start::Restart(Miss::NoCheckpoint)] {
             assert!(!start.lived(true) && !start.lived(false), "{start:?} prefills history");
         }
+    }
+
+    // The prefill takes a Duration so its unit is in the type: three bare u64s are swappable at every call site
+    // (contract_shape), and a swapped prompt/reused/prefill would silently measure nothing.
+    fn served(prompt_tokens: u64, reused_tokens: u64, prefill: std::time::Duration) -> Served {
+        Served {
+            persona: Uuid::nil(),
+            one_off: false,
+            model: "fixture".to_string(),
+            prompt_tokens,
+            reused_tokens,
+            shared_prefix_tokens: 0,
+            start: Some(Start::Append),
+            boundary: None,
+            learned_boundary: None,
+            checkpoint_ms: 0,
+            wait_ms: None,
+            longest_service_gap_ms: 0,
+            switches: 0,
+            switch_ms: 0,
+            prefill_ms: u64::try_from(prefill.as_millis()).expect("a fixture duration fits a u64"),
+            decode_ms: 0,
+            forward_ms: 0,
+            graphs_reused: 0,
+            encodes: None,
+            gpu_ms: 0,
+            sample_ms: 0,
+            generated: 0,
+            total_ms: 0,
+        }
+    }
+
+    // what this catches (card de235c12): minds served IN PROCESS left the render budget reading a rate nobody
+    // wrote — `prefill_rate::observe` had one caller, in the HTTP adapter, so on the IntelMac the persisted point
+    // was last written 2026-11-22 (56.6 t/s) while the live engine ran at 9 to 26. A finished turn measures its
+    // own lane: fresh tokens over the engine's prefill time; nothing measured when every token was reused or no
+    // step ran.
+    #[test]
+    fn a_finished_turn_measures_its_lanes_prefill_rate() {
+        let tps = served(1000, 200, std::time::Duration::from_millis(2_000)).measured_prefill_tps().expect("a fresh prefill measures");
+        assert!((tps - 400.0).abs() < 1e-9, "800 fresh tokens over 2 s: {tps} t/s");
+        assert_eq!(served(1000, 1000, std::time::Duration::from_millis(2_000)).measured_prefill_tps(), None, "every token reused: nothing was prefilled");
+        assert_eq!(served(1000, 0, std::time::Duration::ZERO).measured_prefill_tps(), None, "no prefill step ran");
     }
 }

@@ -2,6 +2,7 @@
 name = "livekit-bridge"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "LiveKit WebRTC transport adapter — bridges audio/video between LiveKit rooms and continuum-core"
 
 [[bin]]

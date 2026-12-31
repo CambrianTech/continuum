@@ -2,6 +2,7 @@
 name = "expert-pager-policy"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = """
 The MoE expert-pager POLICY as a leaf crate: learned-decay scoring, the
 online decay bandit, trace segmentation, and the GGML_MOE_PLAN_FILE

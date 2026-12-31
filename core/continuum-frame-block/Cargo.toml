@@ -2,6 +2,7 @@
 name = "continuum-frame-block"
 version = "0.1.0"
 edition = "2021"
+license.workspace = true
 description = "One mapped block of frame slots shared by two processes (NATIVE-FRAME-TRANSPORT.md): the producer writes a decoder's planes into a slot once, a fixed header names them, and the consumer reads them where they were written under a lease whose last drop gives the slot back. Owns the header, the slot table and the lease; no decoder, no socket."
 
 [dependencies]

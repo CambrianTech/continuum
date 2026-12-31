@@ -94,3 +94,25 @@ kernel void fit_down_planes(device const uchar4 *working [[buffer(0)]],
         stored[channel * p.fitted.plane] = as_type<float>(tables[p.shades + channel * 256 + uint(shade)]);
     }
 }
+
+struct Luma {
+    uint wide, tall;
+    TapsAt down;
+    uint level;
+};
+
+// The luma plane's working rows down into one full-range byte a pixel: cpu/fit.rs down_luma.
+kernel void fit_down_luma(device const uchar4 *working [[buffer(0)]],
+                          device const int    *tables  [[buffer(1)]],
+                          device uchar        *plane   [[buffer(2)]],
+                          constant Luma       &p       [[buffer(3)]],
+                          uint2 at [[thread_position_in_grid]]) {
+    if (at.x >= p.wide || at.y >= p.tall) return;
+    device const int *span = tables + p.down.spans + at.y * 2;
+    device const int *taps = tables + p.down.weights + at.y * p.down.reach;
+    int sum = 1 << 21;
+    for (int tap = 0; tap < span[1]; tap++) {
+        sum += int(working[uint(span[0] + tap) * p.wide + at.x].r) * taps[tap];
+    }
+    plane[at.y * p.wide + at.x] = uchar(tables[p.level + uint(clamp(sum >> 22, 0, 255))]);
+}

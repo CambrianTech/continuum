@@ -42,9 +42,9 @@ fn watch(captures: impl Iterator<Item = SurfaceDesc>) {
         let due = [&smooth, &edges, &display].into_iter().enumerate();
         let batch = graph.plan(capture, due, |reader, port| routes[reader] = Some(port));
         assert_eq!(batch.views.len(), 1);
-        assert_eq!(batch.steps.len(), 3);
-        assert_eq!(batch.steps[1].input, Port::Filter(0));
-        assert_eq!(batch.steps[2].input, Port::Filter(0));
+        assert_eq!(batch.steps().len(), 3);
+        assert_eq!(batch.step(1).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
+        assert_eq!(batch.step(2).map(|step| step.inputs), Some(&[Port::Filter(0)][..]));
     }
 }
 ```
@@ -63,6 +63,8 @@ Plan one synchronized, authorized publication at a time. A single camera fills t
 - Implement `Backend<K, F, T>` in the package that owns the device queue. Keep native pitch, plane offsets, format, device, calibration and readiness on the token. Import only selected sources. The canvas format describes the virtual image. Source layouts can differ.
 - Keep independently timed feeds in separate publications. For a seam, validate alignment and coverage before sampling. A missing tile must remain distinguishable from a measured black region. Include the necessary sampling margin in the bounds.
 - Hold acquired slots until device completion even if all subscribers leave. Return a ticket for the outputs. Reuse compatible downstream tensors only under matching access, calibration and model settings.
+
+`continuum-frame-exec` implements the trait over `continuum-pass`'s devices (`continuum_frame_exec::Views`): each colour view of a held frame is its fit, a batch is one queued submission, and the same plan runs on the CPU reference and on Metal. It runs views of one frame today; filter steps, tiles and one-plane luma outputs are refused there by name until their kernels exist.
 
 DMA capture, OpenCV UMat and model runtimes can provide separate adapters. Verify interop per device and account for any staging. No native SDK is required by the planner. The example below implements the trait for a specific two-tile layout.
 

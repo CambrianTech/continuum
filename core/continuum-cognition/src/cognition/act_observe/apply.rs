@@ -375,12 +375,12 @@ pub async fn apply_act(
         // A refusal's next moves are callable on her next act: the commands it names load into
         // her tool head's tail, as a verb `commands/help` found does, whatever her surface holds.
         if let Some(next) = projected.map(|v| v.next_commands.as_slice()).filter(|next| !next.is_empty()) {
-            body.working_memory.tool_head().load(next);
+            body.working_memory.tool_head().load(EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room_id)), next);
         }
         // A call refused for a required field it lacked is hers to correct, unless the tool list she holds never
         // declared that field: her tool head keeps it for her faculty to judge against the text she was sent.
         if let Some(unmet) = projected.and_then(|v| v.unmet.as_ref()) {
-            body.working_memory.tool_head().refused_for(unmet);
+            body.working_memory.tool_head().refused_for(EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room_id)), unmet);
         }
 
         // PUSHED SHELL COMPLETION, receive side (2026-08-24): a `code/shell` whose
