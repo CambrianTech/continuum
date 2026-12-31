@@ -421,14 +421,18 @@ jobs:
           esac
 
   windows-core-contract:
-    name: Windows core compilation and custody
+    name: Windows core compilation and custody (${{ matrix.contract }})
     needs: changes
     # Windows runs where it pays: pushes to main, PRs into main, or a PR labelled 'windows'.
     # Canary PRs skip it (39-44 min, billed 2x; Joel 2026-10-22: CI must test in minutes).
     if: ${{ !cancelled() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.base_ref == 'main' || contains(github.event.pull_request.labels.*.name, 'windows')) }}
     runs-on: windows-latest
-    # Run39000527521 spent >39m before the CLI fixture; its prior measured8m46
-    # makes ~48m total. Keep shared compilation, plus12m for runner variation.
+    # Run 53047165452 exhausted 60 minutes in the last fixture. Keep the engine and
+    # serving fixtures together while the integration and core targets build alongside.
+    strategy:
+      fail-fast: false
+      matrix:
+        contract: [custody, core]
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -451,7 +455,7 @@ jobs:
           cache-workspace-crates: true
           cache-on-failure: true
       - name: Run Windows cache custody fixtures (engine, machine and kernel crates)
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'custody'
         # Headless configuration: the crate's default (`default = []`: no LiveKit, no
         # bevy/wgpu), which every node without a profile and the CUDA CLI build (card
         # be575955). Folded into this existing job (one job per contract, Joel 2026-10-02)
@@ -519,7 +523,7 @@ jobs:
             'system_resources::disk_eviction::tests::ladder_frees_in_order_and_preserves_release_outputs'
           )
       - name: Windows owned process custody and console fixtures
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'custody'
         run: |
           $output = & cargo test --locked -p continuum-process --lib --profile dev-fast 2>&1
           $result = $LASTEXITCODE
@@ -527,7 +531,7 @@ jobs:
           if ($result -ne 0) { exit $result }
           if (($output -join "`n") -notmatch 'test result: ok\. [1-9][0-9]* passed;') { throw 'Process fixtures did not execute' }
       - name: Windows host capability fixtures (durable placement, confinement, file identity, local streams)
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'custody'
         run: |
           $output = & cargo test --locked -p continuum-host --lib --profile dev-fast 2>&1
           $result = $LASTEXITCODE
@@ -535,10 +539,10 @@ jobs:
           if ($result -ne 0) { exit $result }
           if (($output -join "`n") -notmatch 'test result: ok\. [1-9][0-9]* passed;') { throw 'Host fixtures did not execute' }
       - name: Type-check integration targets using the same headless profile
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'core'
         run: cargo check --locked -p continuum-core --test '*' --profile dev-fast --features test-fixtures
       - name: Windows maintenance durable-stop regression
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'core'
         run: |
           foreach ($test in @(
             'tests::reboot_tests::legacy_core_requires_explicit_recovery_before_reboot_teardown'
@@ -552,7 +556,7 @@ jobs:
             if (($output -join "`n") -notmatch '1 passed;') { throw "Maintenance CLI fixture did not execute: $test" }
           }
       - name: Windows deploy maintenance custody regression
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'core'
         run: |
           $output = & cargo test --locked -p continuum-core --lib --profile dev-fast --features test-fixtures 'modules::deploy_actuator::tests::maintenance_blocks_real_spawner_before_scheduler_or_detached_child' -- --exact 2>&1
           $result = $LASTEXITCODE
@@ -561,7 +565,7 @@ jobs:
           if (($output -join "`n") -notmatch '1 passed;') { throw 'Deploy custody fixture did not execute' }
 
       - name: Windows connected teacher restoration regression
-        if: needs.changes.outputs.rust != 'false'
+        if: needs.changes.outputs.rust != 'false' && matrix.contract == 'custody'
         run: |
           $output = & cargo test --locked -p continuum-serving --lib --profile dev-fast --features test-fixtures 'modules::serving_daemon::tests::cancelled_exclusive_teacher_restores_real_owned_child' -- --exact 2>&1
           $result = $LASTEXITCODE
