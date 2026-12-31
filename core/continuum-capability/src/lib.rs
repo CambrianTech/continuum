@@ -62,3 +62,17 @@ pub use residency::{
 pub use types::{
     kinds, InferenceCapability, InferenceKind, LatencyClass, NodeCapability,
 };
+
+#[cfg(test)]
+mod probe_contract {
+    // What this catches: a macro depending on the caller. This crate deliberately has no tracing dependency. Exercise the same
+    // expansion as the CUDA and Vulkan probes even on CPU-only CI.
+    #[test]
+    fn hardware_probes_need_only_the_base_crate() {
+        let enabled = continuum_base::probe_enabled!();
+        continuum_base::probe!(class = "fixture.probe", enabled, "ordinary");
+        continuum_base::probe!(target: "fixture", class = "fixture.probe", "target");
+        assert_eq!(continuum_base::time_sync!("fixture", 42), 42);
+        let _future = async { continuum_base::time_probe!("fixture", async {}) };
+    }
+}
