@@ -82,6 +82,26 @@ pub struct Hold {
     pub held: Option<Vec<String>>,
     /// Verbs loaded into its tail this epoch.
     pub loaded: Vec<String>,
+    /// When she first touched it (a call, a load, a refusal, a reservation or a turnover): what dates an activity
+    /// that has no epoch yet. A row saved before this reads 0, older than any horizon.
+    #[serde(default)]
+    pub since_ms: u64,
+    /// The head the budget reserved in its latest act: what its turnover adopts. Not kept across a restart (her
+    /// next act there reserves again).
+    #[serde(skip)]
+    reserved: Option<Reserved>,
+    /// The required fields its calls lacked this epoch ([`Unmet`]). Not kept across a restart: a head still stale
+    /// then is met again by her next such call, one refusal.
+    #[serde(skip)]
+    unmet: Vec<Unmet>,
+}
+
+/// A head reserved for an activity's turnover, by verb name: her vocabulary can be rebuilt between the act and the
+/// turnover, and a tool's id is its place in the vocabulary it was chosen from.
+#[derive(Debug, Clone, PartialEq)]
+struct Reserved {
+    at_ms: u64,
+    verbs: Vec<String>,
 }
 
 /// Everything the head knows: what she called, when each activity's epochs turned over, what each activity's
@@ -115,11 +135,12 @@ impl ToolHeadState {
         self.holds.iter().find(|hold| hold.activity == activity)
     }
 
-    fn hold_mut(&mut self, activity: Option<ActivityId>) -> &mut Hold {
+    /// `activity`'s hold, made at `at` when this is her first touch of it.
+    fn hold_mut(&mut self, activity: Option<ActivityId>, at: EpochMs) -> &mut Hold {
         let at = match self.holds.iter().position(|hold| hold.activity == activity) {
             Some(at) => at,
             None => {
-                self.holds.push(Hold { activity, held: None, loaded: Vec::new() });
+                self.holds.push(Hold { activity, since_ms: at.millis(), ..Hold::default() });
                 self.holds.len() - 1
             }
         };
@@ -165,15 +186,8 @@ struct Live {
 pub struct ToolHead {
     state: Mutex<ToolHeadState>,
     live: Mutex<Option<Live>>,
-    /// The head the budget reserved in each activity's latest act, by verb name: what that activity's turnover
-    /// adopts. Names, because her vocabulary can be rebuilt between the act and the turnover and a tool's id is
-    /// its place in the vocabulary it was chosen from.
-    reserved: Mutex<Vec<(Option<ActivityId>, Vec<String>)>>,
     /// Her row in her own store, attached for a resident mind (never a measurement fork).
     store: Mutex<Option<entity::ToolHeadStore>>,
-    /// The required fields each activity's calls lacked in its epoch ([`Unmet`]). Not kept across a restart: a head
-    /// still stale then is met again by her next such call, one refusal.
-    unmet: Mutex<Vec<(Option<ActivityId>, Unmet)>>,
 }
 
 impl ToolHead {
@@ -188,6 +202,7 @@ impl ToolHead {
     pub fn note(&self, at: EpochMs, room: Option<Uuid>, verbs: &[String], found: &[String], text: &str) {
         let activity = room.map(ActivityId);
         let mut state = self.state.lock();
+        retire_left(&mut state, at);
         let epoch = match state.current(activity) {
             Some(start) => start.epoch,
             None => state.open(activity, at),
@@ -195,28 +210,32 @@ impl ToolHead {
         for verb in verbs {
             state.uses.push(UseRecord { at_ms: at.millis(), verb: verb.clone(), room, text: text.to_owned(), epoch });
         }
-        load_into(state.hold_mut(activity), found);
+        load_into(state.hold_mut(activity, at), found);
     }
 
     /// Load `verbs` (canonical names) into `activity`'s tail for the rest of its epoch: callable on her
     /// next act there whatever its head holds. The finder's finds load this way ([`Self::note`]), and
     /// so do the commands a refusal she received names as her next moves.
-    pub fn load(&self, activity: Option<ActivityId>, verbs: &[String]) {
-        load_into(self.state.lock().hold_mut(activity), verbs);
+    pub fn load(&self, at: EpochMs, activity: Option<ActivityId>, verbs: &[String]) {
+        let mut state = self.state.lock();
+        retire_left(&mut state, at);
+        load_into(state.hold_mut(activity, at), verbs);
     }
 
     /// A call of hers in `activity` was refused for a required field it lacked.
-    pub fn refused_for(&self, activity: Option<ActivityId>, unmet: &Unmet) {
-        let mut met = self.unmet.lock();
-        if !met.iter().any(|(theirs, kept)| *theirs == activity && kept == unmet) {
+    pub fn refused_for(&self, at: EpochMs, activity: Option<ActivityId>, unmet: &Unmet) {
+        let mut state = self.state.lock();
+        retire_left(&mut state, at);
+        let hold = state.hold_mut(activity, at);
+        if !hold.unmet.contains(unmet) {
             let kept = unmet.clone(); // cold: once per distinct refused field in an epoch
-            met.push((activity, kept));
+            hold.unmet.push(kept);
         }
     }
 
     /// Whether any required field her calls in `activity` lacked this epoch satisfies `is`.
     pub fn any_unmet(&self, activity: Option<ActivityId>, is: impl Fn(&Unmet) -> bool) -> bool {
-        self.unmet.lock().iter().any(|(theirs, unmet)| *theirs == activity && is(unmet))
+        self.state.lock().hold(activity).is_some_and(|hold| hold.unmet.iter().any(is))
     }
 
     /// The head `activity`'s next epoch would hold, were it to turn over now (her current epochs counted
@@ -225,7 +244,8 @@ impl ToolHead {
     pub fn next(&self, at: EpochMs, activity: Option<ActivityId>, budget_tokens: u32, cost: &CostModel) -> Option<HeadSet> {
         let live = self.live.lock();
         let live = live.as_ref()?;
-        let state = self.state.lock();
+        let mut state = self.state.lock();
+        retire_left(&mut state, at);
         let (calls, epochs) = replayable(&state, &live.vocab, None);
         if calls.is_empty() {
             return None;
@@ -239,10 +259,8 @@ impl ToolHead {
             population: None,
         };
         let head = head_from(&history, &live.lexical, &state.model, cost, budget_tokens);
-        let names: Vec<String> = head.tools().iter().map(|tool| live.vocab.name(*tool).to_owned()).collect(); // cold: once per act
-        let mut reserved = self.reserved.lock();
-        reserved.retain(|(theirs, _)| *theirs != activity);
-        reserved.push((activity, names));
+        let verbs: Vec<String> = head.tools().iter().map(|tool| live.vocab.name(*tool).to_owned()).collect(); // cold: once per act
+        state.hold_mut(activity, at).reserved = Some(Reserved { at_ms: at.millis(), verbs });
         Some(head)
     }
 
@@ -250,10 +268,11 @@ impl ToolHead {
     /// cost, hold the head the budget reserved in that activity's act, and keep the state in her store.
     pub fn turn_over_reserved(&self, at: EpochMs, activity: Option<ActivityId>) -> Option<EpochCost> {
         let reserved = {
-            let mut reserved = self.reserved.lock();
-            reserved.iter().position(|(theirs, _)| *theirs == activity).map(|at| reserved.swap_remove(at).1)
+            let mut state = self.state.lock();
+            retire_left(&mut state, at);
+            state.holds.iter_mut().find(|hold| hold.activity == activity).and_then(|hold| hold.reserved.take())
         };
-        let receipt = self.turn_over(at, activity, reserved.as_deref());
+        let receipt = self.turn_over(at, activity, reserved.as_ref().map(|reserved| reserved.verbs.as_slice()));
         self.keep();
         receipt
     }
@@ -264,15 +283,17 @@ impl ToolHead {
     pub fn turn_over(&self, at: EpochMs, activity: Option<ActivityId>, next: Option<&[String]>) -> Option<EpochCost> {
         let live = self.live.lock();
         let mut state = self.state.lock();
+        retire_left(&mut state, at);
         let receipt = live.as_ref().and_then(|live| learn_from_ended(&mut state, live, activity));
-        let hold = state.hold_mut(activity);
+        let hold = state.hold_mut(activity, at);
         if let Some(live) = live.as_ref() {
             if let Some(next) = next {
                 hold.held = Some(next.iter().filter(|verb| live.vocab.id(verb).is_some()).cloned().collect());
             }
         }
         hold.loaded.clear();
-        self.unmet.lock().retain(|(theirs, _)| *theirs != activity);
+        hold.unmet.clear();
+        hold.reserved = None;
         state.open(activity, at);
         prune(&mut state, at);
         receipt
@@ -379,7 +400,7 @@ fn replayable(state: &ToolHeadState, vocab: &Vocabulary, before: Option<EpochSta
     let mut calls = Vec::new();
     let mut theirs: Vec<Vec<usize>> = vec![Vec::new(); state.epochs.len()];
     for record in state.uses.iter().filter(known) {
-        let (Some(tool), Some(epoch)) = (vocab.id(&record.verb), state.epochs.iter().position(|start| start.epoch == record.epoch)) else {
+        let (Some(tool), Some(epoch)) = (vocab.id(&record.verb), state.epochs.binary_search_by_key(&record.epoch, |start| start.epoch).ok()) else { // her epochs are numbered as they open: ascending
             continue;
         };
         theirs[epoch].push(calls.len());
@@ -442,18 +463,39 @@ fn learn_from_ended(state: &mut ToolHeadState, live: &Live, activity: Option<Act
     })
 }
 
-/// Drop calls older than four of the longest half-lives the policy reads (they weigh under a
-/// sixteenth), the ended epochs left with none, and the hold and current epoch of an activity she has not acted
-/// in since then (a one-off room she left; were she to return, it is on its static surface until its first
-/// turnover), so her state stays bounded by her own pace.
+/// How far back her calls still weigh at `at`: four of the longest half-lives the policy reads (older weigh under
+/// a sixteenth).
+fn horizon(at: EpochMs) -> u64 {
+    at.millis().saturating_sub(4 * LONG_HALF_LIFE_MS)
+}
+
+/// Whether she has been in `hold`'s activity since `horizon`: she first touched it, its current epoch began, an
+/// act of hers reserved a head there, or she called a tool.
+fn still_hers(state: &ToolHeadState, hold: &Hold, horizon: u64) -> bool {
+    hold.since_ms >= horizon
+        || state.current(hold.activity).is_some_and(|start| start.start_ms >= horizon)
+        || hold.reserved.as_ref().is_some_and(|reserved| reserved.at_ms >= horizon)
+        || state.uses.iter().any(|record| record.at_ms >= horizon && record.room.map(ActivityId) == hold.activity)
+}
+
+/// Before anything reads or changes an activity's hold at `at`: an activity she left before the horizon gives up
+/// everything it holds, so a return starts as a first visit (never on the head, tail, reservation or refusal of
+/// months ago).
+fn retire_left(state: &mut ToolHeadState, at: EpochMs) {
+    let horizon = horizon(at);
+    if state.holds.iter().any(|hold| !still_hers(state, hold, horizon)) {
+        prune(state, at);
+    }
+}
+
+/// Drop calls older than the horizon, the ended epochs left with none, and the whole hold (head, tail,
+/// reservation, unmet fields) and current epoch of an activity she has not been in since then (a one-off room she
+/// left; were she to return, it is on its static surface until its first turnover), so her state stays bounded
+/// by her own pace.
 fn prune(state: &mut ToolHeadState, at: EpochMs) {
-    let horizon = at.millis().saturating_sub(4 * LONG_HALF_LIFE_MS);
+    let horizon = horizon(at);
     state.uses.retain(|record| record.at_ms >= horizon);
-    let live: Vec<bool> = state
-        .holds
-        .iter()
-        .map(|hold| state.current(hold.activity).is_some_and(|start| start.start_ms >= horizon) || state.uses.iter().any(|record| record.room.map(ActivityId) == hold.activity))
-        .collect(); // cold: once per turnover
+    let live: Vec<bool> = state.holds.iter().map(|hold| still_hers(state, hold, horizon)).collect(); // cold: once per turnover
     let mut live = live.into_iter();
     state.holds.retain(|_| live.next().unwrap_or(true)); // unwrap_or: one entry per hold, by construction
     let current: Vec<u64> = state.holds.iter().filter_map(|hold| state.current(hold.activity)).map(|start| start.epoch).collect(); // cold: once per turnover

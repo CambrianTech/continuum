@@ -71,7 +71,7 @@ impl Unanswered {
         let Some(held) = before.held_tools() else { panic!("her first act held a head") };
         let memory = restarted(&before);
         let faculty = Self::rebuilt(&memory, &held);
-        memory.tool_head().refused_for(Some(crate::cognition::context_streams::activity::of_step(&ws)), &Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
+        memory.tool_head().refused_for(continuum_base::time::EpochMs::now(), Some(crate::cognition::context_streams::activity::of_step(&ws)), &Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
         let mut turned = faculty.prompt_view_within(&ws, 200_000);
         assert!(turned.capacity_error.is_none() && turned.budget_fault.is_none());
         assert_ne!(turned.tools.specs, first.tools.specs, "her refused call turned her head");
@@ -184,7 +184,7 @@ fn each_stream_of_a_mind_is_sent_the_head_it_holds_after_another_streams_head_tu
     // the build changes; her call here meets the change and turns THIS stream's head
     let memory = restarted(&before);
     let faculty = Unanswered::rebuilt(&memory, &held);
-    memory.tool_head().refused_for(Some(here_first.activity), &Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
+    memory.tool_head().refused_for(continuum_base::time::EpochMs::now(), Some(here_first.activity), &Unmet { verb: held.names[0].as_str().into(), field: "added_by_this_build".into() });
     let here_turned = served_tools_view(&faculty, &here, 200_000);
     assert_ne!(here_turned.tools.specs, here_first.tools.specs, "her refused call turned this stream's head");
     // a restart: her record of the refusal is gone with the process, her checkpoint is not

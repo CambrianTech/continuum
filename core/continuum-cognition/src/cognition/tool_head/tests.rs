@@ -125,8 +125,8 @@ fn a_turnover_changes_only_its_own_activitys_hold() {
     head.turn_over(at(0), b, Some(&edits[..]));
     head.note(at(1), b.map(|b| b.0), &verbs(&["commands/help"]), &verbs(&["web/fetch"]), "commands/help(name=web/fetch)");
     let lacked = Unmet { verb: "code/edit".into(), field: "added_by_this_build".into() };
-    head.refused_for(b, &lacked);
-    head.load(a, &verbs(&["code/edit"]));
+    head.refused_for(at(1), b, &lacked);
+    head.load(at(1), a, &verbs(&["code/edit"]));
     // A turns over twice while she is away from B
     head.turn_over(at(2), a, Some(&reads[..]));
     head.turn_over(at(3), a, Some(&reads[..]));
@@ -135,7 +135,7 @@ fn a_turnover_changes_only_its_own_activitys_hold() {
     assert_eq!(head.held(b).as_deref(), Some(&edits[..]), "B holds the head B adopted");
     assert!(head.loaded(a).is_empty() && !head.any_unmet(a, |_| true), "A's own turnover cleared A's tail, and B's refusal was never A's");
     // B turns: its tail and its refusal end with its epoch, and A is as she left it
-    head.load(a, &verbs(&["web/fetch"]));
+    head.load(at(3), a, &verbs(&["web/fetch"]));
     head.turn_over(at(4), b, Some(&edits[..]));
     assert!(head.loaded(b).is_empty() && !head.any_unmet(b, |_| true));
     assert_eq!((head.held(a).as_deref(), head.loaded(a)), (Some(&reads[..]), verbs(&["web/fetch"])), "her return to A finds A's hold");
@@ -253,6 +253,42 @@ fn an_activity_she_left_long_ago_gives_up_its_hold() {
     assert_eq!(state.holds.iter().map(|hold| hold.activity).collect::<Vec<_>>(), [a], "B's hold went with its last call");
     assert!(state.epochs.iter().all(|start| start.activity == a), "and its epochs");
     assert_eq!(head.held(a), Some(reads), "the activity she is in keeps its hold");
+}
+
+// what this catches: an activity's reservation or refused field kept apart from its hold, so they outlive it: a
+// room she never returns to keeps them forever, and one she returns to months later adopts a head reserved, and
+// is judged stale by a refusal, from before she left. All of it goes together, whichever verb meets it first.
+#[test]
+fn an_activity_she_returns_to_after_the_horizon_starts_as_a_first_visit() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, ..) = two_activities();
+    head.note(at(1), a.map(|a| a.0), &verbs(&["code/read"]), &["web/fetch".to_owned()], "code/read(file_path=a.rs)");
+    head.next(at(2), a, 10_000, &cost()).expect("A reserved a head");
+    let lacked = Unmet { verb: "work/note".into(), field: "type".into() };
+    head.refused_for(at(2), a, &lacked);
+    let much_later = EpochMs::from_millis(at(0).millis() + 5 * LONG_HALF_LIFE_MS);
+    head.note(much_later, b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=b.rs)");
+    assert!(head.snapshot().holds.iter().all(|hold| hold.activity == b), "B's act alone retired A: no turnover was needed");
+    // her return to A turns over at once: nothing from before she left is adopted
+    head.turn_over_reserved(much_later, a);
+    assert_eq!((head.held(a), head.loaded(a), head.any_unmet(a, |_| true)), (None, Vec::new(), false), "a first visit: static surface, empty tail, nothing refused");
+}
+
+// what this catches: an activity dated by nothing: one refusal or one loaded verb there, no call, act or turnover
+// after, and its hold either retired at once (the refusal lost before her next act) or kept forever.
+#[test]
+fn an_activity_she_left_before_her_first_call_there_is_dated_by_her_first_touch() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, ..) = two_activities();
+    let lacked = Unmet { verb: "work/note".into(), field: "type".into() };
+    head.refused_for(at(1), a, &lacked);
+    head.note(at(2), b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=b.rs)");
+    assert!(head.any_unmet(a, |unmet| *unmet == lacked), "B's act a minute later leaves A's refusal for A's next act");
+    let much_later = EpochMs::from_millis(at(0).millis() + 5 * LONG_HALF_LIFE_MS);
+    head.note(much_later, b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=b.rs)");
+    assert!(!head.any_unmet(a, |_| true) && head.snapshot().holds.iter().all(|hold| hold.activity == b), "past the horizon A is gone whole");
 }
 
 // what this catches: a row saved before holds were per activity failing to read, or reading with her calls or her

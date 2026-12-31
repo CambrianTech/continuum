@@ -705,7 +705,7 @@ mod tests {
             next: NextMoves::calls(call("work/note"), Vec::new()),
         };
         let head = crate::cognition::tool_head::ToolHead::default();
-        head.load(None, &refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
+        head.load(continuum_base::time::EpochMs::from_millis(0), None, &refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
         let next = surface.learned(&floor, &[], &head.loaded(None));
         assert_eq!(next.tail.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["work/note"], "the move it names is callable");
         assert_eq!(NextMoves::None(NoMove::NothingMoreExists).commands().count(), 0, "a refusal with no move names none");
