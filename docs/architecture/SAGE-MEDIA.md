@@ -327,6 +327,111 @@ An optional predictor reads only prior observations and proposes a target, time
 horizon and confidence. Check it against the next independent observation and
 compare with carrying the last state forward before using it for prefetch.
 
+#### A look lands at her next step, never at her next turn
+
+**Proposed** (Fable: her Senses side; Codex: the driver seam; 2026-12-31. Joel: "Vision is
+totally wired wrong and not sage mind based"; "They're gonna need to respond to audio or
+video immediately").
+
+**What is wired today, and why video is disjointed.** A camera publication becomes an
+`Offer` in her Senses (`senses/sight.rs`, `Standing::Calls`). A calling offer sets
+`camera_pending` in her region, which calls her with `Wake::Perceive`. The turn that
+answers leases one frame (`TurnSight::bind` -> `Handle::glance`), attaches it to that
+request, and settles the offer when that act ends (`TurnSight::finish` ->
+`Sensed::Looked`). A running turn can take one more between two of its acts
+(`refresh_sight`, only once the earlier view is consumed: `Burst::can_refresh_view`). Each
+look is a new `GenerationRequest` with a `Prompt::Visual`, projected for that request
+(`projection.rs`), and the driver accepts the picture only at the prompt's end
+(`driver/vision.rs`). So one look is one generation, one frame per room per act, and a
+frame that arrives while she is generating waits for that generation to end. She has no
+verb to look: she opens and closes cameras, and the wake decides each look. The luma
+detector's only output is that wake; what it noticed never reaches her. Measured on the 5090's
+sealed run 8686: the two scene changes sent mid-turn were first in her context 102 s and
+306 s later; replayed with the same rows appended at her next step, her first token after
+them is 2.1 s and 1.1 s later (offline lower bound, `fable/replay-observation-at-step`).
+Every rule above ("never build a growing queue of inference requests", "a static feed
+stays visible without starting a new language turn") is broken by the wake, not by the
+pixels: the unit of perception was made the turn.
+
+**The unit of perception is the step.** Her stream only appends (the FIFO law,
+[CONTINUUM-ENGINE](CONTINUUM-ENGINE.md) section 6). A settled token boundary of her own
+stream is a place where rows may be appended, whether the last row there was a prompt row
+or one she generated. A picture is rows. So a look is an append at her next settled step
+in the activity it belongs to, and nothing about it needs a turn to begin or end.
+
+Three owners, meeting only through state:
+
+| Owner | Holds | Says | Never |
+|---|---|---|---|
+| **Sight** (her part, a SAGE `Component` in her Senses) | per opening she has chosen: the standing of its newest publication (change, first view, or a frame of a still scene), and a short ordered history of the ones she selected | `mind/seen` (`State`, keyed by activity and opening): the newest ready view as a lease handle with its capture time and what it is to her; latest wins, so ten frames while she is busy are one value | builds a request, starts a turn, or waits for one |
+| **Projection** (the node's worker, shared by every mind) | the projector, its scratch, the rows it made | a ready lease per compatible form, made once for all minds that asked for it; its completion is its own event, no longer the completion of a `GenerationRequest` | knows which mind consumes a lease, or when |
+| **The driver** (her stream on the Core) | her rows, her sampler, her position | `mind/seen/landed`: which view's rows were appended to which stream at which position, or why not (no grant, superseded, activity not this stream's) | inserts into another activity's stream, splits tool syntax, or resets what she already sampled |
+
+**What each kind of arrival does.**
+
+* *A change or a first view* (cheap always-on perception said something began or settled):
+  Sight raises it in `mind/seen` and raises her priority through what calls her, as today.
+  If she is on the Core in that activity, the driver appends its rows at her next settled
+  step and she goes on generating with it in view. If she is not, the same value is there
+  when the lane seats her; the wake only moved her up the line (THE-WHOLE-MIND law 10).
+* *A frame of a still scene*: replaces the value and calls nothing. It is appended only if
+  she looks (her own act), or when a turn that came for another cause asks for the scene
+  as it is. A static room costs her no rows.
+* *Her own look* (a camera, a crop, an earlier moment): a verb she does not have today.
+  It is a request Sight answers through the same value, so it lands at her next step like
+  any other, not at a turn of its own.
+* *What the cheap eye noticed* (which camera, began or settled, where in the field) goes
+  with the view as part of the item, said once where it is appended. She is told what
+  drew the look, in the detector's own terms, never a fixed sentence.
+
+**What "safe" means for the append** (Codex, 2026-12-31). After a settled token, never
+inside tool-call syntax or a span the sampler's grammar holds open. The token she has
+already sampled is kept exactly once: today `driver/vision.rs` assumes the picture sits at
+the prompt's end and resets `generated` to `emitted_before`, and `step.rs` samples the
+next token at once, so both change. Physical held rows and logical position are told
+apart; tool spans and learning spans are extended, never re-derived from text. Rows are
+granted like any other rows of hers, through the ordinary row grant.
+
+**Settlement follows the rows, not the turn.** An offer is settled by `mind/seen/landed`
+for its own id: appended and walked is `Read`; a walk that began stays pinned until it
+ends; a view that never started and was superseded is dropped without a word to her. A
+turn's end settles nothing about sight. `Missed::Unplaced` goes away with the request slot
+it described.
+
+**While she is not generating.** Her stream may take a view's rows without sampling a
+token after them: peripheral vision that keeps her KV current, priced by the lane as
+background work like a lesson tile, never ahead of a waiting turn. Whether it is worth its
+rows is hers to set per opening (cadence and size), and the lane's to price.
+
+**What it costs, said before it is built.** A directed view on the 5090 took a median of
+about 7 s over nine looks, most of it the walk of the picture's rows and their framing.
+So a step-rate append makes her react within one walk of a change; it does not make video
+fluid. Fluid comes from what is cheap and continuous (luma change, a detector, later a
+predictor) deciding which few views are worth rows, and from smaller forms of the same
+field. Those are the next levers and they are measured against this one.
+
+**What this deletes.** `camera_pending` as a cause of `Wake::Perceive`; `TurnSight`,
+`refresh_sight` and `can_refresh_view` (the one-view-per-act binding in turn assembly);
+the fixed notice line that stands in for what was noticed; `Missed::Unplaced`; the one-second
+`PERCEIVE_SETTLE` recheck in `wake_select.rs`; the visual part's tie to
+`GenerationRequest` completion in `projection.rs`. `Visit` keeps choosing which activity
+she is in and when she returns; it stops owning frame delivery.
+
+**Validators, before the node.**
+
+1. Replay (exists): the sealed long-turn recordings with the observation appended at her
+   next step; first token after the observation, and her reuse, against the recorded turn.
+2. Senses (new, no engine): a camera publishing a change, ten frames, a change; one mind
+   busy. `mind/seen` holds two changes in order and one newest frame; no wake is raised for
+   a frame; an offer is settled only by a `landed` for its id; a `landed` for a superseded
+   id moves nothing.
+3. Driver (Codex, tiny model): rows appended after a sampled token, the continuation equal
+   to a run where the same rows were in the prompt at that position; the sampled token
+   present once; a tool call in flight is not split.
+4. Live, two residents, no person present: one moves in front of a camera while the other
+   is mid-turn; time from the change to the first row of it in her stream, and to her
+   first token after it, against today's build over matched 15-minute windows.
+
 ### One turn can hold words and pictures
 
 In the 5090 integration under review, only the self-directed path in
@@ -346,7 +451,8 @@ path in `turn_cycle.rs` skips that step. Both reach the same workspace driver.
    like “that” may refer to a point before the utterance ended. Use capture time,
    the layout at that time and the speaker's span. Keep ambiguous alternatives
    distinct. Record the actual samples acquired for a live selection. New arrivals
-   cannot mutate a request in flight.
+   never rewrite rows already sent; a new view appends at her tail at her next settled
+   step ("A look lands at her next step", above).
 4. Fit tools, recall, history, sensory evidence and active genes through the same
    persona contract. Price projection scratch, retained rows and peak overlap with
    learning. Count a shared compatible physical form once. Each part offers viable
