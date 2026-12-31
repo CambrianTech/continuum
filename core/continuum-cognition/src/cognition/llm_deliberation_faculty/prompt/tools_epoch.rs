@@ -116,6 +116,9 @@ pub(in super::super) struct ToolsOffer {
 /// 2026-12-19 03:17Z, build 2b75c83685: Benchy held a review card whose `work/review` had ridden her tail since
 /// 02:26Z, reported the verb absent, and went to the shell).
 pub(in super::super) struct Hands {
+    /// The activity these hands are for, and when: her tool head's hold is read by both.
+    activity: ActivityId,
+    at: continuum_base::time::EpochMs,
     surface: SelectedSurface,
     kept: bool,
     moves: Vec<String>,
@@ -251,7 +254,9 @@ impl LlmDeliberationFaculty {
     /// moves add ride the tail until her head's next epoch), else this act's selection. Demand
     /// never depends on a grant.
     pub(in super::super) fn hands(&self, ws: &Workspace) -> Hands {
-        let KeptHead { tools: held, sent: sent_head } = self.held_head(crate::cognition::context_streams::activity::of_step(ws));
+        let activity = crate::cognition::context_streams::activity::of_step(ws);
+        let at = super::super::tool_surface::now_of(ws);
+        let KeptHead { tools: held, sent: sent_head } = self.held_head(activity);
         let moves = ws.moves();
         let fresh = self.select_tool_surface(ws);
         let changed = held.as_ref().is_some_and(|held| held.moves != moves);
@@ -270,7 +275,7 @@ impl LlmDeliberationFaculty {
         // turned at the deploy, every stream of every mind was re-read whole for a verb most of them never called (the
         // M5, 2026-12-27: 700k tokens, two acts by four residents in 54 minutes).
         let uncallable = held.as_ref().zip(sent_head.as_ref()).zip(self.working_memory.as_deref()).is_some_and(|((held, sent), memory)| {
-            memory.tool_head().any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
+            memory.tool_head().hold_at(at, Some(activity)).any_unmet(|unmet| self.surface.never_declared(held, sent, unmet))
         });
         let turned = if uncallable {
             Some(HeadTurned::Uncallable)
@@ -349,13 +354,13 @@ impl LlmDeliberationFaculty {
         if !tail_rides {
             riding = 0; // a server that takes no tail makes none of them callable: nothing to say
         }
-        Hands { surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
+        Hands { activity, at, surface, kept, moves, adopt, riding, levels: held.map(|held| held.levels) }
     }
 
     /// `hands` as the allocation's consumer, its verbs leveled at this act's price.
     pub(in super::super) fn offer_of(&self, hands: Hands, charge: &dyn Fn(usize) -> u32) -> ToolsOffer {
-        let Hands { surface, kept, moves, adopt, levels, .. } = hands;
-        let set = self.tool_set_of(&surface, &moves);
+        let Hands { activity, at, surface, kept, moves, adopt, levels, .. } = hands;
+        let set = self.tool_set_of((at, activity), &surface, &moves);
         let leveled = set.leveled(charge);
         // Her held levels price her head in the act that turns it over too, as they always have for the `Moves`
         // turnover. What pricing a turned head as new would change is not measured (#6630).
@@ -410,9 +415,9 @@ impl LlmDeliberationFaculty {
         Some(said)
     }
 
-    /// `surface` as a consumer, its verbs ranked by her held cards' moves and her learned head.
-    fn tool_set_of(&self, surface: &SelectedSurface, moves: &[String]) -> ToolSet {
-        let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().held()).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
+    /// `surface` as a consumer, its verbs ranked by her held cards' moves and the head her tool head holds for `activity`.
+    fn tool_set_of(&self, (at, activity): (continuum_base::time::EpochMs, ActivityId), surface: &SelectedSurface, moves: &[String]) -> ToolSet {
+        let head = self.working_memory.as_ref().and_then(|wm| wm.tool_head().hold_at(at, Some(activity)).head).unwrap_or_default(); // unwrap_or_default: no learned head ranks no verb by use
         self.surface.tool_set(surface, moves, &head)
     }
 
@@ -461,7 +466,7 @@ impl LlmDeliberationFaculty {
         // its rise, buys) or her held set risen, and her menu risen or as it is.
         let next = match adopt {
             Some(fresh) => {
-                let fresh_set = self.tool_set_of(&fresh, &moves);
+                let fresh_set = self.tool_set_of((super::super::tool_surface::now_of(ws), crate::cognition::context_streams::activity::of_step(ws)), &fresh, &moves);
                 let fresh_leveled = fresh_set.leveled(charge);
                 let target = act.rise(id::TOOLS).map_or(leveled.leveled.cost_of(&rungs), |rise| rise.cost); // map_or: no rise keeps this act's cost
                 let fresh_levels = fresh_set.levels_of(&fresh_leveled, &fresh_leveled.leveled.reduce(target).rungs);

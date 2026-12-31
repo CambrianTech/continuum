@@ -72,7 +72,7 @@ pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_
             mind.epochs
                 .iter()
                 .map(|epoch| {
-                    let mut tools: Vec<ToolId> = mind.calls[epoch.calls.clone()].iter().map(|call| call.tool).collect();
+                    let mut tools: Vec<ToolId> = mind.calls[epoch.calls.span()].iter().map(|call| call.tool).collect();
                     tools.sort_unstable();
                     tools.dedup();
                     tools
@@ -116,16 +116,17 @@ pub fn walk(vocab: &Vocabulary, minds: &[Mind], train_fraction: f64, population_
 /// Mind `mind`'s past at the turnover of her epoch `epoch`, and the calls that epoch held.
 fn turn_of<'a>(vocab: &'a Vocabulary, minds: &'a [Mind], mind: usize, epoch: usize, population: Option<&'a [f32]>) -> (History<'a>, &'a [Call]) {
     let record = &minds[mind];
-    let span = &record.epochs[epoch];
+    // a recorded mind's epochs are cut from her calls in order (`segment`): each is a span
+    let (began, span) = (record.epochs[epoch].start, record.epochs[epoch].calls.span());
     let history = History {
         vocab,
-        calls: &record.calls[..span.calls.start],
+        calls: &record.calls[..span.start],
         epochs: &record.epochs[..epoch],
-        at: span.start,
-        activity: record.calls[span.calls.start].activity,
+        at: began,
+        activity: record.calls[span.start].activity,
         population,
     };
-    (history, &record.calls[span.calls.clone()])
+    (history, &record.calls[span])
 }
 
 /// The minds' ended epochs as decayed per-tool weights, so each mind can read the others'.
