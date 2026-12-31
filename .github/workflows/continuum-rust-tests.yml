@@ -254,6 +254,48 @@ jobs:
             exit 1
           fi
 
+      # Every crate's tests regenerate the ts-rs bindings of the types it defines, so each
+      # crate job checks the drift its own run produced.
+      - name: Verify protocol/typescript/ in sync with Rust source
+        run: |
+          if ! git diff --exit-code protocol/typescript/ protocol/schema/; then
+            echo "::error::ts-rs binding drift detected in $CRATE. Some Rust types"
+            echo "were modified but their regenerated TypeScript bindings"
+            echo "(in protocol/typescript/) were not committed."
+            echo ""
+            echo "Fix: run cargo test --locked locally to regenerate, then:"
+            echo "  git add protocol/typescript/"
+            echo "  git commit --amend --no-edit"
+            echo "  git push --force-with-lease"
+            echo ""
+            echo "Or: include the regenerated .ts files in a follow-up commit."
+            exit 1
+          fi
+          echo "✓ protocol/typescript/ is in sync with Rust source"
+
+  # The lint of each affected crate, beside its tests, never after them. It builds with the default
+  # features (the lock is on what ships), a different build from the tests' features, so in one job it
+  # was a second compile on the critical path: 322 to 542 s after each crate's tests on PR #6774
+  # (run 53000527837), the longest job 1,657 s. In its own job the same work runs at the same time.
+  crate-lints:
+    name: clippy ${{ matrix.crate }}
+    needs: changes
+    if: ${{ needs.changes.outputs.crates != '[]' && needs.changes.outputs.crates != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        crate: ${{ fromJSON(needs.changes.outputs.crates) }}
+    env:
+      CRATE: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/rust-ci-setup
+
       # Phase 3 locks (CLAUDE.md), on every crate, alone (--no-deps: its dependencies' lints are
       # their own crate's job). Two kinds of lint run here:
       # - the concurrency and discard lints Joel keeps repeating (await_holding_lock: a lock held
@@ -288,25 +330,6 @@ jobs:
             echo "| $CRATE | $lint | $n |" >> "$GITHUB_STEP_SUMMARY"
           done
           exit $status
-
-      # Every crate's tests regenerate the ts-rs bindings of the types it defines, so each
-      # crate job checks the drift its own run produced.
-      - name: Verify protocol/typescript/ in sync with Rust source
-        run: |
-          if ! git diff --exit-code protocol/typescript/ protocol/schema/; then
-            echo "::error::ts-rs binding drift detected in $CRATE. Some Rust types"
-            echo "were modified but their regenerated TypeScript bindings"
-            echo "(in protocol/typescript/) were not committed."
-            echo ""
-            echo "Fix: run cargo test --locked locally to regenerate, then:"
-            echo "  git add protocol/typescript/"
-            echo "  git commit --amend --no-edit"
-            echo "  git push --force-with-lease"
-            echo ""
-            echo "Or: include the regenerated .ts files in a follow-up commit."
-            exit 1
-          fi
-          echo "✓ protocol/typescript/ is in sync with Rust source"
 
   # --lib never runs the CLI's handoff admission tests, nor the deploy consumer's verdict and
   # per-build attempt ledger (card f7826d97). Linux native, core's features; Windows still
@@ -352,12 +375,12 @@ jobs:
             fi
           done
 
-  # The required check context. It passes when every selected crate job and the CLI job (when
+  # The required check context. It passes when every selected crate job, every crate's lint and the CLI job (when
   # selected) passed, or when nothing was selected (docs, installer-only, or a crate nothing
   # tested depends on). A failed selector is red, never a successful skip.
   cargo-test-continuum-core:
     name: cargo test -p continuum-core --lib
-    needs: [changes, crate-tests, cli-handoff]
+    needs: [changes, crate-tests, crate-lints, cli-handoff]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -367,13 +390,15 @@ jobs:
           SELECT_RESULT: ${{ needs.changes.result }}
           CRATES: ${{ needs.changes.outputs.crates }}
           CRATE_RESULT: ${{ needs.crate-tests.result }}
+          LINT_RESULT: ${{ needs.crate-lints.result }}
           CLI: ${{ needs.changes.outputs.cli }}
           CLI_RESULT: ${{ needs.cli-handoff.result }}
         run: |
-          echo "Selector: $SELECT_RESULT; crates: $CRATES; crate jobs: $CRATE_RESULT; CLI: $CLI -> $CLI_RESULT"
+          echo "Selector: $SELECT_RESULT; crates: $CRATES; crate jobs: $CRATE_RESULT; lints: $LINT_RESULT; CLI: $CLI -> $CLI_RESULT"
           ok() { test "$1" = success || test "$1" = skipped; }  # skipped = nothing selected
           test "$SELECT_RESULT" = success
           if [ "$CRATES" = '[]' ]; then ok "$CRATE_RESULT"; else test "$CRATE_RESULT" = success; fi
+          if [ "$CRATES" = '[]' ]; then ok "$LINT_RESULT"; else test "$LINT_RESULT" = success; fi
           if [ "$CLI" = 'false' ]; then ok "$CLI_RESULT"; else test "$CLI_RESULT" = success; fi
 
   ts-rs-binding-drift-detector:
