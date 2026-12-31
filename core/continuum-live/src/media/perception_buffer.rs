@@ -48,6 +48,11 @@ pub struct Observation {
 }
 
 impl Observation {
+    /// The opening this view was selected under: what its landing names.
+    pub fn opening(&self) -> Opening {
+        self.opening
+    }
+
     pub(super) fn grant_in(&self, opened: &super::openings::Openings) -> Option<super::openings::ChannelGrant> {
         let of = super::rings::Publication { activity: self.source.call, channel: Arc::clone(&self.source.track) };
         opened.camera_at(&of, self.opening, self.surface.captured_at).filter(|grant| grant.room() == self.source.room)

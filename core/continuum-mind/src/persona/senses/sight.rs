@@ -64,6 +64,7 @@ use std::collections::HashMap;
 pub const CAMERAS: TopicName = TopicName("mind/camera/views");
 const VIEW: TopicName = TopicName("mind/camera/view");
 
+use continuum_live::media::seen::{Landed, Outcome, Seen as View, Stream, Why};
 use continuum_live::media::{NoticedViews, Observation};
 use std::sync::Arc;
 
@@ -85,6 +86,19 @@ pub enum Missed {
 pub enum Looked {
     Read,
     Missed(Missed),
+}
+
+impl Looked {
+    /// What her stream's word about a view leaves of its offer. A view that never started and was superseded
+    /// settles nothing: the newer one stands in its place.
+    fn of(outcome: &Outcome) -> Option<Self> {
+        match outcome {
+            Outcome::Walked { .. } => Some(Self::Read),
+            Outcome::Cut { .. } => Some(Self::Missed(Missed::Unfinished)),
+            Outcome::NoGrant => Some(Self::Missed(Missed::Withdrawn)),
+            Outcome::Superseded => None,
+        }
+    }
 }
 
 /// Where one offer stands until its camera publishes again: a new publication is a new offer that calls.
@@ -122,6 +136,17 @@ enum Seen {
     ChangeOwed,
     /// She has been offered this scene as it is.
     Scene,
+}
+
+impl Arrival {
+    /// What the view is to her, in the words her stream's holder reads.
+    fn why(self) -> Why {
+        match self {
+            Self::Change => Why::Change,
+            Self::FirstView => Why::FirstView,
+            Self::Frame => Why::Frame,
+        }
+    }
 }
 
 impl Seen {
@@ -216,6 +241,7 @@ struct Offer {
     id: Uuid,
     since: u64,
     standing: Standing,
+    why: Why,
 }
 
 #[derive(Clone)]
@@ -263,6 +289,24 @@ impl CameraChanges {
 
     fn next(&self, room: Uuid) -> Option<Arc<Offer>> {
         Channel::next(self.0.values(), room)
+    }
+
+    /// Her newest ready view of each camera she has open in `activity`, as the holder of her stream there reads
+    /// it at a settled step: handles only, each camera's one value, nothing queued. A still scene's frame is
+    /// among them and says so ([`Why::lands_unasked`]).
+    pub fn seen(&self, persona: Uuid, activity: Uuid) -> impl Iterator<Item = View> + '_ {
+        self.0.iter().filter(move |(_, channel)| channel.grant.room() == activity).filter_map(move |(of, channel)| {
+            let offer = channel.offer()?;
+            Some(View {
+                stream: Stream { persona, activity },
+                of: of.clone(),
+                opening: offer.observation.opening(),
+                view: offer.id,
+                why: offer.why,
+                signal: Arc::clone(&offer.signal),
+                observation: offer.observation.clone(),
+            })
+        })
     }
 }
 
@@ -321,6 +365,14 @@ impl super::Handle {
         }
     }
 
+    /// How a view landed in her stream, from whoever holds it: the offer with that id is settled by its rows,
+    /// never by a turn's end.
+    pub async fn landed(&self, landed: &Landed) {
+        if let Some(looked) = Looked::of(&landed.outcome) {
+            self.looked(landed.stream.activity, landed.view, looked, None).await;
+        }
+    }
+
     /// How her look at offer `id` ended, told to her senses: the one place an offer is settled.
     async fn looked(&self, room: Uuid, id: Uuid, looked: Looked, why: Option<&(dyn std::fmt::Display + Sync)>) {
         Stage::Settled(looked).trace(None, room, id, why);
@@ -330,14 +382,14 @@ impl super::Handle {
     }
 }
 
-struct View {
+struct Camera {
     channel: Channel,
     change: Publisher<CameraSignal>,
     ready: Publisher<Option<Arc<Offer>>>,
     seen: Seen,
 }
 
-impl View {
+impl Camera {
     fn new(grant: ChannelGrant) -> Self {
         let (change, changes) = state(VIEW);
         let (ready, read) = state(READY);
@@ -361,7 +413,7 @@ type Owner = super::worker::Senses;
 /// that outruns the full surface on the separate luminance channel.
 pub(super) struct Watching {
     pub(super) slack: Slack,
-    views: HashMap<Publication, View>,
+    views: HashMap<Publication, Camera>,
     directory: Publisher<CameraChanges>,
 }
 
@@ -394,7 +446,7 @@ impl Watching {
             .get(key)
             .is_some_and(|view| view.channel.grant == grant)
         {
-            self.views.insert(key.clone(), View::new(grant));
+            self.views.insert(key.clone(), Camera::new(grant));
             self.publish(ctx);
         }
         let Some(view) = self.views.get_mut(key) else {
@@ -436,11 +488,13 @@ impl Watching {
         // A camera keeps its place in her queue across its own publications.
         let prior = view.channel.offer();
         let standing = Standing::arriving(prior.as_ref().map(|offer| (offer.id, offer.standing)), id, arrival)?;
-        let since = match prior {
-            Some(prior) => prior.since,
-            None => now,
+        // The same publication made ready again is what it was to her the first time.
+        let (since, why) = match prior {
+            Some(prior) if prior.id == id => (prior.since, prior.why),
+            Some(prior) => (prior.since, arrival.why()),
+            None => (now, arrival.why()),
         };
-        view.ready.publish(Some(Arc::new(Offer { signal, observation, id, since, standing })), ctx.provenance());
+        view.ready.publish(Some(Arc::new(Offer { signal, observation, id, since, standing, why })), ctx.provenance());
         Some((view.channel.grant.room(), id))
     }
 
@@ -460,7 +514,7 @@ impl Watching {
             matched = true;
             view.ready.publish(
                 next.map(|standing| {
-                    Arc::new(Offer { signal: slot.signal.clone(), observation: slot.observation.clone(), id, since: slot.since, standing })
+                    Arc::new(Offer { signal: slot.signal.clone(), observation: slot.observation.clone(), id, since: slot.since, standing, why: slot.why })
                 }),
                 ctx.provenance(),
             );
@@ -540,6 +594,24 @@ mod tests {
             }
             matched.then(|| self.calls().is_some())
         }
+    }
+
+    // what this catches: an offer settled by anything but its own rows. A view walked into her stream is read; a
+    // walk cut short calls once more; a grant that failed withdraws it; a view superseded before it started moves
+    // nothing, so the newer publication keeps calling.
+    #[test]
+    fn an_offer_is_settled_by_how_its_view_landed_and_a_superseded_view_moves_nothing() {
+        assert_eq!(Looked::of(&Outcome::Walked { rows: 4..68 }), Some(Looked::Read));
+        assert_eq!(Looked::of(&Outcome::Cut { rows: 4..9 }), Some(CUT));
+        assert_eq!(Looked::of(&Outcome::NoGrant), Some(Looked::Missed(Missed::Withdrawn)));
+        assert_eq!(Looked::of(&Outcome::Superseded), None);
+        let mut room = Room(vec![None]);
+        room.arrive(0, NEW, Arrival::Change);
+        // the older publication was superseded before it started: no word reaches the offer that stands
+        assert_eq!(Looked::of(&Outcome::Superseded).and_then(|looked| room.looked(OLD, looked)), None);
+        assert_eq!(room.calls(), Some(NEW), "the newer view still calls");
+        assert_eq!(Looked::of(&Outcome::Walked { rows: 4..68 }).and_then(|looked| room.looked(NEW, looked)), Some(false), "walked: read, nothing calls");
+        assert_eq!((Arrival::Change.why(), Arrival::FirstView.why(), Arrival::Frame.why()), (Why::Change, Why::FirstView, Why::Frame));
     }
 
     // what this catches: a still scene whose first walk was cut and where nothing else happens. She is called
