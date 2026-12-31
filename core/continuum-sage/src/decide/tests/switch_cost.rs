@@ -287,3 +287,64 @@ fn an_earned_background_prefill_yields_between_batches() {
     s.ready[0] = background;
     assert_eq!(choice(&s), Gate::Forced(lane::Action::Switch(0)), "the class still gets its paid step");
 }
+
+// Segment 8674, decisions 57579-57585. A second queued decoder made the
+// complete queue too expensive, but the active head and both returns fit.
+#[test]
+fn only_the_current_background_visit_spends_return_room() {
+    let ms = Duration::from_millis;
+    let background = Mind {
+        urgency: Urgency::Content, deadline: None, switch_in: hers(ms(303)),
+        step: hers(ms(28)), on_core: hers(ms(187)), ..mind(3, 0)
+    };
+    let first = Mind { switch_in: hers(ms(156)), ..mind(1, 850) };
+    let second = Mind { switch_in: hers(ms(123)), step: hers(ms(31)), ..mind(2, 511) };
+    let mut s = lane::Situation {
+        running: Some(background), ready: vec![first, second],
+        batch_width: 1, batch_tokens: 2_048, background_owed: true,
+    };
+    let gate = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)));
+    for price in [1, 303, 900] {
+        s.ready.truncate(2);
+        s.ready.push(Mind { mind: 4, switch_in: hers(ms(price)), ..background });
+        assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)));
+        s.ready.swap(0, 2);
+        assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(2)));
+        s.ready.swap(0, 2);
+    }
+    s.ready[0].waited = ms(100);
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Continue), "spend credit while both returns fit");
+    s.ready[0].waited = ms(850);
+    active_decoder(&mut s).visit = lane::DecodeVisit::SecondDue;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Continue), "keep the promised sample");
+}
+
+// With 360 ms of slack, 303 + 28 + 26 would fit but 303 + 56 + 26 cannot.
+// The next bounded peer must go first until the background head is due.
+#[test]
+fn a_single_stream_prices_both_promised_steps_before_leaving() {
+    let ms = Duration::from_millis;
+    let active = Mind { on_core: hers(ms(220)), switch_in: hers(ms(120)), ..mind(1, 0) };
+    let peer = Mind { switch_in: hers(ms(140)), ..mind(2, 500) };
+    let background = Mind {
+        urgency: Urgency::Content, deadline: None, switch_in: hers(ms(303)),
+        step: hers(ms(28)), ..mind(3, 300)
+    };
+    let mut s = lane::Situation {
+        running: Some(active), ready: vec![peer, background],
+        batch_width: 1, batch_tokens: 2_048, background_owed: true,
+    };
+    let gate = |s: &lane::Situation<u8>| envelope::<Lane<u8>>(s).0;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)));
+    s.batch_width = 2;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)));
+    s.batch_width = 1;
+    s.ready[1].waited = ms(2_000);
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(0)), "age cannot erase a known return cost");
+    s.ready[1].switch_unpriced = true;
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "an unknown price must eventually be measured");
+    s.ready[1].switch_unpriced = false;
+    s.ready[0].waited = ms(0);
+    assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "renewed peer leaves room for the visit");
+}
