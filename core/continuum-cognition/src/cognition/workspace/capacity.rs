@@ -266,7 +266,7 @@ impl CapacityReadiness {
     async fn wait_for_genes(&self) {
         let told = GenesToldBy {
             binding: self.handle.subscribe(),
-            serving: crate::inference::llama_server::serving_state_receiver(),
+            serving: crate::inference::serving_state::serving_state_receiver(),
             trials: crate::genome::gene_trial::GeneTrials::default_store().map(|store| crate::genome::known_trials::Known::of(&store).reader()),
         };
         told.until(|| self.changed()).await;
@@ -334,7 +334,7 @@ impl CapacityReadiness {
 struct GenesToldBy<B> {
     binding: tokio::sync::watch::Receiver<B>,
     /// Which model is served here: with none, whose genes they are cannot be said. `None` where nothing serves.
-    serving: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
+    serving: Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>>,
     /// What the trial file says. `None` without a home to keep one in.
     trials: Option<continuum_flow::dataflow::Reader<crate::genome::known_trials::Reading>>,
 }
@@ -378,7 +378,7 @@ mod tests {
     // by a change that leaves them as unreadable as before.
     #[test]
     fn a_turn_waiting_for_her_genes_is_woken_by_what_makes_them_readable() {
-        use crate::inference::llama_server::ServingSnapshot;
+        use crate::inference::serving_state::ServingSnapshot;
         use std::sync::atomic::{AtomicU32, Ordering};
         let served = |model: Option<&str>| ServingSnapshot { active_model: model.map(str::to_owned), ..ServingSnapshot::empty() };
         let (binding, bound) = tokio::sync::watch::channel(());

@@ -388,11 +388,11 @@ pub struct DeployTrackerModule {
     actuator: Arc<DeployActuator>,
     /// Serving's snapshot, for the one fact the action reads off it: whether live work holds the
     /// engine (`held_for`), the hold a consumer's handoff would refuse.
-    serving: tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>,
+    serving: tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>,
 }
 
 impl DeployTrackerModule {
-    pub fn new(serving: tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>) -> Self {
+    pub fn new(serving: tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>) -> Self {
         let root = crate::paths::continuum_home().unwrap_or_else(|_| PathBuf::from(".")); // unwrap_or_else: no home = cwd; the deploy source degrades, never deploys on a guess
         let state_dir = root.join("state");
         let actuator = Arc::new(DeployActuator::new(root.clone()));
@@ -723,8 +723,8 @@ mod tests {
     // is recorded; the first action after the release launches attempt one.
     #[tokio::test]
     async fn a_held_engine_launches_nothing_and_its_release_launches_attempt_one() {
-        use crate::inference::llama_server::serving_hold::{HeldWork, HoldCause, ServingHold};
-        use crate::inference::llama_server::ServingSnapshot;
+        use crate::inference::serving_state::serving_hold::{HeldWork, HoldCause, ServingHold};
+        use crate::inference::serving_state::ServingSnapshot;
         use super::super::deploy_actuator::{DeploySpawner, RecordingSpawner, SpawnPlan, Spawned};
         let Ok(dir) = tempfile::tempdir() else { panic!("a temp dir") };
         let user_home = dir.path().join("home");

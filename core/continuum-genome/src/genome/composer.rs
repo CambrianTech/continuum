@@ -329,7 +329,7 @@ pub enum Unread {
 
 /// Every gene of `persona`'s on the serving base with its standing.
 fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unread> {
-    let base = crate::inference::llama_server::current_serving().active_model.ok_or(Unread::NoBase)?;
+    let base = crate::inference::serving_state::current_serving().active_model.ok_or(Unread::NoBase)?;
     let trials = crate::genome::gene_trial::GeneTrials::default_store().ok_or(Unread::NoHome)?;
     let trials = Known::of(&trials).read()?;
     Ok(crate::genome::gene_trial::her_genes(&trials, persona, &base))
@@ -338,7 +338,7 @@ fn read_pool(persona: Uuid) -> Result<Vec<(ActiveAdapterRequest, Standing)>, Unr
 /// Whether anyone's genes can be read by what is known now: what a turn refused for them waits on. It only looks: a check that
 /// read the file would say what it found, and wake itself (Codex on #6635).
 pub fn readable() -> bool {
-    crate::inference::llama_server::current_serving().active_model.is_some()
+    crate::inference::serving_state::current_serving().active_model.is_some()
         && crate::genome::gene_trial::GeneTrials::default_store().is_some_and(|trials| Known::of(&trials).said().is_ok())
 }
 

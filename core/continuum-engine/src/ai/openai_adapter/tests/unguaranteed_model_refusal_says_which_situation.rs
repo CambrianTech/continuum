@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 
 fn serving(active: &str) -> ServingSnapshot {
     ServingSnapshot {

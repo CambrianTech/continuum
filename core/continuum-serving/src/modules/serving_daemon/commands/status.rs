@@ -2,7 +2,7 @@
 //! ready, on what `/v1` url, with which genome layers).
 //!
 //! Dep-holding: reads the daemon's published
-//! [`ServingSnapshot`](crate::inference::llama_server::ServingSnapshot) receiver
+//! [`ServingSnapshot`](crate::inference::serving_state::ServingSnapshot) receiver
 //! — a cheap `watch` borrow, no process probe. This is the "did the plan become
 //! reality?" view, the inverse of `serving/plan` (the intent).
 
@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use ts_rs::TS;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 
 /// Params for `serving/status` — none (the whole snapshot is returned).
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, schemars::JsonSchema)]

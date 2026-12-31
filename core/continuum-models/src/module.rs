@@ -13,7 +13,7 @@
 //! rather than reaching a legacy arm.
 
 use crate::ai::AdapterRegistry;
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::model_registry::live::ModelCatalog;
 use crate::runtime::{CommandResult, ModuleConfig, ModuleContext, ModulePriority, ServiceModule};
 use async_trait::async_trait;

@@ -39,7 +39,7 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::provisioning::model_catalog::{CatalogError, ModelFamily, PowerMode, ProvisionModelError};
 use continuum_fetch::rate_limit::RateLimitTracker;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
@@ -401,7 +401,7 @@ async fn fetch_floor(from: &Source) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference::llama_server::{NoModel, Unserved};
+    use crate::inference::serving_state::{NoModel, Unserved};
 
     // what this catches (Joel 2026-09-17, the Intel tier down): the module fetches only
     // when the node has held a no-serveable-model state past the debounce, nothing is

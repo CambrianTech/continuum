@@ -65,12 +65,12 @@ impl EndpointSlots {
     /// launch. Measured on BigMama 2026-09-26 14:24:55–14:27:10Z: a KV restore ran past
     /// its bound, the endpoint was quarantined, the engine was retired and relaunched
     /// (two exits, one verified generation) — 135 s of refusals, 36 of them Kimi's. One
-    /// launch budget ([`crate::inference::llama_server::DEFAULT_SERVING_WAIT`], 120 s)
+    /// launch budget ([`crate::inference::serving_state::DEFAULT_SERVING_WAIT`], 120 s)
     /// would have missed that by 15 s and refused the turns that had waited longest. So:
     /// an exit and a launch, each within the spawner's own budget. Still bounded — past
     /// it the launch itself would have been judged failed twice over.
     pub const TURN_READINESS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(
-        2 * crate::inference::llama_server::DEFAULT_SERVING_WAIT.as_secs(),
+        2 * crate::inference::serving_state::DEFAULT_SERVING_WAIT.as_secs(),
     );
 
     /// Admit a TURN, holding through a closed endpoint for up to `patience` before refusing.

@@ -295,7 +295,7 @@ pub fn note_act(wrote: bool) {
 /// A lane was granted to a mind (the `delib.gate.lane_acquired` seam).
 pub fn note_lane_granted() {
     LEDGER.lanes_granted.fetch_add(1, Ordering::Relaxed);
-    note_lanes(continuum_engine::inference::llama_server::current_serving().lanes as u64);
+    note_lanes(continuum_engine::inference::serving_state::current_serving().lanes as u64);
     note_lane_sample(continuum_engine::inference::resource_admission::served_lane_count() as u64);
 }
 
@@ -458,7 +458,7 @@ pub struct CitizenHealth {
     pub oldest_dormant_turn_age_ms: Option<u64>,
     /// The hold live work had on the engine at the tick, as serving published it (card
     /// a18452d6): a node held for a mind's training reads HELD with the work, not EMPTY.
-    pub held_for: Option<continuum_engine::inference::llama_server::serving_hold::ServingHold>,
+    pub held_for: Option<continuum_engine::inference::serving_state::serving_hold::ServingHold>,
     /// What the run's account saw the engine do over the same window, and what it could not see (`engine_hour`).
     pub engine: EngineHour,
 }
@@ -534,7 +534,7 @@ pub enum Verdict {
     /// The engine was held for live work (a mind's training, say) and nothing acted: a
     /// deliberate hold, not a dead or empty node (card a18452d6; enrico 2026-10-27 read EMPTY
     /// twice while Delia's gene trained on its only engine).
-    Held { resident: u64, hold: continuum_engine::inference::llama_server::serving_hold::ServingHold },
+    Held { resident: u64, hold: continuum_engine::inference::serving_state::serving_hold::ServingHold },
 }
 
 impl Verdict {
@@ -653,8 +653,8 @@ fn quiet(h: &CitizenHealth) -> Verdict {
 
 /// What holds the engine, in the line's words: each job with its consumer and engine, or why
 /// ownership is unknown.
-fn held_by(by: &continuum_engine::inference::llama_server::serving_hold::HoldCause) -> String {
-    use continuum_engine::inference::llama_server::serving_hold::HoldCause;
+fn held_by(by: &continuum_engine::inference::serving_state::serving_hold::HoldCause) -> String {
+    use continuum_engine::inference::serving_state::serving_hold::HoldCause;
     match by {
         HoldCause::Resident { work } => format!(
             "the engine hosts live work: {}",

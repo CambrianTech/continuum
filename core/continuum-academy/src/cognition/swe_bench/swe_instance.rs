@@ -434,7 +434,7 @@ pub(super) fn persist_verdict(
     let mut verdict = verdict.clone();
     verdict.harness_build = env!("CONTINUUM_BUILD_GIT_SHA").to_string();
     verdict.graded_at_ms = EpochMs::now().millis();
-    verdict.served_model = crate::inference::llama_server::current_serving()
+    verdict.served_model = crate::inference::serving_state::current_serving()
         .active_model
         .unwrap_or_default(); // unwrap_or: nothing serving at grade time = honest empty, never a guess
     let verdict = &verdict;

@@ -29,9 +29,7 @@ use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
-use ts_rs::TS;
 
 mod configuration;
 use configuration::{
@@ -107,15 +105,7 @@ use engine_install::{
     mark_engine_proven, roll_back_engine_after_failed_launch, server_bin, ENGINE_CONVERGE_TRIED,
     ENGINE_STALE,
 };
-mod snapshot;
-mod serving_state;
-pub use serving_state::ServingState;
-pub mod serving_hold;
-pub use snapshot::{NoModel, Unserved, 
-    await_ready_serving, await_snapshot_resettle, current_serving, has_reconciled,
-    install_serving_state, mark_first_reconcile, serving_state_receiver, MultimodalSupport,
-    ServingSnapshot, SERVING_TOPIC, SnapshotSettle, DEFAULT_SERVING_WAIT, PROVIDER_ID,
-};
+use crate::inference::serving_state::{MultimodalSupport, ServingSnapshot, DEFAULT_SERVING_WAIT};
 mod vision;
 pub use vision::vision_lane_ready;
 use vision::{main_lane_mmproj_decision_for, MainLaneMmproj};

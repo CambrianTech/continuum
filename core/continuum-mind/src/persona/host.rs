@@ -266,7 +266,7 @@ impl PersonaSpawnSupervisor {
     /// Follow the LIVE serving plan (called on every reconciler pass): the roster
     /// seats at most the served lane count, so a swap to a bigger model with fewer
     /// lanes shrinks the roster instead of starving it.
-    pub fn refresh_serving(&mut self, snapshot: Option<&crate::inference::llama_server::ServingSnapshot>) -> bool {
+    pub fn refresh_serving(&mut self, snapshot: Option<&crate::inference::serving_state::ServingSnapshot>) -> bool {
         self.spawner.set_serving(snapshot)
     }
 

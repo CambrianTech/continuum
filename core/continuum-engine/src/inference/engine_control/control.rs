@@ -6,7 +6,8 @@ use async_trait::async_trait;
 
 use super::{ServingTarget, StreamLayout};
 // Named above the engine, to come down or turn into the engine's own values as serving is cut (card 1c5ee1a2).
-use crate::inference::llama_server::{GenomeInPlace, MultimodalSupport, RetirementRefusal, TemplateSample};
+use crate::inference::llama_server::{GenomeInPlace, RetirementRefusal, TemplateSample};
+use crate::inference::serving_state::MultimodalSupport;
 /// Typed serving-control failures. The only string is a display-only leaf
 /// detail — never parsed back into control flow ([[protocols-prevent-pain]]).
 #[derive(Debug, thiserror::Error)]

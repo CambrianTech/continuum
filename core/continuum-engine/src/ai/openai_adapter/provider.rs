@@ -35,7 +35,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
     }
 
     fn generation_admission(&self) -> crate::ai::adapter::GenerationAdmissionOwner {
-        self.generation_admission_for(&crate::inference::llama_server::current_serving().base_url)
+        self.generation_admission_for(&crate::inference::serving_state::current_serving().base_url)
     }
 
     fn name(&self) -> &str {
@@ -161,7 +161,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         if self.dedicated_lane || !self.config.single_resident_model {
             return None;
         }
-        let s = crate::inference::llama_server::current_serving();
+        let s = crate::inference::serving_state::current_serving();
         (s.ready && s.served_context_window > 0).then_some(s.served_context_window)
     }
 
@@ -172,7 +172,7 @@ impl AIProviderAdapter for OpenAICompatibleAdapter {
         if self.dedicated_lane || !self.config.single_resident_model {
             return Box::pin(std::future::pending());
         }
-        let Some(mut changes) = crate::inference::llama_server::serving_state_receiver() else {
+        let Some(mut changes) = crate::inference::serving_state::serving_state_receiver() else {
             return Box::pin(std::future::pending());
         };
         Box::pin(async move {

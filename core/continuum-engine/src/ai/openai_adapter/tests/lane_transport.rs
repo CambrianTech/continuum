@@ -3,8 +3,8 @@
 use super::*;
 
 /// The lane's published state, as the serving daemon would publish it.
-fn lane_snapshot(live: bool) -> crate::inference::llama_server::ServingSnapshot {
-    let mut snapshot = crate::inference::llama_server::ServingSnapshot::empty();
+fn lane_snapshot(live: bool) -> crate::inference::serving_state::ServingSnapshot {
+    let mut snapshot = crate::inference::serving_state::ServingSnapshot::empty();
     snapshot.ready = live;
     snapshot.active_model = Some("fixture".to_string());
     snapshot
@@ -12,7 +12,7 @@ fn lane_snapshot(live: bool) -> crate::inference::llama_server::ServingSnapshot 
 
 /// A stand-in serving daemon for this test's single-resident lane: what it sends is what a
 /// request waiting out a relaunch hears.
-fn serving_daemon_fixture() -> std::sync::Arc<tokio::sync::watch::Sender<crate::inference::llama_server::ServingSnapshot>> {
+fn serving_daemon_fixture() -> std::sync::Arc<tokio::sync::watch::Sender<crate::inference::serving_state::ServingSnapshot>> {
     let (daemon, published) = tokio::sync::watch::channel(lane_snapshot(true));
     crate::inference::lane_send::publish_serving_for_test(Some(published));
     std::sync::Arc::new(daemon)

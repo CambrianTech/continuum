@@ -270,7 +270,7 @@ pub(super) fn distiller_for(reflector: &PersonaReflector, node: PeerId) -> Optio
 /// node: a mind placed on a peer that serves the same model is read there, at that node's cost and on no stream of ours.
 pub(super) fn distiller_by(reflector: &PersonaReflector, served: impl FnOnce(&str) -> (Parts, Reader)) -> Option<SemanticDistiller> {
     let model = if reflector.adapter.serves_on_shared_pool() {
-        let live = crate::inference::llama_server::current_serving();
+        let live = crate::inference::serving_state::current_serving();
         if !live.ready { return None; }
         Some(live.active_model?)
     } else {

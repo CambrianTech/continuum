@@ -5,7 +5,7 @@
 //! — the same emit shape as [`crate::ipc::positron_metrics_source`]. Two
 //! feeds, both already owned by the process:
 //!
-//! 1. **Header** — [`crate::inference::llama_server::current_serving`], the
+//! 1. **Header** — [`crate::inference::serving_state::current_serving`], the
 //!    daemon-published snapshot (model / ready / lanes / ctx / degraded).
 //!    Zero new plumbing: the accessor is installed at daemon boot.
 //! 2. **Pager telemetry** — the `GGML_MOE_CAPTURE_FILE` JSONL the serving
@@ -268,7 +268,7 @@ pub fn spawn_serving_emitter(rt: &tokio::runtime::Handle, substrate: Substrate) 
         loop {
             ticker.tick().await;
 
-            let snap = crate::inference::llama_server::current_serving();
+            let snap = crate::inference::serving_state::current_serving();
             let desired = env_override.clone().or_else(|| {
                 port_of(&snap.base_url)
                     .and_then(crate::inference::llama_server::moe_glass_box_paths)

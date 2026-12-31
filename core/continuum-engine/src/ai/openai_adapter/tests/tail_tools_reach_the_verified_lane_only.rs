@@ -2,14 +2,14 @@
 
 use super::*;
 use crate::ai::inference_error::InferenceError;
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 
 const MAIN: &str = "http://127.0.0.1:8080/v1";
 const SIDECAR: &str = "http://127.0.0.1:8090/v1";
 
 fn gateway(base: &str) -> OpenAICompatibleAdapter {
     OpenAICompatibleAdapter::new(OpenAICompatibleConfig {
-        provider_id: crate::inference::llama_server::PROVIDER_ID.into(),
+        provider_id: crate::inference::serving_state::PROVIDER_ID.into(),
         base_url: base.into(),
         tail_tools: true,
         capabilities: [crate::model_registry::Capability::ToolUse].into_iter().collect(),

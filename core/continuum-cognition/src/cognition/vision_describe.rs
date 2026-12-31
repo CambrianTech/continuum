@@ -170,7 +170,7 @@ fn pick_vision_candidate<'a>(
 /// ([[fallbacks-are-illegal-fail-loud]]).
 fn llama_server_row_ready(
     model_id: &str,
-    snap: &crate::inference::llama_server::ServingSnapshot,
+    snap: &crate::inference::serving_state::ServingSnapshot,
 ) -> Result<(), String> {
     if !snap.ready || snap.active_model.is_none() {
         return Err("serving lane has no ready model".to_string());
@@ -214,9 +214,9 @@ fn candidate_servable(m: &crate::model_registry::types::Model) -> Result<(), Str
         .provider(&m.provider)
         .ok_or_else(|| format!("provider {:?} not in registry", m.provider))?;
 
-    if m.provider == crate::inference::llama_server::PROVIDER_ID {
+    if m.provider == crate::inference::serving_state::PROVIDER_ID {
         // The local serving lane: gate on the daemon's LIVE snapshot.
-        return llama_server_row_ready(&m.id, &crate::inference::llama_server::current_serving());
+        return llama_server_row_ready(&m.id, &crate::inference::serving_state::current_serving());
     }
     if m.provider == crate::inference::LLAMACPP_PROVIDER_ID {
         // The retiring in-process path is OPT-IN ONLY (CONTINUUM_LOCAL_LLAMA=1,
@@ -628,7 +628,7 @@ mod tests {
     // aims pixels at the wrong model.
     #[test]
     fn llama_server_row_is_servable_only_when_it_is_the_verified_vision_endpoint() {
-        use crate::inference::llama_server::ServingSnapshot;
+        use crate::inference::serving_state::ServingSnapshot;
         let mut snap = ServingSnapshot::empty();
 
         // Nothing serving → not servable.

@@ -241,8 +241,8 @@ pub(super) fn test_catalog() -> Arc<ModelCatalog> {
 
 /// The daemon's serving state on a bus of its own: the real owner, isolated from the node's bus
 /// and from every other test's daemon.
-pub(super) fn test_serving() -> crate::inference::llama_server::ServingState {
-    crate::inference::llama_server::ServingState::on(&continuum_sage::component::Bus::new(), ServingSnapshot::empty())
+pub(super) fn test_serving() -> crate::inference::serving_state::ServingState {
+    crate::inference::serving_state::ServingState::on(&continuum_sage::component::Bus::new(), ServingSnapshot::empty())
         .expect("test: a fresh bus has no serving writer")
 }
 
@@ -329,7 +329,7 @@ pub(crate) async fn exercise_cancelled_exclusive_teacher(
     let original = server.owned_serving_target().unwrap();
     let mut teacher = original.target.model.clone();
     teacher.id = "exclusive-teacher-fixture".into();
-    teacher.provider = crate::inference::llama_server::PROVIDER_ID.into();
+    teacher.provider = crate::inference::serving_state::PROVIDER_ID.into();
     let mut configured = daemon_with(server.clone());
     configured.set_model_resolver(Arc::new(move |_| Some(teacher.clone())));
     let daemon = Arc::new(configured);

@@ -70,7 +70,7 @@ use tokio::sync::watch;
 
 use crate::inference::planning::MIN_SERVE_CTX;
 use crate::inference::lane_registry::LaneRecord;
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::modules::serving_tier_down::{TierDownContext, TierDownPolicy};
 
 /// Size a lane inherited from a previous generation of this core — **a past form of

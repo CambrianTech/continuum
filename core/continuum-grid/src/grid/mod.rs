@@ -397,7 +397,7 @@ impl ServiceModule for GridModule {
                     served_context_window: (offer.served_context_window > 0).then_some(offer.served_context_window),
                 })
                 .collect();
-            let serving = crate::inference::llama_server::current_serving();
+            let serving = crate::inference::serving_state::current_serving();
             let rank_of = |id: &str| -> Option<u8> {
                 crate::model_registry::global().model(id).and_then(|m| m.serving.measured_capability)
             };

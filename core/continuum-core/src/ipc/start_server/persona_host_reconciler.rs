@@ -136,7 +136,7 @@ pub(super) async fn run_persona_host(
     // tick that may never come.
     let mut roster_rx = supervisor.registry().roster_change_receiver();
     let mut roster_closed = false;
-    let mut serving_rx = crate::inference::llama_server::serving_state_receiver();
+    let mut serving_rx = crate::inference::serving_state::serving_state_receiver();
     loop {
         pass += 1;
         let plan_ready = serving_plan_rx
@@ -153,7 +153,7 @@ pub(super) async fn run_persona_host(
         // once the daemon has published; `None` keeps the warm-slot prior.
         let roster_here = alloc_rx.borrow().as_ref().and_then(|p| p.roster_here());
         supervisor.refresh_grid_roster(roster_here);
-        let snapshot_live = crate::inference::llama_server::current_serving().is_live();
+        let snapshot_live = crate::inference::serving_state::current_serving().is_live();
         let pass_state = (plan_ready, external_lane, booted, snapshot_live);
         let pass_row_due = match last_pass_row {
             Some((a, b, c, d, at)) => {
@@ -204,7 +204,7 @@ pub(super) async fn run_persona_host(
             // the deadline lapses. On timeout we do NOT spawn (a can't-decode lane
             // is a loud, novel failure — never a silent per-turn 500); we park and
             // retry on the next serving edge, self-healing once the lane recovers.
-            let applied = crate::inference::llama_server::await_ready_serving(
+            let applied = crate::inference::serving_state::await_ready_serving(
                 std::time::Duration::from_secs(120),
             )
             .await;
@@ -320,7 +320,7 @@ pub(super) async fn run_persona_host(
         // watch's `changed()` errs only if the daemon is gone — then there is
         // nothing left to react to.
         if serving_rx.is_none() {
-            serving_rx = crate::inference::llama_server::serving_state_receiver();
+            serving_rx = crate::inference::serving_state::serving_state_receiver();
         }
         // The backoff wake (card 55b808b7): the earliest FUTURE failed-seat deadline as a
         // sleep — re-read after every pass, so attempts noted during THIS pass set the next

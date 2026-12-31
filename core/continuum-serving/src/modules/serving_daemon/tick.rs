@@ -24,7 +24,7 @@ impl ServiceModule for ServingDaemonModule {
         // free functions + adapters read "what's live" as a pointer instead of
         // each probing /v1/models. Set-once (singleton daemon).
         for (seam, installed) in [
-            ("serving state", crate::inference::llama_server::install_serving_state(self.subscribe_serving())),
+            ("serving state", crate::inference::serving_state::install_serving_state(self.subscribe_serving())),
             ("grants", crate::capacity::window_grant::install_grants(self.subscribe_grants())),
             ("grant evaluations", crate::capacity::window_grant::install_evaluations(self.subscribe_evaluations())),
         ] {
