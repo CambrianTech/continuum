@@ -1267,6 +1267,72 @@ the gate), and a gene's generation and the gene block move onto it, deleting `co
 write, the bespoke sweeps and the inferred intent. Owners: Fable (the lifecycle, a mind's stop, the gene block),
 Cormac (a generation as a handover, the trainer's sweeps).
 
+### A dormant stream is placed by its owner's fact, never by age (proposed 2026-12-31; Fable the contract and the M5, Codex the 5090 consumer and the test-session protocol)
+
+What it answers. The store holds one entry per stream (a mind in one activity) and an entry leaves only when a newer
+write replaces it or its history is gone (`preserve.rs` `next_manifest`, `retire`). Every start restores every entry:
+a clone, a mapping, an attach and a parked mind (`driver.rs`, `resume_published`), whether its activity still exists
+or ended weeks ago. Measured 2026-12-31: on the M5 43 preserved streams for 4 residents, 98.5 GiB of K/V files named
+by the manifest and the same 43 cloned into the live directory at every start, 406 checkpoint files (12.1 GiB) and 67
+sealed slabs (25.8 GiB); on the 5090 (Codex) 74 of 86 preserved owners came from 52 camera test rooms and hold 142.21
+of 183.51 GB. A file's age says nothing: each restart rewrites every one of them.
+
+**The fact, and who says it.** A stream's *standing* is typed, latest-wins state its activity's owner publishes, keyed
+by stream: `Open`, `Dormant` (she left the activity, or it ended; it can be opened again), `Released` (its owner ended
+it for good, by an explicit act). No standing published is `Unknown` and is placed as `Open`: absence proves nothing.
+A track that disconnects (a camera closes, a peer drops, a call ends in a room that goes on) is a channel's fact and
+never changes standing. Nothing infers standing from a path, a clock or how long a stream has been quiet.
+
+**The contract, on the block layer's existing owners.**
+1. *Standing changes worth, never existence.* It is an input to the stream's blocks' life beside their reads: a
+   dormant stream's expected read is its owner's measured reopen rate, so the pager ranks it under every open stream
+   of every mind and relief asks it first. No new pool, sweep, threshold or manager, and nothing moves while its
+   volume is inside its budget.
+2. *A stream's forms and what each costs to bring back, declared once:*
+
+   | Form | Remake | Why |
+   |---|---|---|
+   | record, token history, the genes it was computed under and their files, what she learned in work | `Only`, at any standing | her authoritative history and genome; small |
+   | kept points (checkpoints, sealed slabs) | `Rebuild` | already optional for her return ("What a failure costs") |
+   | K/V rows, stream `Open` or `Unknown` | `Only` | as today: a live context is never relief's to take |
+   | K/V rows over spans her tokens reproduce, stream `Dormant` | `Rebuild`, priced at her tokens over the node's measured prefill rate | a prefill under the same genes makes them again |
+   | K/V rows over native rows (a frame, heard audio) | `Only` unless the source block is kept by content key | tokens cannot make them again |
+3. *The ladder for a dormant stream*, least worth first, each rung the one controller's move:
+   restored on touch instead of at every start (her entry stands; a start pays nothing for her); demoted whole to a
+   colder volume where the node has one; her kept points let go; her reproducible K/V let go, so she cools to her
+   tokens. Reopening is the resume that exists, ahead of her step through readiness; a cooled stream's prefill is a
+   typed, counted miss (`DormantRebuilt`, with its tokens and seconds), never a refusal.
+4. *Generations stay atomic.* Letting a form go is a new generation of that stream's entry: the entry naming the forms
+   that remain is published last, and files leave only through the store's one sweep after that publish. A crash at
+   any point leaves the previous generation whole. An entry that can say "cooled to tokens" is a format bump of the
+   manifest with an offline migration, never an upgrade reader.
+5. *Leases through every reader.* A stream's files are taken only under her custody lock, with no pin or transfer in
+   flight and no reader's lease held (a replay, a lesson reading her spans, a copy to another node). A held lease
+   skips the candidate and is counted; relief never waits on it.
+6. *Both ways.* `Dormant` to `Open` promotes her back, and each demotion's outcome (reopened or not, rebuild seconds
+   paid) returns to the residency decision, so a mind who comes back to her rooms keeps them warm.
+7. *`Released` is not in this design's first slices.* Nothing here removes an entry; ending the ability to restore
+   is its owner's explicit act and gets its own review.
+
+**Validators** (seconds, the tiny fixtures, before any runtime change):
+- a start over N entries with M dormant clones, maps and attaches N - M, and touching a dormant one resumes her with
+  tokens equal to the control's;
+- a dormant token-only stream cooled and reopened continues with tokens equal to the uninterrupted control's; one
+  holding native rows refuses cooling, typed, and stays whole;
+- a crash between the cooled write and its publish restores the previous generation whole;
+- a track disconnect on an open stream changes no placement; an `Unknown` stream is never demoted;
+- a reader's lease held: the candidate is skipped and counted;
+- inside budget nothing moves.
+
+**Gates.** The M5 and the 5090: start time and live-directory bytes before and after restore on touch; a replayed day
+of 52 new test rooms drains to budget with every `Only` form intact; each reopen's miss seconds reported.
+
+**Order.** (0) physical bytes per form and standing on both nodes (clones share extents, so file sizes overstate);
+(1) the standing fact and restore on touch, which removes no byte; (2) kept points of dormant streams; (3) cooling to
+tokens, with the format bump. Open, for review before slice 1: whether a prefill under genes that have since learned
+is an acceptable remake (it equals what a fresh mind would compute, not the rows she had), and what the `Dedicated`
+leaf needs beyond what "Every memory, one contract" already gives it.
+
 ## Drives are cache levels: every file is a block (Joel, 2026-12-11)
 
 "Hard drives are levels of cache not a clusterfuck." "Everything that gains in disk space must also lose or drain."
