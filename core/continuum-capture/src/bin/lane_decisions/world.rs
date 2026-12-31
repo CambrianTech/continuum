@@ -76,6 +76,9 @@ struct Recorded {
     /// recorded window's start (since the record's), the median of its steps' actual over predicted engine time.
     /// A step in the world costs its fitted cost times the drift of the window it falls in.
     drift: Vec<(Duration, f64)>,
+    /// What was sent to some of the streams from outside, and the rule their arrivals are read by (`--long-turn`):
+    /// none is the record alone.
+    watch: Option<super::stimuli::Scenario>,
 }
 
 /// Each window's drift: its steps' engine time over what the whole-record fits predict for them, the median.
@@ -123,6 +126,21 @@ impl Recorded {
     /// The drift at `at` in the world's time: the last recorded window begun by then (1 before any).
     fn drift_at(&self, at: Duration) -> f64 {
         self.drift.iter().take_while(|(from, _)| *from <= at).last().map_or(1.0, |&(_, ratio)| ratio) // map_or: before the first window, the fits as they are
+    }
+
+    /// When `mind`'s next turn is ready: when it arrived in the record, or when she is free if that is later (she cannot
+    /// start it sooner): observed arrivals preserved (chaining think times onto the world's own ends drifted 30 min).
+    /// A watched stream's arrival is its scenario's to say (`stimuli::Scenario::ready`).
+    fn ready(&self, mind: PersonaId, standing: super::stimuli::Standing) -> Duration {
+        match &self.watch {
+            Some(scenario) => scenario.ready(mind, standing),
+            None => standing.recorded.max(standing.free),
+        }
+    }
+
+    /// Whether `mind` is a stream things were sent to: only its step boundaries are kept.
+    fn watches(&self, mind: PersonaId) -> bool {
+        self.watch.as_ref().is_some_and(|scenario| scenario.watches(mind))
     }
 }
 
@@ -367,6 +385,7 @@ fn record(windows: &[&Window]) -> Recorded {
         gaps,
         batch: batch.into_iter().filter_map(|(width, v)| median(&v).map(|m| (width, seconds(m)))).collect(),
         switch_in,
+        watch: None,
     }
 }
 
@@ -401,6 +420,10 @@ struct Result {
     open: usize,
     /// Each bounded mind's own account, so a total cannot hide one starved resident (Codex, 2026-12-12).
     minds: HashMap<PersonaId, Resident>,
+    /// Every finished turn's first step and end, and each watched stream's step boundaries, in the world's time:
+    /// what `stimuli::report` reads a thing sent against.
+    spans: Vec<super::stimuli::Span>,
+    boundaries: Vec<(PersonaId, Duration)>,
 }
 
 /// One bounded mind's account in a run: her turns finished, the longest she waited before her turn's first step, and the
@@ -435,7 +458,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
     // in one order every run: the map's order is per process, and the lane breaks ties by slot, so an unordered offer made runs of one policy differ by 2x
     let minds: Vec<PersonaId> = { let mut minds: Vec<PersonaId> = recorded.turns.keys().copied().collect(); minds.sort(); minds };
     let mut next_turn: HashMap<PersonaId, usize> = minds.iter().map(|m| (*m, 0)).collect();
-    let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.turns[m][0].ready_at })).collect();
+    let mut state: HashMap<PersonaId, State> = minds.iter().map(|m| (*m, State::Thinking { until: recorded.ready(*m, super::stimuli::Standing { recorded: recorded.turns[m][0].ready_at, last_began: None, free: Duration::ZERO }) })).collect();
+    // each mind's current turn's first step, in the world's time
+    let mut first_step: HashMap<PersonaId, Duration> = HashMap::new();
     let mut active: Option<PersonaId> = None;
     // the active mind's service since her bind, as the engine records it (`PersonaEngine::holding`): her tenure
     let mut served = Duration::ZERO;
@@ -574,6 +599,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             }
             if !started {
                 core.observe(Observation::Reused { mind: *mind, reused: turn.at, prompt: turn.at + turn.prompt });
+                first_step.insert(*mind, now);
             }
             let (tokens, prefill, took) = if prompt_left > 0 && width == 1 {
                 let limit = step.rows.map_or(most.get(), |rows| most.get().min(rows.get().into())); // map_or: no limit is the whole batch
@@ -614,6 +640,9 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             // the work after binding, including any rebuild. Wall time still includes both.
             took_total = took_total.max(took + transfer);
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
+            if recorded.watches(*mind) {
+                out.boundaries.push((*mind, now + took + transfer));
+            }
             if prompt_left == 0 && decode_left == 0 {
                 core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
                 if turn.urgency.wait_bound().is_some() {
@@ -623,9 +652,12 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 let index = next_turn[mind] + 1;
                 next_turn.insert(*mind, index);
                 let next = recorded.turns[mind].get(index).copied();
-                // her next turn arrives when it did in the record, or when this one ends if that is later (she cannot start it
-                // sooner): observed arrivals preserved (chaining think times onto the world's own ends drifted 30 min)
-                state.insert(*mind, match next { Some(next) => State::Thinking { until: next.ready_at.max(now + took_total) }, None => State::Done });
+                let ended = now + took_total;
+                let stepped_at = first_step.remove(mind);
+                if let Some(first_step) = stepped_at {
+                    out.spans.push(super::stimuli::Span { stream: *mind, first_step, ended });
+                }
+                state.insert(*mind, match next { Some(next) => State::Thinking { until: recorded.ready(*mind, super::stimuli::Standing { recorded: next.ready_at, last_began: stepped_at, free: ended }) }, None => State::Done });
                 if active == Some(*mind) {
                     active = None;
                 }
@@ -711,6 +743,43 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
             println!("    {mind:?}: {} turns finished, first step after at most {:.1} s, worst wait {:.1} s", resident.finished, resident.first_step.as_secs_f64(), resident.worst_wait.as_secs_f64());
         }
     }
+}
+
+/// The long-turn replay (`--long-turn`): the record's world run twice, once with a watched stream's turns arriving as
+/// the node ran them and once as soon as something new was sent to it, and what became of each thing sent in each.
+/// Every recorded turn replays once under both rules with its own prompt and decode tokens: only arrivals differ.
+/// `false` when this record is not the run the scenario was sent in.
+pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool {
+    let mut recorded = record(windows);
+    let anchor = |prefix: &str| {
+        let (stream, turns) = recorded.turns.iter().find(|(stream, _)| stream.0.to_string().starts_with(prefix))?;
+        let longest = turns.iter().max_by_key(|turn| turn.decode)?;
+        Some(super::stimuli::Anchor { stream: *stream, ready_at: longest.ready_at, decoded: longest.decode })
+    };
+    let Some(scenario) = super::stimuli::m5_camera_run(anchor) else { return false };
+    let Some(most) = NonZeroU64::new(2048) else { return false };
+    for arrival in [super::stimuli::Arrival::Recorded, super::stimuli::Arrival::PerActivity] {
+        recorded.watch = Some(super::stimuli::Scenario { arrival, watched: scenario.watched.to_vec() });
+        let Some(mut result) = run(&recorded, costs, "linear-ucb", span, most, false) else {
+            println!("  {arrival:?}: could not run");
+            continue;
+        };
+        result.turns.sort();
+        let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
+        println!(
+            "  {arrival:?}: {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps, {:.1} s of transfers; worst bounded wait {:.1} s; busy {:.0} s",
+            result.turns.len(), result.open, q(0.5), q(0.9), result.swaps, result.transfer.as_secs_f64(), result.worst_wait.as_secs_f64(), result.busy.as_secs_f64()
+        );
+        let mut minds: Vec<_> = result.minds.iter().collect();
+        minds.sort_by_key(|(mind, _)| **mind);
+        for (mind, resident) in minds {
+            println!("    {}: {} turns finished, first step after at most {:.1} s, worst wait {:.1} s", mind.0, resident.finished, resident.first_step.as_secs_f64(), resident.worst_wait.as_secs_f64());
+        }
+        if let Some(watch) = &recorded.watch {
+            super::stimuli::report(watch, &result.spans, &result.boundaries);
+        }
+    }
+    true
 }
 
 #[cfg(test)]
