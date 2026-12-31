@@ -156,6 +156,37 @@ async fn another_citizens_act_receipt_does_not_end_her_sleep() {
     assert!(kimi.calling_now().is_some(), "a line said to the room reaches her");
 }
 
+// what this catches: a line two other parties address to each other ending her sleep (the M5 on bbd2633ad7,
+// 2026-12-31: 51 of 63 wakes with nothing said to her followed such a line; every addressed line two agents exchanged
+// in the main room woke four residents). She overhears it: it is not news. The same sender naming her, addressing
+// her, or speaking to the room still reaches her, and so does a person whoever they address.
+#[tokio::test]
+async fn what_two_others_say_to_each_other_does_not_end_her_sleep() {
+    let me = Uuid::from_u128(0x52); // her own id: minds are one per id in a process
+    let to = |peer: Uuid, mut line: TranscriptEvent| {
+        line.target = airc_core::MentionTarget::Peer(PeerId::from_uuid(peer));
+        line
+    };
+    let kimi = Kimi::start(me);
+    let asleep = || Sensed::TurnEnded(crate::persona::perception_region::TurnEnd::Slept);
+    kimi.tell(asleep()).await;
+    kimi.settled().await;
+
+    kimi.tell(heard(to(CARD, speech(ROOM_A, PEER, "your head is reviewed")), 1)).await;
+    kimi.settled().await;
+    assert_eq!(kimi.calling_now(), None, "said to another party: overheard, not a call");
+
+    kimi.tell(heard(to(CARD, speech(ROOM_A, HUMAN, "is it done?")), 2)).await;
+    kimi.settled().await;
+    assert!(kimi.calling_now().is_some(), "a person's line is hers to hear, whoever it names");
+
+    kimi.tell(asleep()).await;
+    kimi.settled().await;
+    kimi.tell(heard(to(me, speech(ROOM_A, PEER, "can you look?")), 3)).await;
+    kimi.settled().await;
+    assert!(kimi.calling_now().is_some(), "said to her: it calls her");
+}
+
 // what this catches: the one feed's contract, now on her senses worker. A line in a room she is
 // not in reaches nothing; a human's line in her room calls her (Addressed); a typed PASS on her
 // held card from another peer is a board change that calls her (the 2026-10-04 defect: a PASS

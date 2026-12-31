@@ -14,7 +14,7 @@ use crate::cognition::room::feed::{Arrival, Fed};
 use crate::cognition::room::thread::{Threaded, THREADED};
 use crate::cognition::attention::{AttentionDial, Continuation};
 use crate::cognition::conversation::persona_identity::PersonaIdentity;
-use crate::cognition::conversation::salience::SpeechLine;
+use crate::cognition::conversation::salience::{Said, SpeechLine};
 use super::Calling;
 use continuum_live::media::{noticing::CameraSignal, openings::{Openings, OPENED}};
 use continuum_flow::dataflow::Snapshot;
@@ -262,10 +262,16 @@ impl Senses {
             Fed::Speech => {
                 let line = SpeechLine::from_event_for(event, &self.identity);
                 // Who is human is the one directory's fact, asked of a speaker once per its change.
-                if self.is_human(line.sender) {
+                let human = self.is_human(line.sender);
+                if human {
                     self.region.note_human(line.sender);
                 }
-                self.region.observe_speech(room, line, now);
+                // What two other parties say to each other she overhears: it is in the transcript she reads
+                // (admitted below), and it is not a call on her, so it does not end a sleep she chose. A person's
+                // line is always hers to hear, whoever it names.
+                if human || line.said != Said::ToAnother {
+                    self.region.observe_speech(room, line, now);
+                }
             }
             Fed::Board(change) => {
                 // Which cards are hers moves with the same facts she hears: hers when she claimed,

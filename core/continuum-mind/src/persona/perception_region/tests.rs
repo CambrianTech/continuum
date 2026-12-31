@@ -1,7 +1,7 @@
 #![cfg(test)]
 
 use super::*;
-use crate::cognition::conversation::salience::{Expectation, ExpectedVerdict, ObservedVerdict, SalienceReason};
+use crate::cognition::conversation::salience::{Expectation, ExpectedVerdict, ObservedVerdict, Said, SalienceReason};
 
 const ME: Uuid = Uuid::from_u128(0x1);
 const PEER: Uuid = Uuid::from_u128(0x2);
@@ -335,7 +335,7 @@ fn an_unperceived_view_holds_a_count_of_lines_and_the_newest_change_of_each_kind
     let mut r = PerceptionRegion::boot(PeerId::from_uuid(ME), dir.path(), 1_000);
     r.join(A, "a");
     for i in 0..1_000 {
-        r.observe_speech(A, SpeechLine { sender: Uuid::new_v4(), addressed_to_me: false, occurred_at_ms: 1_000 + i }, 2_000 + i);
+        r.observe_speech(A, SpeechLine { sender: Uuid::new_v4(), said: Said::ToRoom, occurred_at_ms: 1_000 + i }, 2_000 + i);
     }
     let card = Uuid::from_u128(0xCA7D);
     let review = BoardChange::Reviewed { card_id: card, outcome: ObservedVerdict::Passed, reviewer: PEER, review: Uuid::from_u128(1) };

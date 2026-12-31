@@ -175,12 +175,36 @@ pub struct Me<'a> {
     pub reviews_of_mine: &'a [Uuid],
 }
 
+/// Who a spoken line was said to, from its typed target and her name in it: decided once, where the line is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Said {
+    /// Its target is her, or it names her.
+    ToHer,
+    /// Said to everyone in the room.
+    ToRoom,
+    /// Its target is one other party and it does not name her: she overhears it. It is in the room's transcript
+    /// for her to read; it is not a call on her (the M5, 2026-12-31: every addressed line two agents exchanged in
+    /// the main room ended four residents' sleep, 51 of 63 such wakes in 140 minutes).
+    ToAnother,
+}
+
+impl Said {
+    fn of(target: &MentionTarget, me: Uuid, named: bool) -> Self {
+        match target {
+            _ if named => Self::ToHer,
+            MentionTarget::Peer(peer) if peer.as_uuid() == me => Self::ToHer,
+            MentionTarget::Peer(_) => Self::ToAnother,
+            MentionTarget::All | MentionTarget::Room(_) => Self::ToRoom,
+        }
+    }
+}
+
 /// One spoken line above her cursor, reduced to what salience needs. Built once
 /// at the core's single inbound seam (the one feed into her senses), never from a digest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SpeechLine {
     pub sender: Uuid,
-    pub addressed_to_me: bool,
+    pub said: Said,
     /// 0 = untimed (never "now").
     pub occurred_at_ms: u64,
 }
@@ -189,7 +213,7 @@ impl SpeechLine {
     pub fn from_event(event: &airc_core::TranscriptEvent, me: PeerId) -> Self {
         Self {
             sender: event.peer_id.as_uuid(),
-            addressed_to_me: matches!(event.target, MentionTarget::Peer(p) if p == me),
+            said: Said::of(&event.target, me.as_uuid(), false),
             occurred_at_ms: event.occurred_at_ms,
         }
     }
@@ -203,11 +227,10 @@ impl SpeechLine {
         event: &airc_core::TranscriptEvent,
         me: &super::persona_identity::PersonaIdentity,
     ) -> Self {
-        let typed = matches!(event.target, MentionTarget::Peer(p) if p.as_uuid() == me.id);
         let named = event.body.as_ref().and_then(|b| b.as_text()).is_some_and(|t| me.mentions(t));
         Self {
             sender: event.peer_id.as_uuid(),
-            addressed_to_me: typed || named,
+            said: Said::of(&event.target, me.id, named),
             occurred_at_ms: event.occurred_at_ms,
         }
     }
@@ -239,7 +262,7 @@ pub fn salience(
         if s.level < SalienceLevel::Notable {
             s.level = SalienceLevel::Notable;
         }
-        if line.addressed_to_me {
+        if line.said == Said::ToHer {
             s.raise(SalienceLevel::Addressed, SalienceReason::MentionedMe { by: sender });
         }
         if me.humans.contains(&sender) {
@@ -324,7 +347,7 @@ mod tests {
     use super::*;
 
     fn element(from: Uuid, target: MentionTarget, _text: &str) -> SpeechLine {
-        SpeechLine { sender: from, addressed_to_me: matches!(target, MentionTarget::Peer(p) if p == PeerId::from_uuid(ME)), occurred_at_ms: 1_000 }
+        SpeechLine { sender: from, said: Said::of(&target, ME, false), occurred_at_ms: 1_000 }
     }
 
     const ME: Uuid = Uuid::from_u128(0x1);
@@ -417,7 +440,7 @@ mod tests {
         assert_eq!(level(&[BoardChange::Opened { card_id: review, by: PEER, reviews: Some(CARD) }], &held).level, SalienceLevel::Notable, "a review of her own card is not hers to give");
         assert_eq!(level(&[BoardChange::Opened { card_id: review, by: ME, reviews: Some(theirs) }], &held).level, SalienceLevel::Quiet, "her own act's echo");
         assert_eq!(level(&[BoardChange::Settled { card_id: CARD, by: PEER }], &held).level, SalienceLevel::Addressed, "her card merged under her");
-        let own_words = [SpeechLine { sender: ME, addressed_to_me: false, occurred_at_ms: 1_000 }];
+        let own_words = [SpeechLine { sender: ME, said: Said::ToRoom, occurred_at_ms: 1_000 }];
         assert_eq!(salience(&ActivityDelta { speech: &own_words, board: &[] }, &me(&[], &held), None, 0).level, SalienceLevel::Quiet, "her own words never wake her");
     }
 }
