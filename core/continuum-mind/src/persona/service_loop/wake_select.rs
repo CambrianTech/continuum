@@ -271,12 +271,8 @@ pub(super) fn quiesce_gate(opts: &ServeOptions, wake: &Wake) -> LoopStep {
             // Her mind's wake arm is disabled while quiesced, so what calls her stays unread
             // in her senses' state and is read at her first wake after the lease drops.
             Wake::Mind { .. } | Wake::Idle => return LoopStep::Continue,
-            Wake::Msg(_) | Wake::Retry(_) => continuum_base::probe!(
-                class = "persona.quiesced.directed_served",
-                "quiesced citizen serving an inbound turn — leases suspend wandering, never reachability"
-            ),
-            // Stop falls through to the arm below.
-            Wake::Stop => {}
+            // A lease leaves directed work and stop reachable.
+            Wake::Msg(_) | Wake::Retry(_) | Wake::Stop => {}
         }
     }
     LoopStep::Proceed

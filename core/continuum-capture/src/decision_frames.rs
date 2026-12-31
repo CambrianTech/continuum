@@ -734,8 +734,8 @@ mod tests {
             stream: mind(2).mind, request: lane::Request([3; 16]), at: 37, phase: lane::StepPhase::Decode,
             applied: 1, emitted: 1, bound: false, end: lane::StepEnd::Continues,
         };
-        let outcome = lane::Outcome { members: vec![member], tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
-        assert!(decider.outcome(a, outcome.clone()).is_some());
+        let outcome = || lane::Outcome { members: vec![member], tokens: Measured::Value(1), engine: Duration::from_millis(25), waited: lane::Waited::Bounded { wait: Duration::from_millis(400), bound: Urgency::act_bound() }, switching: Duration::ZERO, served: Measured::Value(0.01) };
+        assert!(decider.outcome(a, outcome()).is_some());
         frames.0.seal(Instant::now());
 
         let foreign = DecisionFrames::new(Delivery::inline(crate::capture::fixture_class(dir.path())), owner, hour());
@@ -750,7 +750,7 @@ mod tests {
         let [window] = session.windows.as_slice() else { panic!("one window") };
         assert!(window.replayable());
         let standings = at_cutoff(window.events.iter().map(|(at, event)| (*at, event)), window.cutoff());
-        assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome && issue.policy.name == lane::SERVING), "{standings:?}");
+        assert!(matches!(standings.as_slice(), [(_, Standing::Terminal(issue, back)), (_, Standing::Pending(_))] if issue.situation == warm && **back == outcome() && issue.policy.name == lane::SERVING), "{standings:?}");
         let mut sizes = Vec::new();
         crate::capture_log::scan(&class.owned_by(owner), |_, frame| if let Some(run) = frame.runs.first() { sizes.push((frame.kind, run.len())) }).expect("test: the log scans"); // expect: written above
         // A layout change inside a session invalidates even its earlier sealed window.

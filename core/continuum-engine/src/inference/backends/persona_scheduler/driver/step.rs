@@ -4,6 +4,11 @@ use super::*;
 use continuum_sage::decide::cases::lane::{Member, Request, StepPhase};
 
 impl Turn {
+    /// Credit the confirmed device write before any later sampling or bookkeeping failure.
+    pub(super) fn landed_rows(&mut self, rows: usize) {
+        if let Some(member) = &mut self.spent.service { member.applied = rows as u64; }
+    }
+
     /// Take the entry position before sampling, rollback or completion changes the turn.
     pub(super) fn entering(&mut self, bound: bool) {
         let (phase, at) = match self.phase {
@@ -104,9 +109,6 @@ impl Driver<'_, '_> {
             (Some(from), Phase::Decoding { .. }) => turn.rows.saturating_sub(from),
             (Some(_), Phase::Waiting) | (None, _) => usize::from(decoding && advanced.is_ok()),
         };
-        if let Some(member) = &mut turn.spent.service {
-            if !decoding && advanced.is_ok() { member.applied = tokens as u64; }
-        }
         self.record_swaps(); // the moves before this step reach the lane first: a switched step is priced against them
         self.lane.observe(Observation::Stepped { mind: turn.id, took, tokens: tokens as u64, at: at as u64, prefill: !decoding, switched });
         self.watch_compute(&super::compute_watch::Landed { mind: turn.id, work: if decoding { Work::Decode } else { Work::Prefill }, tokens: tokens as u64, at: at as u64, switched });
@@ -114,7 +116,7 @@ impl Driver<'_, '_> {
             self.lane.observe(Observation::TurnEnded { mind: turn.id, decoded: *tokens_generated as u64 });
             if let Some(account) = self.engine.tier().device_account() {
                 self.cost.reported(&self.model_id, account.context, account.compute);
-                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", allocated = account.allocated, context = account.context, compute = account.compute, kept_graphs = self.engine.tier().kept_graph_bytes(), bound = self.bound() as u64, at_tokens = at as u64,
+                continuum_base::probe!(class = "persona.engine.device_account", at = "turn_end", unassigned_members = self.lane.unassigned_members(), allocated = account.allocated, context = account.context, compute = account.compute, kept_graphs = self.engine.tier().kept_graph_bytes(), bound = self.bound() as u64, at_tokens = at as u64,
                     working_set = account.working_set, beyond = account.allocated.saturating_sub(account.model + account.context + account.compute),
                     "the device at a turn's end: what it holds beyond this engine's own model, context and compute");
             }
@@ -332,6 +334,7 @@ impl Driver<'_, '_> {
         self.tell_pager(continuum_persona_llama::kv_pager::KvAct::Grew); // her pages grew by the chunk: the room is read again
         if !last {
             self.engine.settle()?;
+            turn.landed_rows(len);
             let labelled = match beside {
                 Some((learns, labelled, begins)) => {
                     let again = Step { tokens: Tokens::Span { of: Arc::clone(&turn.prompt), from: pos, to: end }, from, logits_at_end: false, genes: Arc::clone(&turn.genes), learns: Some(learns) };
@@ -342,10 +345,12 @@ impl Driver<'_, '_> {
             return self.chunk_landed(turn, pos, end, labelled, stepping.elapsed());
         }
         let at = i32::try_from(len - 1).map_err(|_| TurnError::TooLong)?;
-        let token = self.engine.tier().sample(&mut turn.req.sampler, at)?;
+        let token = self.engine.tier().sample(&mut turn.req.sampler, at);
         // reading her logits waited for the chunk; settling here credits it as her service (it returns at once).
         // Without it the chunk that ends her prompt, the largest step she takes, counted for none of her tenure.
         self.engine.settle()?;
+        turn.landed_rows(len);
+        let token = token?;
         if let Some(hers) = turn.req.stream.resident() {
             self.in_work_stepped(hers, u32::try_from(len).map_err(|_| TurnError::TooLong)?, labelled, stepping.elapsed());
         }
@@ -396,7 +401,7 @@ impl Driver<'_, '_> {
         let landing = Instant::now();
         self.engine.settle()?;
         turn.spent.gpu += landing.elapsed();
-        if let Some(member) = &mut turn.spent.service { member.applied = 1; }
+        turn.landed_rows(1);
         self.after_decode(turn, pos, generated)
     }
 

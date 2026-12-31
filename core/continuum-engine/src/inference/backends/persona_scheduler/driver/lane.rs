@@ -261,6 +261,10 @@ impl Lanes {
         Some((self.core.depth_cost()?, write))
     }
 
+    pub(super) fn unassigned_members(&self) -> u64 {
+        self.core.unassigned_members()
+    }
+
     /// The engine's frame: steps taken in this incarnation, as the lane's history counts them.
     pub(super) fn frame(&self) -> u64 {
         self.core.frame()

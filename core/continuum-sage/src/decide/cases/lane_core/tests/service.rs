@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn physical_service_belongs_to_the_closed_step_even_after_slot_reuse() {
     let policy = lane::algorithms::<u8>()
-        .expect("lane policies")
+        .expect("lane policies") // expect: the fixture uses the compiled registry
         .create(lane::SERVING)
         .expect("serving lane"); // expect: registry entries
     let mut core = LaneCore::new(Decider::new(policy, std::num::NonZeroUsize::MIN));
@@ -17,6 +17,8 @@ fn physical_service_belongs_to_the_closed_step_even_after_slot_reuse() {
         bound: false,
         end: lane::StepEnd::Continues,
     };
+    core.member(member(9));
+    assert_eq!(core.unassigned_members(), 1);
     let mut previous = None;
     for peer in [2, 3] {
         stepped(&mut core, want(1), u64::from(peer) * 10, 0);
@@ -35,5 +37,6 @@ fn physical_service_belongs_to_the_closed_step_even_after_slot_reuse() {
             assert_eq!(allocation, old);
         }
         previous = Some(allocation);
+        assert_eq!(core.unassigned_members(), 1);
     }
 }

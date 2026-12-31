@@ -151,8 +151,10 @@ pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     history: LaneHistory<K>,
     situation: Situation<K>,
     open: Option<Open>,
-    /// Tokens the Core moved since the open decision: its outcome's throughput.
     members: Vec<lane::Member<K>>,
+    /// Physical participants without an open decision, cumulative for this incarnation.
+    unassigned: u64,
+    /// Tokens the Core moved since the open decision: its outcome's throughput.
     moved: u64,
     /// Of the time since the open decision, what bringing a mind in took.
     switching: Duration,
@@ -182,6 +184,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
             history: LaneHistory::new(Views::default()),
             situation: Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
             open: None,
+            unassigned: 0,
             members: Vec::new(), // cold: created with the lane, each closed slot returns its buffer on reuse
             moved: 0,
             switching: Duration::ZERO,
@@ -345,7 +348,15 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
 
     /// One participant in this physical step, including zero progress.
     pub fn member(&mut self, member: lane::Member<K>) {
-        if self.open.is_some() { self.members.push(member); }
+        if self.open.is_some() {
+            self.members.push(member);
+        } else {
+            self.unassigned += 1;
+        }
+    }
+
+    pub fn unassigned_members(&self) -> u64 {
+        self.unassigned
     }
 
     /// A new step's offer begins: no mind offered yet.
@@ -554,7 +565,6 @@ mod tests {
             since[lead] = now;
             on = Some(lead);
         }
-        eprintln!("acts={acts} visits={visits:?} decoded={tokens:?} worst={worst:?}");
         (visits, tokens, worst)
     }
 

@@ -222,10 +222,10 @@ fn the_lane_forces_an_overdue_mind_and_offers_batches_only_as_wide_as_the_core()
     // the record ring, on one stream (where continuing is offered): what it keeps is the point, not the batch
     let steady = lane::Situation { batch_width: 1, ..open.clone() };
     let mut decider: Decider<Lane<u8>> = Decider::new(Box::new(Baseline), capacity(4));
-    let step = lane::Outcome { members: Vec::new(), tokens: Measured::Value(1), engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(20), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
+    let step = || lane::Outcome { members: Vec::new(), tokens: Measured::Value(1), engine: Duration::from_millis(26), waited: lane::Waited::Bounded { wait: Duration::from_millis(20), bound: Duration::from_secs(1) }, switching: Duration::ZERO, served: Measured::Unmeasured };
     for _ in 0..16 {
         let Decided::Act(id, lane::Action::Continue) = decider.decide(&steady, &read(1)) else { panic!("test: the baseline continues") };
-        assert!(decider.outcome(id, step.clone()).is_some(), "each step's outcome closes its record");
+        assert!(decider.outcome(id, step()).is_some(), "each step's outcome closes its record");
     }
     assert_eq!(decider.records().count(), 4, "the ring keeps what it declared");
 }
