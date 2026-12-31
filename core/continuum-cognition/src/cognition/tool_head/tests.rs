@@ -47,11 +47,11 @@ fn the_head_changes_only_at_a_turnover_and_to_the_head_that_was_reserved() {
     let here = room.map(ActivityId);
     let next = head.next(at(6), here, 10_000, &cost()).expect("a call to learn from");
     assert!(names(&next, &vocab()).contains(&FINDER.to_owned()), "the finder is always held");
-    assert_eq!(head.held(here), None, "nothing is adopted before a turnover");
+    assert_eq!(head.hold_at(at(9), here).head, None, "nothing is adopted before a turnover");
     head.note(at(7), room, &verbs(&["code/read"]), &[], "code/read(file_path=b.rs)");
-    assert_eq!(head.held(here), None, "an act inside the epoch never moves the head");
+    assert_eq!(head.hold_at(at(9), here).head, None, "an act inside the epoch never moves the head");
     head.turn_over(at(8), here, Some(&names(&next, &vocab())[..]));
-    assert_eq!(head.held(here), Some(names(&next, &vocab())));
+    assert_eq!(head.hold_at(at(9), here).head, Some(names(&next, &vocab())));
 }
 
 // what this catches: a verb found with commands/help not becoming callable for the rest of the
@@ -64,9 +64,9 @@ fn a_found_verb_is_loaded_until_the_epoch_ends() {
     let held = HeadSet::of(&vocab, vec![vocab.id("commands/help").expect("listed"), vocab.id("code/read").expect("listed")]);
     head.turn_over(at(0), None, Some(&names(&held, &vocab)[..]));
     head.note(at(1), None, &verbs(&["commands/help"]), &verbs(&["web/fetch", "code/read"]), "commands/help(name=web/fetch)");
-    assert_eq!(head.loaded(None), verbs(&["web/fetch"]));
+    assert_eq!(head.hold_at(at(9), None).tail, verbs(&["web/fetch"]));
     head.turn_over(at(2), None, Some(&names(&held, &vocab)[..]));
-    assert!(head.loaded(None).is_empty());
+    assert!(head.hold_at(at(9), None).tail.is_empty());
 }
 
 // what this catches: the miss/waste receipt counting a verb she called twice as two finds, or
@@ -130,15 +130,15 @@ fn a_turnover_changes_only_its_own_activitys_hold() {
     // A turns over twice while she is away from B
     head.turn_over(at(2), a, Some(&reads[..]));
     head.turn_over(at(3), a, Some(&reads[..]));
-    assert_eq!(head.loaded(b), verbs(&["web/fetch"]), "what B loaded rides B's tail until B turns");
-    assert!(head.any_unmet(b, |unmet| *unmet == lacked), "the field B's call lacked is still B's to judge");
-    assert_eq!(head.held(b).as_deref(), Some(&edits[..]), "B holds the head B adopted");
-    assert!(head.loaded(a).is_empty() && !head.any_unmet(a, |_| true), "A's own turnover cleared A's tail, and B's refusal was never A's");
+    assert_eq!(head.hold_at(at(9), b).tail, verbs(&["web/fetch"]), "what B loaded rides B's tail until B turns");
+    assert!(head.hold_at(at(9), b).any_unmet(|unmet| *unmet == lacked), "the field B's call lacked is still B's to judge");
+    assert_eq!(head.hold_at(at(9), b).head.as_deref(), Some(&edits[..]), "B holds the head B adopted");
+    assert!(head.hold_at(at(9), a).tail.is_empty() && !head.hold_at(at(9), a).any_unmet(|_| true), "A's own turnover cleared A's tail, and B's refusal was never A's");
     // B turns: its tail and its refusal end with its epoch, and A is as she left it
     head.load(at(3), a, &verbs(&["web/fetch"]));
     head.turn_over(at(4), b, Some(&edits[..]));
-    assert!(head.loaded(b).is_empty() && !head.any_unmet(b, |_| true));
-    assert_eq!((head.held(a).as_deref(), head.loaded(a)), (Some(&reads[..]), verbs(&["web/fetch"])), "her return to A finds A's hold");
+    assert!(head.hold_at(at(9), b).tail.is_empty() && !head.hold_at(at(9), b).any_unmet(|_| true));
+    assert_eq!((head.hold_at(at(9), a).head.as_deref(), head.hold_at(at(9), a).tail), (Some(&reads[..]), verbs(&["web/fetch"])), "her return to A finds A's hold");
 }
 
 // what this catches: a turnover adopting the head another activity's later act reserved (one slot, overwritten by
@@ -157,10 +157,10 @@ fn a_turnover_adopts_the_head_its_own_activitys_act_reserved() {
     let for_b = head.next(at(7), b, 10_000, &cost()).expect("a call to learn from");
     assert_ne!(names(&for_a, &vocab()), names(&for_b, &vocab()), "fixture: the two reservations differ");
     head.turn_over_reserved(at(8), a);
-    assert_eq!(head.held(a), Some(names(&for_a, &vocab())), "A adopts what A's act reserved");
-    assert_eq!(head.held(b), None, "B adopts nothing until B's own view turns over");
+    assert_eq!(head.hold_at(at(9), a).head, Some(names(&for_a, &vocab())), "A adopts what A's act reserved");
+    assert_eq!(head.hold_at(at(9), b).head, None, "B adopts nothing until B's own view turns over");
     head.turn_over_reserved(at(9), b);
-    assert_eq!(head.held(b), Some(names(&for_b, &vocab())), "B's reservation waited for B");
+    assert_eq!(head.hold_at(at(9), b).head, Some(names(&for_b, &vocab())), "B's reservation waited for B");
 }
 
 // what this catches: learning split by activity (what she learns in one room not ranking a verb in another), an
@@ -231,7 +231,7 @@ fn a_reservation_survives_her_vocabulary_being_rebuilt() {
     head.set_vocabulary(Vocabulary::new(vec![schema("web/fetch"), schema("commands/help")]).expect("small vocabulary"));
     head.note(at(7), b.map(|b| b.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=y)");
     head.turn_over_reserved(at(8), a);
-    let held = head.held(a).expect("A adopted its reservation");
+    let held = head.hold_at(at(9), a).head.expect("A adopted its reservation");
     assert!(held.contains(&"web/fetch".to_owned()) && held.contains(&FINDER.to_owned()), "the verbs she still has, by name: {held:?}");
     assert!(held.iter().all(|verb| verb == "web/fetch" || verb == FINDER), "a verb her tool set lost is not held: {held:?}");
 }
@@ -252,7 +252,7 @@ fn an_activity_she_left_long_ago_gives_up_its_hold() {
     let state = head.snapshot();
     assert_eq!(state.holds.iter().map(|hold| hold.activity).collect::<Vec<_>>(), [a], "B's hold went with its last call");
     assert!(state.epochs.iter().all(|start| start.activity == a), "and its epochs");
-    assert_eq!(head.held(a), Some(reads), "the activity she is in keeps its hold");
+    assert_eq!(head.hold_at(much_later, a).head, Some(reads), "the activity she is in keeps its hold");
 }
 
 // what this catches: an activity's reservation or refused field kept apart from its hold, so they outlive it: a
@@ -272,7 +272,7 @@ fn an_activity_she_returns_to_after_the_horizon_starts_as_a_first_visit() {
     assert!(head.snapshot().holds.iter().all(|hold| hold.activity == b), "B's act alone retired A: no turnover was needed");
     // her return to A turns over at once: nothing from before she left is adopted
     head.turn_over_reserved(much_later, a);
-    assert_eq!((head.held(a), head.loaded(a), head.any_unmet(a, |_| true)), (None, Vec::new(), false), "a first visit: static surface, empty tail, nothing refused");
+    assert_eq!((head.hold_at(much_later, a).head, head.hold_at(much_later, a).tail, head.hold_at(much_later, a).any_unmet(|_| true)), (None, Vec::new(), false), "a first visit: static surface, empty tail, nothing refused");
 }
 
 // what this catches: an activity dated by nothing: one refusal or one loaded verb there, no call, act or turnover
@@ -285,10 +285,28 @@ fn an_activity_she_left_before_her_first_call_there_is_dated_by_her_first_touch(
     let lacked = Unmet { verb: "work/note".into(), field: "type".into() };
     head.refused_for(at(1), a, &lacked);
     head.note(at(2), b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=b.rs)");
-    assert!(head.any_unmet(a, |unmet| *unmet == lacked), "B's act a minute later leaves A's refusal for A's next act");
+    assert!(head.hold_at(at(9), a).any_unmet(|unmet| *unmet == lacked), "B's act a minute later leaves A's refusal for A's next act");
     let much_later = EpochMs::from_millis(at(0).millis() + 5 * LONG_HALF_LIFE_MS);
     head.note(much_later, b.map(|b| b.0), &verbs(&["code/edit"]), &[], "code/edit(file_path=b.rs)");
-    assert!(!head.any_unmet(a, |_| true) && head.snapshot().holds.iter().all(|hold| hold.activity == b), "past the horizon A is gone whole");
+    assert!(!head.hold_at(much_later, a).any_unmet(|_| true) && head.snapshot().holds.iter().all(|hold| hold.activity == b), "past the horizon A is gone whole");
+}
+
+// what this catches: a read that does not retire: she comes back to an activity past the horizon and nothing else
+// has touched her head (no call, no reservation because her act cost is unmeasured, no turnover), so the first
+// surface built for her there is the head and tail of months ago.
+#[test]
+fn her_first_read_on_return_is_a_first_visits_with_nothing_else_touching_her_head() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, _, reads, _) = two_activities();
+    head.turn_over(at(0), a, Some(&reads[..]));
+    head.note(at(1), a.map(|a| a.0), &verbs(&["commands/help"]), &verbs(&["web/fetch"]), "commands/help(name=web/fetch)");
+    head.refused_for(at(1), a, &Unmet { verb: "work/note".into(), field: "type".into() });
+    let before = head.hold_at(at(2), a);
+    assert_eq!((before.head.as_deref(), before.tail.len(), before.any_unmet(|_| true)), (Some(&reads[..]), 1, true), "fixture: A holds a head, a tail and a refusal");
+    let much_later = EpochMs::from_millis(at(0).millis() + 5 * LONG_HALF_LIFE_MS);
+    assert_eq!(head.hold_at(much_later, a), Held::default(), "the read itself finds her gone: nothing held, loaded or refused");
+    assert!(head.snapshot().holds.is_empty(), "and the hold is retired, not hidden");
 }
 
 // what this catches: a row saved before holds were per activity failing to read, or reading with her calls or her
@@ -316,7 +334,7 @@ fn a_row_saved_before_holds_were_per_activity_keeps_what_she_learned() {
     assert!(read.holds.is_empty(), "no activity holds the old mind-wide head");
     let restored = ToolHead::default();
     restored.restore(read);
-    assert_eq!(restored.held(Some(ActivityId(Uuid::from_u128(1)))), None, "an activity is static until its own first turnover");
+    assert_eq!(restored.hold_at(at(9), Some(ActivityId(Uuid::from_u128(1)))).head, None, "an activity is static until its own first turnover");
 }
 
 // what this catches: a verb found through the finder not loading, or another verb's `name`

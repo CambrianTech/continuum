@@ -96,6 +96,23 @@ pub struct Hold {
     unmet: Vec<Unmet>,
 }
 
+/// What one activity holds at one time ([`ToolHead::hold_at`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Held {
+    /// The verbs its head holds; `None` until its first learned head is adopted.
+    pub head: Option<Vec<String>>,
+    /// Verbs loaded into its tail this epoch.
+    pub tail: Vec<String>,
+    unmet: Vec<Unmet>,
+}
+
+impl Held {
+    /// Whether any required field her calls there lacked this epoch satisfies `is`.
+    pub fn any_unmet(&self, is: impl Fn(&Unmet) -> bool) -> bool {
+        self.unmet.iter().any(is)
+    }
+}
+
 /// A head reserved for an activity's turnover, by verb name: her vocabulary can be rebuilt between the act and the
 /// turnover, and a tool's id is its place in the vocabulary it was chosen from.
 #[derive(Debug, Clone, PartialEq)]
@@ -233,11 +250,6 @@ impl ToolHead {
         }
     }
 
-    /// Whether any required field her calls in `activity` lacked this epoch satisfies `is`.
-    pub fn any_unmet(&self, activity: Option<ActivityId>, is: impl Fn(&Unmet) -> bool) -> bool {
-        self.state.lock().hold(activity).is_some_and(|hold| hold.unmet.iter().any(is))
-    }
-
     /// The head `activity`'s next epoch would hold, were it to turn over now (her current epochs counted
     /// as ended), reserved for that activity's turnover to adopt. `None` when there is no
     /// vocabulary or no call to learn from yet.
@@ -299,20 +311,17 @@ impl ToolHead {
         receipt
     }
 
-    /// The verbs `activity`'s current head holds, once it has adopted a learned head.
-    pub fn held(&self, activity: Option<ActivityId>) -> Option<Vec<String>> {
-        let state = self.state.lock();
-        let hold = state.hold(activity)?;
-        hold.held.clone()
-    }
-
-    /// The verbs loaded into `activity`'s tail this epoch.
-    pub fn loaded(&self, activity: Option<ActivityId>) -> Vec<String> {
-        let state = self.state.lock();
-        match state.hold(activity) {
-            Some(hold) => hold.loaded.clone(),
-            None => Vec::new(), // an activity she has not acted in has loaded nothing
-        }
+    /// What `activity` holds at `at`, read whole under one lock, after any activity she left before the horizon
+    /// has given up its hold: the first read on her return is a first visit's, whether or not anything else has
+    /// touched her head since.
+    pub fn hold_at(&self, at: EpochMs, activity: Option<ActivityId>) -> Held {
+        let mut state = self.state.lock();
+        retire_left(&mut state, at);
+        let Some(hold) = state.hold(activity) else {
+            return Held::default(); // an activity she has not acted in holds nothing
+        };
+        let (head, tail, unmet) = (hold.held.clone(), hold.loaded.clone(), hold.unmet.clone()); // cold: once per act
+        Held { head, tail, unmet }
     }
 
     /// Attach her store and bring back what a previous life kept. A load that lands after she

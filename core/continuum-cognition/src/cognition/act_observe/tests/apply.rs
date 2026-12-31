@@ -420,7 +420,7 @@ async fn a_refusals_next_moves_load_into_her_tool_head() {
     )
     .await;
     assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
-    assert_eq!(wm.tool_head().loaded(Some(crate::cognition::context_streams::activity::of_room(room))), ["work/note", "work/state"], "every move the refusal names is loaded");
+    assert_eq!(wm.tool_head().hold_at(continuum_base::time::EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room))).tail, ["work/note", "work/state"], "every move the refusal names is loaded");
 }
 
 // what this catches (Aris on the M5, 2026-12-27): a call refused for a required field reaching her as words only, so
@@ -447,7 +447,7 @@ async fn a_call_refused_for_a_required_field_reaches_her_tool_head() {
     )
     .await;
     assert!(matches!(outcome, ActOutcome::Acted { .. }), "{outcome:?}");
-    assert!(wm.tool_head().any_unmet(Some(crate::cognition::context_streams::activity::of_room(room)), |met| *met == unmet), "the field her call lacked is kept for her faculty");
+    assert!(wm.tool_head().hold_at(continuum_base::time::EpochMs::now(), Some(crate::cognition::context_streams::activity::of_room(room))).any_unmet(|met| *met == unmet), "the field her call lacked is kept for her faculty");
 }
 
 // what this catches: with no hands (no ActingBody on the cycle), the driver

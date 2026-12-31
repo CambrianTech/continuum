@@ -1,5 +1,10 @@
 use super::*;
 
+/// The time this act decides at: the workspace's clock reading, or now when it carries none.
+pub(in super::super) fn now_of(ws: &Workspace) -> continuum_base::time::EpochMs {
+    ws.now_ms.map_or_else(continuum_base::time::EpochMs::now, continuum_base::time::EpochMs::from_millis) // map_or_else: a workspace that carries no clock reading decides at now
+}
+
 impl LlmDeliberationFaculty {
     /// Rebuild her native surfaces from the registry, named for the wire. Called whenever the
     /// tool set or the model changes (tool assignment, a window or model set at spawn), NEVER
@@ -62,7 +67,7 @@ impl LlmDeliberationFaculty {
     /// head holds beyond it (`ToolSurface::learned`), never fewer, on a server that takes
     /// `tail_tools`, where a verb outside the head stays callable. How much of each verb is shown is
     /// the act's allocation's (`prompt/tools_epoch.rs`): no grant enters which verbs these are.
-    fn with_learned_head(&self, activity: continuum_persona_engine::protocol::ActivityId, selected: SelectedSurface) -> SelectedSurface {
+    fn with_learned_head(&self, ws: &Workspace, selected: SelectedSurface) -> SelectedSurface {
         let Some(memory) = self.working_memory.as_deref() else {
             return selected;
         };
@@ -70,12 +75,11 @@ impl LlmDeliberationFaculty {
         if !binding.adapter.accepts_tail_tools(binding.requested_model()) {
             return selected;
         }
-        let head = memory.tool_head();
-        let (held, loaded) = (head.held(Some(activity)), head.loaded(Some(activity)));
-        if held.is_none() && loaded.is_empty() {
+        let hold = memory.tool_head().hold_at(now_of(ws), Some(crate::cognition::context_streams::activity::of_step(ws)));
+        if hold.head.is_none() && hold.tail.is_empty() {
             return selected;
         }
-        let held = held.unwrap_or_default(); // unwrap_or_default: no adopted head adds no held verbs; help's loads still ride the tail
+        let (held, loaded) = (hold.head.unwrap_or_default(), hold.tail); // unwrap_or_default: no adopted head adds no held verbs; help's loads still ride the tail
         let floor: &[crate::ai::types::NativeToolSpec] = match selected.specs.as_deref() {
             Some(specs) => specs,
             None => &[],
@@ -90,7 +94,7 @@ impl LlmDeliberationFaculty {
         let (Some(memory), Some(cost)) = (self.working_memory.as_deref(), self.act_cost()) else {
             return;
         };
-        let at = ws.now_ms.map_or_else(continuum_base::time::EpochMs::now, continuum_base::time::EpochMs::from_millis); // map_or_else: a workspace that carries no clock reading decides at now
+        let at = now_of(ws);
         let _reserved = memory.tool_head().next(at, Some(crate::cognition::context_streams::activity::of_step(ws)), grant_tokens, &cost);
     }
 
@@ -103,7 +107,7 @@ impl LlmDeliberationFaculty {
     /// room's recipe, with her held cards' moves) and her learned head's verbs.
     pub fn select_tool_surface(&self, ws: &Workspace) -> SelectedSurface {
         let activity = self.surface.select(&ws.room_affordances, &ws.moves());
-        self.with_learned_head(crate::cognition::context_streams::activity::of_step(ws), activity)
+        self.with_learned_head(ws, activity)
     }
 
     /// `activity`'s view started a new epoch, the one moment its head may change: her tool head learns
