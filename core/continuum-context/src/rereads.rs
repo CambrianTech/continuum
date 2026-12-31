@@ -274,6 +274,17 @@ impl Rereads {
         }
     }
 
+    /// Her chance per act of asking again for `item` at its age, when this measurement can count a re-request of it
+    /// at all: only an observing act with a hashed outcome is an occurrence. Her own thought, a change's result or a
+    /// room's line is never one, so nothing here ever counted her asking for it again, and it has no chance to read:
+    /// `None`, never the observations' rate standing in for it. That rate priced every item whatever it was, and at
+    /// one re-request in a thousand acts every thought was cheaper collapsed than held (the M5, 2026-12-30: one
+    /// collapse lowered 220 items, 127 of them past their summary, and she began the work she held from its start).
+    pub fn chance<T: Block>(&self, item: &Item<T>) -> Option<f64> {
+        occurrence(item)?;
+        self.hazard(self.age(item.id())).per_act()
+    }
+
     /// Every source's curve, over every occurrence and over the collapsed ones: the receipt.
     pub fn curves(&self) -> (&Curves, &Curves) {
         (&self.any, &self.collapsed)
@@ -311,6 +322,23 @@ mod tests {
     fn read(seq: u128, path: &str, body: &str) -> Item<String> {
         let act = Act { fingerprint: Fingerprint::of([("code/read", path.as_bytes())]), effect: ToolEffect::Observes, refused: None };
         Item::rendered(ElementId::from_u128(seq), Cause::Unrecorded, seq.to_string(), body.to_owned(), Content::Hashed(ContentHash::of(body))).with_act(act)
+    }
+
+    // what this catches: an item no re-request can be counted for priced at the observations' rate (the M5,
+    // 2026-12-30: her thoughts collapsed to pointers at a chance measured on file reads). A measured age gives a read
+    // its chance; a thought of the same age, which is no occurrence, has none.
+    #[test]
+    fn only_what_a_re_request_can_be_counted_for_has_a_chance() {
+        let mut rereads = Rereads::default();
+        let thought = Item::whole(ElementId::from_u128(9), Cause::Unrecorded, String::from("t"), String::from("what the read showed"));
+        let mut items = vec![read(1, "a.rs", "fn a() {}")];
+        rereads.start::<String>(&[("actions", &items)]);
+        items.push(thought);
+        // Four acts: both are exposed at age 3 and now stand at age 4, the same bucket (ages 3 to 6).
+        acts(&mut rereads, &items, 4);
+        assert!(matches!(rereads.hazard(rereads.age(items[1].id())), Hazard::Measured { .. }), "the thought's age is a measured one");
+        assert!(rereads.chance(&items[0]).is_some_and(|chance| chance > 0.0), "a read at a measured age");
+        assert_eq!(rereads.chance(&items[1]), None, "nothing counts her asking for a thought again");
     }
 
     // what this catches: a re-read counted at the wrong age or against the wrong level, an edited
