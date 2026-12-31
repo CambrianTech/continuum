@@ -178,7 +178,7 @@ impl crate::sdk_codegen::RefusalCause for SubmissionRefusal {
 }
 
 const WORK_SUBMIT: crate::sdk_codegen::VerbRef<WorkSubmit> = crate::sdk_codegen::VerbRef::in_hands();
-const WORK_GET: crate::sdk_codegen::VerbRef<super::super::WorkGet> = crate::sdk_codegen::VerbRef::in_hands();
+pub(super) const WORK_GET: crate::sdk_codegen::VerbRef<super::super::WorkGet> = crate::sdk_codegen::VerbRef::in_hands();
 const WORK_SUBMISSION: crate::sdk_codegen::VerbRef<WorkSubmission> = crate::sdk_codegen::VerbRef::in_hands();
 
 /// The refusal for a submission she could not read, with the call that moves her on, chosen by

@@ -212,6 +212,28 @@
         Ok(())
     }
 
+    // what this catches (the M5, 2026-12-30): the board's permanent rejection of a verdict worded as "retry the same
+    // review_id", so she looked for a record to retry and sent it again. A rejection says the same review is rejected
+    // again; only an unacknowledged publication says it is safe to send again; either way her next call reads the card.
+    #[test]
+    fn a_rejected_review_is_never_worded_as_a_retry() -> Result<(), Box<dyn std::error::Error>> {
+        use airc_work::{WorkCardId, WorkReviewRejectionReason};
+        let card = WorkCardId::from_u128(9);
+        let cases = [
+            (airc_lib::AircError::WorkReview(WorkReviewRejectionReason::SettledReviewCard), "rejected the same way", "safe to send again"),
+            (airc_lib::AircError::Transport(String::from("connection closed")), "safe to send again", "rejected the same way"),
+        ];
+        for (refused, says, never) in cases {
+            let crate::sdk_codegen::CommandError::Refused(refusal) = super::review_unpublished(refused, card) else { return Err("not a typed refusal".into()) };
+            let words = refusal.to_string();
+            assert!(words.contains(says) && !words.contains(never) && !words.contains("retry"), "{words}");
+            let call = refusal.next().calls().next().ok_or("no next call")?;
+            assert_eq!(call.verb().canonical(), "work/get", "{words}");
+            assert!(call.call().contains(&card.to_string()), "{words}: the review card");
+        }
+        Ok(())
+    }
+
     // what this catches: `work/review` called on her own implementation card (22 refusals in the
     // same captures, "not a review card (it reviews nothing)"). The verb is not offered there: it
     // declares `OnDemand`, so it is not among her core hands, and her held card puts it in hand
