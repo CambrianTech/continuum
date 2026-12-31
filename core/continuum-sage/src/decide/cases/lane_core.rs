@@ -147,6 +147,7 @@ pub struct Prefilled {
 /// The lane on one Core: its algorithm's decider, the history it reads, and the situation refilled in place at every step (no allocation past its high-water mark).
 pub struct LaneCore<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> {
     decider: Decider<Lane<K>>,
+    owner: Option<K>,
     history: LaneHistory<K>,
     situation: Situation<K>,
     open: Option<Open>,
@@ -176,6 +177,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     pub fn new(decider: Decider<Lane<K>>) -> Self {
         Self {
             decider,
+            owner: None,
             history: LaneHistory::new(Views::default()),
             situation: Situation { running: None, ready: Vec::new(), batch_width: 1, batch_tokens: 1, background_owed: false }, // cold: built once; refilled in place
             open: None,
@@ -340,14 +342,15 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     }
 
     /// A new step's offer begins: no mind offered yet.
-    pub fn begin(&mut self) {
+    pub fn begin(&mut self, owner: Option<K>) {
+        self.owner = owner;
         self.situation.ready.clear();
         self.situation.running = None;
     }
 
     /// Offer a mind by her facts (her history answers her costs): the running one, or the next ready slot.
     pub fn offer(&mut self, seen: Seen<K>, running: bool) {
-        let mind = self.history.mind(seen, Fraction::HALF);
+        let mind = self.history.mind_from(seen, Fraction::HALF, self.owner);
         if running {
             self.situation.running = Some(mind);
         } else {
@@ -384,7 +387,7 @@ impl<K: Copy + std::fmt::Debug + PartialEq + Send + 'static> LaneCore<K> {
     /// nothing for the next two hours of turns, and a dream's last step was charged the idle hour after it (Cormac on
     /// #6583 2463326290).
     pub fn rest(&mut self, now: Duration) {
-        self.begin();
+        self.begin(None);
         self.close(now);
         self.dreams.rests();
         self.lessons.rests();
@@ -493,7 +496,7 @@ mod tests {
         let mut remaining = vec![0; acts];
         remaining.extend_from_slice(prompts);
         while now < Duration::from_secs(60) {
-            core.begin();
+            core.begin(None);
             for (mind, &last) in since.iter().enumerate() {
                 let (urgency, deadline) = if mind < acts { (Urgency::Want, Some(Duration::from_secs(1))) } else { (Urgency::Content, None) };
                 let phase = match remaining[mind] {
@@ -515,7 +518,7 @@ mod tests {
             first_decode = switched && remaining[lead] == 0;
             if switched {
                 let switch = Duration::from_millis(switch_ms(lead));
-                core.observe(Observation::SwitchedIn { mind: lead, took: switch });
+                core.observe(Observation::SwitchedIn { from: None, mind: lead, took: switch });
                 now += switch;
                 bound_at = now;
                 visits[lead] += 1;
@@ -548,13 +551,13 @@ mod tests {
         let mut core = LaneCore::new(Decider::new(policy, lane::DECISIONS));
         core.batch_carries(NonZeroU32::new(2048).expect("batch"));
         let ms = Duration::from_millis;
-        core.observe(Observation::SwitchedIn { mind: 2, took: ms(54) });
+        core.observe(Observation::SwitchedIn { from: None, mind: 2, took: ms(54) });
         core.observe(Observation::Stepped { mind: 2, took: ms(25), tokens: 1, at: 0, prefill: false, switched: false });
         core.observe(Observation::Stepped { mind: 1, took: ms(270), tokens: 1024, at: 15065, prefill: true, switched: false });
-        core.observe(Observation::SwitchedIn { mind: 1, took: ms(122) });
+        core.observe(Observation::SwitchedIn { from: None, mind: 1, took: ms(122) });
         for (i, expected) in [Action::Continue, Action::Switch(0)].into_iter().enumerate() {
             core.observe(Observation::Stepped { mind: 1, took: ms(24), tokens: 1, at: 16089 + i as u64, prefill: true, switched: i == 0 });
-            core.begin();
+            core.begin(None);
             let seen = Seen { mind: 1, urgency: Urgency::Urgent, waited: Duration::ZERO, deadline: Some(ms(1000)), phase: Phase::Prefill { remaining: 1604 - i as u64, at: 16090 + i as u64 }, held: ms(24 + i as u64 * 24) };
             core.offer(seen, true);
             core.offer(Seen { mind: 2, phase: Phase::Decode, waited: ms(1500), held: Duration::ZERO, ..seen }, false);
@@ -575,11 +578,11 @@ mod tests {
         let seen = || Seen { mind: 1, urgency: Urgency::Want, waited: Duration::ZERO, deadline: Some(Duration::from_secs(1)), phase: Phase::Decode, held: took };
         core.observe(Observation::Stepped { mind: 1, took, tokens: 132, at: 0, prefill: true, switched: true });
         core.observe(Observation::Stepped { mind: 1, took, tokens: 1, at: 132, prefill: false, switched: false });
-        core.begin();
+        core.begin(None);
         core.offer(seen(), true);
         assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::SecondDue));
         core.observe(Observation::TurnEnded { mind: 1, decoded: 1 });
-        core.begin();
+        core.begin(None);
         assert!(core.situation().running.is_none());
         core.offer(seen(), true);
         assert_eq!(core.situation().running.as_ref().map(|m| m.visit), Some(lane::DecodeVisit::Open));
@@ -703,7 +706,7 @@ mod tests {
                 continue;
             }
             let live: Vec<usize> = (0..ACTS + dreams).filter(|&mind| left[mind] > 0).collect();
-            core.begin();
+            core.begin(None);
             for &mind in &live {
                 let phase = if prefill[mind] == 0 { Phase::Decode } else { Phase::Prefill { remaining: prefill[mind], at: 5_000 - prefill[mind] } };
                 let (urgency, deadline) = if mind < ACTS { (crate::component::Urgency::Want, Some(Duration::from_secs(1))) } else { (crate::component::Urgency::Content, None) };
@@ -844,7 +847,7 @@ mod tests {
 
     /// One decision at `millis` with `turn` running and `waiting` learning jobs queued.
     fn stepped(core: &mut LaneCore<u8>, turn: Seen<u8>, millis: u64, waiting: usize) {
-        core.begin();
+        core.begin(None);
         core.offer(turn, true);
         core.decide(Duration::from_millis(millis), waiting);
     }
@@ -870,13 +873,13 @@ mod tests {
         // a dream alone on the Core prefills a chunk, the Core empties, and an hour later a resident and the dream are back
         let dream = Seen { mind: 2, urgency: crate::component::Urgency::Content, waited: Duration::from_secs(9), deadline: None, phase: Phase::Prefill { remaining: 4_000, at: 1_000 }, held: Duration::ZERO };
         let mut core = serving_core();
-        core.begin();
+        core.begin(None);
         core.offer(dream, true);
         core.decide(Duration::ZERO, 0);
         core.observe(Observation::Stepped { mind: 2, took: Duration::from_millis(25), tokens: 64, at: 1_000, prefill: true, switched: false });
         core.rest(Duration::from_millis(25));
         for millis in [HOUR, HOUR + 100] {
-            core.begin();
+            core.begin(None);
             core.offer(want(1), true);
             core.offer(dream, false);
             core.decide(Duration::from_millis(millis), 0);
@@ -896,7 +899,7 @@ mod tests {
         for (name, company, members) in companies {
             let mut core = serving_core();
             let decide = |core: &mut LaneCore<u8>, millis: u64| {
-                core.begin();
+                core.begin(None);
                 for (at, seen) in company.iter().enumerate() {
                     core.offer(*seen, at == 0);
                 }

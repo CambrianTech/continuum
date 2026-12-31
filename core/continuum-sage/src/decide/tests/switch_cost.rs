@@ -167,7 +167,7 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
     core.batch_carries(std::num::NonZeroU32::new(BATCH as u32).expect("a batch"));
     let (mut now, mut active, mut held) = (Duration::ZERO, None, Duration::ZERO);
     while now < most && minds.iter().any(|mind| mind.done.is_none()) {
-        core.begin();
+        core.begin(active.map(|index| index as u8));
         let mut slots = Vec::new();
         for (index, mind) in minds.iter().enumerate().filter(|(_, mind)| mind.done.is_none()) {
             let phase = if mind.prefill > 0 { Phase::Prefill { remaining: mind.prefill, at: mind.at } } else { Phase::Decode };
@@ -185,9 +185,10 @@ fn round(minds: &mut [Working], prefill: Duration, decode: Duration, most: Durat
         };
         let switched = active != Some(next);
         if switched {
+            let from = active.map(|index| index as u8);
             (active, held) = (Some(next), Duration::ZERO);
             let took = Duration::from_micros(10);
-            core.observe(Observation::SwitchedIn { mind: next as u8, took });
+            core.observe(Observation::SwitchedIn { from, mind: next as u8, took });
             now += took;
         }
         let mind = &mut minds[next];
@@ -230,7 +231,7 @@ fn an_overdue_mind_after_a_full_mask_still_goes_first() {
     use crate::decide::cases::lane_core::{Closed, LaneCore};
     let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
     let mut core = LaneCore::new(crate::decide::Decider::new(policy, lane::DECISIONS));
-    core.begin();
+    core.begin(None);
     for id in 0..64 {
         core.offer(lane::Seen { urgency: Urgency::Content, deadline: None, ..seen(id) }, false);
     }
@@ -347,4 +348,34 @@ fn a_single_stream_prices_both_promised_steps_before_leaving() {
     s.ready[1].switch_unpriced = false;
     s.ready[0].waited = ms(0);
     assert_eq!(gate(&s), Gate::Forced(lane::Action::Switch(1)), "renewed peer leaves room for the visit");
+}
+
+#[test]
+fn the_previous_owner_prices_a_restore_even_when_not_offered_and_is_forgotten_on_departure() {
+    use crate::decide::cases::{lane_core::LaneCore, lane_history::Observation};
+    let policy = lane::algorithms::<u8>().expect("lane policies").create(lane::SERVING).expect("serving lane");
+    let mut core = LaneCore::new(crate::decide::Decider::new(policy, lane::DECISIONS));
+    let ms = Duration::from_millis;
+    for mind in [1, 2] {
+        core.observe(Observation::SwitchedIn { from: None, mind, took: ms(20) });
+    }
+    for _ in 0..4 {
+        for (source, price) in [(1, 126), (2, 247)] {
+            core.observe(Observation::SwitchedIn { from: Some(source), mind: 3, took: ms(price) });
+        }
+    }
+    let price = |core: &mut LaneCore<u8>, owner| {
+        core.begin(owner);
+        core.offer(seen(3), false);
+        core.situation().ready[0].switch_in.value()
+    };
+    assert_eq!(price(&mut core, Some(1)), ms(126));
+    assert_eq!(price(&mut core, Some(2)), ms(247));
+    let pooled = price(&mut core, None);
+    assert!(ms(126) < pooled && pooled < ms(247));
+    assert_eq!(price(&mut core, Some(3)), pooled);
+    core.observe(Observation::Left { mind: 1 });
+    core.observe(Observation::SwitchedIn { from: None, mind: 1, took: ms(20) });
+    assert_eq!(price(&mut core, Some(1)), pooled);
+    assert_eq!(price(&mut core, Some(2)), ms(247));
 }

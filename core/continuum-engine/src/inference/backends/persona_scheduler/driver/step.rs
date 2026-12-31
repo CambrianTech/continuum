@@ -18,13 +18,14 @@ impl Driver<'_, '_> {
         if turn.spent.first_step.is_none() {
             turn.spent.first_step = Some(turn.submitted.elapsed());
         }
-        let switched = self.engine.active() != Some(turn.id);
+        let from = self.engine.active();
+        let switched = from != Some(turn.id);
         if switched {
             let switching = Instant::now();
             self.switch_to(turn.id, turn.tenure())?;
             let took = switching.elapsed();
             self.record.send(record::Fact::Busy { started: switching, ended: switching + took, work: Work::Switch, tokens: 0, frame: self.lane.frame() });
-            self.lane.observe(Observation::SwitchedIn { mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
+            self.lane.observe(Observation::SwitchedIn { from, mind: turn.id, took }); // her switch's price; who holds the Core is the engine's
             turn.spent.switch += took;
             turn.spent.switches += 1;
             self.hosted.say(switching + took, &self.lane); // the Core changed mind: who has gone unserved changed

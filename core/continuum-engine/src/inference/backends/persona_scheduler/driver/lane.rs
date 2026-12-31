@@ -336,7 +336,7 @@ impl Driver<'_, '_> {
         let lanes = &mut self.lane;
         // the engine's batch: what a prefill step moves, as the lane prices it
         lanes.core.batch_carries(self.batch);
-        lanes.core.begin();
+        lanes.core.begin(engine.active());
         lanes.slots.clear();
         for (index, turn) in turns.iter().enumerate() {
             // her oldest turn only: an earlier turn of hers is the one offered
@@ -412,7 +412,7 @@ mod tests {
         lanes.observe(Observation::Stepped { mind: idle, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 0, prefill: false, switched: false });
         lanes.observe(Observation::Stepped { mind: decoding, took: Duration::from_millis(1), tokens: 1, at: 1, prefill: false, switched: false });
-        lanes.core.begin();
+        lanes.core.begin(None);
         lanes.core.offer(seen(leading, lane::Phase::Prefill { remaining: 9, at: 3 }), true);
         lanes.core.offer(seen(decoding, lane::Phase::Decode), false);
         lanes.core.offer(seen(prefilling, lane::Phase::Prefill { remaining: 12, at: 12 }), false);

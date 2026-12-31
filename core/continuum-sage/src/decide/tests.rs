@@ -401,7 +401,7 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
         let holds = (i % 4 + 1) * 256 * MIB;
         history.observe(Observation::Moved { mind: going, out: true, kv: leaving, rs: 0 });
         history.observe(Observation::Moved { mind: coming, out: false, kv: holds, rs: 0 });
-        history.observe(Observation::SwitchedIn { mind: coming, took: Duration::from_micros(10) });
+        history.observe(Observation::SwitchedIn { from: None, mind: coming, took: Duration::from_micros(10) });
         // a real switch's cost jitters (a noiseless line would read every tiny residual as a change in the world)
         let jitter = if i % 3 == 0 { Duration::from_micros(300) } else { Duration::ZERO };
         history.observe(Observation::Stepped { mind: coming, took: Duration::from_millis(10) + line(holds + leaving) + jitter, tokens: 1, at: 1, prefill: false, switched: true });
@@ -434,7 +434,7 @@ fn a_switch_is_priced_at_the_bytes_it_would_copy() {
     history.save(&mut saved);
     let mut resumed = LaneHistory::new(Views::default());
     resumed.load(&saved).expect("test: its own saved state loads"); // expect: the test's own assertion
-    resumed.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    resumed.observe(Observation::SwitchedIn { from: None, mind: 1, took: Duration::from_micros(10) });
     assert_eq!(priced(&mut resumed, 1, 1024 * MIB), big, "a resumed Core prices a switch as the one that saved it");
     assert!(resumed.load(&saved[..saved.len() - 1]).is_err(), "a truncated state is refused whole");
 }
@@ -449,7 +449,7 @@ fn the_lane_history_fills_what_the_executor_observed_and_nothing_else() {
     }
     history.observe(Observation::Stepped { mind: 1, took: Duration::from_millis(260), tokens: 10, at: 0, prefill: false, switched: false });
     history.observe(Observation::Stepped { mind: 1, took: Duration::from_micros(31_600), tokens: 1, at: 10, prefill: false, switched: true });
-    history.observe(Observation::SwitchedIn { mind: 1, took: Duration::from_micros(10) });
+    history.observe(Observation::SwitchedIn { from: None, mind: 1, took: Duration::from_micros(10) });
     history.observe(Observation::Reused { mind: 1, reused: 900, prompt: 1_000 });
     history.observe(Observation::Resident { mind: 1, kv_bytes: 64 << 20, cold_bytes: Measured::Value(0) });
     let median = Fraction::of(0.5).expect("test: a quantile"); // expect: the test's own precondition

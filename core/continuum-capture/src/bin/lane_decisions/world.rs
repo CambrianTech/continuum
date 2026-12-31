@@ -491,7 +491,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                 }
             }
         }
-        core.begin();
+        core.begin(active);
         let mut offered: Vec<PersonaId> = Vec::new();
         let mut running_offered = None;
         for mind in &minds {
@@ -564,7 +564,7 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
                     None => node_transfer,
                 };
                 out.transfer += transfer;
-                core.observe(Observation::SwitchedIn { mind: *mind, took: transfer });
+                core.observe(Observation::SwitchedIn { from: active, mind: *mind, took: transfer });
                 active = Some(*mind);
                 served = Duration::ZERO;
             }
