@@ -24,7 +24,7 @@
 //!
 //! Required dimensions that are absent from the artifact are a hard error
 //! naming the missing key — never a guessed default (same posture as
-//! [`crate::inference_capability::gguf_loader`]). The only "derived" values
+//! [`continuum_capability::gguf_loader`]). The only "derived" values
 //! are `head_dim` and `num_kv_heads` when the artifact legitimately omits
 //! them: those omissions carry a spec-defined MEANING (head_dim =
 //! hidden_size / num_attention_heads; absent KV-head count = multi-head
@@ -120,7 +120,7 @@ impl ModelArchConfig {
         // `general.architecture` via the ONE shared reader; this consumer's
         // policy is "required" so it wraps the shared `Option` in its own
         // refuse-error.
-        let arch = crate::inference_capability::gguf_keys::architecture(&content)
+        let arch = continuum_capability::gguf_keys::architecture(&content)
             .ok_or_else(|| format!("GGUF {} missing `general.architecture`", path.display()))?;
 
         // Required scalar dimension keyed under the model's own architecture.
@@ -144,7 +144,7 @@ impl ModelArchConfig {
         // the historical llama.* key failed dimension extraction while its
         // Model row hydrated fine). Required for the KV-cache budget, so the
         // absent case is a refuse-error.
-        let context_length = crate::inference_capability::gguf_keys::context_length(&content, &arch)
+        let context_length = continuum_capability::gguf_keys::context_length(&content, &arch)
             .ok_or_else(|| {
                 format!(
                     "GGUF {} missing required context_length (tried `{arch}.context_length` \

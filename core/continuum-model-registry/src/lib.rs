@@ -22,6 +22,7 @@ pub mod catalog;
 pub mod discovery;
 pub mod hydrate;
 pub mod live;
+pub mod openai_endpoints;
 pub mod registry;
 pub mod singleton;
 

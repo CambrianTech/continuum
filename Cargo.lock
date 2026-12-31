@@ -3227,6 +3227,7 @@ dependencies = [
  "continuum-host",
  "continuum-kernel",
  "continuum-machine",
+ "continuum-model-registry",
  "continuum-persona-engine",
  "continuum-persona-llama",
  "continuum-process",
@@ -3796,6 +3797,33 @@ dependencies = [
  "tokio",
  "tokio-stream",
  "toml 0.8.23",
+ "tracing",
+ "ts-rs 12.0.1",
+ "uuid",
+]
+
+[[package]]
+name = "continuum-model-registry"
+version = "0.1.0"
+dependencies = [
+ "candle-core",
+ "continuum-base",
+ "continuum-capability",
+ "continuum-flow",
+ "continuum-kernel",
+ "continuum-machine",
+ "continuum-sage",
+ "continuum-types",
+ "dashmap",
+ "llama",
+ "parking_lot",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.18",
+ "tokio",
  "tracing",
  "ts-rs 12.0.1",
  "uuid",

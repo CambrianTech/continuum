@@ -49,7 +49,7 @@
 //! unparseable (a genuinely broken artifact the row depends on).
 
 use super::types::{Arch, Capability, Model};
-use crate::inference_capability::gguf_keys;
+use continuum_capability::gguf_keys;
 use candle_core::quantized::gguf_file;
 use std::path::Path;
 
@@ -236,7 +236,7 @@ fn read_gguf_facts(path: &Path) -> Result<GgufFacts, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model_registry::types::Capability;
+    use crate::types::Capability;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
 
@@ -262,7 +262,7 @@ mod tests {
             multi_party_strategy: Default::default(),
             stop_sequences: Vec::new(),
             parameter_count: 0,
-            sampling: crate::model_registry::types::ModelSampling::default(),
+            sampling: crate::types::ModelSampling::default(),
             persona_serving_eligible: true,
             serving: Default::default(), // test/fixture literal: substrate defaults (text-only main lane, unverified kv-shift)
         }

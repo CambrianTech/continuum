@@ -13,7 +13,7 @@ use std::path::Path;
 /// kept as given: a kept spelling is a second bucket for one base that no learner on that row can
 /// match. The 5090, 2026-11-22: Kimi's reviewed correction (b38e0149, 8 examples) was keyed
 /// `Qwen3.8-27B-Q4_K_M`, beside 26,407 keyed by the catalog id `ggml-org/Qwen3.8-27B-GGUF`.
-pub fn canonical_base(catalog: &crate::model_registry::live::CatalogSnapshot, requested: &str) -> Result<String, BaseRefused> {
+pub fn canonical_base(catalog: &crate::live::CatalogSnapshot, requested: &str) -> Result<String, BaseRefused> {
     if requested.trim().is_empty() {
         return Err(BaseRefused::Empty);
     }
@@ -65,12 +65,12 @@ mod tests {
         const SERVED: &str = "ggml-org/Qwen3.8-27B-GGUF";
         const STEM: &str = "Qwen3.8-27B-Q4_K_M";
         let home = tempfile::tempdir().expect("test: home"); // test fixture
-        crate::paths::test_home::with_test_home(home.path(), || {
+        continuum_kernel::paths::test_home::with_test_home(home.path(), || {
             // a fresh install: the catalog knows the row, and nothing of it is on this disk yet
-            let row = || crate::model_registry::catalog::models().into_iter().find(|m| m.id == SERVED).expect("the catalog serves Qwen3.8-27B"); // test fixture
+            let row = || crate::catalog::models().into_iter().find(|m| m.id == SERVED).expect("the catalog serves Qwen3.8-27B"); // test fixture
             let hf = row().hf_source.expect("the row declares its trainable base"); // test fixture
-            let registry = crate::model_registry::Registry::from_catalog(vec![row()], crate::model_registry::catalog::providers()).expect("one catalog row loads"); // test fixture
-            let live = crate::model_registry::live::ModelCatalog::from_registry(&registry);
+            let registry = crate::Registry::from_catalog(vec![row()], crate::catalog::providers()).expect("one catalog row loads"); // test fixture
+            let live = crate::live::ModelCatalog::from_registry(&registry);
             let served = Ok(SERVED.to_owned());
             assert_eq!(canonical_base(&live.snapshot(), SERVED), served, "the catalog id is itself");
             assert_eq!(canonical_base(&live.snapshot(), &hf), served, "the row's HF base resolves to it");
@@ -78,16 +78,16 @@ mod tests {
             // the model's pull lands, as models/pull attaches it: the same process, no restart
             let pulled = home.path().join("models").join(format!("{STEM}.gguf"));
             std::fs::create_dir_all(pulled.parent().expect("test: a parent")).expect("test: models dir"); // test fixture
-            crate::model_registry::artifacts::write_empty_gguf(&pulled);
+            crate::artifacts::write_empty_gguf(&pulled);
             assert!(live.attach_local_artifact(SERVED, pulled, None), "test: the pull attaches its file");
             assert_eq!(canonical_base(&live.snapshot(), STEM), served, "after the pull its file stem resolves, with no restart");
             assert_eq!(canonical_base(&live.snapshot(), " "), Err(BaseRefused::Empty), "an empty spelling is refused");
             assert_eq!(canonical_base(&live.snapshot(), "qwen"), Err(BaseRefused::Unknown { requested: "qwen".into() }), "a spelling no row knows is refused, never kept");
             let mut twin = row();
             twin.id = "elsewhere/Qwen3.8-27B-GGUF".into();
-            let shared = crate::model_registry::Registry::from_catalog(vec![row(), twin], crate::model_registry::catalog::providers()).expect("two rows load"); // test fixture
+            let shared = crate::Registry::from_catalog(vec![row(), twin], crate::catalog::providers()).expect("two rows load"); // test fixture
             assert_eq!(
-                canonical_base(&crate::model_registry::live::ModelCatalog::from_registry(&shared).snapshot(), &hf),
+                canonical_base(&crate::live::ModelCatalog::from_registry(&shared).snapshot(), &hf),
                 Err(BaseRefused::Ambiguous { requested: hf.clone(), rows: vec!["elsewhere/Qwen3.8-27B-GGUF".to_owned(), SERVED.to_owned()] }),
                 "two rows share the HF base: never pick one"
             );

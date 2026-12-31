@@ -457,12 +457,8 @@ pub fn current_serving() -> ServingSnapshot {
 pub const DEFAULT_SERVING_WAIT: Duration = Duration::from_secs(READY_TIMEOUT.as_secs() + 30);
 
 
-/// The registry id of the local OpenAI-compatible serving gateway this seam
-/// fronts — `llama-server` (llama.cpp's `/v1` server, proven live on :58057).
-/// ONE source of truth for the id string: the catalog entry, the registration
-/// path, the default generate route, and every `from_registry(...)` caller all
-/// reference this const so the id is named in exactly one place.
-pub const PROVIDER_ID: &str = "llama-server";
+/// The registry id of the gateway this seam fronts: a catalog fact, named here for this seam.
+pub use crate::model_registry::catalog::LLAMA_SERVER_PROVIDER_ID as PROVIDER_ID;
 
 
 /// Await a READY served model, bounded by `timeout`. Resolves the instant the

@@ -92,7 +92,7 @@ pub fn promote_into(stored: &Path, root: &Path, room: impl FnOnce(u64) -> Room) 
 }
 
 fn hot_root() -> Option<PathBuf> {
-    crate::paths::continuum_home().ok().map(|home| home.join("models").join("hot"))
+    continuum_kernel::paths::continuum_home().ok().map(|home| home.join("models").join("hot"))
 }
 
 /// The room on the home's drive for `need` bytes, read from the drives the OS reports now.

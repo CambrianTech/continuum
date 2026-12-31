@@ -1,0 +1,39 @@
+[package]
+name = "continuum-model-registry"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "The one source of model and provider facts: the curated catalog, artifact resolution on disk, hydration from GGUF headers, discovery and the live registry."
+
+[dependencies]
+continuum-base = { workspace = true } # probes and the clock
+continuum-capability = { workspace = true } # GGUF keys and the loader that hydration reads
+continuum-flow = { workspace = true } # the hot tier publishes its state as a topic
+continuum-kernel = { workspace = true } # paths and the logging macros
+continuum-machine = { workspace = true } # drives and disk pressure for the hot tier
+continuum-sage = { workspace = true } # the hot tier is a Component
+continuum-types = { workspace = true } # the closed vocabulary: Arch, Capability, Model, Provider
+candle-core.workspace = true # the GGUF reader
+dashmap.workspace = true
+llama = { workspace = true } # the planner that measures the resident weight bytes of a model without allocating them
+parking_lot.workspace = true
+reqwest = { workspace = true, features = ["json"] } # discovery from OpenAI-compatible /v1/models
+schemars = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true # the probe macro expands to it
+ts-rs.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+continuum-kernel = { workspace = true, features = ["test-fixtures"] } # paths::test_home
+continuum-types = { workspace = true, features = ["test-fixtures"] }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+default = []
+cuda = ["candle-core/cuda", "continuum-capability/cuda", "continuum-kernel/cuda", "llama/cuda"] # forwarded: the crates this is built on change with it
+test-fixtures = ["continuum-capability/test-fixtures", "continuum-kernel/test-fixtures", "continuum-types/test-fixtures"] # write_empty_gguf, for the tests of a dependent
