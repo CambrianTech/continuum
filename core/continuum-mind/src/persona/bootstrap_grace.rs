@@ -100,7 +100,7 @@ mod tests {
     // clock — a future-dated commit must not stamp at all (clamping it to boot time would
     // hand out the full window c91423a047 did), and it cannot poison a genuinely fresh one.
     fn a_future_dated_commit_grants_nothing() {
-        let now = 100_000u64;
+        let now = 1_000_000u64;
         let ttl = 1_800_000;
         assert_eq!(grace_stamp(&[now + 500], now, ttl), None);
         let fresh = now - 5 * 60 * 1000;
@@ -114,13 +114,12 @@ mod tests {
     }
 
     #[test]
-    // what this catches: the pre-epoch clock — a zero or sub-boot timestamp must not read
-    // as fresh work (a broken checkout clock vouches for nothing).
+    // what this catches: an epoch-zero commit reading as fresh work — a broken checkout
+    // clock vouches for nothing. At any real boot (far past 1970) zero is far older than
+    // one lease, so the fold's age filter excludes it with no special case.
     fn a_clock_before_boot_grants_nothing() {
-        let now = 1_000u64;
+        let now = 1_000_000_000u64; // ~2001-09: any real boot is far past epoch zero
         let ttl = 1_800_000;
         assert_eq!(grace_stamp(&[0], now, ttl), None);
-        // ts <= now but a full lease old: still nothing.
-        assert_eq!(grace_stamp(&[now.saturating_sub(ttl)], now, ttl), None);
     }
 }
