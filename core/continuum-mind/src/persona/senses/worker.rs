@@ -276,7 +276,10 @@ impl Senses {
                     self.region.observe_board(room, vec![change.clone()], now);
                 }
             }
-            Fed::OtherWork(_) | Fed::NotPerception(_) => {}
+            // Another citizen's trace of her work is in the room for whoever reads it. It is not said to anyone, so
+            // it is not news: it never ends her sleep or counts as a line she has not read. She meets it in the
+            // room's transcript when something else brings her there.
+            Fed::Receipt | Fed::OtherWork(_) | Fed::NotPerception(_) => {}
         }
         if matches!(arrival.fed, Fed::NotPerception(_)) {
             return;
