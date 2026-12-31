@@ -339,6 +339,8 @@ struct Result {
     /// Every finished turn's first step and end, and each watched stream's step boundaries, in the world's time:
     /// what `stimuli::report` reads a thing sent against.
     spans: Vec<super::stimuli::Span>,
+    /// What was appended to a watched stream's running turn (`delivery`).
+    deliveries: super::delivery::Deliveries,
     boundaries: Vec<(PersonaId, Duration)>,
 }
 
@@ -436,8 +438,19 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
         let mut offered: Vec<PersonaId> = Vec::new();
         let mut running_offered = None;
         for mind in &minds {
+            // a thing sent inside a watched stream's running turn joins her prompt at this decision when her
+            // scenario appends at the next step: its rows land at her depth (her prompt and what she has decoded;
+            // rows appended earlier in the turn are not added to the depth, an error of at most those rows)
+            if let (Some(State::Ready { turn, prompt_left: 0, at, decode_left, ready_since, began, started: true }), Some(scenario)) = (state.get(mind).copied(), &recorded.watch) {
+                if let (Some(watched), Some(first)) = (scenario.appends_to(*mind), first_step.get(mind).copied()) {
+                    let decoded = turn.decode - decode_left;
+                    let rows = out.deliveries.due(watched, scenario.append, super::delivery::Standing { turn: next_turn[mind], began: first, now, decoded });
+                    if rows > 0 {
+                        state.insert(*mind, State::Ready { turn, prompt_left: rows, at: at.max(turn.at + turn.prompt + decoded), decode_left, ready_since, began, started: true });
+                    }
+                }
+            }
             let Some(State::Ready { turn, prompt_left, at, ready_since, .. }) = state.get(mind).copied() else { continue };
-            let _ = turn;
             // her facts; the core's history answers every cost, as the driver's lane does
             let m = Seen {
                 mind: *mind,
@@ -558,8 +571,10 @@ fn run(recorded: &Recorded, costs: NodeCosts, algorithm: &'static str, span: Dur
             core.observe(Observation::Stepped { mind: *mind, took, tokens, at: prefill.1, prefill: prefill.0, switched });
             if recorded.watches(*mind) {
                 out.boundaries.push((*mind, now + took + transfer));
+                out.deliveries.stepped(*mind, now + took + transfer, prefill.0.then_some(prompt_left));
             }
             if prompt_left == 0 && decode_left == 0 {
+                out.deliveries.turn_ended(*mind);
                 core.observe(Observation::TurnEnded { mind: *mind, decoded: turn.decode });
                 if turn.urgency.wait_bound().is_some() {
                     out.minds.entry(*mind).or_default().finished += 1;
@@ -661,9 +676,12 @@ pub fn replay(windows: &[&Window], costs: NodeCosts, span: Duration) {
     }
 }
 
-/// The long-turn replay (`--long-turn`): the record's world run twice, once with a watched stream's turns arriving as
-/// the node ran them and once as soon as something new was sent to it, and what became of each thing sent in each.
-/// Every recorded turn replays once under both rules with its own prompt and decode tokens: only arrivals differ.
+/// The long-turn replay (`--long-turn`): the record's world run with a watched stream's turns arriving as the node ran
+/// them, then as soon as something new was sent to it, then as recorded with each thing sent inside a running turn
+/// appended at her next eligible step (`delivery`), and what became of each thing sent in each.
+/// Every recorded turn replays once under each rule with its own prompt and decode tokens.
+/// `--append=<scene rows>,<line rows>,<prep ms>` supplies what an append costs on the node when the fixture did not
+/// keep it; without it nothing is priced and every thing is counted unpriced.
 /// `false` when this record is not the run the scenario was sent in.
 pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool {
     let mut recorded = record(windows);
@@ -697,16 +715,29 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
         }
     }
     let Some(most) = NonZeroU64::new(2048) else { return false };
-    for arrival in [super::stimuli::Arrival::Recorded, super::stimuli::Arrival::PerActivity] {
-        recorded.watch = Some(super::stimuli::Scenario { arrival, watched: scenario.watched.to_vec() });
+    use super::delivery::{Append, Delivery};
+    let supplied = std::env::args().find_map(|arg| {
+        let mut parts = arg.strip_prefix("--append=")?.split(',').map(str::parse::<u64>);
+        match (parts.next()?, parts.next()?, parts.next()?) {
+            (Ok(scene), Ok(line), Ok(prep)) => Some(Append { scene_rows: Measured::Value(scene), line_rows: Measured::Value(line), prep: Measured::Value(Duration::from_millis(prep)) }),
+            _ => None,
+        }
+    });
+    let append = match supplied {
+        Some(supplied) => supplied,
+        None => scenario.append,
+    };
+    println!("  an append's costs: {append:?}{}", if supplied.is_some() { " (supplied by --append, not this record's)" } else { "" });
+    for (arrival, delivery) in [(super::stimuli::Arrival::Recorded, Delivery::TurnEnd), (super::stimuli::Arrival::PerActivity, Delivery::TurnEnd), (super::stimuli::Arrival::Recorded, Delivery::NextStep)] {
+        recorded.watch = Some(super::stimuli::Scenario { arrival, delivery, append, watched: scenario.watched.to_vec() });
         let Some(mut result) = run(&recorded, costs, "linear-ucb", span, most, false) else {
-            println!("  {arrival:?}: could not run");
+            println!("  {arrival:?} {delivery:?}: could not run");
             continue;
         };
         result.turns.sort();
         let q = |p: f64| result.turns.get(((result.turns.len() as f64 - 1.0) * p) as usize).map_or(f64::NAN, Duration::as_secs_f64); // map_or: no turn finished
         println!(
-            "  {arrival:?}: {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps, {:.1} s of transfers; worst bounded wait {:.1} s; busy {:.0} s",
+            "  {arrival:?} {delivery:?}: {} turns ({} open at the cutoff), p50 {:.1} s, p90 {:.1} s; {} swaps, {:.1} s of transfers; worst bounded wait {:.1} s; busy {:.0} s",
             result.turns.len(), result.open, q(0.5), q(0.9), result.swaps, result.transfer.as_secs_f64(), result.worst_wait.as_secs_f64(), result.busy.as_secs_f64()
         );
         let mut minds: Vec<_> = result.minds.iter().collect();
@@ -716,6 +747,9 @@ pub fn long_turn(windows: &[&Window], costs: NodeCosts, span: Duration) -> bool 
         }
         if let Some(watch) = &recorded.watch {
             super::stimuli::report(watch, &result.spans, &result.boundaries);
+        }
+        if delivery == Delivery::NextStep {
+            result.deliveries.report();
         }
     }
     true

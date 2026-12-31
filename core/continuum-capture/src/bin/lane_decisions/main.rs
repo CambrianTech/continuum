@@ -5,6 +5,7 @@
 
 use std::time::Duration;
 
+mod delivery;
 mod fits;
 mod gate;
 mod service;

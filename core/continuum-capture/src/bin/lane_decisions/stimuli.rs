@@ -63,12 +63,18 @@ pub struct Watched {
     /// record holds only the steps it decided: a mind decoding with nobody else ready is not in it (the M5,
     /// 2026-12-31: 3,405 of a turn's 7,328 tokens, 14 of another's 552).
     pub decoded: Vec<u64>,
+    /// Where her turns were inside tool syntax (`delivery::Blocked`): read from her captured output, empty when it was
+    /// not kept, and then an append at the next step is a lower bound.
+    pub blocked: Vec<super::delivery::Blocked>,
 }
 
 /// The second record, and the rule a run reads it by.
 #[derive(Debug, Clone)]
 pub struct Scenario {
     pub arrival: Arrival,
+    /// When a thing sent inside a running turn reaches her, and what appending it costs here.
+    pub delivery: super::delivery::Delivery,
+    pub append: super::delivery::Append,
     pub watched: Vec<Watched>,
 }
 
@@ -84,6 +90,11 @@ pub struct Standing {
 impl Scenario {
     fn of(&self, stream: PersonaId) -> Option<&Watched> {
         self.watched.iter().find(|watched| watched.stream == stream)
+    }
+
+    /// The stream's second record when its running turn takes appends at the next step.
+    pub fn appends_to(&self, stream: PersonaId) -> Option<&Watched> {
+        self.of(stream).filter(|_| self.delivery == super::delivery::Delivery::NextStep)
     }
 
     /// Whether `stream` is one things were sent to.
@@ -222,9 +233,12 @@ pub fn m5_camera_run(anchor: impl Fn(&str) -> Option<Anchor>) -> Result<Scenario
     };
     Ok(Scenario {
         arrival: Arrival::Recorded,
+        delivery: super::delivery::Delivery::TurnEnd,
+        // the run's frame rows, line rows and prep were not kept (the probe files had rotated): supplied by `--append`
+        append: super::delivery::Append::UNMEASURED,
         watched: vec![
-            Watched { stream: first.stream, sent: sent.clone(), native: native(&[(0, 92, 557), (557, 564, 600), (669, 680, 720), (720, 749, 824)]), decoded: vec![7_328, 552, 542, 756] },
-            Watched { stream: second.stream, sent, native: native(&[(-2, 98, 232), (235, 242, 266)]), decoded: vec![1_947, 549] },
+            Watched { stream: first.stream, sent: sent.clone(), native: native(&[(0, 92, 557), (557, 564, 600), (669, 680, 720), (720, 749, 824)]), decoded: vec![7_328, 552, 542, 756], blocked: Vec::new() },
+            Watched { stream: second.stream, sent, native: native(&[(-2, 98, 232), (235, 242, 266)]), decoded: vec![1_947, 549], blocked: Vec::new() },
         ],
     })
 }
@@ -261,7 +275,9 @@ mod tests {
     fn per_activity_readiness_is_the_first_unseen_thing_never_before_the_stream_is_free() {
         let scenario = |arrival| Scenario {
             arrival,
-            watched: vec![Watched { stream: stream(1), sent: vec![(s(100), Stimulus::Scene), (s(160), Stimulus::Line), (s(400), Stimulus::Scene)], native: Vec::new(), decoded: Vec::new() }],
+            delivery: super::super::delivery::Delivery::TurnEnd,
+            append: super::super::delivery::Append::UNMEASURED,
+            watched: vec![Watched { stream: stream(1), sent: vec![(s(100), Stimulus::Scene), (s(160), Stimulus::Line), (s(400), Stimulus::Scene)], native: Vec::new(), decoded: Vec::new(), blocked: Vec::new() }],
         };
         let standing = Standing { recorded: s(900), last_began: Some(s(120)), free: s(300) };
         assert_eq!(scenario(Arrival::Recorded).ready(stream(1), standing), s(900));
