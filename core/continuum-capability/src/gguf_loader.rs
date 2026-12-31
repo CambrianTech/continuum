@@ -46,7 +46,7 @@
 //! - Decide whether the gate passes. That's `residency::check_residency_gate`.
 //! - Cache the metadata. Caller (PR-3) owns the cache decision.
 
-use crate::inference_capability::residency::QwenModelMetadata;
+use crate::residency::QwenModelMetadata;
 use candle_core::quantized::gguf_file;
 use std::path::Path;
 
@@ -89,7 +89,7 @@ fn parse_qwen_metadata_from_content(
     // Read through the ONE shared canonical-key reader; this consumer's
     // policy is "refuse if absent".
     let architecture =
-        crate::inference_capability::gguf_keys::architecture(content).ok_or_else(|| {
+        crate::gguf_keys::architecture(content).ok_or_else(|| {
             format!(
                 "GGUF {} is missing required 'general.architecture' — refuse rather than \
                  guess. Same rule as backends::read_gguf_metadata (2026-04-23).",
@@ -100,12 +100,12 @@ fn parse_qwen_metadata_from_content(
     // model_name: optional; fall back to file stem (recoverable, doesn't
     // affect gate correctness; only display).
     let model_name =
-        crate::inference_capability::gguf_keys::general_name(content).unwrap_or(fallback_name);
+        crate::gguf_keys::general_name(content).unwrap_or(fallback_name);
 
     // block_count: required. The {arch}.block_count key is the canonical
     // GGUF layer count. Without it, the residency gate's layer-count
     // evidence is missing — refuse rather than fake.
-    let layer_count = crate::inference_capability::gguf_keys::block_count(content, &architecture)
+    let layer_count = crate::gguf_keys::block_count(content, &architecture)
         .ok_or_else(|| {
         format!(
             "GGUF {} (arch={architecture}) is missing required '{architecture}.block_count' \
@@ -141,7 +141,7 @@ fn parse_qwen_metadata_from_content(
     // The fallback is loud — comment in the QwenModelMetadata field documents
     // that bytes_per_parameter_quantized is the input to the estimate, so a
     // user who sees "30B Q4_K_M = 17GB" can sanity-check.
-    let parameter_count_billions = crate::inference_capability::gguf_keys::parameter_count(content)
+    let parameter_count_billions = crate::gguf_keys::parameter_count(content)
         .map(|n| n as f64 / 1.0e9)
         .unwrap_or_else(|| {
             // Fallback: derive from file size. Approximate — GGUF includes

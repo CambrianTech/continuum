@@ -587,8 +587,8 @@
     /// guarantees are needed; this test pins the gap.
     #[test]
     fn probe_passes_but_residency_blocks_partial_split() {
-        use crate::inference_capability::probe::probe_inference_capabilities;
-        use crate::inference_capability::types::kinds;
+        use crate::probe::probe_inference_capabilities;
+        use crate::types::kinds;
 
         let hw = macbook_air_m2_8gb();
         let probe_caps = probe_inference_capabilities(&hw);

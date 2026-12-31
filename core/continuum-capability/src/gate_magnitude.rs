@@ -100,7 +100,7 @@ fn per_expert_row_norms(router: &Tensor) -> candle_core::Result<Vec<f32>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference_capability::gguf_keys;
+    use crate::gguf_keys;
 
     // what this catches: the magnitude math — each expert's prior is the L2 norm of its router
     // row. A 3-4-5 / 6-8-10 row gives clean norms (5, 10), so a transposed reduction (summing

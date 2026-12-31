@@ -9,13 +9,14 @@ pub use continuum_kernel::{
     sdk_codegen, system_resources, ConcurrencyPolicy, TokioConcurrencyPolicy,
 };
 pub use continuum_machine::{governor, paging};
+/// What the hardware of a node and a model file say can run where: its own crate.
+pub use continuum_capability as inference_capability;
 
 pub use continuum_types::dispatch_without_thinking;
 
 pub mod ai;
 pub mod capacity;
 pub mod inference;
-pub mod inference_capability;
 pub mod model_registry;
 pub mod plasticity;
 pub mod sensory;

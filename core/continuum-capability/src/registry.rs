@@ -10,7 +10,7 @@
 //! pure means PR-3 can compose against a stable shape that's
 //! independently testable.
 
-use crate::inference_capability::types::{InferenceKind, NodeCapability};
+use crate::types::{InferenceKind, NodeCapability};
 use std::collections::HashMap;
 
 /// Live view of every node currently on the mesh + their capabilities.
@@ -110,7 +110,7 @@ impl NodeCapabilityRegistry {
 mod tests {
     use super::*;
     use continuum_machine::hardware_profile::HardwareProfile;
-    use crate::inference_capability::types::{
+    use crate::types::{
         kinds, InferenceCapability, LatencyClass,
     };
 

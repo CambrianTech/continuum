@@ -15,7 +15,7 @@
 //! `probe_inference_capabilities()` here to derive the capability list.
 
 use continuum_machine::hardware_profile::HardwareProfile;
-use crate::inference_capability::types::{
+use crate::types::{
     kinds, InferenceCapability, InferenceKind, LatencyClass,
 };
 

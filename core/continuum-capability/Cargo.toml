@@ -1,0 +1,29 @@
+[package]
+name = "continuum-capability"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+description = "What the hardware of a node and a model file say can run where: GGUF keys and layout, the hardware probe, residency and its enforcement."
+
+[dependencies]
+continuum-base = { workspace = true } # probes on the hardware probe
+continuum-kernel = { workspace = true } # system_resources::bounded_command: the bounded device queries
+continuum-machine = { workspace = true } # HardwareProfile
+candle-core.workspace = true # the GGUF reader
+num_cpus = { workspace = true } # the core count of the hardware profile
+serde.workspace = true
+serde_json.workspace = true
+sysinfo = { workspace = true } # the memory of the hardware profile
+sha2 = { workspace = true } # the fingerprint of a model file
+thiserror.workspace = true
+ts-rs.workspace = true
+uuid.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { workspace = true } # the system GPU and its memory
+
+[features]
+default = []
+cuda = ["candle-core/cuda", "continuum-kernel/cuda"] # the NVIDIA device query in the hardware probe
+vulkan = ["continuum-kernel/vulkan"] # the Vulkan device query in the hardware probe
+test-fixtures = [] # the synthetic GGUF of expert_layout, for the tests of a dependent

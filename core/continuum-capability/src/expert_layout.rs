@@ -20,21 +20,7 @@
 
 use candle_core::quantized::gguf_file::Content;
 
-use crate::inference_capability::gguf_keys;
-
-/// Stable namespace for `(gguf_id, layer)` → expert-set `ArtifactId` derivation.
-/// A fixed constant so the same GGUF layer always yields the same artifact id on
-/// any machine (deterministic, content-addressed at model+layer granularity).
-const EXPERT_SET_NAMESPACE: uuid::Uuid = uuid::Uuid::from_u128(0x6b33_e17e_5ea1_4c0d_9a11_e59e0f7ac001);
-
-/// The deterministic artifact id for one layer's expert set of a given GGUF.
-/// `gguf_id` is the model's own content identity (registry id / blob hash) —
-/// same model + same layer → same id, so re-ingest is idempotent and two nodes
-/// agree on the id without coordination.
-pub fn expert_set_artifact_id(gguf_id: &str, layer: u32) -> crate::inference::page_ref::ArtifactId {
-    let key = format!("{gguf_id}:{layer}");
-    crate::inference::page_ref::ArtifactId::new(uuid::Uuid::new_v5(&EXPERT_SET_NAMESPACE, key.as_bytes()))
-}
+use crate::gguf_keys;
 
 /// The stacked expert-projection tensor suffixes, in canonical order. A layer
 /// carries EITHER the split trio (`gate`/`up`/`down`) OR the fused pair
