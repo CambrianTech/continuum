@@ -668,6 +668,23 @@ mod tests {
         assert_eq!(surface.vocabulary().expect("vocabulary").len(), authorized.len());
     }
 
+    // what this catches: a verb her activity held or loaded staying on her surface after her authorization for it
+    // was withdrawn while she was in another activity: on her return it is neither in the head nor on the tail.
+    #[test]
+    fn a_verb_no_longer_authorized_is_gone_from_the_hold_she_returns_to() {
+        let before = [("code/read", Disclosure::Core), ("commands/help", Disclosure::Always), ("work/note", Disclosure::Core), ("work/submit", Disclosure::Core)];
+        let (held, loaded) = (["work/note".to_owned()], ["work/submit".to_owned()]);
+        let names = |surface: &SelectedSurface| (surface.specs.iter().flat_map(|specs| specs.iter()).map(|spec| spec.name.as_str()).filter(|name| name.starts_with("work")).count(), surface.tail.len());
+        let surface = built(before.iter());
+        let floor = surface.select(&["code/**".to_string()], &[]);
+        let floor = floor.specs.as_deref().unwrap_or(&[]); // JUSTIFIED: test fixture
+        assert_eq!(names(&surface.learned(floor, &held, &loaded)), (1, 1), "precondition: her hold adds one verb to the head and one to the tail");
+        let withdrawn = built(before[..2].iter());
+        let floor = withdrawn.select(&["code/**".to_string()], &[]);
+        let floor = floor.specs.as_deref().unwrap_or(&[]); // JUSTIFIED: test fixture
+        assert_eq!(names(&withdrawn.learned(floor, &held, &loaded)), (0, 0), "her hold names them still; her surface offers neither");
+    }
+
     // what this catches: a refusal telling her to make a call her surface does not offer, so she
     // repeats the refused one (Aiko on the M5, 2026-11-13 22:40-23:26Z: 8 `work/submit` calls refused
     // with a sentence naming `work/note` and `work/state`). The commands a refusal's typed next moves
@@ -688,8 +705,8 @@ mod tests {
             next: NextMoves::calls(call("work/note"), Vec::new()),
         };
         let head = crate::cognition::tool_head::ToolHead::default();
-        head.load(&refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
-        let next = surface.learned(&floor, &[], &head.loaded());
+        head.load(None, &refused.next.commands().map(str::to_owned).collect::<Vec<_>>());
+        let next = surface.learned(&floor, &[], &head.loaded(None));
         assert_eq!(next.tail.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["work/note"], "the move it names is callable");
         assert_eq!(NextMoves::None(NoMove::NothingMoreExists).commands().count(), 0, "a refusal with no move names none");
     }

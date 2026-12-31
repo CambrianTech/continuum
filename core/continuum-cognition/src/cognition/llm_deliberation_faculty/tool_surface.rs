@@ -62,7 +62,7 @@ impl LlmDeliberationFaculty {
     /// head holds beyond it (`ToolSurface::learned`), never fewer, on a server that takes
     /// `tail_tools`, where a verb outside the head stays callable. How much of each verb is shown is
     /// the act's allocation's (`prompt/tools_epoch.rs`): no grant enters which verbs these are.
-    fn with_learned_head(&self, selected: SelectedSurface) -> SelectedSurface {
+    fn with_learned_head(&self, activity: continuum_persona_engine::protocol::ActivityId, selected: SelectedSurface) -> SelectedSurface {
         let Some(memory) = self.working_memory.as_deref() else {
             return selected;
         };
@@ -71,7 +71,7 @@ impl LlmDeliberationFaculty {
             return selected;
         }
         let head = memory.tool_head();
-        let (held, loaded) = (head.held(), head.loaded());
+        let (held, loaded) = (head.held(Some(activity)), head.loaded(Some(activity)));
         if held.is_none() && loaded.is_empty() {
             return selected;
         }
@@ -91,7 +91,7 @@ impl LlmDeliberationFaculty {
             return;
         };
         let at = ws.now_ms.map_or_else(continuum_base::time::EpochMs::now, continuum_base::time::EpochMs::from_millis); // map_or_else: a workspace that carries no clock reading decides at now
-        let _reserved = memory.tool_head().next(at, Some(ws.room_id), grant_tokens, &cost);
+        let _reserved = memory.tool_head().next(at, Some(crate::cognition::context_streams::activity::of_step(ws)), grant_tokens, &cost);
     }
 
     /// Her native tool surfaces, as built for her tool set and model.
@@ -103,23 +103,24 @@ impl LlmDeliberationFaculty {
     /// room's recipe, with her held cards' moves) and her learned head's verbs.
     pub fn select_tool_surface(&self, ws: &Workspace) -> SelectedSurface {
         let activity = self.surface.select(&ws.room_affordances, &ws.moves());
-        self.with_learned_head(activity)
+        self.with_learned_head(crate::cognition::context_streams::activity::of_step(ws), activity)
     }
 
-    /// Her view started a new epoch, the one moment her head may change: her tool head learns
-    /// from the epoch that ended and holds the head this act reserved. The receipt is the
+    /// `activity`'s view started a new epoch, the one moment its head may change: her tool head learns
+    /// from that activity's epoch that ended and holds the head its act reserved; no other activity's hold moves. The receipt is the
     /// miss/waste read of the head that epoch held (`sent`: whether it was on the wire, or a
     /// shadow head measured while her server cannot take `tail_tools`).
-    pub(super) fn tool_head_turned_over(&self) {
+    pub(super) fn tool_head_turned_over(&self, activity: continuum_persona_engine::protocol::ActivityId) {
         let Some(memory) = self.working_memory.as_deref() else {
             return;
         };
-        let Some(cost) = memory.tool_head().turn_over_reserved(continuum_base::time::EpochMs::now()) else {
+        let Some(cost) = memory.tool_head().turn_over_reserved(continuum_base::time::EpochMs::now(), Some(activity)) else {
             return;
         };
         continuum_base::probe!(
             class = "delib.tool_head.epoch",
             persona = %self.persona_name,
+            activity = %activity.0,
             sent = { let binding = self.binding.load(); binding.adapter.accepts_tail_tools(binding.requested_model()) },
             learned = cost.learned,
             calls = cost.calls,

@@ -44,13 +44,14 @@ fn the_head_changes_only_at_a_turnover_and_to_the_head_that_was_reserved() {
     for minute in 0..6 {
         head.note(at(minute), room, &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
     }
-    let next = head.next(at(6), room, 10_000, &cost()).expect("a call to learn from");
+    let here = room.map(ActivityId);
+    let next = head.next(at(6), here, 10_000, &cost()).expect("a call to learn from");
     assert!(names(&next, &vocab()).contains(&FINDER.to_owned()), "the finder is always held");
-    assert_eq!(head.held(), None, "nothing is adopted before a turnover");
+    assert_eq!(head.held(here), None, "nothing is adopted before a turnover");
     head.note(at(7), room, &verbs(&["code/read"]), &[], "code/read(file_path=b.rs)");
-    assert_eq!(head.held(), None, "an act inside the epoch never moves the head");
-    head.turn_over(at(8), Some(&next));
-    assert_eq!(head.held(), Some(names(&next, &vocab())));
+    assert_eq!(head.held(here), None, "an act inside the epoch never moves the head");
+    head.turn_over(at(8), here, Some(&next));
+    assert_eq!(head.held(here), Some(names(&next, &vocab())));
 }
 
 // what this catches: a verb found with commands/help not becoming callable for the rest of the
@@ -61,11 +62,11 @@ fn a_found_verb_is_loaded_until_the_epoch_ends() {
     head.set_vocabulary(vocab());
     let vocab = vocab();
     let held = HeadSet::of(&vocab, vec![vocab.id("commands/help").expect("listed"), vocab.id("code/read").expect("listed")]);
-    head.turn_over(at(0), Some(&held));
+    head.turn_over(at(0), None, Some(&held));
     head.note(at(1), None, &verbs(&["commands/help"]), &verbs(&["web/fetch", "code/read"]), "commands/help(name=web/fetch)");
-    assert_eq!(head.loaded(), verbs(&["web/fetch"]));
-    head.turn_over(at(2), Some(&held));
-    assert!(head.loaded().is_empty());
+    assert_eq!(head.loaded(None), verbs(&["web/fetch"]));
+    head.turn_over(at(2), None, Some(&held));
+    assert!(head.loaded(None).is_empty());
 }
 
 // what this catches: the miss/waste receipt counting a verb she called twice as two finds, or
@@ -76,11 +77,11 @@ fn an_ended_epoch_reports_its_misses_and_waste_against_the_head_it_held() {
     head.set_vocabulary(vocab());
     let vocab = vocab();
     let held = HeadSet::of(&vocab, vec![vocab.id("commands/help").expect("listed"), vocab.id("code/edit").expect("listed")]);
-    head.turn_over(at(0), Some(&held));
+    head.turn_over(at(0), None, Some(&held));
     for minute in 1..4 {
         head.note(at(minute), None, &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
     }
-    let cost = head.turn_over(at(5), Some(&held)).expect("an epoch with calls ended");
+    let cost = head.turn_over(at(5), None, Some(&held)).expect("an epoch with calls ended");
     assert_eq!((cost.calls, cost.misses, cost.waste_tokens, cost.head_tokens, cost.learned), (3, 1, 400, 400, true));
 }
 
@@ -103,6 +104,117 @@ async fn her_head_survives_a_restart_through_her_store() {
     let restored = ToolHead::default();
     restored.restore(kept.load().await.expect("read").expect("kept"));
     assert_eq!(restored.snapshot(), head.snapshot());
+}
+
+/// Two activities of one mind, and the two heads the tests hold: the finder with `code/read`, the finder with `code/edit`.
+fn two_activities() -> (Option<ActivityId>, Option<ActivityId>, HeadSet, HeadSet) {
+    let vocab = vocab();
+    let head = |verb: &str| HeadSet::of(&vocab, vec![vocab.id(FINDER).expect("listed"), vocab.id(verb).expect("listed")]);
+    (Some(ActivityId(Uuid::from_u128(1))), Some(ActivityId(Uuid::from_u128(2))), head("code/read"), head("code/edit"))
+}
+
+// what this catches: one activity's turnover clearing the verbs another loaded or the required fields another's
+// calls lacked (Kimi on the 5090, 2026-12-31: two tail verbs gone from a view that had not turned), and her return
+// to the first activity finding anything but what she left there.
+#[test]
+fn a_turnover_changes_only_its_own_activitys_hold() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, reads, edits) = two_activities();
+    head.turn_over(at(0), a, Some(&reads));
+    head.turn_over(at(0), b, Some(&edits));
+    head.note(at(1), b.map(|b| b.0), &verbs(&["commands/help"]), &verbs(&["web/fetch"]), "commands/help(name=web/fetch)");
+    let lacked = Unmet { verb: "code/edit".into(), field: "added_by_this_build".into() };
+    head.refused_for(b, &lacked);
+    head.load(a, &verbs(&["code/edit"]));
+    // A turns over twice while she is away from B
+    head.turn_over(at(2), a, Some(&reads));
+    head.turn_over(at(3), a, Some(&reads));
+    assert_eq!(head.loaded(b), verbs(&["web/fetch"]), "what B loaded rides B's tail until B turns");
+    assert!(head.any_unmet(b, |unmet| *unmet == lacked), "the field B's call lacked is still B's to judge");
+    assert_eq!(head.held(b), Some(names(&edits, &vocab())), "B holds the head B adopted");
+    assert!(head.loaded(a).is_empty() && !head.any_unmet(a, |_| true), "A's own turnover cleared A's tail, and B's refusal was never A's");
+    // B turns: its tail and its refusal end with its epoch, and A is as she left it
+    head.load(a, &verbs(&["web/fetch"]));
+    head.turn_over(at(4), b, Some(&edits));
+    assert!(head.loaded(b).is_empty() && !head.any_unmet(b, |_| true));
+    assert_eq!((head.held(a), head.loaded(a)), (Some(names(&reads, &vocab())), verbs(&["web/fetch"])), "her return to A finds A's hold");
+}
+
+// what this catches: a turnover adopting the head another activity's later act reserved (one slot, overwritten by
+// every act), so a view turns over onto the head ranked for a different room.
+#[test]
+fn a_turnover_adopts_the_head_its_own_activitys_act_reserved() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, ..) = two_activities();
+    for minute in 0..6 {
+        head.note(at(minute), a.map(|a| a.0), &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
+    }
+    // A's grant holds the finder alone (100 tokens)
+    let for_a = head.next(at(6), a, 100, &cost()).expect("a call to learn from");
+    // B acts after A reserved, with a grant that holds more
+    let for_b = head.next(at(7), b, 10_000, &cost()).expect("a call to learn from");
+    assert_ne!(names(&for_a, &vocab()), names(&for_b, &vocab()), "fixture: the two reservations differ");
+    head.turn_over_reserved(at(8), a);
+    assert_eq!(head.held(a), Some(names(&for_a, &vocab())), "A adopts what A's act reserved");
+    assert_eq!(head.held(b), None, "B adopts nothing until B's own view turns over");
+    head.turn_over_reserved(at(9), b);
+    assert_eq!(head.held(b), Some(names(&for_b, &vocab())), "B's reservation waited for B");
+}
+
+// what this catches: learning split by activity (what she learns in one room not ranking a verb in another), an
+// epoch learning from calls made after it began in another activity, or an activity's ended epoch charged against
+// another activity's head.
+#[test]
+fn learning_is_hers_and_each_epoch_is_charged_to_the_head_its_activity_held() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    let (a, b, reads, edits) = two_activities();
+    head.turn_over(at(0), a, Some(&reads));
+    head.turn_over(at(0), b, Some(&edits));
+    for minute in 1..4 {
+        head.note(at(minute), a.map(|a| a.0), &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
+        head.note(at(minute), b.map(|b| b.0), &verbs(&["web/fetch"]), &[], "web/fetch(url=x)");
+    }
+    let untaught = head.snapshot().model;
+    let in_a = head.turn_over(at(5), a, Some(&reads)).expect("A's epoch had calls");
+    assert_eq!((in_a.calls, in_a.misses, in_a.waste_tokens), (3, 0, 100), "A's three reads against A's head: only the finder unused");
+    let after_a = head.snapshot().model;
+    assert_ne!(after_a, untaught, "her one model learned from A's epoch");
+    let in_b = head.turn_over(at(6), b, Some(&edits)).expect("B's epoch had calls");
+    assert_eq!((in_b.calls, in_b.misses, in_b.waste_tokens), (3, 1, 400), "B's fetches missed B's head, which held the finder and an unused edit");
+    assert_ne!(head.snapshot().model, after_a, "and from B's, the same model");
+    let uses = head.snapshot().uses;
+    assert_eq!(uses.iter().filter(|record| record.room == a.map(|a| a.0)).map(|record| record.epoch).max(), uses.iter().filter(|record| record.room == a.map(|a| a.0)).map(|record| record.epoch).min(), "A's calls fell in A's one epoch, whatever B did meanwhile");
+}
+
+// what this catches: a row saved before holds were per activity failing to read, or reading with her calls or her
+// learned weights lost. Its mind-wide held head and tail are not carried: each activity starts on its static
+// surface until its own first turnover.
+#[test]
+fn a_row_saved_before_holds_were_per_activity_keeps_what_she_learned() {
+    let head = ToolHead::default();
+    head.set_vocabulary(vocab());
+    for minute in 0..3 {
+        head.note(at(minute), None, &verbs(&["code/read"]), &[], "code/read(file_path=a.rs)");
+    }
+    head.turn_over(at(4), None, None);
+    let now = head.snapshot();
+    let mut old = serde_json::to_value(&now).expect("encode");
+    let row = old.as_object_mut().expect("a record");
+    row.remove("holds");
+    row.insert("held".to_owned(), serde_json::json!(["commands/help", "code/read"]));
+    row.insert("loaded".to_owned(), serde_json::json!(["web/fetch"]));
+    for epoch in row.get_mut("epochs").and_then(serde_json::Value::as_array_mut).expect("epochs") {
+        epoch.as_object_mut().expect("an epoch").remove("activity");
+    }
+    let read: ToolHeadState = serde_json::from_value(old).expect("an old row reads");
+    assert_eq!((&read.uses, &read.model, read.epochs.len()), (&now.uses, &now.model, now.epochs.len()), "her calls, weights and epochs are kept");
+    assert!(read.holds.is_empty(), "no activity holds the old mind-wide head");
+    let restored = ToolHead::default();
+    restored.restore(read);
+    assert_eq!(restored.held(Some(ActivityId(Uuid::from_u128(1)))), None, "an activity is static until its own first turnover");
 }
 
 // what this catches: a verb found through the finder not loading, or another verb's `name`
