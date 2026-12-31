@@ -46,6 +46,7 @@ pub mod perception_ingest;
 pub mod perception_registry;
 pub mod projection;
 pub mod rings;
+pub mod seen; // what her sight says and how a view landed in her stream
 pub mod voice_ring;
 pub mod voice_ring_file; // the file a voice's samples live in, made by the core
 
