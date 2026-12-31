@@ -7,12 +7,13 @@ use std::time::Duration;
 
 mod fits;
 mod gate;
+mod service;
 mod stimuli;
 mod world;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
 use continuum_persona_engine::persona::PersonaId;
-use continuum_sage::decide::capture::{at_cutoff, Standing};
+use continuum_sage::decide::capture::{at_cutoff, Boundary, Side, Standing};
 use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
 use continuum_sage::decide::{Basis, Known, Measured};
 
@@ -20,7 +21,7 @@ type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome<PersonaId>>;
 
 /// A session's open window: its unsealed events up to the last, read as a window that lost nothing (not sealed, so its
 /// loss is not yet counted). `None` when every event of the session is sealed.
-fn open_window(session: &continuum_capture::decision_frames::Session<Situation<PersonaId>, Action, Outcome>) -> Option<Window> {
+fn open_window(session: &continuum_capture::decision_frames::Session<Situation<PersonaId>, Action, Outcome<PersonaId>>) -> Option<Window> {
     let (last, _) = session.unsealed.last()?;
     let from = match session.windows.last() {
         Some(sealed) => sealed.head.to,
@@ -143,6 +144,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let recording = continuum_capture::decision_frames::read_packed::<continuum_sage::decide::cases::lane::Lane<PersonaId>>(&class, LANE_OWNER)?;
     for skipped in &recording.excluded {
         println!("excluded session {:016x}: packed layout {}, reader expects {}", skipped.id, skipped.layout, skipped.expected);
+    }
+    if std::env::args().any(|arg| arg == "--service") {
+        // what each request was served, by the members of every physical step, a core run at a time
+        for session in &recording.sessions {
+            let open = open_window(session);
+            let mut service = service::Service::default();
+            let mut windows = 0usize;
+            for window in session.windows.iter().chain(open.iter()) {
+                windows += 1;
+                for (_, event) in window.events.iter() {
+                    if let Side::Terminal(outcome) = event.boundary() {
+                        service.observe(outcome);
+                    }
+                }
+            }
+            service.print(&format!("session {:016x}: {windows} windows", session.id));
+        }
+        return Ok(());
     }
     if std::env::args().any(|arg| arg == "--long-turn") {
         // the run the scenario was sent in is found by its own turns, in whichever core run holds it
