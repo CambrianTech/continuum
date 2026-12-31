@@ -543,7 +543,8 @@ impl Round {
 // Before paying for a serial background restore, can refreshing a peer
 // first buy a visit as long as the copy? Reserve both promised steps
 // for every returning decoder. A prefill has a different chunk price.
-fn repayable<K>(s: &Situation<K>, slot: usize, head: &Mind<K>, returning: Round, minimum: Duration) -> bool {
+fn repayable<K>(s: &Situation<K>, slot: Slot, returning: Round, minimum: Duration) -> bool {
+    let head = &s.ready[slot];
     let Some(bind) = head.switch_in.measured() else { return false };
     if s.batch_width != 1 || head.switch_unpriced || bind <= minimum
         || returning.cost.saturating_add(returning.plain).saturating_add(bind - minimum) > returning.bound
@@ -556,7 +557,9 @@ fn repayable<K>(s: &Situation<K>, slot: usize, head: &Mind<K>, returning: Round,
     // spoiling that window. The compulsory return check still applies.
     let Some(peers) = NonZeroU32::new(returning.count.saturating_sub(1)) else { return false };
     let price = background_price(s, peers, Head::Ready(slot), head);
-    head.waited < price.saturating_mul(returning.count).saturating_add(returning.bound)
+    price.checked_mul(returning.count)
+        .and_then(|debt| debt.checked_add(returning.bound))
+        .is_some_and(|limit| head.waited < limit)
 }
 
 /// On a single sequence, spend useful decode time up to the cost of the
@@ -690,7 +693,7 @@ impl<K: Copy + Debug + PartialEq + Send + 'static> UseCase for Lane<K> {
                         let bind = mind.switch_in.value();
                         let visit = bind.saturating_add(minimum);
                         let too_short = remaining.is_some_and(|(left, resume)| left < bind.saturating_mul(2).saturating_add(resume))
-                            && repayable(situation, slot, mind, returning, minimum);
+                            && repayable(situation, slot, returning, minimum);
                         if situation.running.as_ref().is_some_and(|active| active.on_core.measured().is_some())
                             && (too_short || waiter.slack().bounded().is_some_and(|left| left < visit + waiter.step.value()))
                             && returning.fits_with_samples()
