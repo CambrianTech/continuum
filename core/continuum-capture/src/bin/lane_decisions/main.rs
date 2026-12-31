@@ -7,6 +7,7 @@ use std::time::Duration;
 
 mod fits;
 mod gate;
+mod stimuli;
 mod world;
 
 use continuum_capture::decision_frames::{RecordedIssue, RecordedVerdict, RecordedWindow, LANE_OWNER};
@@ -16,6 +17,17 @@ use continuum_sage::decide::cases::lane::{Action, Mind, Outcome, Situation};
 use continuum_sage::decide::{Basis, Known, Measured};
 
 type Window = RecordedWindow<Situation<PersonaId>, Action, Outcome>;
+
+/// A session's open window: its unsealed events up to the last, read as a window that lost nothing (not sealed, so its
+/// loss is not yet counted). `None` when every event of the session is sealed.
+fn open_window(session: &continuum_capture::decision_frames::Session<Situation<PersonaId>, Action, Outcome>) -> Option<Window> {
+    let (last, _) = session.unsealed.last()?;
+    let from = match session.windows.last() {
+        Some(sealed) => sealed.head.to,
+        None => Duration::ZERO,
+    };
+    Some(RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from, to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() })
+}
 
 fn ms(d: Duration) -> String {
     format!("{:.0}", d.as_secs_f64() * 1_000.0)
@@ -132,10 +144,26 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for skipped in &recording.excluded {
         println!("excluded session {:016x}: packed layout {}, reader expects {}", skipped.id, skipped.layout, skipped.expected);
     }
+    if std::env::args().any(|arg| arg == "--long-turn") {
+        // the run the scenario was sent in is found by its own turns, in whichever core run holds it
+        for session in &recording.sessions {
+            let open = open_window(session);
+            let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
+            let span = windows.last().map_or(Duration::ZERO, |w| w.head.to).saturating_sub(windows.first().map_or(Duration::ZERO, |w| w.head.from)); // map_or: a session with no window spans nothing
+            let Some(costs) = fits::switch_cost(&windows) else { continue };
+            println!("session {:016x}: {} windows over {} s", session.id, windows.len(), span.as_secs());
+            if world::long_turn(&windows, costs, span) {
+                return Ok(());
+            }
+            println!("  not the run the scenario was sent in");
+        }
+        println!("no recorded session holds the scenario's run");
+        return Ok(());
+    }
     if std::env::args().any(|arg| arg == "--world") {
         // one core run (a session): its turns' think times are only meaningful within it; the busiest by events
         let Some(session) = recording.sessions.iter().max_by_key(|s| s.windows.iter().map(|w| w.events.len()).sum::<usize>() + s.unsealed.len()) else { return Ok(()) };
-        let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+        let open = open_window(session);
         let windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
         let span = windows.last().map_or(Duration::ZERO, |w| w.head.to).saturating_sub(windows.first().map_or(Duration::ZERO, |w| w.head.from));
         println!("session {:016x}: {} windows over {} s", session.id, windows.len(), span.as_secs());
@@ -149,7 +177,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     if std::env::args().any(|arg| arg == "--fits") {
-        let opens: Vec<Option<Window>> = recording.sessions.iter().map(|session| session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() })).collect();
+        let opens: Vec<Option<Window>> = recording.sessions.iter().map(open_window).collect();
         let windows: Vec<&Window> = recording.sessions.iter().zip(&opens).flat_map(|(session, open)| session.windows.iter().chain(open.iter())).collect();
         if std::env::args().any(|arg| arg == "--shape") {
             fits::shape(&windows);
@@ -173,13 +201,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
         }
         if std::env::args().any(|arg| arg == "--speed") {
-            let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+            let open = open_window(session);
             let all_windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
             speed(&all_windows);
             continue;
         }
         if pricing {
-            let open = session.unsealed.last().map(|(last, _)| RecordedWindow { head: continuum_capture::decision_frames::WindowHead { session: session.id, index: session.windows.len() as u64, from: session.windows.last().map_or(Duration::ZERO, |w| w.head.to), to: last.since_origin() + Duration::from_nanos(1), dropped: 0 }, events: session.unsealed.clone() });
+            let open = open_window(session);
             let all_windows: Vec<&Window> = session.windows.iter().chain(open.iter()).collect();
             model(&all_windows);
             continue;
