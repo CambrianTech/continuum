@@ -596,6 +596,19 @@ of those same blocks:
   - *One slab per stream.* All five of `History::kept` (two view ends, two learned prefixes, settled) and that
     stream's rungs lie in the same slab as distinct extents. Aging moves a handle, never bytes; a handle of a stale
     generation is refused; an extent is not reused while it is leased.
+    - *As built* (2027-01-01, card 27fa2c58, `driver/step.rs` `keep_checkpoint`, `driver/history.rs` `keep_at`). Until
+      this slice only rungs took into the slab; a boundary's take stayed an owned host buffer, written whole at a
+      stop. Measured on the M5 stop of 13:52:53Z: 471 points handed over in 164 s of a 232 s stop, 230 of them
+      boundary points written whole (15.2 GB), 241 sealed. Every take now goes through `checkpoint_active_into`, and
+      a boundary is placed by `keep_at` only after its take succeeded: the point it replaces (the same end taken
+      again) stands, with its extent, until the new one is kept, so a refused take costs her nothing she had. The
+      reusable take buffer (`capture_buffer`) is deleted. Owed after deploy: the per-kind split of
+      `persona.engine.checkpoints_preserved` on the next stop (warm crossed should read 0 for a recurrent context),
+      and the count of points lost as `Outlived`.
+      A point's file is named by its end and its place (`Generation::checkpoint`): two places can hold one end,
+      and named by end alone they were one header file and one companion, which a sealed pair cannot share.
+      History keeps at most one point per end today (a resume cuts to where it starts and every later take is at
+      a greater end), but nothing enforced it, so the name no longer depends on it.
   - *The capture API* (amended 2026-12-20 after reading `preserve/mind_files.rs`, the stop's call in
     `driver/intake.rs` and the fork's `persona_check_checkpoint_rows` / `persona_commit_checkpoint_rows`; Aiko's three
     corrections and Codex's answers are in it). Three pieces, each the diff over what exists:

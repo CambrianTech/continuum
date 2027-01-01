@@ -127,8 +127,11 @@ pub(super) async fn settle_to_outcome<'c>(
         // tool loop for its whole budget. Nothing is torn — the turn ends between acts with
         // what it did recorded (`turn_acts`), and the next core picks the work up from the
         // room. Only after an act: a turn that has not acted yet is the settle's business
-        // as a whole turn, and is never admitted once the door has closed.
-        if acts > 0 && crate::cognition::turn_ingress::is_closing() {
+        // as a whole turn, and is never admitted once the door has closed. A generation that
+        // failed counts as one too: the engine she would retry on is handing its minds over,
+        // and retrying spun her at ~10 tries a second until her act budget was spent (the M5,
+        // 2027-01-01 13:56Z, card 27fa2c58).
+        if (acts > 0 || delib_retries > 0) && crate::cognition::turn_ingress::is_closing() {
             continuum_base::probe!(
                 class = "cognition.turn.ended_for_stop",
                 room = %room_id,

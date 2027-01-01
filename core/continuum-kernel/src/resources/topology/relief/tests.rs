@@ -34,7 +34,7 @@ struct Reading {
 
 fn memory(Reading { capacity, granted, physical }: Reading) -> KindLedger {
     let available = capacity.saturating_sub(granted.max(physical));
-    KindLedger { kind: ResourceKind::Ram, capacity_bytes: capacity, granted_bytes: granted, available_bytes: available, measured_bytes: 0, physical_used_bytes: physical, external_bytes: 0, fixed_bytes: 0, ceiling_bytes: capacity, lease_count: 0 }
+    KindLedger { kind: ResourceKind::Ram, capacity_bytes: capacity, granted_bytes: granted, available_bytes: available, measured_bytes: 0, physical_used_bytes: physical, external_bytes: 0, fixed_bytes: 0, reserved_bytes: 0, ceiling_bytes: capacity, lease_count: 0 }
 }
 
 const PAGE: usize = 16 * 1024;

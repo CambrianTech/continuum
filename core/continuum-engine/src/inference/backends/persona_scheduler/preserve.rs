@@ -249,9 +249,12 @@ impl Generation {
         format!("{persona}.{:016x}.tok", self.0)
     }
 
-    /// Her checkpoint ending at `end`'s name in this generation: one file per checkpoint, each named by its end.
-    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize) -> String {
-        format!("{persona}.{:016x}.{end}.ckp", self.0)
+    /// Her checkpoint's name in this generation: one file per checkpoint, named by its end and the place it is kept
+    /// in. Two places can hold the same end (her settled front standing where a view end does, a view end aged onto
+    /// her ladder), and named by end alone they were one file and one companion: the second hand-over replaced the
+    /// first, and a sealed point's companion then named only one of the two places (Codex on #6791).
+    pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize, slot: CheckpointSlot) -> String {
+        format!("{persona}.{:016x}.{end}.{}.ckp", self.0, slot.index())
     }
 }
 
@@ -690,6 +693,23 @@ mod tests {
         assert_eq!(cleanup.len(), 1, "the listing failure is reported as cleanup: {cleanup:?}");
         assert_eq!(preserved.last(), manifest.as_slice(), "last is the committed generation");
     }
+
+    // what this catches (Codex on #6791): two of her kept points at one end handed over under one name, so the second
+    // write replaced the first's file and a sealed point's companion named only one of the two places. Every place
+    // names its own file and its own companion at the same end, and one place names the same file every time.
+    #[test]
+    fn two_places_holding_one_end_are_two_files_and_two_companions() {
+        let (generation, persona) = (Generation(7), uuid::Uuid::new_v4());
+        let places = [CheckpointSlot::View, CheckpointSlot::PreviousView, CheckpointSlot::Learned, CheckpointSlot::EarliestLearned, CheckpointSlot::Settled, CheckpointSlot::Rung];
+        let names: HashSet<String> = places.iter().map(|slot| generation.checkpoint(persona, 40, *slot)).collect(); // cold: a test's six names
+        assert_eq!(names.len(), places.len(), "a file for each place at the same end");
+        let companions: HashSet<String> = names.iter().map(|name| companion_name(name)).collect(); // cold: a test's six names
+        assert_eq!(companions.len(), places.len(), "and a companion for each");
+        assert!(names.is_disjoint(&companions), "a companion is never a checkpoint's own file");
+        assert_eq!(generation.checkpoint(persona, 40, CheckpointSlot::View), generation.checkpoint(persona, 40, CheckpointSlot::View));
+        assert_ne!(generation.checkpoint(persona, 40, CheckpointSlot::View), generation.checkpoint(persona, 41, CheckpointSlot::View), "and its end still names it");
+    }
+
 
     // what this catches: publishing removing a file the manifest names (her record, KV file or history),
     // removing a custody lock (deleting a lock file races the next locker), or leaving a file it no
