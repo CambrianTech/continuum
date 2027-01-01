@@ -153,7 +153,10 @@ async fn no_pass_is_admitted_once_the_node_is_stopping() {
     let passes = std::mem::replace(&mut her.region.passes, Passes::new(None)).behind(|| false);
     her.region.passes = passes;
     her.tick().await;
-    assert_eq!(her.asked(), 1, "what she would have dreamt over was left for the next ask");
+    let open = Dreamer::over(HeuristicInferenceAdapter::new());
+    open.tick().await;
+    assert!(open.asked() > 0, "the tick of a node that never stopped asks its engine");
+    assert_eq!(her.asked(), open.asked(), "what she would have dreamt over was left whole for the next tick");
 }
 
 // what this catches: a quiet-day review pass erasing what a failed consolidation waits on, so its episodes are
