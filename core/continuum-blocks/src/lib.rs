@@ -12,6 +12,7 @@
 mod block;
 #[cfg(any(test, feature = "test-fixtures"))]
 pub mod fixtures; // region sources for tests
+pub mod checkpoint; // a checkpoint file's name and the place it names — ONE owner below engine AND persona-llama (#6791)
 mod hold;
 mod instances;
 mod region;

@@ -2789,6 +2789,7 @@ dependencies = [
  "continuum-host",
  "continuum-sage",
  "parking_lot",
+ "serde",
  "tempfile",
  "thiserror 2.0.18",
  "tokio",
