@@ -459,6 +459,9 @@ pub struct CitizenHealth {
     /// The hold live work had on the engine at the tick, as serving published it (card
     /// a18452d6): a node held for a mind's training reads HELD with the work, not EMPTY.
     pub held_for: Option<continuum_engine::inference::serving_state::serving_hold::ServingHold>,
+    /// Residents the resident service judged stalled over its last window: work asked, none completed. The hour
+    /// is theirs before it is anyone's (the M5 2027-01-01: two of four parked for an hour under "healthy").
+    pub stalled: u64,
     /// What the run's account saw the engine do over the same window, and what it could not see (`engine_hour`).
     pub engine: EngineHour,
 }
@@ -535,6 +538,9 @@ pub enum Verdict {
     /// deliberate hold, not a dead or empty node (card a18452d6; enrico 2026-10-27 read EMPTY
     /// twice while Delia's gene trained on its only engine).
     Held { resident: u64, hold: continuum_engine::inference::serving_state::serving_hold::ServingHold },
+    /// Residents asked for work and completed none, whatever the rest of the roster did: a node is not healthy
+    /// with a mind stopped. Each is named, with her cause, after the line.
+    Stalled { stalled: u64, resident: u64 },
 }
 
 impl Verdict {
@@ -554,6 +560,7 @@ impl Verdict {
             Verdict::Slow { .. } => "slow",
             Verdict::Empty { .. } => "empty",
             Verdict::Held { .. } => "held",
+            Verdict::Stalled { .. } => "stalled",
         }
     }
 }
@@ -582,6 +589,9 @@ pub fn verdict(h: &CitizenHealth) -> Verdict {
     }
     if h.resident == 0 {
         return Verdict::Empty { lanes: h.lanes, lanes_granted: h.lanes_granted };
+    }
+    if h.stalled > 0 {
+        return Verdict::Stalled { stalled: h.stalled, resident: h.resident };
     }
     // STARVED IS MEASURED, NEVER A RATIO (Joel, 2026-11-22: "Remember we're one slot"). Many
     // minds share one slot by switching their KV in and out between frames, so minds per lane
@@ -684,6 +694,7 @@ fn partial(h: &CitizenHealth) -> String {
 pub fn line(h: &CitizenHealth, v: &Verdict) -> String {
     let tail = match v {
         Verdict::Healthy => "healthy".to_string(),
+        Verdict::Stalled { stalled, resident } => format!("STALLED: {stalled} of {resident} residents asked for work and completed none"),
         Verdict::Starved { resident, lanes } => {
             format!(
                 "STARVED: {} turns never reached the model against {} that did ({} generations, {} acts), {resident} minds on {lanes} slots — switching owes them turns",
