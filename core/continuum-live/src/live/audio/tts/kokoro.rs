@@ -623,5 +623,5 @@ mod tests {
             Ok(phonemes) => println!("Empty input phonemized to: '{}'", phonemes),
             Err(e) => println!("Empty input correctly failed: {}", e),
         }
-    }}
+    }
 }
