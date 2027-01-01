@@ -25,7 +25,7 @@ impl AIProviderModule {
             // The daemon installs the watch at its own init; poll briefly
             // until it exists (boot ordering, not a failure state).
             let mut rx = loop {
-                match crate::inference::llama_server::serving_state_receiver() {
+                match crate::inference::serving_state::serving_state_receiver() {
                     Some(rx) => break rx,
                     None => tokio::time::sleep(RETRY).await,
                 }
@@ -51,7 +51,7 @@ impl AIProviderModule {
                                 let mut reg = registry_arc.write().await;
                                 // Replace, never append: deregister sweeps the
                                 // base key AND any #N collision duplicates.
-                                reg.deregister(crate::inference::llama_server::PROVIDER_ID);
+                                reg.deregister(crate::inference::serving_state::PROVIDER_ID);
                                 reg.deregister(a.provider_id());
                                 reg.register(a, 9);
                                 drop(reg);
@@ -278,7 +278,7 @@ impl AIProviderModule {
         let mut gateway_pending = false;
         let mut gateway_synced: Option<(String, Option<String>)> = None;
         if let Some(snap) =
-            crate::inference::llama_server::await_ready_serving(GATEWAY_FAST_PATH_WAIT).await
+            crate::inference::serving_state::await_ready_serving(GATEWAY_FAST_PATH_WAIT).await
         {
             self.log().info("Registering llama-server gateway adapter");
             match build_gateway_adapter(snap.base_url.clone(), snap.active_model.as_deref()).await {
@@ -287,7 +287,7 @@ impl AIProviderModule {
                     // EVERY gateway registration site deregister-sweeps first, so
                     // no path ordering can ever mint a collision-suffixed twin —
                     // whichever fired first, last-writer replaces.
-                    registry.deregister(crate::inference::llama_server::PROVIDER_ID);
+                    registry.deregister(crate::inference::serving_state::PROVIDER_ID);
                     registry.register(Arc::new(a), 9);
                     gateway_registered = true;
                     gateway_synced = Some((snap.base_url, snap.active_model));
@@ -590,8 +590,8 @@ impl AIProviderModule {
                 // Read the daemon's reconciled snapshot (bounded wait for its first
                 // reconcile so a boot race still resolves). One source of truth for
                 // "what is served" — no redundant HTTP probe of our own.
-                match crate::inference::llama_server::await_ready_serving(
-                    crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+                match crate::inference::serving_state::await_ready_serving(
+                    crate::inference::serving_state::DEFAULT_SERVING_WAIT,
                 )
                 .await
                 {
@@ -618,7 +618,7 @@ impl AIProviderModule {
                             "serving daemon brought up NO ready model within {secs}s — load one \
                              or check the serving plan. \
                              Inference gateway REQUIRED; no local fallback.{local_note}",
-                            secs = crate::inference::llama_server::DEFAULT_SERVING_WAIT.as_secs()
+                            secs = crate::inference::serving_state::DEFAULT_SERVING_WAIT.as_secs()
                         ),
                     ),
                 }

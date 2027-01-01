@@ -190,7 +190,7 @@ impl ActionCommand for GenomeSharing {
                 // currently-serving base right now instead of waiting for the
                 // next relaunch (detached; idempotent per model).
                 if let Some(model) =
-                    crate::inference::llama_server::current_serving().active_model
+                    crate::inference::serving_state::current_serving().active_model
                 {
                     spawn_bootstrap(model);
                 }

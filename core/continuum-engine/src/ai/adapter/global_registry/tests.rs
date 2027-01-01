@@ -48,7 +48,7 @@
         // adapter's own runtime set vs its declared default.
         let gateway =
             OpenAICompatibleAdapter::new(crate::ai::openai_adapter::OpenAICompatibleConfig {
-                provider_id: crate::inference::llama_server::PROVIDER_ID.into(),
+                provider_id: crate::inference::serving_state::PROVIDER_ID.into(),
                 name: "llama-server (test)".into(),
                 base_url: "http://127.0.0.1:0".into(),
                 api_key_env: None,

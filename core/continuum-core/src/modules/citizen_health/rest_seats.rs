@@ -131,7 +131,7 @@ fn assemble(read: Read) -> CitizenHealth {
     let resident = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|r| r.live_personas().len() as u64)
         .unwrap_or(0); // JUSTIFIED unwrap_or: no registry = no residents, and the verdict says so
-    let serving = crate::inference::llama_server::current_serving();
+    let serving = crate::inference::serving_state::current_serving();
     let lanes_now = serving.lanes as u64;
     // The window's lanes: its max folded with this sample; a close starts the next window
     // from what is served now.
@@ -145,8 +145,10 @@ fn assemble(read: Read) -> CitizenHealth {
     let lanes_sustained = lanes_sustained_of(&c.lane_buckets).unwrap_or(lanes); // JUSTIFIED unwrap_or: too few distinct buckets = the window has no shape, and the peak is the read that rests nobody
     let (directed_wait_p50_ms, directed_wait_p90_ms, directed_waits) =
         crate::inference::resource_admission::directed_lane_wait_ms();
+    let stalled = super::resident_service::current_resident_alarms().iter().filter(|alarm| matches!(alarm.state, continuum_service::resident::AlarmState::Stalled)).count() as u64;
     CitizenHealth {
         window_secs,
+        stalled,
         resident,
         lanes,
         lanes_now,
@@ -209,6 +211,13 @@ impl ServiceModule for CitizenHealthModule {
         Ok(())
     }
     async fn tick(&self) -> Result<(), String> {
+        // Each resident's own hour (card 1c157668), judged before the node's so the verdict knows a stopped mind:
+        // a mind asked for work and given none is named on the line and on the beacon, never found by asking.
+        let stuck = super::resident_service::judge_residents(EpochMs::now().millis()).await;
+        // The same window closes for working forms' floor on each volume (`topology::working_floor`).
+        if let Some(board) = continuum_kernel::resources::daemon::ResourceDaemon::global() {
+            continuum_kernel::resources::topology::close_working_window(&board);
+        }
         let mut h = self.read();
         h.review_queue = super::review_queue::read().await;
         if let Some(hour) = LAST_HOUR.lock().as_mut() {
@@ -260,9 +269,6 @@ impl ServiceModule for CitizenHealthModule {
             verdict = v.as_str(),
             "the hour's citizen health — the substrate's own read"
         );
-        // Each resident's own hour (card 1c157668): a mind asked for work and given none is
-        // named on the line and on the beacon, never found by someone asking.
-        let stuck = super::resident_service::judge_residents(EpochMs::now().millis()).await;
         let mut said = line(&h, &v);
         if !stuck.is_empty() {
             let named: Vec<String> = stuck.iter().map(|a| a.line()).collect();

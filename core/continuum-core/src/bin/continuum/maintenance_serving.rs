@@ -50,7 +50,7 @@ impl ServingExpectation {
             .ok_or("core revision unavailable")?;
         let response =
             running_core_provenance("serving/status", "maintenance serving expectation").await?;
-        let snapshot: continuum_core::inference::llama_server::ServingSnapshot =
+        let snapshot: continuum_core::inference::serving_state::ServingSnapshot =
             serde_json::from_value(response) // IPC boundary: decode the running core serving/status response.
                 .map_err(|e| format!("serving snapshot: {e}"))?;
         if !snapshot.ready || snapshot.degraded_reason.is_some() {
@@ -104,7 +104,7 @@ impl ServingExpectation {
                 .map_err(|e| e.to_string())??;
         let response =
             running_core_provenance("serving/status", "maintenance serving recheck").await?;
-        let after: continuum_core::inference::llama_server::ServingSnapshot =
+        let after: continuum_core::inference::serving_state::ServingSnapshot =
             serde_json::from_value(response) // IPC boundary: decode the running core serving/status response.
                 .map_err(|e| e.to_string())?;
         let lane_after = continuum_core::inference::lane_registry::live_lane()

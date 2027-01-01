@@ -39,7 +39,7 @@ pub const PRE_STREAM_HEADER_TIMEOUT_SECS: u64 = 300;
 /// from before it is the lagging claim above, never evidence). It replaced a linear
 /// backoff (1 s, 2 s, … ≈ 21 s; timer audit row H4, 2026-11-14) that held a lane that was
 /// back for the rest of its step, and failed a relaunch slower than 21 s. Bounded by a
-/// cold relaunch's own budget, [`crate::inference::llama_server::DEFAULT_SERVING_WAIT`]
+/// cold relaunch's own budget, [`crate::inference::serving_state::DEFAULT_SERVING_WAIT`]
 /// (the bound the pre-flight guard waits a transition with), as the error only. Scoped to
 /// the local resident lane — remote endpoints don't relaunch under us.
 /// Glass-boxed 2026-07-20: one legitimate grow-back relaunch zeroed hard-rs 0/8, every
@@ -67,39 +67,39 @@ impl RelaunchWait {
 
 /// Where a request hears its relaunching lane is back, marked seen as of now: only a publish
 /// after this call (after the attempt's POST) wakes [`await_relaunch`].
-fn relaunch_edge() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
+fn relaunch_edge() -> Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>> {
     let mut edge = serving_edges()?;
     drop(edge.borrow_and_update());
     Some(edge)
 }
 
 #[cfg(not(test))]
-fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
-    crate::inference::llama_server::serving_state_receiver()
+fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>> {
+    crate::inference::serving_state::serving_state_receiver()
 }
 
 #[cfg(test)]
 thread_local! {
     /// A test's serving daemon: none unless the test publishes one, so no test reads another's.
-    static TEST_SERVING_EDGES: std::cell::RefCell<Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>> =
+    static TEST_SERVING_EDGES: std::cell::RefCell<Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>>> =
         const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(test)]
-fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>> {
+fn serving_edges() -> Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>> {
     TEST_SERVING_EDGES.with(|edges| edges.borrow().clone())
 }
 
 /// Stand in for the serving daemon's snapshots on this test's thread.
 #[cfg(test)]
-pub(crate) fn publish_serving_for_test(edges: Option<tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>) {
+pub(crate) fn publish_serving_for_test(edges: Option<tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>>) {
     TEST_SERVING_EDGES.with(|slot| *slot.borrow_mut() = edges);
 }
 
 /// Wait for the daemon's next LIVE publish since `edge` was marked seen, never a timer; the
 /// deadline only ends a relaunch that never lands.
 async fn await_relaunch(
-    edge: Option<&mut tokio::sync::watch::Receiver<crate::inference::llama_server::ServingSnapshot>>,
+    edge: Option<&mut tokio::sync::watch::Receiver<crate::inference::serving_state::ServingSnapshot>>,
     deadline: tokio::time::Instant,
 ) -> RelaunchWait {
     let Some(edge) = edge else { return RelaunchWait::NoOwner };
@@ -399,7 +399,7 @@ pub(crate) async fn send_with_lane_retry(
                     && cfg.single_resident_model =>
             {
                 let deadline = *relaunch_deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::llama_server::DEFAULT_SERVING_WAIT);
+                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::serving_state::DEFAULT_SERVING_WAIT);
                 let waited = Instant::now();
                 match await_relaunch(relaunch.as_mut(), deadline).await {
                     RelaunchWait::Resumed => {
@@ -422,7 +422,7 @@ pub(crate) async fn send_with_lane_retry(
             Ok(resp) => break resp,
             Err(e) if e.is_connect() && cfg.single_resident_model => {
                 let deadline = *relaunch_deadline
-                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::llama_server::DEFAULT_SERVING_WAIT);
+                    .get_or_insert_with(|| tokio::time::Instant::now() + crate::inference::serving_state::DEFAULT_SERVING_WAIT);
                 let waited = Instant::now();
                 match await_relaunch(relaunch.as_mut(), deadline).await {
                     RelaunchWait::Resumed => {

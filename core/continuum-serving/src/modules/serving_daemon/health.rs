@@ -537,7 +537,7 @@ impl ServingDaemonModule {
     /// alive by every liveness measure, and making no progress by the only one that mattered.
     pub(super) fn declare_lane_wedged(
         force_relaunch: &Arc<AtomicBool>,
-        serving_tx: &crate::inference::llama_server::ServingState,
+        serving_tx: &crate::inference::serving_state::ServingState,
         bus: Option<&Arc<MessageBus>>,
         reason: &str,
     ) {

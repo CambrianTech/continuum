@@ -291,7 +291,7 @@ impl PersonaAircRuntime {
                 let mut lapse_schedule = super::lapse_scan::LapseScanSchedule::DueNow;
                 loop {
                     ticker.tick().await;
-                    let serving = crate::inference::llama_server::current_serving();
+                    let serving = crate::inference::serving_state::current_serving();
                     // READY needs a lane AND her own loop (card 7524aa5b): a runtime whose
                     // cognition loop exited used to beacon ready every minute while deaf.
                     let thinking = crate::persona::cognition_pulse::loop_running(hb_persona);

@@ -121,7 +121,7 @@ impl ServingDaemonModule {
                 let operation = operation;
                 operation.step(ReconcileStep::External);
                 if let Some(snap) = crate::inference::llama_server::probe_external_serving(
-                    crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+                    crate::inference::serving_state::DEFAULT_SERVING_WAIT,
                 )
                 .await
                 {

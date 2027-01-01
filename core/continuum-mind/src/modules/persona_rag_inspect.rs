@@ -376,7 +376,7 @@ pub(crate) async fn inspect_persona(
     // The window she is served now, or the caller's explicit one: never an assumed size.
     let window = match params.context_window {
         Some(window) => window,
-        None => match crate::inference::llama_server::current_serving().served_context_window {
+        None => match crate::inference::serving_state::current_serving().served_context_window {
             0 => return Err(format!("{COMMAND_RAG_INSPECT}: no window is served yet; pass context_window")),
             served => served,
         },

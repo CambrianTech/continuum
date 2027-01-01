@@ -41,7 +41,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 use ts_rs::TS;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::model_registry::live::ModelCatalog;
 use crate::sdk_codegen::CommandError;
 

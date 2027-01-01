@@ -2,7 +2,7 @@
 //! what holds it and since when, instead of reading as an unexplained empty node.
 use super::*;
 use crate::inference::engine_residency::Occupancy;
-use crate::inference::llama_server::serving_hold::ServingHold;
+use crate::inference::serving_state::serving_hold::ServingHold;
 
 impl ServingDaemonModule {
     /// Publish the hold `occupancy` puts on serving: set, kept (its start preserved) or cleared

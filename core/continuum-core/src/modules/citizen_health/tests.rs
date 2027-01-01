@@ -6,7 +6,7 @@
     static LEDGER_CLOSES: parking_lot::Mutex<()> = parking_lot::Mutex::new(());
 
     fn h(resident: u64, lanes: u64, acts: u64, writes: u64) -> CitizenHealth {
-        CitizenHealth { window_secs: 3600, resident, lanes, lanes_now: lanes, lanes_sustained: lanes, directed_wait_p50_ms: 0, directed_wait_p90_ms: 0, directed_waits: 0, served_window: 66_000, acts, writes, lanes_granted: acts, learning: LearningHour::default(), review_queue: None, stops: StopCounts::default(), lane_starved: 0, generations: 0, generations_dropped: 0, knee: None, prompt_cached_tokens: 0, prompt_prefill_tokens: 0, moves_opportunity: 0, moves_failure: 0, oldest_dormant_turn_age_ms: None, held_for: None, engine: EngineHour { seen: EngineSeen::default(), missing: None } }
+        CitizenHealth { window_secs: 3600, stalled: 0, resident, lanes, lanes_now: lanes, lanes_sustained: lanes, directed_wait_p50_ms: 0, directed_wait_p90_ms: 0, directed_waits: 0, served_window: 66_000, acts, writes, lanes_granted: acts, learning: LearningHour::default(), review_queue: None, stops: StopCounts::default(), lane_starved: 0, generations: 0, generations_dropped: 0, knee: None, prompt_cached_tokens: 0, prompt_prefill_tokens: 0, moves_opportunity: 0, moves_failure: 0, oldest_dormant_turn_age_ms: None, held_for: None, engine: EngineHour { seen: EngineSeen::default(), missing: None } }
     }
 
     // what this catches (card 10bba591): the line carries the grid's half — moves by
@@ -28,6 +28,19 @@
         let (o, f) = { let c = hour(Read::Close); (c.moves_opportunity, c.moves_failure) };
         assert!(o >= 1 && f >= 2);
         assert_eq!({ let c = hour(Read::Close); (c.moves_opportunity, c.moves_failure) }, (0, 0), "a window, not a lifetime");
+    }
+
+    // what this catches: the M5 2027-01-01 08:36Z, two of four residents parked for an hour (9 and 8 asks, 0
+    // completed) under a line ending "healthy" because the other two wrote. A stopped mind outranks every
+    // roster-wide shape except a held engine and an empty roster.
+    #[test]
+    fn a_stalled_resident_is_never_a_healthy_hour() {
+        let parked = CitizenHealth { stalled: 2, ..h(4, 1, 14, 2) };
+        assert_eq!(verdict(&parked), Verdict::Stalled { stalled: 2, resident: 4 });
+        let said = line(&parked, &verdict(&parked));
+        assert!(said.ends_with("STALLED: 2 of 4 residents asked for work and completed none"), "{said}");
+        assert_eq!(verdict(&CitizenHealth { stalled: 1, lane_starved: 40, ..h(16, 3, 39, 4) }), Verdict::Stalled { stalled: 1, resident: 16 });
+        assert_eq!(verdict(&h(4, 1, 14, 2)), Verdict::Healthy);
     }
 
     // what this catches: the four shapes of 2026-09-14 named by the rule — 16 on 3 is
@@ -314,7 +327,7 @@
     // the work; an hour with acts is judged as usual even while held.
     #[test]
     fn a_held_engine_reads_held_with_its_work_never_empty() {
-        use crate::inference::llama_server::serving_hold::{HeldWork, HoldCause, ServingHold};
+        use crate::inference::serving_state::serving_hold::{HeldWork, HoldCause, ServingHold};
         let hold = ServingHold {
             since_ms: 1_793_120_435_262,
             by: HoldCause::Resident {

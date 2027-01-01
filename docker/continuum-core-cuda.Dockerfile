@@ -105,7 +105,7 @@ FROM nvidia/cuda:12.8.0-runtime-ubuntu22.04 AS runtime
 LABEL org.opencontainers.image.source=https://github.com/CambrianTech/continuum
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates libssl3 libpq5 curl netcat-openbsd \
+    ca-certificates libssl3 libpq5 curl netcat-openbsd espeak-ng \
     libglib2.0-0 libvulkan1 mesa-vulkan-drivers \
     libgomp1 \
     && rm -rf /var/lib/apt/lists/*

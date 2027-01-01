@@ -121,7 +121,7 @@ pub(crate) async fn quote_prompt(
 /// One predicate, two readers: the pre-flight guard below and the post-wait re-check. Written
 /// out once so the two can never drift into disagreeing about what "serving our model" means.
 pub(crate) fn snapshot_guarantees(
-    snap: &crate::inference::llama_server::ServingSnapshot,
+    snap: &crate::inference::serving_state::ServingSnapshot,
     model: &str,
 ) -> bool {
     snap.ready
@@ -148,7 +148,7 @@ pub(crate) fn snapshot_guarantees(
 /// takes tens of seconds, so a teardown starting mid-deliberation always outruns it. The gate
 /// stops a turn that was doomed at its start; this stops one that was overtaken in flight.
 pub(crate) fn settled_on_another_model(
-    snap: &crate::inference::llama_server::ServingSnapshot,
+    snap: &crate::inference::serving_state::ServingSnapshot,
 ) -> bool {
     snap.is_live()
 }
@@ -156,7 +156,7 @@ pub(crate) fn settled_on_another_model(
 pub(crate) fn unguaranteed_model_refusal(
     provider: &str,
     model: &str,
-    snap: &crate::inference::llama_server::ServingSnapshot,
+    snap: &crate::inference::serving_state::ServingSnapshot,
     served_before: bool,
 ) -> String {
     if !served_before {
@@ -269,7 +269,7 @@ pub(crate) async fn guard_resident_model(
     // the GLOBAL serving snapshot (which only knows the living persona lane) is
     // the wrong thing to consult. Skip the guard for a lane we own.
     if cfg.single_resident_model && !dedicated_lane {
-        let snap = crate::inference::llama_server::current_serving();
+        let snap = crate::inference::serving_state::current_serving();
         // The snapshot guarantees TWO residencies: the main lane's active
         // model, and (when published) the verified vision endpoint's model —
         // the #106 sidecar lane beside a text-only mind. A request for the
@@ -291,8 +291,8 @@ pub(crate) async fn guard_resident_model(
             // lane. Fail LOUD, not FAST. Bounded, so a lane that never returns still ends
             // as a named refusal rather than a hung generate.
             let started = std::time::Instant::now();
-            let settled = crate::inference::llama_server::await_ready_serving(
-                crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+            let settled = crate::inference::serving_state::await_ready_serving(
+                crate::inference::serving_state::DEFAULT_SERVING_WAIT,
             )
             .await;
             if let Some(s) = settled {
@@ -310,7 +310,7 @@ pub(crate) async fn guard_resident_model(
                 provider = cfg.provider_id.as_str(),
                 wanted = model,
                 waited_ms = started.elapsed().as_millis() as u64,
-                served_before = crate::inference::llama_server::has_reconciled(),
+                served_before = crate::inference::serving_state::has_reconciled(),
                 resolved = snapshot_guarantees(&snap, model),
                 degraded = degraded, // whole: a byte slice at 200 could split a multi-byte char and panic
                 "no lane was resident at pre-flight (serving transition) — waited on the \
@@ -322,7 +322,7 @@ pub(crate) async fn guard_resident_model(
                 &cfg.name,
                 model,
                 &snap,
-                crate::inference::llama_server::has_reconciled(),
+                crate::inference::serving_state::has_reconciled(),
             ).into());
         }
         // #175 universal overflow backstop: REFUSE (never send) a prompt that alone

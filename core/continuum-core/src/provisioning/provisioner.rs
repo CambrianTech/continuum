@@ -9,7 +9,7 @@
 
 use super::{
     reconcile, ArtifactSource, AvatarSource, CacheDecision, CacheEntry, DiskState, ModelSource,
-    ProvisionPlan,
+    ProvisionPlan, VoiceSource,
 };
 
 /// Outcome of an eviction pass — bytes freed per artifact, and any per-file errors
@@ -36,11 +36,11 @@ impl Default for Provisioner {
 }
 
 impl Provisioner {
-    /// The production set of sources: models + avatars (voices/binaries land here as
-    /// they're built — one line each, the whole point of the abstraction).
+    /// The production set of sources: models, avatars and voices (binaries land here when
+    /// built: one line each, the whole point of the abstraction).
     pub fn with_default_sources() -> Self {
         Self {
-            sources: vec![Box::new(ModelSource), Box::new(AvatarSource)],
+            sources: vec![Box::new(ModelSource), Box::new(AvatarSource), Box::new(VoiceSource)],
         }
     }
 

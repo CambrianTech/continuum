@@ -90,7 +90,7 @@ async fn explicit_teacher_batch_keeps_shared_generation_owned_until_terminal() {
     let mut configured = daemon_with(Arc::new(FakeServer::healthy(serves.clone(), true)));
     configured.set_model_resolver(Arc::new(|id| {
         let mut model = fake_model(id);
-        model.provider = crate::inference::llama_server::PROVIDER_ID.into();
+        model.provider = crate::inference::serving_state::PROVIDER_ID.into();
         Some(model)
     }));
     let daemon = Arc::new(configured);
@@ -102,10 +102,10 @@ async fn explicit_teacher_batch_keeps_shared_generation_owned_until_terminal() {
     snapshot.lanes = 2;
     daemon.serving_tx.send_replace(snapshot);
     assert!(
-        crate::inference::llama_server::install_serving_state(daemon.subscribe_serving()),
+        crate::inference::serving_state::install_serving_state(daemon.subscribe_serving()),
         "fresh child must install this fixture daemon's serving authority"
     );
-    crate::inference::llama_server::mark_first_reconcile();
+    crate::inference::serving_state::mark_first_reconcile();
     let task: EvalTask = serde_json::from_value(serde_json::json!({
             "id":"owned-task", "prompt":"Write answer returning two", "lang":"rust", "test":"assert_eq!(answer(), 2);"
         })).unwrap();

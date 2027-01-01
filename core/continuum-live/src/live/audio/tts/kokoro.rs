@@ -12,7 +12,8 @@ use super::{SynthesisResult, TTSError, TextToSpeech, VoiceInfo};
 use crate::gpu::memory_manager::{GpuPriority, GpuSubsystem};
 use crate::gpu::tracker::GpuModelTracker;
 use crate::live::audio::reloadable::ReloadableModel;
-use crate::{clog_info, clog_warn};
+use crate::live::audio::voice_catalog::{NoHome, KOKORO_MODEL, KOKORO_SPEAKERS, KOKORO_TOKENIZER};
+use crate::clog_info;
 use async_trait::async_trait;
 use ndarray;
 use ort::session::builder::GraphOptimizationLevel;
@@ -40,9 +41,16 @@ struct KokoroModel {
     sample_rate: u32,
 }
 
-/// Max phoneme/token length for Kokoro v1.0
-// context-budget-exempt: Kokoro's own phoneme-token input limit (a fixed property of the model), not a text-context bound
-const MAX_TOKEN_LENGTH: usize = 510;
+/// The part of Kokoro's `tokenizer.json` this adapter reads.
+#[derive(serde::Deserialize)]
+struct Tokenizer {
+    model: TokenizerModel,
+}
+
+#[derive(serde::Deserialize)]
+struct TokenizerModel {
+    vocab: HashMap<String, i64>,
+}
 
 /// Available Kokoro voices
 const KOKORO_VOICES: &[(&str, &str, &str)] = &[
@@ -58,6 +66,11 @@ const KOKORO_VOICES: &[(&str, &str, &str)] = &[
     ("bm_george", "George", "en-GB"),
     ("bm_lewis", "Lewis", "en-GB"),
 ];
+
+/// A voice file cannot be located: the adapter's own "not loaded".
+fn no_home(homeless: NoHome) -> TTSError {
+    TTSError::ModelNotLoaded(homeless.to_string())
+}
 
 /// Kokoro TTS Adapter
 pub struct KokoroTTS {
@@ -76,107 +89,35 @@ impl KokoroTTS {
         }
     }
 
-    /// Find model ONNX file in common locations
-    fn find_model_path(&self) -> Option<PathBuf> {
-        if let Some(ref path) = self.model_path {
-            if path.exists() {
-                return Some(path.clone());
-            }
+    /// The model file: the one given, else the catalogued one when this node holds it whole.
+    fn find_model_path(&self) -> Result<Option<PathBuf>, TTSError> {
+        if let Some(given) = self.model_path.as_ref().filter(|path| path.exists()) {
+            return Ok(Some(given.clone()));
         }
-
-        let candidates = [
-            // v1.0 q4 (smallest, fastest — ~40MB)
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v1.0-q4.onnx"),
-            // v1.0 q4f16 hybrid (good quality/speed balance)
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v1.0-q4f16.onnx"),
-            // v1.0 q8 (preferred quality — ~80MB)
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v1.0-q8.onnx"),
-            // v1.0 fp16 (high quality)
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v1.0-fp16.onnx"),
-            // v1.0 full precision
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v1.0.onnx"),
-            // Generic names
-            crate::live::audio::model_root::voice_model_path("kokoro/model_quantized.onnx"),
-            crate::live::audio::model_root::voice_model_path("kokoro/model.onnx"),
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro.onnx"),
-            // Legacy v0.19
-            crate::live::audio::model_root::voice_model_path("kokoro/kokoro-v0_19.onnx"),
-        ];
-
-        candidates.into_iter().find(|path| path.exists())
+        let here = KOKORO_MODEL.is_here().map_err(no_home)?;
+        if !here {
+            return Ok(None);
+        }
+        KOKORO_MODEL.path().map(Some).map_err(no_home)
     }
 
-    /// Find voices directory
-    fn find_voices_dir() -> Option<PathBuf> {
-        let candidates = [
-            crate::live::audio::model_root::voice_model_path("kokoro/voices"),
-            crate::live::audio::model_root::voice_model_path("kokoro"),
-        ];
-        candidates.into_iter().find(|path| path.is_dir())
-    }
-
-    /// Load Kokoro vocab from tokenizer.json (HuggingFace format) or legacy vocab.json
+    /// Load Kokoro's vocabulary from its tokenizer.json (HuggingFace format).
     fn load_vocab() -> Result<HashMap<char, i64>, TTSError> {
-        // Try tokenizer.json first (HuggingFace format, downloaded from ONNX community repo)
-        let tokenizer_path =
-            crate::live::audio::model_root::voice_model_path("kokoro/tokenizer.json");
-        if tokenizer_path.exists() {
-            let content = std::fs::read_to_string(&tokenizer_path).map_err(TTSError::IoError)?;
+        let tokenizer_path = KOKORO_TOKENIZER.path().map_err(no_home)?;
+        let content = std::fs::read_to_string(&tokenizer_path).map_err(TTSError::IoError)?;
 
-            let parsed: serde_json::Value = serde_json::from_str(&content).map_err(|e| {
-                TTSError::ModelNotLoaded(format!("Failed to parse tokenizer.json: {e}"))
-            })?;
-
-            let vocab_obj = parsed
-                .get("model")
-                .and_then(|m| m.get("vocab"))
-                .ok_or_else(|| {
-                    TTSError::ModelNotLoaded("tokenizer.json missing model.vocab section".into())
-                })?;
-
-            let raw: HashMap<String, i64> =
-                serde_json::from_value(vocab_obj.clone()).map_err(|e| {
-                    TTSError::ModelNotLoaded(format!(
-                        "Failed to parse vocab from tokenizer.json: {e}"
-                    ))
-                })?;
-
-            let mut vocab = HashMap::new();
-            for (key, value) in raw {
-                if let Some(ch) = key.chars().next() {
-                    vocab.insert(ch, value);
-                }
-            }
-
-            clog_info!(
-                "Kokoro vocab loaded from tokenizer.json: {} entries",
-                vocab.len()
-            );
-            return Ok(vocab);
-        }
-
-        // Legacy fallback: standalone vocab.json
-        let vocab_path = crate::live::audio::model_root::voice_model_path("kokoro/vocab.json");
-        if !vocab_path.exists() {
-            return Err(TTSError::ModelNotLoaded(
-                "Kokoro tokenizer not found at models/kokoro/tokenizer.json or models/kokoro/vocab.json".into(),
-            ));
-        }
-
-        let content = std::fs::read_to_string(&vocab_path).map_err(TTSError::IoError)?;
-
-        let raw: HashMap<String, i64> = serde_json::from_str(&content)
-            .map_err(|e| TTSError::ModelNotLoaded(format!("Failed to parse vocab.json: {e}")))?;
+        let tokenizer: Tokenizer = serde_json::from_str(&content)
+            .map_err(|e| TTSError::ModelNotLoaded(format!("Failed to parse tokenizer.json: {e}")))?;
 
         let mut vocab = HashMap::new();
-        for (key, value) in raw {
+        for (key, value) in tokenizer.model.vocab {
             if let Some(ch) = key.chars().next() {
                 vocab.insert(ch, value);
             }
         }
 
         clog_info!(
-            "Kokoro vocab loaded from vocab.json: {} entries",
+            "Kokoro vocab loaded from tokenizer.json: {} entries",
             vocab.len()
         );
         Ok(vocab)
@@ -187,18 +128,10 @@ impl KokoroTTS {
         voices_dir: &PathBuf,
         voice_id: &str,
     ) -> Result<Vec<Vec<f32>>, TTSError> {
+        // Each voice has its own speaker file; a speaker not fetched yet is said, never replaced by another's.
         let voice_path = voices_dir.join(format!("{voice_id}.bin"));
         if !voice_path.exists() {
-            // Try default voice
-            let default_path = voices_dir.join("af.bin");
-            if !default_path.exists() {
-                return Err(TTSError::VoiceNotFound(format!(
-                    "Voice file not found: {} (and default af.bin also missing)",
-                    voice_path.display()
-                )));
-            }
-            clog_warn!("Voice '{}' not found, using default 'af'", voice_id);
-            return Self::load_voice_embedding(voices_dir, "af");
+            return Err(TTSError::VoiceNotFound(format!("Kokoro's speaker {voice_id} is not on this node yet")));
         }
 
         let bytes = std::fs::read(&voice_path).map_err(TTSError::IoError)?;
@@ -243,8 +176,7 @@ impl KokoroTTS {
 
     /// Call espeak-ng to phonemize text (same as Piper, but returns raw IPA string)
     fn phonemize(text: &str) -> Result<String, TTSError> {
-        let espeak_ng_bin =
-            std::env::var("ESPEAK_NG_BIN").unwrap_or_else(|_| "espeak-ng".to_string());
+        let espeak_ng_bin = std::env::var("ESPEAK_NG_BIN").unwrap_or_else(|_| "espeak-ng".to_string()); // unset: the phonemizer on PATH
         let output = Command::new(espeak_ng_bin)
             .args(["-v", "en-us", "-q", "--ipa=3"])
             .arg(text)
@@ -285,15 +217,18 @@ impl KokoroTTS {
         // End padding token
         tokens.push(0);
 
-        // Enforce max length
-        if tokens.len() > MAX_TOKEN_LENGTH + 2 {
-            tokens.truncate(MAX_TOKEN_LENGTH + 2);
-            // Ensure end padding
-            let last = tokens.len() - 1;
-            tokens[last] = 0;
-        }
-
         tokens
+    }
+
+    /// Keep `tokens` within `longest`, ending on the padding token. A voice holds one style vector per token
+    /// count, so the number it holds is the longest input it can say: read from the voice, never a constant.
+    fn fit(tokens: &mut Vec<i64>, longest: usize) {
+        if tokens.len() > longest {
+            tokens.truncate(longest);
+            if let Some(last) = tokens.last_mut() {
+                *last = 0;
+            }
+        }
     }
 
     /// Synchronous synthesis
@@ -319,26 +254,22 @@ impl KokoroTTS {
         );
 
         // Step 2: Tokenize using Kokoro vocab
-        let tokens = Self::tokenize(&phonemes, &model.vocab);
-        let token_count = tokens.len();
-        clog_info!("Kokoro tokenized: {} tokens", token_count);
-
-        if token_count < 3 {
+        let mut tokens = Self::tokenize(&phonemes, &model.vocab);
+        if tokens.len() < 3 {
             return Err(TTSError::InvalidText(
                 "Text produced no valid tokens".into(),
             ));
         }
 
-        // Step 3: Get voice embedding for this token count
-        // Load voice if not cached
-        if !model.voice_cache.contains_key(voice_id) {
-            let embeddings = Self::load_voice_embedding(&model.voices_dir, voice_id)?;
-            model.voice_cache.insert(voice_id.to_string(), embeddings);
-        }
-
-        let voice_embeddings = model.voice_cache.get(voice_id).ok_or_else(|| {
-            TTSError::VoiceNotFound(format!("Voice '{voice_id}' missing from cache after load"))
-        })?;
+        // Step 3: The voice's style vectors, loaded the first time this voice speaks
+        let model = &mut *model; // the guard's fields are borrowed apart from here on
+        let voice_embeddings = match model.voice_cache.entry(voice_id.to_string()) {
+            std::collections::hash_map::Entry::Occupied(held) => held.into_mut(),
+            std::collections::hash_map::Entry::Vacant(free) => free.insert(Self::load_voice_embedding(&model.voices_dir, voice_id)?),
+        };
+        Self::fit(&mut tokens, voice_embeddings.len());
+        let token_count = tokens.len();
+        clog_info!("Kokoro tokenized: {} tokens", token_count);
 
         // Select style vector based on token count (clamped to available range)
         let style_idx = token_count.min(voice_embeddings.len().saturating_sub(1));
@@ -431,23 +362,18 @@ impl TextToSpeech for KokoroTTS {
         }
 
         // Find model
-        let model_path = match self.find_model_path() {
-            Some(path) => path,
-            None => {
-                clog_warn!("Kokoro model not found. Download from:");
-                clog_warn!("  https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX");
-                clog_warn!("Place ONNX file in: models/kokoro/kokoro-v1.0-q8.onnx");
-                return Err(TTSError::ModelNotLoaded(
-                    "Kokoro ONNX model not found".into(),
-                ));
-            }
+        let Some(model_path) = self.find_model_path()? else {
+            return Err(TTSError::ModelNotLoaded(format!("Kokoro's model ({}) is not on this node yet", KOKORO_MODEL.place)));
         };
 
-        // Find voices directory
-        let voices_dir = Self::find_voices_dir().unwrap_or_else(|| {
-            clog_warn!("Kokoro voices directory not found, using models/kokoro/voices");
-            crate::live::audio::model_root::voice_model_path("kokoro/voices")
-        });
+        // A voice that cannot phonemize cannot speak: say so at the start, naming the program, not at her first line.
+        Self::phonemize("a")?;
+
+        // Its voices are the files beside the catalogued one.
+        let voice = KOKORO_SPEAKERS[0].path().map_err(no_home)?;
+        let Some(voices_dir) = voice.parent().map(PathBuf::from) else {
+            return Err(TTSError::ModelNotLoaded(format!("{} has no directory", voice.display())));
+        };
 
         // Load vocab
         let vocab = Self::load_vocab()?;
@@ -554,8 +480,6 @@ impl TextToSpeech for KokoroTTS {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use continuum_base::audio_constants::AUDIO_SAMPLE_RATE;
-    use std::path::PathBuf;
 
     // ========================================================================
     // Unit Tests (no model files needed)
@@ -638,23 +562,30 @@ mod tests {
     }
 
     #[test]
-    fn test_tokenize_max_length_enforced() {
+    fn a_line_longer_than_the_voice_holds_ends_on_the_padding_token() {
+        // what this catches: a long line sent whole to a voice with fewer style vectors than tokens
+        // (an index past the voice's end), or cut without its closing padding token.
         let mut vocab = HashMap::new();
         vocab.insert('a', 10);
+        let mut tokens = KokoroTTS::tokenize(&"a".repeat(600), &vocab);
+        assert_eq!(tokens.len(), 602);
+        KokoroTTS::fit(&mut tokens, 512);
+        assert_eq!((tokens.len(), tokens.first(), tokens.last()), (512, Some(&0), Some(&0)));
+        let mut short = vec![0, 10, 0];
+        KokoroTTS::fit(&mut short, 512);
+        assert_eq!(short, [0, 10, 0], "a line the voice holds is said whole");
+    }
 
-        // Create a string longer than MAX_TOKEN_LENGTH
-        let long_input: String = "a".repeat(600);
-        let tokens = KokoroTTS::tokenize(&long_input, &vocab);
-        assert!(
-            tokens.len() <= MAX_TOKEN_LENGTH + 2,
-            "Should not exceed max length + padding"
-        );
-        assert_eq!(tokens[0], 0, "Start padding");
-        assert_eq!(
-            *tokens.last().unwrap(),
-            0,
-            "End padding preserved after truncation"
-        );
+    // what this catches: a voice the adapter offers with no speaker file in the catalog, so a resident
+    // given that voice is never heard (before 2027-01-01 she was silently given `af`, and every resident
+    // on a node sounded the same).
+    #[test]
+    fn every_voice_offered_has_its_own_speaker_file() {
+        for (voice, _, _) in KOKORO_VOICES {
+            let file = crate::live::audio::voice_catalog::kokoro_speaker(voice);
+            assert!(file.is_some_and(|file| file.place.ends_with(&format!("voices/{voice}.bin"))), "{voice} has no speaker file");
+        }
+        assert_eq!(KOKORO_VOICES.len(), KOKORO_SPEAKERS.len(), "a speaker file no voice uses");
     }
 
     #[test]
@@ -671,54 +602,9 @@ mod tests {
     }
 
     // ========================================================================
-    // Integration Tests (require model files on disk)
-    // These tests are #[ignore]d by default. Run with:
-    //   cargo test --package continuum-core -- --ignored kokoro
+    // Need espeak-ng on this machine. Run with:
+    //   cargo test --package continuum-live -- --ignored kokoro
     // ========================================================================
-
-    /// Helper: resolve model directory (tests may run from different CWDs)
-    fn find_models_dir() -> Option<PathBuf> {
-        let candidates = [
-            crate::live::audio::model_root::voice_model_path("kokoro"), // from jtag/ CWD
-            PathBuf::from("../../models/kokoro"), // from workers/continuum-core/
-            PathBuf::from("../../../models/kokoro"), // from workers/continuum-core/src/
-        ];
-        candidates.into_iter().find(|p| p.is_dir())
-    }
-
-    /// Helper: set CWD to jtag root so hardcoded model paths resolve.
-    /// Returns the original CWD to restore later.
-    /// KokoroTTS uses "models/kokoro/..." paths relative to jtag root.
-    fn set_jtag_cwd() -> PathBuf {
-        let original = std::env::current_dir().unwrap();
-        let models_dir = find_models_dir().expect("Kokoro models directory not found");
-        // Canonicalize to absolute path, then go up to jtag root
-        let abs_models =
-            std::fs::canonicalize(&models_dir).expect("Failed to canonicalize models dir");
-        // abs_models = /Volumes/.../jtag/models/kokoro → parent().parent() = jtag root
-        let jtag_root = abs_models.parent().unwrap().parent().unwrap();
-        std::env::set_current_dir(jtag_root).expect("Failed to set CWD to jtag root");
-        original
-    }
-
-    #[test]
-    #[ignore] // Requires models/kokoro/tokenizer.json on disk
-    fn test_load_vocab_real() {
-        let original_cwd = set_jtag_cwd();
-
-        let vocab = KokoroTTS::load_vocab().expect("Failed to load vocab");
-
-        std::env::set_current_dir(original_cwd).unwrap();
-
-        assert!(
-            vocab.len() > 50,
-            "Vocab should have >50 entries, got {}",
-            vocab.len()
-        );
-        // Kokoro vocab should contain common IPA symbols
-        assert!(vocab.contains_key(&'ə'), "Vocab should contain schwa (ə)");
-        assert!(vocab.contains_key(&' '), "Vocab should contain space");
-    }
 
     #[test]
     #[ignore] // Requires espeak-ng installed
@@ -744,117 +630,5 @@ mod tests {
             Ok(phonemes) => println!("Empty input phonemized to: '{}'", phonemes),
             Err(e) => println!("Empty input correctly failed: {}", e),
         }
-    }
-
-    #[test]
-    #[ignore] // Requires models/kokoro/voices/af.bin
-    fn test_load_voice_embedding_real() {
-        let models_dir = find_models_dir().expect("Kokoro models directory not found");
-        let voices_dir = models_dir.join("voices");
-        assert!(voices_dir.is_dir(), "voices dir must exist");
-
-        let embeddings = KokoroTTS::load_voice_embedding(&voices_dir, "af")
-            .expect("Failed to load af voice embedding");
-
-        assert!(
-            !embeddings.is_empty(),
-            "Should have at least one style vector"
-        );
-        assert_eq!(
-            embeddings[0].len(),
-            256,
-            "Each style vector should be 256-dim"
-        );
-        println!(
-            "Loaded af voice: {} style vectors ({}x256)",
-            embeddings.len(),
-            embeddings.len()
-        );
-
-        // Values should be finite floating point
-        for (i, vec) in embeddings.iter().enumerate().take(3) {
-            for &val in vec {
-                assert!(
-                    val.is_finite(),
-                    "Style vector {} contains non-finite value",
-                    i
-                );
-            }
-        }
-    }
-
-    #[test]
-    #[ignore] // Requires model files
-    fn test_load_voice_embedding_fallback_to_default() {
-        let models_dir = find_models_dir().expect("Kokoro models directory not found");
-        let voices_dir = models_dir.join("voices");
-
-        // Requesting a nonexistent voice should fall back to "af"
-        let embeddings = KokoroTTS::load_voice_embedding(&voices_dir, "nonexistent_voice_xyz")
-            .expect("Should fall back to default voice");
-        assert!(!embeddings.is_empty(), "Fallback voice should load");
-    }
-
-    #[test]
-    #[ignore] // Requires full model (ONNX + vocab + voices + espeak-ng)
-    fn test_kokoro_initialize_and_synthesize() {
-        let original_cwd = set_jtag_cwd();
-
-        let rt = tokio::runtime::Runtime::new().unwrap();
-        let adapter = KokoroTTS::new();
-
-        // Initialize: loads ONNX model, vocab, sets global session
-        rt.block_on(async {
-            adapter
-                .initialize()
-                .await
-                .expect("Kokoro initialization failed");
-        });
-
-        assert!(adapter.is_initialized(), "Should be initialized after init");
-
-        // Synthesize a short phrase
-        let result =
-            rt.block_on(async { adapter.synthesize("Hello, this is a test.", "af").await });
-
-        std::env::set_current_dir(original_cwd).unwrap();
-
-        let synthesis = result.expect("Synthesis failed");
-        assert!(
-            synthesis.samples.len() > 1000,
-            "Should produce >1000 samples, got {}",
-            synthesis.samples.len()
-        );
-        assert_eq!(
-            synthesis.sample_rate, AUDIO_SAMPLE_RATE,
-            "Should be resampled to {}Hz",
-            AUDIO_SAMPLE_RATE
-        );
-        assert!(
-            synthesis.duration_ms > 100,
-            "Should be >100ms for a sentence, got {}ms",
-            synthesis.duration_ms
-        );
-        assert!(
-            synthesis.duration_ms < 30_000,
-            "Should be <30s, got {}ms",
-            synthesis.duration_ms
-        );
-
-        // Audio should not be silence
-        let max_amplitude = synthesis.samples.iter().map(|s| s.abs()).max().unwrap_or(0);
-        assert!(
-            max_amplitude > 100,
-            "Audio should not be near-silent, max amplitude: {}",
-            max_amplitude
-        );
-
-        println!(
-            "Kokoro synthesized: {} samples, {}Hz, {}ms, max amplitude: {}",
-            synthesis.samples.len(),
-            synthesis.sample_rate,
-            synthesis.duration_ms,
-            max_amplitude
-        );
     }
 }

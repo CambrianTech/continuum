@@ -277,8 +277,8 @@ impl CognitionEval {
                 // readiness makes active_model reliably Some, so the isolated lane spawns every
                 // run and the score is trustworthy. Bounded by the spawner's own load budget;
                 // on timeout (genuinely no served model) active stays None and we degrade loud.
-                let active = crate::inference::llama_server::await_ready_serving(
-                    crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+                let active = crate::inference::serving_state::await_ready_serving(
+                    crate::inference::serving_state::DEFAULT_SERVING_WAIT,
                 )
                 .await
                 .and_then(|s| s.active_model);
@@ -588,7 +588,7 @@ impl CognitionEval {
         // luck). Skip the gate when a dedicated lane owns the run.
         if p.base_model_id.is_none() {
             const LANE_WARMUP: std::time::Duration = std::time::Duration::from_secs(90);
-            if crate::inference::llama_server::await_ready_serving(LANE_WARMUP)
+            if crate::inference::serving_state::await_ready_serving(LANE_WARMUP)
                 .await
                 .is_none()
             {

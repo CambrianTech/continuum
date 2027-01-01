@@ -10,7 +10,7 @@
     // be an ABSENCE, never a substituted intent, when nothing is being served.
     #[test]
     fn the_local_row_is_the_served_geometry_the_beacon_publishes_or_nothing() {
-        use continuum_engine::inference::llama_server::ServingSnapshot;
+        use continuum_engine::inference::serving_state::ServingSnapshot;
         let seat = |n| SeatWindow::Reported(continuum_engine::inference::planning::window_allocator::Tokens::new(n).expect("test: a nonzero seat")); // expect: every seat here is a positive literal
         let served = ServingSnapshot {
             active_model: Some("qwen3.8-27b".into()),

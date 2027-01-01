@@ -643,7 +643,7 @@ fn cannot_attest_refuses_reboot_and_never_renders_as_first_rollout() {
 #[test]
 fn a_decoded_hold_of_unknown_cause_is_unreadable_never_free() {
     use continuum_cli_lifecycle::deploy_hold::HoldObservation;
-    use continuum_core::inference::llama_server::serving_hold::ServingHold;
+    use continuum_core::inference::serving_state::serving_hold::ServingHold;
     let decode = |held: serde_json::Value| serde_json::from_value::<ServingHold>(held).expect("test: a serving/status held_for");
     assert_eq!(observation_of(None, None), HoldObservation::Free);
     let resident = decode(json!({"sinceMs": 1, "by": {"kind": "resident", "work": [{
@@ -663,7 +663,7 @@ fn a_decoded_hold_of_unknown_cause_is_unreadable_never_free() {
 #[test]
 fn only_work_bound_to_the_kept_engine_is_carried() {
     use continuum_cli_lifecycle::deploy_hold::HoldObservation;
-    use continuum_core::inference::llama_server::serving_hold::ServingHold;
+    use continuum_core::inference::serving_state::serving_hold::ServingHold;
     let held = |pids: &[(u32, u64)]| {
         let work: Vec<_> = pids.iter().enumerate().map(|(i, (pid, started))| json!({
             "job": format!("cc9a10dc-0d43-4116-8dbf-4cc0c7e3106{i}"), "consumer": format!("genome-train:cc9a10dc-{i}"),
@@ -683,7 +683,7 @@ fn only_work_bound_to_the_kept_engine_is_carried() {
 // carry holds only when every job held before is held after on the same pid AND start time.
 #[test]
 fn a_carry_holds_only_with_the_same_jobs_on_the_same_engine_incarnation() {
-    use continuum_core::inference::llama_server::serving_hold::ServingHold;
+    use continuum_core::inference::serving_state::serving_hold::ServingHold;
     let held = |work: &[(&str, u32, u64)]| {
         let work: Vec<_> = work.iter().map(|(job, pid, started)| json!({
             "job": job, "consumer": format!("genome-train:{job}"), "baseModel": "m",

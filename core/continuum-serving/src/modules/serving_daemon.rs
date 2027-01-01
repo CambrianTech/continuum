@@ -37,7 +37,8 @@ use crate::gpu::GpuMemoryManager;
 use crate::inference::lane_registry::LaneRecord;
 use crate::inference::engine_control::{AdapterEntry, ServingTarget};
 use crate::inference::engine_control::LlamaServerControl;
-use crate::inference::llama_server::{ensure_model_serving_if_current, serving_v1_url, EnsureOutcome, LlamaServerProcess, NoModel, ServingSnapshot, Unserved, READY_TIMEOUT};
+use crate::inference::llama_server::{ensure_model_serving_if_current, serving_v1_url, EnsureOutcome, LlamaServerProcess, READY_TIMEOUT};
+use crate::inference::serving_state::{NoModel, ServingSnapshot, Unserved};
 use crate::model_registry::live::{Availability, CatalogSnapshot, ModelCatalog};
 use crate::model_registry::types::Model;
 use crate::persona::hw_tier_descriptor::HwTierCategory;
@@ -169,7 +170,7 @@ pub struct ServingDaemonModule {
     /// `/v1` url. Adapters read THIS instead of probing the process; a grid
     /// allocator reads it to contract `(model, genome)` leases. Node down →
     /// empties; node up → republished. The grid seam.
-    serving_tx: crate::inference::llama_server::ServingState,
+    serving_tx: crate::inference::serving_state::ServingState,
     /// The serving lifecycle gate: at most one operation (a reconcile, which may spawn and wait
     /// for a model load; a teacher batch; a training admission) in flight. A tick that finds
     /// one running skips, so relaunches never stack. The operation stamps its start and step;
@@ -401,7 +402,7 @@ pub struct ServingDaemonModule {
     /// The hold live work puts on the engine, as last published ([`hold`]): kept here, not read
     /// back from the snapshot, because other publishers replace the snapshot whole, and the
     /// hold's start must survive them.
-    serving_hold: Arc<parking_lot::Mutex<Option<crate::inference::llama_server::serving_hold::ServingHold>>>,
+    serving_hold: Arc<parking_lot::Mutex<Option<crate::inference::serving_state::serving_hold::ServingHold>>>,
     /// Per-persona MEASURED turn demand — the window half of `serving_demand()`.
     /// Personas write (their deliberation faculty records every turn's unclamped
     /// cost); this daemon reads the ceiling when it plans. Replaces the
@@ -425,7 +426,7 @@ impl ServingDaemonModule {
         resource_daemon: Arc<ResourceDaemon>,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
-        serving: crate::inference::llama_server::ServingState,
+        serving: crate::inference::serving_state::ServingState,
     ) -> Self {
         Self::with_control(
             gpu,
@@ -450,7 +451,7 @@ impl ServingDaemonModule {
         served: crate::inference::llama_server::Served,
         catalog: Arc<ModelCatalog>,
         pin_store: crate::modules::serving_pin_store::ServingPinStore,
-        serving: crate::inference::llama_server::ServingState,
+        serving: crate::inference::serving_state::ServingState,
     ) -> Self {
         let (plan_tx, _rx) = watch::channel(ServingPlanSnapshot {
             intent_revision: 0,

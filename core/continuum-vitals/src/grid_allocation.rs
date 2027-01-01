@@ -154,7 +154,7 @@ impl LanePlan {
     /// or while the seat is unreported: an absence, never a substituted intent and never
     /// fabricated capacity.
     pub fn serving(
-        snapshot: &continuum_engine::inference::llama_server::ServingSnapshot,
+        snapshot: &continuum_engine::inference::serving_state::ServingSnapshot,
         seat: continuum_engine::capacity::window_grant::SeatWindow,
         capability_rank: u8,
         decode_tps_per_lane: Option<f32>,

@@ -28,7 +28,7 @@ pub fn teach_tasks(tasks: &[EvalTask]) -> Vec<TeachTask> {
 /// Preserve the serving-readiness prerequisite and the eval owner's lane policy.
 /// Successful acquisition may share resident weights; refusal ends synthesis.
 async fn acquire_teacher_lane(model: &str) -> Result<EvalLane, CommandError> {
-    use crate::inference::llama_server::{await_ready_serving, DEFAULT_SERVING_WAIT};
+    use crate::inference::serving_state::{await_ready_serving, DEFAULT_SERVING_WAIT};
     if await_ready_serving(DEFAULT_SERVING_WAIT).await.is_none() {
         return Err(CommandError::Internal(
             "no served model became ready within the serving-wait budget -- cannot run the teacher. \

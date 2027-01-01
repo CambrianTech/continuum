@@ -54,7 +54,7 @@ fn incarnation() -> EngineIncarnation {
 }
 
 fn stream_facts(residents_active: u32) -> StreamFacts {
-    let serving = crate::inference::llama_server::current_serving();
+    let serving = crate::inference::serving_state::current_serving();
     StreamFacts {
         node: crate::capacity::gossip::this_process_origin().to_string(),
         // The serving snapshot does not report the engine build, KV type, backend or expert

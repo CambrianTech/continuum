@@ -286,7 +286,6 @@ mod genome;
 mod learn_ledger;
 mod retirement;
 mod liveness;
-mod snapshot;
 mod readiness;
 mod configuration;
 mod reconcile;

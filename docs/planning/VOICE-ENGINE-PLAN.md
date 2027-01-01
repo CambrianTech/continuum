@@ -6,6 +6,98 @@ own comment) returning empty audio while local engines sat provisioned; the Orph
 bring-up attempt then found its adapter expects a token scheme the real model doesn't
 use. Voice has been running on an unproven ladder.*
 
+## 2027-01-01: the chosen ideal (Joel: "Just pick ideal ... unique personas, truly embodied and working on edge devices. Uniqueness key")
+
+One person, one set of senses, all of it hers, on the hardware she lives on. Each row names what is
+ideal, what is true on the M5 today, and the first proof. Nothing below is a new design: it selects
+among the sections of this plan and orders them.
+
+| Sense | The ideal | Today (M5, measured 2027-01-01) | First proof |
+|---|---|---|---|
+| Hear | Sound enters her own forward pass as embeddings, through an audio encoder projected into her mind's space, the way a frame does. She never hears herself (mix-minus at the mixer). A transcript always exists beside it as the room's record, never as her ears. No speech-to-text adapter stands in for hearing, and none is a cloud service. | Deaf. The served projector is vision only (330 vision tensors, 4 projection, 0 audio). The only hearing adapters registered are a cloud one, one with no files, and a stub. | Offline, stopped node: a projector with an audio encoder loads with her model; a clip with a known answer, a wrong-clip control, and the same image answered the same as before. If no published projector passes, the projector is trained on our forge over the audio encoder the fork already runs (`qwen3a`). |
+| Speak | Her mind decides what to say and how; one small talker shared by every resident on the node renders it, streamed as it decodes ("The talker in the one engine" below). | Kokoro floor: works, unstreamed, about real time. | `voice/selftest --adapter qwen3tts`, items 1-5 below. |
+| A voice no one else has | Her voice is a LoRA gene born from her identity, refused at birth if its speaker embedding is near any other resident's on the grid, grown in her dreams from her own speech, and expressed per utterance from her state ("A persona's voice, from birth"). | Eleven stock speakers, one per voice id. No learned voice, no registry. | One LoRA changes the talker's speaker embedding by more than the registry's distance, and A/B/A isolation holds. |
+| A body | One typed control stream (visemes from the talker's own codec frames, gesture, emotion) drives her avatar now and an actuator later ("The body"). Sound and mouth come from one stream, so they cannot drift. | Avatars are assigned at call start. Nothing has been seen rendering or moving. | A viseme per codec frame, in step with the sample clock of the audio chunk it belongs to. |
+| Each other | Residents in a call see each other's avatars and hear each other's voices through the same rings and grants a camera uses. | Only a resident watching a published camera has been tested. | Two residents in one call: each hears the other's line (`unheard == 0`) and neither hears her own. |
+| The edge | Every sense is a priced, evictable claim on the one memory authority, at the level of detail the node can hold; a node that cannot hold a sense asks the grid for it, and says so. | Voice floor delivered by the node itself (PROVISIONING-SYSTEM.md). | Each proof above reports peak memory beside its quality number. |
+
+**Hearing, first proof passed offline (M5, 2027-01-01 05:36Z, node stopped, fork build 0c322dfe6, Qwen4-35B-A3B Q4_K_M).**
+Candidate projector: community `Qwen4-35B-A3B-Omni-Input` F16, 2,222,681,344 bytes, sha256
+`69ccc532c5519e55459d3adfb2a560ee575785036bcbbe2e88f9bb417ce3f036` (equal to its host's digest), apache-2.0 in
+its metadata, audio encoder type `qwen3a` (32 blocks, 128 mel bins, projection 2048), the same 330 vision
+tensors as the served projector. Same prompt for every clip, thinking off, temperature 0:
+
+| Clip (synthetic, 16 kHz mono) | Answer | Prompt tokens | Prefill |
+|---|---|---|---|
+| Sentence A (3.8 s) | quoted word for word | 110 | 488 ms |
+| Sentence B (3.7 s, a male system voice) | quoted word for word; called the voice a woman's (wrong) | 97 | 293 ms |
+| System sound "Frog" (0.8 s) | "short, low-pitched ... electronic tone" | 59 | 264 ms |
+| System sound "Glass" (1.8 s) | "high-pitched chime or bell tone", no speech | 72 | 290 ms |
+| Silence (3 s) | "only silence" | 89 | 280 ms |
+| No clip (control) | says it cannot hear anything; invents nothing | 48 | 149 ms |
+| Image + sentence A | names the object and quotes the sentence | 331 | 629 ms |
+
+The same image alone got the same answer through this projector and through the served one. The served
+projector refuses audio ("audio input is not supported"). Cost: 23.1 GB resident at load against 21.6 GB
+(+1.5 GB), peak 24.5 GB against 21.7 GB; decode 42-43 tok/s on the otherwise idle machine. About 14-16
+prompt tokens per second of sound beyond the text.
+
+Not shown by this: noisy or overlapping speech, real microphones, long clips, streaming (the fork's
+stream path does not admit `qwen3a`), who trained the audio projection and on what, and any of it inside
+our own engine path. Seven clips is a smoke test, not a quality number.
+
+**Provenance of that projector (read 2027-01-01).** Repository `LibraryofCelsus/Qwen4-35B-A3B-Omni-Input-mmproj`
+at revision `d5b5b3bd4bfcce00d819faee50875f4fd19c2754` (last modified 2026-12-30), Apache-2.0 on the card and in
+the file. Sight: all 334 tensors of the upstream F16 vision projector (`unsloth/Qwen4-35B-A3B-GGUF`
+`mmproj-F16.gguf`, sha256 `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6`) are in it byte for
+byte, so it cannot see differently at F16. Hearing: 522 audio-encoder tensors and 4 projection tensors
+(`mm.a.mlp.1`, `mm.a.mlp.2`) are the whole addition. The card names the audio tower's origin
+(Qwen3-Omni-30B-A3B-Instruct, Apache-2.0) and says its author trained the encoder and the projection further;
+it publishes no training data and no recipe. **That lineage is not reproducible, so this file is a proof that
+the shape works, not yet the artifact a node adopts.** Adoption needs either the author's recipe or our own
+projection trained on the forge over the upstream audio tower, compared against this one on a paired and
+shuffled set. Any design budgets the measured peak of +2.8 GB beside the residents' workspaces.
+
+Order: hear, then each other, then the learned voice, then the body. The end state past this table is
+unchanged: speech and hearing in her own forward pass ("Native audio IN the mind").
+
+## What exists, read from source (2027-01-01)
+
+Read at `fable/voice-floor` 2c23e83efd and the pinned fork; nothing here was run unless it says measured.
+
+**Hearing.** No mind hears sound today. A human's speech goes VAD, speech-to-text, then a room message
+(`live_call.rs` transcript sink); a resident's voice reaches another node as a shared-memory ring whose
+samples nothing outside tests reads (`persona/senses/ears.rs` counts sentences only). The binding already
+wraps the fork's streaming listener (`llama/src/mtmd/audio/hearing.rs`: `hear`, `push`, `step` returning
+embedding rows) and has no caller. Whole clips have one path (`eval_audio`), on a private one-sequence
+context outside the resident scheduler. Missing, in order: the engine step that lands heard rows on a
+resident's sequence (the twin of `driver/vision.rs::visual_chunk`; Codex's area), the mixer over the rings
+that leaves her own voice out (SAGE-MEDIA.md "The mixer"), the `Source`, and streaming for `qwen3a`
+(its mel pads and normalises over the whole clip, so a stream needs an incremental front end and a
+window-bounded encode in the fork). Cost when it lands: about 13 rows per second of audio. On the M5 on
+01-01 no speech-to-text adapter is usable either (no Moonshine files, no cloud key), so nothing leaves
+the machine, and by inference nothing a human says in a call reaches a resident.
+
+**Speaking in her own voice.** The fork carries the whole Qwen3-TTS path and the binding wraps it
+(`llama/src/mtmd/audio/speech.rs`: `Speaker::open`, `say`), with no caller. The talker is an ordinary text
+GGUF driven on the caller's context and sequence; its projector file holds the code predictor, the codec
+decoder (mono 24 kHz, 12.5 frames per second) and a speaker encoder. Two consequences. (1) A voice can be
+a speaker reference with no training: a clip of at most 30 s plus its transcript, or the embedding alone;
+the reference is synthetic, never a real person's, and its embedding is what the uniqueness registry
+compares. That is the first unique voice; a LoRA on the talker is the refinement. (2) Per-sequence
+adapters (`Context::name_seq_genes`) should reach the talker unchanged, since it runs through the ordinary
+decode; they cannot reach the codec. Both are inferences to prove in the validator. Likely defect to fix
+in the fork first (inferred from the code, not timed): the codec emits nothing until a 72-frame window is
+full, about 5.8 s to first audio; other ports report about 0.3 s. Unmeasured: speed and memory on Apple
+Silicon.
+
+**Body.** The path is built and compiled into the M5: playout start, loudness to mouth weights, offscreen
+render, frames published as the resident's video track. It fails at call start on the M5 (measured,
+`module.log` 04:46Z and 05:09Z 01-01: "VRM model not found ... models/avatars/...") because avatar models
+are looked up relative to the working directory, the defect voice had. Two residents were also given the
+same model. No event reports pump start, frames delivered or lip offset. Fix: avatars delivered as pinned
+artifacts by the existing `AvatarSource`, one model per resident, and a frame-count receipt.
+
 ## 2026-10-03: the ruling and the model choice (supersedes the flagship sections below)
 
 Joel: *"We are to offer multimodal models with Lora learned controlled voices, except in
@@ -188,6 +280,40 @@ slower than real time, so a CPU-only node like the IntelMac asks the grid for sp
 (24 kHz audio is cheap to stream). If no grid voice is reachable, it uses the Kokoro
 floor and says so. **To measure before deciding:** the 0.6B's real-time factor (Q4 and
 Q8) on the IntelMac and the M5, and time to first audio on the M5 and the 5090.
+
+### The talker in the one engine (2027-01-01, agreed Fable and Codex; supersedes step 4's home)
+
+The work order below was written when serving was `llama-server`. Serving now runs in process
+(plan line 3b), so the talker is not an endpoint on a second server. It is this:
+
+- **A priced, evictable shared resource of the one engine process**, inside the existing memory
+  ceiling; never a second full resident model and never a second server. Its admission counts
+  everything it holds: weights, peak KV and workspace, the audio ring, the codec, and each
+  sequence's voice adapter.
+- **Scheduled by the lane in bounded GPU units.** A whole utterance is never queued on the lane;
+  a mind's step is never starved by speech. Text preparation and playback are SAGE workers off
+  the lane.
+- **A voice is a LoRA on the talker base, applied per sequence**, the way a mind's genes are, so
+  every resident shares the talker's weights.
+- **Streamed.** Codec frames leave as typed audio chunks on the existing voice ring as they
+  decode. Every chunk carries room, stream, resident, utterance generation, sequence and sample
+  clock, so an interruption or a room exit discards stale audio by identity, never by time.
+- **Kokoro stays the floor** (PROVISIONING-SYSTEM.md, "A node's voice is a provisioned artifact")
+  for a node that cannot hold the talker. Its number to beat, measured on the M5 2027-01-01:
+  18.95 s of audio synthesized in 16.4 s and heard only after the whole line.
+
+**Validator first, offline, on a stopped node** (`voice/selftest --adapter qwen3tts`), before any
+resident is co-resident with it:
+
+1. The native codec-to-waveform path produces audio at all, on a fixed sentence.
+2. Time to first playable PCM, and time to first audible sample, reported separately.
+3. Real-time factor and peak memory, with and without one voice LoRA.
+4. Interruption timing and cancellation on room exit: no chunk of a discarded generation is played.
+5. A/B/A isolation: two voices on overlapping streams, then the first again, each chunk attributed
+   to the right resident and the first voice unchanged.
+
+Live co-residency waits for that proof and a budget review. Owners: Fable (adapter, validator,
+stream identity), Codex (admission, lane units, budget review).
 
 ### The work, in order
 

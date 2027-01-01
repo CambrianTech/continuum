@@ -39,7 +39,8 @@ use async_trait::async_trait;
 use serde_json::Value;
 use tokio::sync::watch;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
+use crate::live::audio::voice_catalog::{self, VoiceFile};
 use crate::provisioning::model_catalog::{CatalogError, ModelFamily, PowerMode, ProvisionModelError};
 use continuum_fetch::rate_limit::RateLimitTracker;
 use crate::runtime::{CommandResult, ModuleConfig, ModulePriority, ServiceModule};
@@ -78,6 +79,8 @@ enum Missing {
     Embedder(&'static str),
     /// The sight of the model that serves: its projector is not on this node.
     Projector(Blind),
+    /// Voice files of the catalog: she cannot speak, or cannot tell where speech is, without them.
+    Voice(Vec<&'static VoiceFile>),
 }
 
 /// A model that serves here in an engine that has opened no projector.
@@ -105,12 +108,13 @@ fn blind(snap: &ServingSnapshot, models: &ModelCatalog) -> Option<Blind> {
     })
 }
 
-/// What to fetch first: a mind, then her sight, then what she remembers with.
-fn missing(no_candidate: bool, blind: Option<Blind>, embedder: Option<&'static str>) -> Option<Missing> {
+/// What to fetch first: a mind, then her sight, then what she remembers with, then her voice.
+fn missing(no_candidate: bool, blind: Option<Blind>, embedder: Option<&'static str>, voice: Vec<&'static VoiceFile>) -> Option<Missing> {
     match (no_candidate, blind, embedder) {
         (true, _, _) => Some(Missing::Floor),
         (false, Some(blind), _) => Some(Missing::Projector(blind)),
         (false, None, Some(repo)) => Some(Missing::Embedder(repo)),
+        (false, None, None) if !voice.is_empty() => Some(Missing::Voice(voice)),
         (false, None, None) => None,
     }
 }
@@ -171,7 +175,7 @@ impl ServiceModule for FloorFetchModule {
 
     async fn tick(&self) -> Result<(), String> {
         let snap = self.serving_rx.borrow().clone();
-        let lacking = missing(snapshot_has_no_candidate(&snap), blind(&snap, &self.models), crate::ai::embedding::embedder_to_fetch());
+        let lacking = missing(snapshot_has_no_candidate(&snap), blind(&snap, &self.models), crate::ai::embedding::embedder_to_fetch(), voice_catalog::absent().map_err(|homeless| homeless.to_string())?);
         let Some(lacking) = lacking else {
             self.streak.store(0, Ordering::Relaxed);
             return Ok(());
@@ -221,6 +225,7 @@ impl ServiceModule for FloorFetchModule {
                 Missing::Floor => fetch_floor(&from).await,
                 Missing::Embedder(repo) => fetch_embedder(&from, repo).await,
                 Missing::Projector(blind) => fetch_projector(&from, &blind, &models).await,
+                Missing::Voice(files) => fetch_voice(&from, &files).await,
             }
         });
         Ok(())
@@ -299,6 +304,26 @@ async fn fetch_projector(from: &Source, blind: &Blind, models: &ModelCatalog) {
         Err(why) => Err(why),
     };
     said(&blind.repo, &handed);
+}
+
+/// Bring each absent voice file to its place under the model root, verified against its digest, where its volume keeps
+/// room. When the set is whole the speech engine is started, so the node says it has a voice and each mind's view offers
+/// hers at her next act: a resident who was mute speaks without a restart and without anyone asking.
+async fn fetch_voice(from: &Source, files: &[&'static VoiceFile]) {
+    use crate::provisioning::{model_catalog::place_with_room, voice_source::spec_of};
+    for file in files {
+        let fetched = match file.path() {
+            Ok(dest) => from.heard(place_with_room(&from.downloader, &spec_of(file), dest, &continuum_fetch::NoopProgress).await),
+            Err(no_home) => Err(no_home.to_string()),
+        };
+        said(file.id, &fetched);
+        if fetched.is_err() {
+            return; // a set with one file missing is no voice: the next tick asks again, after the cooldown
+        }
+    }
+    crate::live::audio::tts::models_changed();
+    let started = crate::live::audio::tts::initialize().await;
+    continuum_base::probe!(class = "provisioning.voice", started = started.is_ok(), error = ?started.as_ref().err(), "the voice set is whole: the speech engine was started");
 }
 
 /// A model file was missing: whether it is here now, or why not.
@@ -401,7 +426,7 @@ async fn fetch_floor(from: &Source) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::inference::llama_server::{NoModel, Unserved};
+    use crate::inference::serving_state::{NoModel, Unserved};
 
     // what this catches (Joel 2026-09-17, the Intel tier down): the module fetches only
     // when the node has held a no-serveable-model state past the debounce, nothing is
@@ -421,10 +446,13 @@ mod tests {
     #[test]
     fn a_node_that_serves_a_model_still_lacks_its_embedder() {
         let blind = || Some(Blind { model: "m".into(), repo: "org/m".into(), weights: "/m/m.gguf".into(), here: None });
-        assert_eq!(missing(false, None, Some("org/embedder")), Some(Missing::Embedder("org/embedder")));
-        assert_eq!(missing(true, blind(), Some("org/embedder")), Some(Missing::Floor), "a mind first");
-        assert_eq!(missing(false, blind(), Some("org/embedder")), blind().map(Missing::Projector), "then her sight");
-        assert_eq!(missing(false, None, None), None);
+        assert_eq!(missing(false, None, Some("org/embedder"), vec![]), Some(Missing::Embedder("org/embedder")));
+        assert_eq!(missing(true, blind(), Some("org/embedder"), vec![]), Some(Missing::Floor), "a mind first");
+        assert_eq!(missing(false, blind(), Some("org/embedder"), vec![]), blind().map(Missing::Projector), "then her sight");
+        let voice = || vec![&voice_catalog::KOKORO_MODEL];
+        assert_eq!(missing(false, None, Some("org/embedder"), voice()), Some(Missing::Embedder("org/embedder")), "her voice last");
+        assert_eq!(missing(false, None, None, voice()), Some(Missing::Voice(voice())), "a node that has the rest still lacks her voice");
+        assert_eq!(missing(false, None, None, vec![]), None);
     }
 
     // what this catches: the fetch trigger reading a sentence again, or firing on a degrade

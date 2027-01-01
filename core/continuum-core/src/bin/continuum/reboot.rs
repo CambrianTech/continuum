@@ -166,12 +166,12 @@ async fn observe_engine_hold() -> (continuum_cli_lifecycle::deploy_hold::HoldObs
     }
 }
 
-type ServingHold = continuum_core::inference::llama_server::serving_hold::ServingHold;
+type ServingHold = continuum_core::inference::serving_state::serving_hold::ServingHold;
 
 /// The running core's `serving/status` hold, decoded.
 async fn read_engine_hold() -> Result<Option<ServingHold>, String> {
     let response = running_core_provenance("serving/status", "deploy training guard").await?;
-    serde_json::from_value::<continuum_core::inference::llama_server::ServingSnapshot>(response) // IPC boundary: decode the running core's serving/status response.
+    serde_json::from_value::<continuum_core::inference::serving_state::ServingSnapshot>(response) // IPC boundary: decode the running core's serving/status response.
         .map(|snapshot| snapshot.held_for)
         .map_err(|e| format!("serving snapshot: {e}"))
 }
@@ -190,11 +190,11 @@ fn kept_engine() -> Option<(u32, u64)> {
 /// Work bound, every piece, to the engine this handoff keeps (`kept`, pid and start time) is
 /// Carried: it goes on with that engine and the next core re-attaches to it (card 51d6b4a6).
 pub(super) fn observation_of(
-    held: Option<&continuum_core::inference::llama_server::serving_hold::ServingHold>,
+    held: Option<&continuum_core::inference::serving_state::serving_hold::ServingHold>,
     kept: Option<(u32, u64)>,
 ) -> continuum_cli_lifecycle::deploy_hold::HoldObservation {
     use continuum_cli_lifecycle::deploy_hold::HoldObservation;
-    use continuum_core::inference::llama_server::serving_hold::HoldCause;
+    use continuum_core::inference::serving_state::serving_hold::HoldCause;
     match held {
         None => HoldObservation::Free,
         Some(hold) => match (&hold.by, hold.live_work()) {
@@ -226,7 +226,7 @@ async fn report_carried(carried: &ServingHold, said: &str) {
 /// incarnation (pid AND start time)? A reused pid with another start is another engine (Codex on
 /// #5872), and a job missing after is a carry that failed.
 pub(super) fn carried_intact(before: &ServingHold, after: Option<&ServingHold>) -> bool {
-    use continuum_core::inference::llama_server::serving_hold::HoldCause;
+    use continuum_core::inference::serving_state::serving_hold::HoldCause;
     let (HoldCause::Resident { work: before }, Some(HoldCause::Resident { work: after })) = (&before.by, after.map(|h| &h.by)) else {
         return false;
     };
