@@ -843,6 +843,24 @@ function Test-PopplerRuntime {
     return $true
 }
 
+function Mod-EspeakNg {
+    $source = (Get-ManifestModule 'espeak-ng').source
+    if ($source.type -ne 'winget' -or !$source.id) { throw 'Missing eSpeak NG winget source' }
+    $probe = {
+        $exe = if ($env:ESPEAK_NG_BIN) { $env:ESPEAK_NG_BIN } else { 'espeak-ng.exe' }
+        $resolved = Get-Command -Name $exe -CommandType Application -ErrorAction SilentlyContinue
+        if (!$resolved) { return $false }
+        Invoke-InstallerProcess $resolved.Source @('--version') | Out-Null
+        return $global:LASTEXITCODE -eq 0
+    }
+    if ($env:ESPEAK_NG_BIN) {
+        if (!(& $probe)) { throw 'ESPEAK_NG_BIN does not run. Correct the override before installing voice support.' }
+        Module-Skip 'eSpeak NG' 'configured executable verified'
+        return
+    }
+    Install-IfMissing -Name 'eSpeak NG' -WingetId $source.id -TestCmd $probe
+}
+
 function Mod-Poppler {
     $source = (Get-ManifestModule 'poppler').source
     $version = ($source.version -split '-')[0]

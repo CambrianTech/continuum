@@ -489,6 +489,39 @@ if (-not $FirewallOnly -or -not (Test-Path -LiteralPath $AircPath) -or $env:CAMB
         if (-not $refused) { throw 'LiveKit prerequisite failure was hidden' }
         Write-Output 'PASS: LiveKit delegates to existing runtime installer and propagates prerequisite failure'
     }
+    # A manifest row alone never installs a phonemizer on a fresh machine.
+    & {
+        . (Join-Path $repo 'tools/scripts/lib/install-common.ps1')
+        . (Join-Path $repo 'tools/scripts/lib/win-modules.ps1')
+        $prior = $env:ESPEAK_NG_BIN
+        $calls = [System.Collections.Generic.List[string]]::new()
+        function Test-IsAdmin { return $true }
+        function Update-SessionPath {}
+        function Module-Start {}
+        function Module-Done {}
+        function Module-Skip {}
+        function Get-Command {
+            param($Name, $CommandType, $ErrorAction)
+            if ($calls.Count -and $Name -eq 'espeak-ng.exe') { [pscustomobject]@{ Source = $Name } }
+        }
+        function Invoke-InstallerProcess {
+            param($FilePath, $ArgumentList, [switch]$OwnProcessTree)
+            $calls.Add("$FilePath $($ArgumentList -join ' ')")
+            $global:LASTEXITCODE = 0
+        }
+        try {
+            $env:ESPEAK_NG_BIN = $null
+            Mod-EspeakNg
+            Mod-EspeakNg
+            if ($calls.Count -ne 3 -or $calls[0] -notmatch 'winget install --id eSpeak-NG\.eSpeak-NG .*--scope machine' -or
+                $calls[1] -ne 'espeak-ng.exe --version' -or $calls[2] -ne $calls[1]) { throw "unexpected voice setup: $calls" }
+            $env:ESPEAK_NG_BIN = 'missing-override.exe'
+            $refused = $false
+            try { Mod-EspeakNg } catch { $refused = $_.Exception.Message -match 'ESPEAK_NG_BIN' }
+            if (!$refused -or $calls.Count -ne 3) { throw 'invalid voice override attempted an unrelated install' }
+            Write-Output 'PASS: voice prerequisite installs once and verifies on every run'
+        } finally { $env:ESPEAK_NG_BIN = $prior }
+    }
     # PDF runtime recovery: an existing but unloadable decoder must request
     # repair, rather than throwing before Mod-Poppler reaches its install path.
     & {
