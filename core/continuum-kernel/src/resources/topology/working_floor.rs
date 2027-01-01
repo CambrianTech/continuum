@@ -71,6 +71,11 @@ impl WorkingFloor {
         let mut all = self.held.lock();
         let held = all.entry(volume).or_default();
         held.now = held.now.saturating_add(bytes);
+        // two requests asked before either was granted each saw the other's bytes as not yet held
+        if held.now > held.this_window {
+            held.this_window = held.now;
+            daemon.reserve(WORKING_CONSUMER_ID, ResourceKind::Disk(volume), held.floor());
+        }
         Counted { daemon: Arc::clone(daemon), volume, bytes }
     }
 

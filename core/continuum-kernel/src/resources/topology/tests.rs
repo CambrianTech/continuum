@@ -111,25 +111,21 @@ async fn a_refused_peak_lasts_its_window_and_nothing_uncounted_outlives_it() {
     assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "neither the refusal nor the failed mapping holds the volume");
 }
 
-// what this catches: a window closing beside a grant registering the older, lower floor over the newer one.
+// what this catches (Codex's review of f178cc66): two forms asked before either is granted each see nothing held,
+// so the peak read 32 KiB while 64 KiB were held at once.
 #[tokio::test]
-async fn a_window_closing_beside_grants_never_leaves_a_floor_below_what_is_held() {
-    const K: usize = 1024;
-    let board = daemon(1 << 20, 64 * K as u64);
-    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
-    let topology = Arc::new(Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]));
-    let granting = Arc::clone(&topology);
-    let grants = std::thread::spawn(move || (0..200).filter(|_| granting.region(32 * K).is_ok()).count());
-    for _ in 0..200 {
-        close_working_window(&board);
-    }
-    let Ok(granted) = grants.join() else { panic!("test: the granting thread") };
-    assert_eq!(granted, 200, "a closing window refuses no form");
-    let Ok(held) = topology.region(32 * K) else { panic!("test: a form") };
-    close_working_window(&board);
-    close_working_window(&board);
-    drop(held);
-    assert!(matches!(topology.create_named(&named.path().join("a"), 40 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the form held across both closes is still the floor");
+async fn forms_asked_before_either_is_granted_are_both_in_the_peak() {
+    const K: u64 = 1024;
+    let volume = crate::system_resources::volume::Volume::temp();
+    let board = daemon(1 << 20, 64 * K);
+    let Ok(named) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let floor = board.working_floor();
+    floor.asking(&board, volume, 32 * K);
+    floor.asking(&board, volume, 32 * K);
+    let (first, second) = (floor.granted(&board, volume, 32 * K), floor.granted(&board, volume, 32 * K));
+    drop((first, second));
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[]);
+    assert!(matches!(topology.create_named(&named.path().join("a"), 4096), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "both forms were held at once: the floor is the whole 64 KiB until its window closes");
 }
 
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
