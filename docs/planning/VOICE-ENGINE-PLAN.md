@@ -21,6 +21,31 @@ among the sections of this plan and orders them.
 | Each other | Residents in a call see each other's avatars and hear each other's voices through the same rings and grants a camera uses. | Only a resident watching a published camera has been tested. | Two residents in one call: each hears the other's line (`unheard == 0`) and neither hears her own. |
 | The edge | Every sense is a priced, evictable claim on the one memory authority, at the level of detail the node can hold; a node that cannot hold a sense asks the grid for it, and says so. | Voice floor delivered by the node itself (PROVISIONING-SYSTEM.md). | Each proof above reports peak memory beside its quality number. |
 
+**Hearing, first proof passed offline (M5, 2027-01-01 05:36Z, node stopped, fork build 0c322dfe6, Qwen4-35B-A3B Q4_K_M).**
+Candidate projector: community `Qwen4-35B-A3B-Omni-Input` F16, 2,222,681,344 bytes, sha256
+`69ccc532c5519e55459d3adfb2a560ee575785036bcbbe2e88f9bb417ce3f036` (equal to its host's digest), apache-2.0 in
+its metadata, audio encoder type `qwen3a` (32 blocks, 128 mel bins, projection 2048), the same 330 vision
+tensors as the served projector. Same prompt for every clip, thinking off, temperature 0:
+
+| Clip (synthetic, 16 kHz mono) | Answer | Prompt tokens | Prefill |
+|---|---|---|---|
+| Sentence A (3.8 s) | quoted word for word | 110 | 488 ms |
+| Sentence B (3.7 s, a male system voice) | quoted word for word; called the voice a woman's (wrong) | 97 | 293 ms |
+| System sound "Frog" (0.8 s) | "short, low-pitched ... electronic tone" | 59 | 264 ms |
+| System sound "Glass" (1.8 s) | "high-pitched chime or bell tone", no speech | 72 | 290 ms |
+| Silence (3 s) | "only silence" | 89 | 280 ms |
+| No clip (control) | says it cannot hear anything; invents nothing | 48 | 149 ms |
+| Image + sentence A | names the object and quotes the sentence | 331 | 629 ms |
+
+The same image alone got the same answer through this projector and through the served one. The served
+projector refuses audio ("audio input is not supported"). Cost: 23.1 GB resident at load against 21.6 GB
+(+1.5 GB), peak 24.5 GB against 21.7 GB; decode 42-43 tok/s on the otherwise idle machine. About 14-16
+prompt tokens per second of sound beyond the text.
+
+Not shown by this: noisy or overlapping speech, real microphones, long clips, streaming (the fork's
+stream path does not admit `qwen3a`), who trained the audio projection and on what, and any of it inside
+our own engine path. Seven clips is a smoke test, not a quality number.
+
 Order: hear, then each other, then the learned voice, then the body. The end state past this table is
 unchanged: speech and hearing in her own forward pass ("Native audio IN the mind").
 
