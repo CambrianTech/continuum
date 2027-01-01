@@ -27,13 +27,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
-use crate::inference::llama_server::current_serving;
+use crate::inference::serving_state::current_serving;
 use crate::model_registry::catalog::models as on_disk_models;
 use crate::sdk_codegen::{AccessLevel, ActionCommand, CommandError, Ctx};
 
 // ─────────────────────────── shared status view ──────────────────
 
-/// A projection of the canonical [`crate::inference::llama_server::ServingSnapshot`]
+/// A projection of the canonical [`crate::inference::serving_state::ServingSnapshot`]
 /// — what the inference engine is serving RIGHT NOW. The ONE status shape, derived
 /// from the serving daemon's published snapshot, never probed over a private wire.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS, JsonSchema)]

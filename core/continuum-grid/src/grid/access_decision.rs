@@ -184,7 +184,7 @@ pub fn store(next: AccessPolicy) -> Result<(), String> {
 /// so the gate stays cheap on every command.
 pub fn local_cognitive_rank() -> Option<u8> {
     static MEMO: RwLock<Option<(String, Option<u8>)>> = RwLock::new(None);
-    let model = crate::inference::llama_server::current_serving().active_model?;
+    let model = crate::inference::serving_state::current_serving().active_model?;
     if let Some((id, rank)) = MEMO.read().unwrap_or_else(|p| p.into_inner()).as_ref() {
         if *id == model {
             return *rank;

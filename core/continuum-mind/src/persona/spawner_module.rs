@@ -335,7 +335,7 @@ impl PersonaSpawnerModule {
     }
 
     /// Bind the roster to the geometry verified by the serving owner.
-    pub fn set_serving(&mut self, snapshot: Option<&crate::inference::llama_server::ServingSnapshot>) -> bool {
+    pub fn set_serving(&mut self, snapshot: Option<&crate::inference::serving_state::ServingSnapshot>) -> bool {
         let applied = snapshot.filter(|s| s.is_live() && s.held_for.is_none() && s.loading_model.is_none()
             && s.lanes > 0 && s.served_context_window > 0);
         if let Some((serving, model)) = applied.and_then(|s| s.active_model.as_ref().map(|model| (s, model))) {

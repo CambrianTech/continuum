@@ -63,8 +63,8 @@ const HOUR_GAP_THRESHOLD_MS: u64 = 60 * 60 * 1000;
 // Was "local" (the in-process llama.cpp adapter) — now gated off, so routing the turn
 // to "local" + a hardcoded model id that the gateway doesn't serve would hard-fail
 // select(). The turn binds to the llama-server gateway + the discovered served model
-// via a handle. One source of truth for the gateway id: `llama_server::PROVIDER_ID`.
-const DEFAULT_GENERATE_PROVIDER: &str = crate::inference::llama_server::PROVIDER_ID;
+// via a handle. One source of truth for the gateway id: `serving_state::PROVIDER_ID`.
+const DEFAULT_GENERATE_PROVIDER: &str = crate::inference::serving_state::PROVIDER_ID;
 
 /// A model id for tests to pass explicitly — NOT a production default, and gated so it
 /// cannot become one. There is deliberately no default model: per the note on

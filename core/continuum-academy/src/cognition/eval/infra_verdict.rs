@@ -85,7 +85,7 @@ pub(super) const LANE_REVERIFY_TIMEOUT: std::time::Duration = std::time::Duratio
 /// infra-faults again on the retry and exhausts the budget. Slice A upgrades this to a
 /// decode smoke-probe at ACQUIRE time; Slice B verifies via the real task attempt.
 pub(super) async fn reverify_lane() -> Option<String> {
-    crate::inference::llama_server::await_ready_serving(LANE_REVERIFY_TIMEOUT)
+    crate::inference::serving_state::await_ready_serving(LANE_REVERIFY_TIMEOUT)
         .await
         .and_then(|s| s.active_model)
 }

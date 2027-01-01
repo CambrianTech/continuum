@@ -10,7 +10,8 @@ use super::*;
 pub(super) async fn spawn_gene_eval_lane(gene: &EvalGene) -> Result<EvalLane, CommandError> {
     use crate::ai::adapter::AIProviderAdapter; // brings `initialize` into scope
     use crate::inference::engine_control::{AdapterEntry, ServingTarget};
-    use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
+    use crate::inference::llama_server::EphemeralServingLane;
+    use crate::inference::serving_state::PROVIDER_ID;
 
     // 1. The gene declares its forged base in the trained-adapter manifest.
     let manifest = crate::genome::adapter_manifest::load()
@@ -187,7 +188,8 @@ pub(crate) async fn spawn_base_eval_lane(base_id: &str) -> Result<EvalLane, Comm
 pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLaneInner, CommandError> {
     use crate::ai::adapter::AIProviderAdapter;
     use crate::inference::engine_control::ServingTarget;
-    use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
+    use crate::inference::llama_server::EphemeralServingLane;
+    use crate::inference::serving_state::PROVIDER_ID;
 
     let base = crate::model_registry::try_global()
         .and_then(|r| r.model(base_id).cloned())
@@ -271,9 +273,9 @@ pub(super) async fn build_base_eval_lane_inner(base_id: &str) -> Result<EvalLane
 /// consult or populate the cloneable warm pool used by ordinary eval callers.
 pub async fn share_teacher_lane(
     base: &crate::model_registry::Model,
-    serving: &crate::inference::llama_server::ServingSnapshot,
+    serving: &crate::inference::serving_state::ServingSnapshot,
 ) -> Result<Option<EvalLane>, CommandError> {
-    let inner = if base.provider != crate::inference::llama_server::PROVIDER_ID {
+    let inner = if base.provider != crate::inference::serving_state::PROVIDER_ID {
         Some(build_external_eval_lane_inner(base).await?)
     } else {
         share_live_serving_lane_from_snapshot(base, serving).await
@@ -297,7 +299,8 @@ impl PrivateTeacherLane {
         daemon: &std::sync::Arc<crate::resources::ResourceDaemon>,
     ) -> Result<Option<Self>, CommandError> {
         use crate::inference::engine_control::ServingTarget;
-        use crate::inference::llama_server::{EphemeralServingLane, PROVIDER_ID};
+        use crate::inference::llama_server::EphemeralServingLane;
+        use crate::inference::serving_state::PROVIDER_ID;
         if base.provider != PROVIDER_ID {
             return Err(CommandError::Invalid(
                 "private local borrower requires a local model".into(),
@@ -355,7 +358,7 @@ impl PrivateTeacherLane {
             .await
             .map_err(|e| CommandError::Internal(e.to_string()))?;
         let mut adapter = crate::ai::openai_adapter::OpenAICompatibleAdapter::from_registry(
-            crate::inference::llama_server::PROVIDER_ID,
+            crate::inference::serving_state::PROVIDER_ID,
         )
         .with_runtime_base_url(self.lane.root().to_string())
         .with_default_model(self.target.model.id.clone())
@@ -420,16 +423,16 @@ impl PrivateTeacherLane {
 /// returned handle owns nothing (`lane: None`, no lease), so dropping a measurement can
 /// never tear down the living persona's lane.
 pub(super) async fn share_live_serving_lane(base: &crate::model_registry::Model) -> Option<EvalLaneInner> {
-    share_live_serving_lane_from_snapshot(base, &crate::inference::llama_server::current_serving())
+    share_live_serving_lane_from_snapshot(base, &crate::inference::serving_state::current_serving())
         .await
 }
 
 pub(super) async fn share_live_serving_lane_from_snapshot(
     base: &crate::model_registry::Model,
-    snap: &crate::inference::llama_server::ServingSnapshot,
+    snap: &crate::inference::serving_state::ServingSnapshot,
 ) -> Option<EvalLaneInner> {
     use crate::ai::adapter::AIProviderAdapter;
-    use crate::inference::llama_server::PROVIDER_ID;
+    use crate::inference::serving_state::PROVIDER_ID;
 
     // `served_context_window == 0` only ever appears on the empty/not-yet-served
     // snapshot; a lane with no known window cannot be budgeted against honestly.

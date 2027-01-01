@@ -341,7 +341,7 @@ impl Inner {
     /// Gather the pass's facts: cheap reads of pre-staged state, no probe, no await.
     fn gather(&self) -> GridFacts {
         let now = EpochMs::now().millis();
-        let serving = crate::inference::llama_server::current_serving();
+        let serving = crate::inference::serving_state::current_serving();
         // THE ONE RANK: the serving plan's own footprint rank — measured (the AA index)
         // when the row carries it, else the weights-GB proxy. Reading `measured_capability`
         // alone and falling to the CAP for everything unmeasured ranked a 1.5B CPU coder

@@ -870,7 +870,7 @@ impl ServingDaemonModule {
             // apart, so boot noise was indistinguishable from a broken lane. Marked
             // AFTER the publish so a reader that sees `has_reconciled()` is guaranteed
             // to also see the published snapshot, never a torn in-between.
-            crate::inference::llama_server::mark_first_reconcile();
+            crate::inference::serving_state::mark_first_reconcile();
             // The operation permit clears the gate on success, cancellation, or panic.
         }))
     }

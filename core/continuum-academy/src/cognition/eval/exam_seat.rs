@@ -29,7 +29,7 @@ impl ExamSeat {
     /// Fork `persona` where her lane serves `base`, warm, with hands in a fresh workspace.
     pub(super) async fn take(persona: Uuid, base: &str) -> Result<Self, ExamRefusal> {
         let not_now = ExamRefusal::NotNow;
-        let serving = crate::inference::llama_server::await_ready_serving(crate::inference::llama_server::DEFAULT_SERVING_WAIT)
+        let serving = crate::inference::serving_state::await_ready_serving(crate::inference::serving_state::DEFAULT_SERVING_WAIT)
             .await
             .ok_or_else(|| not_now("no serving lane became ready".into()))?;
         if serving.active_model.as_deref() != Some(base) {

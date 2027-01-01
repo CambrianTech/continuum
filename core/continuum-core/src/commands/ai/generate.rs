@@ -196,7 +196,7 @@ crate::action_command! {
         );
         route.views_read = views_read;
         // THE LANE REPORTS ITS OWN WINDOW. This used to be gated on `is_local` and read the
-        // global `llama_server::current_serving()` snapshot, which is very nearly the INVERSE
+        // global `serving_state::current_serving()` snapshot, which is very nearly the INVERSE
         // of the right question (card be553169):
         //
         //   is_local BLOCKED  the local gateway adapter — an `OpenAiAdapter` talking the

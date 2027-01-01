@@ -95,6 +95,7 @@ pub mod governed_budget;
 pub mod resource_admission;
 pub mod serving_footprints;
 pub mod serving_guard;
+pub mod serving_state;
 pub mod serving_holds;
 pub mod serving_lifecycle;
 pub mod single_purpose_lane;

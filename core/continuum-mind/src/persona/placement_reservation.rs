@@ -172,7 +172,7 @@ pub fn decide_grant(
 
 /// The seat's grant against ITS live numbers — what `persona/placement/reserve` runs.
 pub fn grant(mind: Uuid, requester: Uuid, now_ms: u64) -> PlacementReservationReport {
-    let lanes = crate::inference::llama_server::current_serving().lanes;
+    let lanes = crate::inference::serving_state::current_serving().lanes;
     let free_before_grants = lanes.saturating_sub(busy_slots());
     let wait = crate::inference::resource_admission::leased_in_wait_p50_ms();
     let report = decide_grant(

@@ -38,7 +38,7 @@ use std::sync::Arc;
 
 use tokio::sync::watch;
 
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::model_registry::live::ModelCatalog;
 use crate::model_registry::types::Model;
 use crate::resources::footprint_source::{FootprintReading, FootprintSource};

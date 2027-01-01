@@ -197,7 +197,7 @@ pub(super) async fn build_gateway_adapter(
     base_url: String,
     active_model: Option<&str>,
 ) -> Result<OpenAICompatibleAdapter, String> {
-    let mut a = OpenAICompatibleAdapter::from_registry(crate::inference::llama_server::PROVIDER_ID)
+    let mut a = OpenAICompatibleAdapter::from_registry(crate::inference::serving_state::PROVIDER_ID)
         .with_runtime_base_url(base_url);
     a.initialize().await.map_err(|e| e.to_string())?;
     // The snapshot's active_model ALWAYS selects, whatever /v1/models claimed —

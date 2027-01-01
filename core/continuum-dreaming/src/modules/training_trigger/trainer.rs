@@ -21,7 +21,7 @@ use continuum_flow::Qos;
 use super::cleaner::{Seated, SEATED};
 use super::{OwnedKind, TrainingTriggerState};
 use crate::inference::learning::{Said, LEARNING_SAID};
-use crate::inference::llama_server::{ServingSnapshot, SERVING_TOPIC};
+use crate::inference::serving_state::{ServingSnapshot, SERVING_TOPIC};
 use crate::resources::{Free, FREE};
 
 /// The trigger's arrivals, as state: the sequence of the newest accepted example.
@@ -213,7 +213,7 @@ mod tests {
         );
         let bus = Arc::new(Bus::new());
         let mut owner = Owner::with_bus(Arc::clone(&bus), OwnerId(uuid::Uuid::new_v4()), 0);
-        let _serving = crate::inference::llama_server::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: serving first");
+        let _serving = crate::inference::serving_state::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: serving first");
         let arrivals = bus.reader::<Arrivals>(ARRIVALS, Key::ONE);
         let _teller = owner.start(trigger.trainer(&bus).expect("test: trainer"));
         assert_eq!(handled(&bus, 1).await, 1);
@@ -245,7 +245,7 @@ mod tests {
         assert_eq!(answer["success"], true, "test: the arrival is accepted: {answer}");
         assert_eq!(handled(&bus, 2).await, 2, "an accepted example wakes exactly one pass");
 
-        let _serving = crate::inference::llama_server::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: the serving state on this bus");
+        let _serving = crate::inference::serving_state::ServingState::on(&bus, ServingSnapshot::empty()).expect("test: the serving state on this bus");
         assert_eq!(handled(&bus, 3).await, 3, "a serving change wakes exactly one pass");
 
         drop(owner);

@@ -329,7 +329,7 @@ mod tests {
             mmproj_bytes: None,
             id: id.to_string(),
             name: None,
-            provider: crate::inference::llama_server::PROVIDER_ID.to_string(),
+            provider: crate::inference::serving_state::PROVIDER_ID.to_string(),
             arch: Arch::Qwen2,
             context_window: 32_768,
             max_output_tokens: 4096,

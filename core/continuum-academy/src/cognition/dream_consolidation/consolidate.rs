@@ -114,7 +114,7 @@ impl DreamConsolidationRegion {
         // for a healthy lane. Same pressure-gate spirit as the eval-lane memory
         // veto, applied to the mind's own background inference.
         if reflector.adapter.serves_on_shared_pool() {
-            let live = crate::inference::llama_server::current_serving();
+            let live = crate::inference::serving_state::current_serving();
             // "A lane exists but is not ready" = wedged / mid-respawn → defer.
             // No lane at all (adapter-only contexts, unit tests, cold boot)
             // falls through: distill fails fast there and the protected queue
@@ -297,7 +297,7 @@ impl DreamConsolidationRegion {
         // base_model = the live served model (the base a lesson-gene trains on). No
         // ready lane → nothing to train against, and lane courtesy (never fire training
         // into a wedged/absent lane — the same gate the dream pass applies at line ~687).
-        let live = crate::inference::llama_server::current_serving();
+        let live = crate::inference::serving_state::current_serving();
         if !live.ready {
             return Some(permit);
         }

@@ -54,9 +54,9 @@ pub(super) fn register_serving_daemon(
     }
     // The serving state's one writer, on the node's bus: the trainer and every other reader hear
     // each change there (serving/snapshot). A second writer on the node is a wiring defect.
-    let serving = crate::inference::llama_server::ServingState::on(
+    let serving = crate::inference::serving_state::ServingState::on(
         continuum_sage::component::node(),
-        crate::inference::llama_server::ServingSnapshot::empty(),
+        crate::inference::serving_state::ServingSnapshot::empty(),
     )
     .map_err(|taken| std::io::Error::other(format!("the node's serving state was claimed twice ({})", taken.0 .0)))?;
     let serving_daemon = Arc::new(crate::modules::serving_daemon::ServingDaemonModule::with_control(

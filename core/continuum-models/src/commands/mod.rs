@@ -34,7 +34,7 @@ use std::sync::Arc;
 use tokio::sync::{watch, RwLock};
 
 use crate::ai::AdapterRegistry;
-use crate::inference::llama_server::ServingSnapshot;
+use crate::inference::serving_state::ServingSnapshot;
 use crate::model_registry::live::ModelCatalog;
 use crate::sdk_codegen::DynCommand;
 

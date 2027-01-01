@@ -126,7 +126,7 @@ impl ContextBudget {
     /// `WorkspaceCycle` to read a model binding off (a command handler, a bus listener).
     /// Not-ready or not-yet-served resolves to [`Self::unknown`], never to a stand-in number.
     pub fn live() -> Self {
-        let serving = continuum_engine::inference::llama_server::current_serving();
+        let serving = continuum_engine::inference::serving_state::current_serving();
         if serving.ready && serving.served_context_window > 0 {
             Self::from_window(serving.served_context_window)
         } else {
@@ -222,7 +222,7 @@ fn prefill_affordable_window_for(served: u32, audience: continuum_engine::infere
     if served == 0 {
         return 0;
     }
-    let Some(model) = continuum_engine::inference::llama_server::current_serving().active_model else {
+    let Some(model) = continuum_engine::inference::serving_state::current_serving().active_model else {
         return served;
     };
     // AN UNKNOWN RATE IS NOT PERMISSION FOR THE WHOLE WINDOW (card a2578811). This read

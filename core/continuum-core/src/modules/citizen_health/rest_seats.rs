@@ -131,7 +131,7 @@ fn assemble(read: Read) -> CitizenHealth {
     let resident = crate::persona::airc_runtime_registry::PersonaAircRuntimeRegistry::try_global()
         .map(|r| r.live_personas().len() as u64)
         .unwrap_or(0); // JUSTIFIED unwrap_or: no registry = no residents, and the verdict says so
-    let serving = crate::inference::llama_server::current_serving();
+    let serving = crate::inference::serving_state::current_serving();
     let lanes_now = serving.lanes as u64;
     // The window's lanes: its max folded with this sample; a close starts the next window
     // from what is served now.

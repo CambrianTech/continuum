@@ -97,14 +97,14 @@ pub fn global_inference_sessions() -> &'static InferenceSessionRegistry {
 /// ServingSnapshot (the bus seam) — no HTTP probe — and waits for readiness so an
 /// upstart that races the boot reconcile binds correctly. Fail loud if neither —
 /// never a stand-in ([[fallbacks-are-illegal-fail-loud]]). The readiness-wait is
-/// the one shared `llama_server::DEFAULT_SERVING_WAIT` so every upstart path waits
+/// the one shared `serving_state::DEFAULT_SERVING_WAIT` so every upstart path waits
 /// alike.
 pub async fn resolve_model(explicit: Option<String>) -> Result<String, CommandError> {
     if let Some(m) = explicit.filter(|s| !s.trim().is_empty()) {
         return Ok(m);
     }
-    crate::inference::llama_server::await_ready_serving(
-        crate::inference::llama_server::DEFAULT_SERVING_WAIT,
+    crate::inference::serving_state::await_ready_serving(
+        crate::inference::serving_state::DEFAULT_SERVING_WAIT,
     )
     .await
     .and_then(|s| s.active_model)

@@ -14,7 +14,7 @@ use crate::ai::types::TextGenerationResponse;
 use crate::ai::{ChatMessage, MessageContent, TextGenerationRequest};
 use crate::genome::gym_grader::{grade, Grade, GradeStage};
 use crate::ai::provenance::{GenerationOutcome, GenerationReceipt};
-use crate::inference::llama_server::PROVIDER_ID;
+use crate::inference::serving_state::PROVIDER_ID;
 use crate::sdk_codegen::CommandError;
 
 pub mod progress;

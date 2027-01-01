@@ -314,7 +314,7 @@
     // the work; an hour with acts is judged as usual even while held.
     #[test]
     fn a_held_engine_reads_held_with_its_work_never_empty() {
-        use crate::inference::llama_server::serving_hold::{HeldWork, HoldCause, ServingHold};
+        use crate::inference::serving_state::serving_hold::{HeldWork, HoldCause, ServingHold};
         let hold = ServingHold {
             since_ms: 1_793_120_435_262,
             by: HoldCause::Resident {

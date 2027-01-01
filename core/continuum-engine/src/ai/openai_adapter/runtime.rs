@@ -51,7 +51,7 @@ impl OpenAICompatibleAdapter {
         // adapter and the learner (`slots::EndpointConcurrency`, card 23069702).
         // This semaphore bounds only traffic to an endpoint with no slot pool.
         let slots = if config.single_resident_model {
-            crate::inference::llama_server::current_serving()
+            crate::inference::serving_state::current_serving()
                 .lanes
                 .max(1) as usize
         } else {
@@ -117,7 +117,7 @@ impl OpenAICompatibleAdapter {
     /// never smear it, and a local success must never launder a cloud failure.
     /// URL equality against the ONE published snapshot, never a name sniff (#70).
     pub(super) fn targets_local_serving_lane(&self) -> bool {
-        let snap = crate::inference::llama_server::current_serving();
+        let snap = crate::inference::serving_state::current_serving();
         self.targets_serving_endpoint(&snap.base_url)
     }
 
@@ -148,7 +148,7 @@ impl OpenAICompatibleAdapter {
     /// #106 vision SIDECAR (a VL lane beside a text-only mind), and the request
     /// routes to the snapshot's verified `vision_base_url`. Driven entirely by
     /// the ONE published snapshot (id-equality against the gateway's canonical
-    /// [`PROVIDER_ID`](crate::inference::llama_server::PROVIDER_ID) const — no
+    /// [`PROVIDER_ID`](crate::inference::serving_state::PROVIDER_ID) const — no
     /// name sniffing), and the address exists only when `/props` confirmed
     /// sight, so pixels can never be aimed at a text lane.
     ///
@@ -158,9 +158,9 @@ impl OpenAICompatibleAdapter {
         &self,
         model: &str,
         base: &OpenAiBase,
-        snap: &crate::inference::llama_server::ServingSnapshot,
+        snap: &crate::inference::serving_state::ServingSnapshot,
     ) -> OpenAiBase {
-        if self.config.provider_id == crate::inference::llama_server::PROVIDER_ID {
+        if self.config.provider_id == crate::inference::serving_state::PROVIDER_ID {
             if snap.vision_ready
                 && snap.vision_model.as_deref() == Some(model)
                 && snap.active_model.as_deref() != Some(model)
@@ -181,7 +181,7 @@ impl OpenAICompatibleAdapter {
         self.route_for(
             model,
             base,
-            &crate::inference::llama_server::current_serving(),
+            &crate::inference::serving_state::current_serving(),
             crate::inference::llama_server::serving_engine_takes_tail_tools(),
         )
     }
@@ -195,7 +195,7 @@ impl OpenAICompatibleAdapter {
         &self,
         model: &str,
         base: &OpenAiBase,
-        snap: &crate::inference::llama_server::ServingSnapshot,
+        snap: &crate::inference::serving_state::ServingSnapshot,
         engine_takes: bool,
     ) -> RequestRoute {
         let route = self.endpoints_for_model(model, base, snap);

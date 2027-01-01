@@ -152,7 +152,7 @@ pub(crate) fn offer_from_board(
     board: &crate::resources::LeaseBoard,
     at_ms: u64,
 ) -> Option<CapacityOffer> {
-    let serving = crate::inference::llama_server::current_serving();
+    let serving = crate::inference::serving_state::current_serving();
     let vram = board.kinds.iter().find(|k| k.kind == ResourceKind::Vram);
     let ram = board.kinds.iter().find(|k| k.kind == ResourceKind::Ram);
     if vram.is_none() && ram.is_none() {

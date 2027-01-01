@@ -103,7 +103,7 @@ impl ServingDaemonModule {
         // 27B's knee of 2 arrived and it relaunched again to 2 × 67k. The knee is a
         // property of the model on this box; when no lane has reported one yet, the model
         // the box served last (the remembered geometry) is the one being planned for.
-        let serving = crate::inference::llama_server::current_serving();
+        let serving = crate::inference::serving_state::current_serving();
         let active_model = serving.active_model;
         let model_for_knee = knee_model(active_model, || {
             crate::inference::served_window_store::load_geometry().map(|g| g.model_id)

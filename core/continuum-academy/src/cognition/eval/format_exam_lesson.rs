@@ -504,7 +504,7 @@ pub(super) async fn acquire_exam_serving_context() -> crate::cognition::exam_ser
     use crate::cognition::exam_serving::ExamServingContext;
     use crate::resources::placement::{DemandTier, LaneDemand, ResidentLane};
 
-    let snap = crate::inference::llama_server::current_serving();
+    let snap = crate::inference::serving_state::current_serving();
     let (Some(active), true) = (snap.active_model.as_deref(), snap.ready) else {
         return ExamServingContext::ludicrous_fallback().await;
     };
