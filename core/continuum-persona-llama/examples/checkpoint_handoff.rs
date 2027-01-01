@@ -299,6 +299,10 @@ fn run() -> Result<(), String> {
         // The four places of this stop, each named by its end AND its place. A sealed place's header crosses
         // first; only then does its extent follow in the one hand_over_kept below — a header that would not
         // write leaves its extent to drop with this arm, and no pair is interrupted.
+        // The two places taken the ordinary way hold their own rows: each crosses as its .ckp whole.
+        for (cp, end, slot) in [(&cp_view, e_end, CheckpointSlot::View), (&cp_learned, f_end, CheckpointSlot::Learned)] {
+            blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
+        }
         let mut leaving = Vec::new();
         let mut header_only = 0usize;
         for (cp, take, end, slot) in [(&cp_settled, settled_take, e_end, CheckpointSlot::Settled), (&cp_rung, rung_take, f_end, CheckpointSlot::Rung)] {
