@@ -252,10 +252,11 @@ impl PersonaAircRuntime {
             // who wakes later can re-claim; a finished artifact gets swept and graded.
             let claims = crate::persona::held_claims::held(hb_airc.peer_id().as_uuid());
             if !claims.is_empty() {
-                // What her disk still knows about work THIS process died mid-doing: one
-                // bounded HEAD-commit read per recorded held claim, off the async thread.
+                // What her disk still knows about work THIS process died mid-doing: each
+                // recorded held claim's checkout read for its OWN commits past the anchor,
+                // off the async thread. An untouched fresh branch vouches nothing (ce8b9074).
                 let stamped_at = tokio::task::spawn_blocking(move || {
-                    let times = crate::persona::bootstrap_grace::head_commit_times(&claims);
+                    let times = crate::persona::bootstrap_grace::held_claim_commit_times(&claims);
                     crate::persona::bootstrap_grace::grace_stamp(
                         &times,
                         EpochMs::now().millis(),
@@ -267,13 +268,7 @@ impl PersonaAircRuntime {
                 .flatten(); // a check that never ran vouches nothing — exactly the unstamped posture
                 if let Some(ts) = stamped_at {
                     crate::persona::cognition_pulse::touch_from_evidence(hb_persona, ts);
-                    continuum_base::probe!(
-                        class = "persona.claim.grace_stamped",
-                        persona_id = %hb_persona,
-                        agent_name = %hb_name,
-                        stamped_at_ms = ts,
-                        "a held checkout committed within one lease-length of boot — her pulse carries that commit's own time until she thinks again"
-                    );
+                    // No dedicated row for this stamp — nothing reads it standalone: record_loaded already says her record arrived at bootstrap, and a hold that still lapses fires the denial/lapse rows below. v1's grace_stamped row tripped the statement ratchet for exactly this reason (e1c52354).
                 }
             }
             let handle = tokio::spawn(async move {
