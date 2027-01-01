@@ -679,6 +679,20 @@ mod tests {
         assert!(point.converted(&seal(1)).is_none(), "her rows under another rung are not that point");
         assert_eq!(point.converted(&seal(0)), Some(point.rows.read(RowsDigest::of)), "read once, known from the bytes");
         assert_eq!(point.at, old[0], "and nothing of what that stop recorded was rewritten");
+        // this core dies here, after converting and before any stop of its own (its points and slabs go with it).
+        // What the next start finds is the takeover's doing: a clone left the stop's file where it was and the point
+        // converts again; a move consumed it, with either layout, and the point is lost by name, never invented.
+        drop(back);
+        drop(start);
+        let after = tempfile::tempdir().expect("the start after the death");
+        let found = KeptSlabs::new(mind, mapped(after.path()), ROWS, 64).restored(&old, left.path(), 7);
+        let Ok(clones) = continuum_host::cow_clone::clones_files(left.path()) else { panic!("test: what this filesystem can do") };
+        if clones {
+            let [again] = found.points.as_slice() else { panic!("test: a clone left the stop's generation whole: {:?}", found.lost) };
+            assert_eq!(again.converted(&seal(0)), Some(again.rows.read(RowsDigest::of)));
+        } else {
+            assert!(found.points.is_empty() && matches!(found.lost.as_slice(), [Lost { why: KeptRefusal::File(_), .. }]), "{:?}", found.lost);
+        }
         let now = Restored { at: *at, rows: keep(&mut stream(KeptHome::Native), 4) };
         assert!(now.converted(&seal(0)).is_none() && now.claim(&seal(0)).is_some(), "a point of this layout is claimed, never converted");
     }
