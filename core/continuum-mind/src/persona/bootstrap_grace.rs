@@ -284,9 +284,11 @@ mod tests {
             "-c", "user.email=t@t.invalid",
             "commit", "--quiet", "--allow-empty", "-m", "predecessor",
         ])?;
-        let their_secs: u64 = git(&["log", "-1", "--format=%ct"])?.parse()?;
+        let their_secs: u64 = git(&["log", "-1", "--format=%ct"])?
+            .parse()?;
         // The new holder records after that commit — possibly in its very second; both must reject.
         let recorded_later = continuum_base::time::EpochMs::now().millis();
+        assert!(recorded_later > their_secs.saturating_mul(1000), "the record postdates the predecessor's commit");
         assert!(
             commit_times_for_claim(root.path(), recorded_later).is_empty(),
             "a predecessor's commit is not this hand's work"
