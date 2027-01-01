@@ -283,6 +283,9 @@ impl Preserved {
         // boundaries cross as ever; nothing of hers is read into memory for any handover.
         let generation_number = generation.number();
         let bytes: u64 = checkpoints.iter().map(|kept| match &kept.body { CheckpointBody::Warm(warm) => warm.bytes() as u64, CheckpointBody::Sealed { rows, .. } => rows.len() as u64 }).sum(); // cold: a stop, once per mind
+        // What each way of crossing costs this stop, apart (card 27fa2c58: one figure covered a warm point's whole write
+        // and a sealed one's slab sync, so a 164 s stop could not say which it was).
+        let (mut warm_points, mut warm_bytes, mut warm_took) = (0u64, 0u64, std::time::Duration::ZERO);
         let mut sealed: Vec<continuum_persona_llama::Leaving<'_>> = Vec::new();
         let mut crossed: Vec<PreservedCheckpoint> = Vec::new();
         let mut losses: Vec<(u64, u32, String)> = Vec::new(); // cold: a stop's refused points, named at the one probe below
@@ -290,7 +293,9 @@ impl Preserved {
             match body {
                 CheckpointBody::Warm(warm) => {
                     let file = generation.checkpoint(persona, end);
+                    let writing = std::time::Instant::now();
                     let written = holds_exactly(&warm, end, held.len()).and_then(|()| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from));
+                    (warm_points, warm_bytes, warm_took) = (warm_points + 1, warm_bytes + warm.bytes() as u64, warm_took + writing.elapsed());
                     match written {
                         Ok(()) => crossed.push(PreservedCheckpoint { file, end: end as u64, slot }),
                         Err(why) => losses.push((end as u64, slot.index(), why.to_string())), // cold: a stop-time loss, collected for the one probe below
@@ -315,7 +320,9 @@ impl Preserved {
                 }
             }
         }
+        let (sealed_points, sealing) = (sealed.len() as u64, std::time::Instant::now());
         let handed = blocks.hand_over_kept(sealed, &self.dir, generation_number); // cold: a hand-over to disk at a stop or fault
+        let sealed_took = sealing.elapsed();
         for at in handed.kept {
             let Some(slot) = CheckpointSlot::from_index(at.slot) else { continue }; // a number we did not issue is not ours — cold: never today
             let file = generation.checkpoint(persona, at.end as usize);
@@ -335,7 +342,7 @@ impl Preserved {
             continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end, slot = ?slot, why = %why, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss, once per point
         }
         let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
-        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, "her checkpoints handed over with her blocks");
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_points, warm_bytes, warm_ms = warm_took.as_millis() as u64, sealed_points, sealed_ms = sealed_took.as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
