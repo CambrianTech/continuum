@@ -53,6 +53,11 @@ struct CrossingCost {
     warm: std::time::Duration,
     sealed_attempted: u64,
     sealed_crossed: u64,
+    /// Sealed points by what this core knew of their rows as they left: hashed at this stop, known from the bytes
+    /// (taken or proved at a rewind since the start), or still the claim the stop before recorded, unread.
+    sealed_fresh: u64,
+    sealed_known: u64,
+    sealed_claimed: u64,
     sealed_headers: std::time::Duration,
     slabs: std::time::Duration,
     companions: std::time::Duration,
@@ -340,6 +345,11 @@ impl Preserved {
                     let file = generation.checkpoint(persona, end, slot);
                     let heading = std::time::Instant::now();
                     cost.sealed_attempted += 1;
+                    match content {
+                        KeptContent::Fresh => cost.sealed_fresh += 1,
+                        KeptContent::Known(_) => cost.sealed_known += 1,
+                        KeptContent::Claimed(_) => cost.sealed_claimed += 1,
+                    }
                     let written = holds_exactly(&warm, end, held.len())
                         .and_then(|()| warm.header().ok_or(CheckpointLoss::NoHeader))
                         .and_then(|header| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from).map(|()| header));
@@ -385,7 +395,7 @@ impl Preserved {
             continuum_base::probe!(class = "persona.engine.checkpoint_not_preserved", persona = %persona, end = end, slot = ?slot, why = %why, "a checkpoint of hers was not handed over; a rewind past it after the restart re-prefills from the one below"); // cold: a stop-time loss, once per point
         }
         let checkpoints = crossed; // cold: every point the manifest will name is durable beside its header before it can
-        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, "her checkpoints handed over with her blocks");
+        continuum_base::probe!(class = "persona.engine.checkpoints_preserved", persona = %persona, count = checkpoints.len() as u64, bytes, took_ms = began.elapsed().as_millis() as u64, warm_attempted = cost.warm_attempted, warm_crossed = cost.warm_crossed, warm_bytes = cost.warm_bytes, warm_ms = cost.warm.as_millis() as u64, sealed_attempted = cost.sealed_attempted, sealed_crossed = cost.sealed_crossed, sealed_fresh = cost.sealed_fresh, sealed_known = cost.sealed_known, sealed_claimed = cost.sealed_claimed, sealed_header_ms = cost.sealed_headers.as_millis() as u64, slab_ms = cost.slabs.as_millis() as u64, companion_ms = cost.companions.as_millis() as u64, "her checkpoints handed over with her blocks");
         let (record, kv) = (generation.record(persona), generation.kv(persona));
         let in_kv = blocks.hand_over(&self.path(&record), &self.path(&kv), generation.number())?;
         Ok(PreservedMind {
