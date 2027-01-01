@@ -14,8 +14,8 @@ test('a family is a key without its commit, hash and version tail', () => {
   assert.notEqual(family('v0-rust-core-binaries-windows-x86_64-cli-windows-cli-Windows_NT-x64-b9aa11cc'), family('v0-rust-core-binaries-macos-arm64-build-Darwin-arm64-0958339b-c91e4d3a'));
 });
 
-const TARGET = 'target-Linux-X64';
-const old = cache(`${TARGET}-${'a'.repeat(40)}`, 5, '2027-01-01T02:00:00Z');
+const TARGET = `target-Linux-X64-${'b'.repeat(40)}`;
+const old = cache(`target-Linux-X64-${'a'.repeat(40)}`, 5, '2027-01-01T02:00:00Z');
 const windows = cache('windows-build-0958339b', 2, '2027-01-01T01:00:00Z');
 
 // what this catches: the fault of 2027-01-01, a target cache that alone exceeds the allowance
@@ -44,4 +44,12 @@ test('every ref counts toward the peak, and eviction follows last use across ref
   const harmful = budget([old, windows, fresh], REF, { [TARGET]: 5 * 1e9 });
   assert.deepEqual([harmful.evicted.map(c => c.key), harmful.lost.map(c => c.key), harmful.fits], [[windows.key], [windows.key], false], 'Windows is older than the pull-request cache and is lost');
   assert.equal(budget([cache('one-0958339b', 10, '2027-01-01T00:00:00Z')], REF).fits, true, 'exactly the allowance fits');
+});
+
+// what this catches: the compiler cache, whose key is the same on every push, deleted before a
+// save that the cache action then skips (Codex on c5c52101): the node is left with none.
+test('a key that already exists is not saved, replaces nothing, and counts once', () => {
+  const native = cache('native-cc-ubuntu26-X64-8eb5d683b6316c48', 0.5, '2027-01-01T02:24:00Z');
+  const result = budget([native, windows], REF, { [native.key]: 0.6 * 1e9 });
+  assert.deepEqual([result.superseded, result.peak, result.fits], [[], 2.5e9, true]);
 });

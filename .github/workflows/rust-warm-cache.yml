@@ -16,14 +16,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/rust-warm-cache.yml'
+      - '.github/actions/warm-cache/**'
       - 'tools/scripts/ci-cargo-freshness.cjs'
       - 'tools/scripts/ci-cache-budget.cjs'
 
-# actions: write deletes the cache entries a save replaces (a pull request's token stays read-only
-# for forks, and a pull-request run deletes nothing).
+# Read-only by default; only the job that saves on a canary push may delete the entries it replaces.
 permissions:
   contents: read
-  actions: write
+  actions: read
 
 env:
   # The same value as Continuum Rust Tests: the cached units' fingerprints must match theirs.
@@ -38,8 +38,12 @@ jobs:
   # crate job always rebuilds. Not a gate: a failed warm-up only leaves the previous cache.
   warm-cache:
     name: Warm the shared Rust build cache
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    permissions:
+      contents: read
+      actions: write
     # One warm-up at a time; a newer push queues behind it rather than cancelling it, so a
     # steady stream of merges still saves a cache.
     concurrency:
@@ -49,102 +53,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           submodules: recursive
-      - uses: ./.github/actions/rust-ci-setup
-        id: setup
+      - uses: ./.github/actions/warm-cache
         with:
-          restore-target: 'false'
-          save-apt: 'true'
-      - name: Build every crate job's tests and the CLI's (no run)
-        run: |
-          mapfile -t targets < <(node -e '
-            const { TEST_FEATURES } = require("./tools/scripts/ci-change-scope.cjs");
-            for (const [crate, features] of Object.entries(TEST_FEATURES)) console.log(`${crate}\t${features}`);')
-          # ci-cargo-build.sh renders every error-level compiler-message record from the
-          # stream into the log when a build is red (card 760d8496): without it this job's
-          # whole receipt on failure was cargo's summary line and nothing else, because
-          # --message-format=json sends the diagnostics to warm.jsonl instead of the console.
-          for target in "${targets[@]}"; do
-            IFS=$'\t' read -r crate features <<< "$target"
-            echo "::group::$crate ($features)"
-            bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
-              cargo test --locked -p "$crate" --lib --profile dev-fast --features "$features" --no-run --message-format=json
-            echo "::endgroup::"
-          done
-          core_features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-core"]')
-          bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
-            cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
-          node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
-          du -sh "$CARGO_TARGET_DIR"
-          node tools/scripts/ci-cargo-freshness.cjs prune-own-crates warm.jsonl
-          du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
-          df -h / "$CARGO_TARGET_DIR"
-      - name: Retain warm-cache build evidence
-        # The raw compiler stream of a RED warm-up is the only place its diagnostics live;
-        # upload it unconditionally so a reader can always get the full picture.
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: warm-cache-build-evidence
-          path: warm.jsonl
-          if-no-files-found: ignore
-          retention-days: 1
-      # Compressed as the cache action compresses, before anything is saved: a cache that cannot
-      # stay is not saved, and the job fails here instead of evicting every other cache.
-      - name: The caches fit the repository's allowance together
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
-          NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          family() { node -p 'require("./tools/scripts/ci-cache-budget.cjs").family(process.argv[1])' "$1"; }
-          # As the cache action packs: a path that does not exist is left out, and a failure of
-          # tar or zstd is a failure here, never a short count.
-          packed() {
-            local present=()
-            for path in "$@"; do if [ -e "$path" ]; then present+=("$path"); fi; done
-            [ "${#present[@]}" -gt 0 ] || { echo "nothing to cache among: $*" >&2; return 1; }
-            tar --posix -cf - -P "${present[@]}" | zstd -T0 --long=30 | wc -c
-          }
-          target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
-          native=$(packed ~/.cache/native-cc)
-          saving=(--ref refs/heads/canary --unsaved "$(family "$TARGET_KEY")=$target" --unsaved "$(family "$NATIVE_KEY")=$native")
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json
-          node tools/scripts/ci-cache-budget.cjs "${saving[@]}" < caches.json
-          # The entries this save replaces go first, so the peak is the one the budget counted.
-          if [ "$GITHUB_EVENT_NAME" = push ]; then
-            for id in $(node tools/scripts/ci-cache-budget.cjs "${saving[@]}" --superseded < caches.json); do
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
-            done
-          fi
+          save: 'true'
+          token: ${{ github.token }}
 
-      # The compiler cache is saved last: the least recently used cache is the first evicted.
-      - name: Save the shared target cache
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
+  # The same steps on a pull request that changes them, with a read-only token: it measures and
+  # saves nothing, and a newer push of the same pull request replaces the run.
+  measure:
+    name: Measure the shared Rust build cache (nothing saved)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    concurrency:
+      group: continuum-rust-warm-cache-${{ github.ref }}
+      cancel-in-progress: true
+    steps:
+      - uses: actions/checkout@v4
         with:
-          path: |
-            /ci-target
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-          key: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
-
-      - name: Save the engine's native compiler cache
-        if: github.event_name == 'push'
-        uses: actions/cache/save@v4
+          submodules: recursive
+      - uses: ./.github/actions/warm-cache
         with:
-          path: ~/.cache/native-cc
-          key: ${{ steps.setup.outputs.native-cache-key }}
-
-      # What the cache buys a crate job: its own crates compiled on dependencies and a native
-      # build it no longer builds. From nothing, this crate's tests took 393, 489 and 557 s to
-      # build in three pull-request jobs on 2027-01-01.
-      - name: A crate job on what would be cached
-        if: github.event_name == 'pull_request'
-        run: |
-          features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-genome"]')
-          start=$SECONDS
-          cargo test --locked -p continuum-genome --lib --profile dev-fast --features "$features" --no-run
-          echo "::notice title=crate job on the pruned cache::continuum-genome's tests built in $((SECONDS - start)) s"
+          save: 'false'
+          token: ${{ github.token }}

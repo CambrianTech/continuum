@@ -19,9 +19,13 @@ const ALLOWANCE = 10 * 1000 ** 3; // GitHub's documented per-repository cache al
 // `native-cc-portable-ubuntu26-X64-8eb5d683-c9d0137b` and the same key at another commit are one family.
 const family = key => key.replace(/(-(v?\d+(\.\d+)*|[0-9a-f]{8,}))+$/i, '');
 
-// What a save of `extra` (family -> bytes) on `ref` leaves: the entries it replaces, the entries
+// What a save of `saving` (key -> bytes) on `ref` leaves: the entries it replaces, the entries
 // eviction then takes in least-recently-used order, and whether every cache that must stay does.
-function budget(caches, ref, extra = {}) {
+// A key that already exists on `ref` is not saved again (the cache action skips it), so it
+// replaces nothing and its stored size is the one counted.
+function budget(caches, ref, saving = {}) {
+  const held = new Set(caches.filter(cache => cache.ref === ref).map(cache => cache.key));
+  const extra = Object.fromEntries(Object.entries(saving).filter(([key]) => !held.has(key)).map(([key, bytes]) => [family(key), bytes]));
   const replaced = cache => cache.ref === ref && Object.hasOwn(extra, family(cache.key));
   const superseded = caches.filter(replaced);
   const kept = caches.filter(cache => !replaced(cache));
@@ -32,8 +36,7 @@ function budget(caches, ref, extra = {}) {
     if (!held || cache.created_at > held.created_at) newest.set(family(cache.key), cache);
   }
   const needed = new Set(newest.values());
-  const saving = Object.values(extra).reduce((sum, bytes) => sum + bytes, 0);
-  const peak = kept.reduce((sum, cache) => sum + cache.size_in_bytes, saving);
+  const peak = kept.reduce((sum, cache) => sum + cache.size_in_bytes, Object.values(extra).reduce((sum, bytes) => sum + bytes, 0));
   const evicted = [];
   let total = peak;
   for (const cache of [...kept].sort((a, b) => (a.last_accessed_at < b.last_accessed_at ? -1 : 1))) {
@@ -50,7 +53,7 @@ if (require.main === module) {
   const args = process.argv.slice(2);
   const option = name => { const i = args.indexOf(`--${name}`); return i >= 0 ? args[i + 1] : undefined; };
   const ref = option('ref');
-  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved FAMILY=BYTES]... [--superseded]'); process.exit(2); }
+  if (!ref) { console.error('usage: <the actions/caches listing of the repository, slurped> | ci-cache-budget.cjs --ref refs/heads/BRANCH [--unsaved KEY=BYTES]... [--superseded]'); process.exit(2); }
   const extra = Object.fromEntries(args.flatMap((arg, i) => (arg === '--unsaved' ? [args[i + 1].split('=')] : [])).map(([name, bytes]) => [name, Number(bytes)]));
   // The listing arrives paginated and slurped into one array; a single page is one object.
   const pages = [].concat(JSON.parse(require('node:fs').readFileSync(0, 'utf8')));
