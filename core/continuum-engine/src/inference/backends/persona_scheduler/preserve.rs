@@ -83,44 +83,11 @@ pub(super) struct PreservedCheckpoint {
     pub slot: CheckpointSlot,
 }
 
-/// Where a checkpoint lives in her history (driver/history.rs): one of her kept boundaries, or a rung of her ladder.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub(super) enum CheckpointSlot {
-    View,
-    PreviousView,
-    Learned,
-    EarliestLearned,
-    Settled,
-    Rung,
-}
-
-impl CheckpointSlot {
-    /// The number a seal carries for this place (card ef91d28c): declaration order, and once issued never renumbered —
-    /// a digest covers it, so an existing number keeps its meaning across versions.
-    pub(super) fn index(self) -> u32 {
-        match self {
-            Self::View => 0,
-            Self::PreviousView => 1,
-            Self::Learned => 2,
-            Self::EarliestLearned => 3,
-            Self::Settled => 4,
-            Self::Rung => 5,
-        }
-    }
-
-    /// The place a seal's number names, when it is one of ours.
-    pub(super) fn from_index(index: u32) -> Option<Self> {
-        match index {
-            0 => Some(Self::View),
-            1 => Some(Self::PreviousView),
-            2 => Some(Self::Learned),
-            3 => Some(Self::EarliestLearned),
-            4 => Some(Self::Settled),
-            5 => Some(Self::Rung),
-            _ => None,
-        }
-    }
-}
+/// Where a checkpoint lives in her history, and the ONE owner of a checkpoint file's name (#6791): both live below
+/// engine — continuum_blocks::checkpoint — so production's hand-over and every exercise of it (the persona-llama
+/// example) share one typed helper and cannot drift apart (Codex on #6794). Re-exported here because every site that
+/// names, seals or restores a place speaks through this module.
+pub(super) use continuum_blocks::checkpoint::CheckpointSlot;
 
 /// The name of a sealed point's companion record (card ef91d28c, Codex's Q2 ruling on #6451): derived from the `.ckp`
 /// header file's name through this one file owner — no second pathname embedded anywhere, and nothing parsed out of a
@@ -252,9 +219,11 @@ impl Generation {
     /// Her checkpoint's name in this generation: one file per checkpoint, named by its end and the place it is kept
     /// in. Two places can hold the same end (her settled front standing where a view end does, a view end aged onto
     /// her ladder), and named by end alone they were one file and one companion: the second hand-over replaced the
-    /// first, and a sealed point's companion then named only one of the two places (Codex on #6791).
+    /// first, and a sealed point's companion then named only one of the two places (Codex on #6791). The convention
+    /// itself lives in continuum_blocks::checkpoint — ONE typed helper through which production AND every exercise of
+    /// it name, so reverting this to end-only fails the engine test and the example together (Codex on #6794).
     pub(super) fn checkpoint(self, persona: uuid::Uuid, end: usize, slot: CheckpointSlot) -> String {
-        format!("{persona}.{:016x}.{end}.{}.ckp", self.0, slot.index())
+        continuum_blocks::checkpoint::checkpoint_file_name(persona, self.0, end, slot)
     }
 }
 

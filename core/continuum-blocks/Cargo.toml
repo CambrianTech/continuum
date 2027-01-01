@@ -20,8 +20,6 @@ uuid = { workspace = true } # the checkpoint file name names its persona (checkp
 [dev-dependencies]
 tempfile = { workspace = true }
 tokio = { workspace = true }
-uuid = { workspace = true }
-uuid = { workspace = true }
 
 [features]
 test-fixtures = [] # fixtures::Pages, for other crates' tests

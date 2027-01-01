@@ -18,10 +18,17 @@
 //! all four headers come back at the positions they were taken — and she resumes with exactly the control's
 //! tokens.
 //!
+//! The source-checkable half of this proof — the naming convention, the place numbers, exclusion through ONE owner —
+//! lives in continuum_blocks::checkpoint (its tests) and engine preserve's tests: cargo test, no model. This binary
+//! is the MODEL-DEPENDENT act (it runs on an M5 window; never a second full load elsewhere), and it names every file
+//! through that same shared typed helper production uses — so it cannot stay green while production names differently
+//! (Codex on #6794).
+//!
 //! cargo run --release -p continuum-persona-llama --features llama/metal,test-fixtures --example checkpoint_handoff -- <model.gguf> <view_tokens> <tail_tokens> <decode_tokens>
 
 use std::time::Instant;
 
+use continuum_blocks::checkpoint::{checkpoint_file_name, CheckpointSlot};
 use continuum_blocks::slab::Place;
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::{Direction, Execute, Tier};
@@ -224,17 +231,16 @@ fn run() -> Result<(), String> {
 
     let ladder = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
     let (gen2, basis) = (0x5ace_u64, "gene:ladder-example"); // this stop's generation; the value her seals bind
-    // The places as the engine issues them (CheckpointSlot::index in driver/history.rs): View 0, Learned 2, Settled
-    // 4, Rung 5 — declaration order, once issued never renumbered.
-    const VIEW: u32 = 0;
-    const LEARNED: u32 = 2;
-    const SETTLED: u32 = 4;
-    const RUNG: u32 = 5;
+    // The places as the engine issues them: continuum_blocks::checkpoint's CheckpointSlot, the SAME type production
+    // names files with — no mirror of the numbers here to drift from it (Codex on #6794). Their values are pinned in
+    // that crate's tests.
     let ladder_dir = preserved.join("ladder");
     std::fs::create_dir_all(&ladder_dir).map_err(|e| e.to_string())?;
     let (ladder_record, ladder_kv) = (preserved.join("ladder.cpb"), preserved.join("ladder.kv"));
-    // The name #6791 issued: her persona, this stop's generation, the end a place holds, and the place itself.
-    let ckp_name = |end: u32, slot: u32| format!("{}.{:016x}.{end}.{slot}.ckp", ladder.persona.0, gen2);
+    // The name #6791 issued — through the ONE typed helper production names by (continuum_blocks::checkpoint):
+    // her persona, this stop's generation, the end a place holds, and the place itself. Removing the slot from that
+    // format collapses these files and fails this act's four-file count, exactly as Codex on #6794 asked to see proven.
+    let ckp_name = |end: u32, slot: CheckpointSlot| checkpoint_file_name(ladder.persona.0, gen2, end as usize, slot);
 
     // The old core: her view and the View place's take at its end E; past E a tail and a decode so what lies
     // below is real work; back to E for the Settled place's sealed take of the SAME end; forward again to F,
