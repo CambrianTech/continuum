@@ -45,6 +45,13 @@ runs:
         du -sh "$CARGO_TARGET_DIR"
         node tools/scripts/ci-cargo-freshness.cjs prune-own-crates warm.jsonl
         du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
+        # What is left, by place and by kind of file: where the next gigabyte to drop is.
+        du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | head -12
+        du -sm "$CARGO_TARGET_DIR"/*/build/* | sort -rn | head -12
+        du -sm "$CARGO_TARGET_DIR"/*/deps/* | sort -rn | head -15
+        find "$CARGO_TARGET_DIR" -type f -printf '%s %f\n' \
+          | awk '{ kind = $2; sub(/.*\./, "", kind); bytes[kind] += $1 } END { for (kind in bytes) printf "%8.2f GB  .%s\n", bytes[kind] / 1e9, kind }' \
+          | sort -rn | head -10
         df -h / "$CARGO_TARGET_DIR"
     - name: Retain warm-cache build evidence
       # The raw compiler stream of a RED warm-up is the only place its diagnostics live;
@@ -110,8 +117,9 @@ runs:
     # What the cache buys a crate job: its own crates compiled on dependencies and a native
     # build it no longer builds. From nothing, this crate's tests took 393, 489 and 557 s to
     # build in three pull-request jobs on 2027-01-01.
+    # Timed even when the caches do not fit: a trial that refuses still says what the cache would buy.
     - name: A crate job on what would be cached
-      if: inputs.save != 'true'
+      if: ${{ !cancelled() && inputs.save != 'true' }}
       shell: bash
       run: |
         features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-genome"]')
