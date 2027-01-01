@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use continuum_blocks::{Backing, Block, Region, TierKind};
 use continuum_persona_engine::persona::MindId;
 
+pub use takeover::KvCopied;
 pub(super) use takeover::{KvFile, Takeover, TakeoverRefusal, Use};
 #[cfg(test)]
 pub(super) use takeover::{Clones, Granted};
@@ -109,6 +110,14 @@ impl KvMemory {
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), file }, at, len))
     }
 
+    /// What taking her file over cost, where it was copied (`takeover::KvCopied`).
+    pub(super) fn copied(&self) -> Option<KvCopied> {
+        match self {
+            Self::Mapped { file, .. } => file.copied(),
+            Self::Native => None,
+        }
+    }
+
     /// Hand her file to the next start at `to`: every dirty page written and the file synced, the
     /// mapping dropped (Windows refuses to rename a file mapped here), then one durable rename. The
     /// caller has released the fork's view of it. `false` when her storage is no file of hers.
@@ -139,7 +148,7 @@ mod tests {
     }
 
     fn granted(regions: Arc<dyn continuum_blocks::Regions>) -> Arc<dyn Takeover> {
-        Arc::new(Granted { regions })
+        Arc::new(Granted { regions, links: true })
     }
 
     fn write(to: NonNull<u8>, byte: u8) {
@@ -239,12 +248,19 @@ mod tests {
         let roomy = home(root.path(), "roomy", &granted(Arc::clone(&drive) as Arc<dyn continuum_blocks::Regions>));
         let copied = KvMemory::restored(mind, &kept, &roomy, len).expect("restored");
         assert_eq!(drive.left(), len - written);
+        assert_eq!(copied.0.copied().map(|cost| cost.bytes), Some(written as u64), "the copy reports the bytes it put on the drive");
         // a second takeover of her in the same core finds her live name taken: the copy fails, and its grant goes back
         assert!(matches!(KvMemory::restored(mind, &kept, &roomy, len), Err(TakeoverRefusal::File(_))));
         assert_eq!(drive.left(), len - written, "a failed copy holds nothing");
         assert!(roomy.file(mind).exists(), "and the copy it found is not removed");
         drop(copied);
         assert!(!roomy.file(mind).exists() && drive.left() == len, "her copy gone, its grant is back");
+        // the drive fills inside the copy despite the grant (Codex on #6797: at the same byte every run): what the copy
+        // made is removed, its grant goes back, the stop's file is as it was, and with room again she is restored
+        continuum_host::durable::fault_injection::with_copy_room(1, || {
+            assert!(matches!(KvMemory::restored(mind, &kept, &roomy, len), Err(TakeoverRefusal::File(why)) if why.kind() == io::ErrorKind::StorageFull));
+        });
+        assert!(!roomy.file(mind).exists() && drive.left() == len && first_byte(&kept) == 1, "a copy the drive stopped left nothing and held nothing");
         // handed to the store at a stop, the copy is a generation's file and holds no grant
         let (mut hers, _, _) = KvMemory::restored(mind, &kept, &roomy, len).expect("restored");
         assert!(hers.hand_over(&root.path().join("kept.2")).expect("handed over"));

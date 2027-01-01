@@ -263,7 +263,14 @@ fn copy_ranges(mut from: &File, mut to: &File, ranges: &[Range<usize>]) -> io::R
         let (at, bytes) = (range.start as u64, range.len() as u64);
         from.seek(SeekFrom::Start(at))?;
         to.seek(SeekFrom::Start(at))?;
-        let moved = io::copy(&mut from.take(bytes), &mut to)?;
+        #[cfg(any(test, feature = "test-fixtures"))]
+        let allowed = crate::durable::fault_injection::copy_allowance(bytes);
+        #[cfg(not(any(test, feature = "test-fixtures")))]
+        let allowed = bytes;
+        let moved = io::copy(&mut from.take(allowed), &mut to)?;
+        if allowed != bytes {
+            return Err(io::Error::new(io::ErrorKind::StorageFull, "injected: the drive filled inside a copy"));
+        }
         if moved != bytes {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "the file ended inside a range it reported as written"));
         }
@@ -496,4 +503,25 @@ mod tests {
         }
         assert_eq!(std::fs::read_dir(dir.path()).expect("test: the directory").count(), 0, "nothing is left to sweep");
     }
+    // what this catches (Codex on #6797): a copy that a full drive stops part way leaving its partial file under the
+    // live name (the next start would map a torn KV file), or touching the file it read. The drive fills at the same
+    // byte every run.
+    #[test]
+    fn a_copy_the_drive_stops_leaves_no_file_and_its_source_whole() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let (from, to) = (dir.path().join("from"), dir.path().join("to"));
+        let len = 64 * 1024 * 1024;
+        let mut hers = MappedRegion::create(&from, len).expect("her file");
+        hers.as_mut_slice()[..3 * 4096].fill(5);
+        hers.flush().expect("flushed");
+        drop(hers);
+        crate::durable::fault_injection::with_copy_room(4096 + 17, || {
+            let stopped = MappedRegion::copy_written(&from, &to, len).expect_err("the drive filled");
+            assert_eq!(stopped.kind(), io::ErrorKind::StorageFull);
+        });
+        assert!(!to.exists(), "what the copy made is gone");
+        assert!(std::fs::read(&from).expect("her file")[..3 * 4096].iter().all(|byte| *byte == 5), "and her file is as it was");
+        assert!(MappedRegion::copy_written(&from, &to, len).is_ok(), "with room again the same copy is whole");
+    }
+
 }

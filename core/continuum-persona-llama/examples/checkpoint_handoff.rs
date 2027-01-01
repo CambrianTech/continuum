@@ -299,24 +299,31 @@ fn run() -> Result<(), String> {
         // The four places of this stop, each named by its end AND its place. A sealed place's header crosses
         // first; only then does its extent follow in the one hand_over_kept below — a header that would not
         // write leaves its extent to drop with this arm, and no pair is interrupted.
-        // The two places taken the ordinary way hold their own rows: each crosses as its .ckp whole.
-        for (cp, end, slot) in [(&cp_view, e_end, CheckpointSlot::View), (&cp_learned, f_end, CheckpointSlot::Learned)] {
-            blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
-        }
         let mut leaving = Vec::new();
         let mut header_only = 0usize;
-        for (cp, take, end, slot) in [(&cp_settled, settled_take, e_end, CheckpointSlot::Settled), (&cp_rung, rung_take, f_end, CheckpointSlot::Rung)] {
+        // The two places taken the ordinary way (no take into her slab) hold their own rows: each crosses as its
+        // .ckp whole. As merged this loop held only the two sealed places, so two of the four files were never
+        // written and the count below refused the act on a model.
+        for (cp, take, end, slot) in [
+            (&cp_view, None, e_end, CheckpointSlot::View),
+            (&cp_settled, Some(settled_take), e_end, CheckpointSlot::Settled),
+            (&cp_learned, None, f_end, CheckpointSlot::Learned),
+            (&cp_rung, Some(rung_take), f_end, CheckpointSlot::Rung),
+        ] {
             let sealed = match take {
-                KeptTake::Rows(rows) => Some((rows, cp.header().ok_or("a sealed place without a header")?)),
+                Some(KeptTake::Rows(rows)) => Some((rows, cp.header().ok_or("a sealed place without a header")?)),
                 // A sequence that decoded nothing holds no rows (her point is a header rewinding from zero
                 // bytes); a model with no recurrent rows takes ordinarily. Either way the place crosses as its
                 // .ckp alone — said in the result rather than passed off as a sealed extent.
-                KeptTake::Stateless | KeptTake::Ordinary => None,
+                Some(KeptTake::Stateless | KeptTake::Ordinary) => {
+                    header_only += 1;
+                    None
+                }
+                None => None,
             };
             blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
-            match sealed {
-                Some((rows, header)) => leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows, content: KeptContent::Fresh }),
-                None => header_only += 1,
+            if let Some((rows, header)) = sealed {
+                leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows, content: KeptContent::Fresh });
             }
         }
         // Every surrendered extent goes in one call, as a stop's does; each point ends kept or lost by name.

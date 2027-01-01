@@ -74,6 +74,20 @@ pub fn link_new(from: &Path, to: &Path) -> io::Result<()> {
     fence(&linked, to)
 }
 
+/// Whether files in `dir` can be given a second name ([`link_new`]), as its filesystem answers: one small file of ours
+/// is linked there and both names are removed. Asked once by whoever picks how to take files over by it; `dir` is the
+/// caller's own, so the names are free. Which errors mean "this filesystem has no links" is each OS's to say.
+pub fn links_files(dir: &Path) -> io::Result<bool> {
+    let trial = tempfile::tempdir_in(dir)?;
+    let (from, to) = (trial.path().join("from"), trial.path().join("to"));
+    std::fs::write(&from, b"a link's trial")?;
+    match std::fs::hard_link(&from, &to) {
+        Ok(()) => Ok(true),
+        Err(why) if os::links_unsupported(&why) => Ok(false),
+        Err(why) => Err(why),
+    }
+}
+
 /// Completes the durability fence of the opened file at `path`: its contents and its name. A
 /// visible name alone is not a durable receipt: a competing publisher may have created it but not
 /// yet fenced it. `file` must be writable (Windows flushes through the handle).

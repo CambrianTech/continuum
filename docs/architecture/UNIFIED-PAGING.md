@@ -503,8 +503,8 @@ the next generation's name as a second name (`durable::link_new`) and keeps the 
 published manifest. The move this replaces renamed both kinds of file before anything was verified, and a core that
 died after it started her cold (Codex on #6797, 2027-01-01). Not yet built: the copy on her first demand instead of at
 the start (today every published mind is resumed at the start, so on such a drive every mind is copied then), a refused
-mind's route back to a grant while the core runs, and the copy's measured bytes and time on a node that uses it
-(`persona.kv_home.copied`). Measured on the M5 (Metal,
+mind's route back to a grant while the core runs, and the copy's measured bytes and time on a node that uses it (the
+copy hands them to her restore's owner as a value, `Blocks::kv_copied`, to report with her restore). Measured on the M5 (Metal,
 fork 62923e28b): Qwen2.5-0.5B at 30k, hand-over 14-16 ms and restore 6.8-9.7 ms, her 371 MB file moved by rename,
 the tokens after restore equal to the control's. Recurrent state by pointer took the 35B's switch from 3.16 ms to
 0.01 ms (fork b46a43f93, a08234c04).

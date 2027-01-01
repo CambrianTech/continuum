@@ -26,6 +26,10 @@ pub(in crate::unified_tier) enum TakeoverRefusal {
     /// The drive has no room for this core's own copy. She is not taken over now; a later ask may be granted.
     #[error("no room on the drive for a copy of the {bytes} bytes her file holds")]
     NoGrant { bytes: u64 },
+    /// The drive gives a file no second name, so the next stop could not name a file read in place for its own
+    /// generation: refused here, before anything of hers views it, instead of lost at that stop.
+    #[error("this drive gives a file no second name: a file read where the stop left it could not cross the next stop")]
+    NoLinks,
     #[error(transparent)]
     File(#[from] io::Error),
 }
@@ -38,7 +42,7 @@ pub(in crate::unified_tier) trait Takeover: Debug + Send + Sync {
 /// The adapter for files in `dir`: clones where the filesystem makes them, and otherwise a copy of what is written
 /// under a drive grant from `regions`.
 pub(in crate::unified_tier) fn on(dir: &Path, regions: Arc<dyn Regions>) -> io::Result<Arc<dyn Takeover>> {
-    Ok(if continuum_host::cow_clone::clones_files(dir)? { Arc::new(Clones) } else { Arc::new(Granted { regions }) })
+    Ok(if continuum_host::cow_clone::clones_files(dir)? { Arc::new(Clones) } else { Arc::new(Granted { regions, links: continuum_host::durable::links_files(dir)? }) })
 }
 
 /// She runs on a copy-on-write clone of every file (the M5, 2026-12-17 14:17Z: five minds' files, moved by the core
@@ -60,6 +64,9 @@ impl Takeover for Clones {
 /// along (Codex on #6797, 2027-01-01).
 pub(in crate::unified_tier) struct Granted {
     pub(in crate::unified_tier) regions: Arc<dyn Regions>,
+    /// Whether this drive gives a file a second name (`durable::links_files`, asked once): how a file read in place
+    /// is named by the next stop.
+    pub(in crate::unified_tier) links: bool,
 }
 
 impl Debug for Granted {
@@ -70,7 +77,9 @@ impl Debug for Granted {
 
 impl Takeover for Granted {
     fn open(&self, kept: &Path, live: &Path, to: Use) -> Result<KvFile, TakeoverRefusal> {
-        let Use::Written { len } = to else { return Ok(KvFile { path: kept.to_path_buf(), whose: Whose::Published }) };
+        let Use::Written { len } = to else {
+            return if self.links { Ok(KvFile { path: kept.to_path_buf(), whose: Whose::Published, copied: None, _grant: None }) } else { Err(TakeoverRefusal::NoLinks) };
+        };
         let bytes = MappedRegion::written_bytes(kept, len)?;
         let dir = live.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a live file needs its directory"))?;
         // nothing written on the drive has nothing to grant: the copy is one empty sparse file
@@ -82,17 +91,16 @@ impl Takeover for Granted {
         let began = std::time::Instant::now();
         // a copy that stops part way (a drive that filled despite the grant) removes what it made, and the grant
         // drops with this error
-        let copied = MappedRegion::copy_written(kept, live, len)?;
-        continuum_base::probe!(class = "persona.kv_home.copied", bytes = copied, ms = began.elapsed().as_millis() as u64, "a restored mind's KV file was copied: this filesystem makes no clones");
-        Ok(KvFile { path: live.to_path_buf(), whose: Whose::Ours(grant) })
+        let bytes = MappedRegion::copy_written(kept, live, len)?;
+        Ok(KvFile { path: live.to_path_buf(), whose: Whose::Ours, copied: Some(KvCopied { bytes, took: began.elapsed() }), _grant: grant })
     }
 }
 
 /// Whose a file is, which decides what becomes of it.
 #[derive(Debug)]
 enum Whose {
-    /// This run's alone, and it goes with her. A copy holds its drive grant for as long.
-    Ours(Option<Hold>),
+    /// This run's alone, and it goes with her.
+    Ours,
     /// This run's, and something still maps it: it stays where it is (reclaimed with the instance's directory).
     Mapped,
     /// What a stop published, read where it lies: never written and never removed here. The next stop names it
@@ -107,11 +115,28 @@ enum Whose {
 pub(in crate::unified_tier) struct KvFile {
     path: PathBuf,
     whose: Whose,
+    copied: Option<KvCopied>,
+    /// A copy's claim on the drive, held while the copy is this run's file and returned when it leaves for the next
+    /// start (the generation's bytes are the drive's own from then) or is removed.
+    _grant: Option<Hold>,
+}
+
+/// What taking a stop's KV file over cost where the filesystem makes no clones: the bytes written to this core's own
+/// copy and how long the copy took. A value for whoever restored her to report with her restore, not a log line here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvCopied {
+    pub bytes: u64,
+    pub took: std::time::Duration,
 }
 
 impl KvFile {
     pub(in crate::unified_tier) fn ours(path: PathBuf) -> Self {
-        Self { path, whose: Whose::Ours(None) }
+        Self { path, whose: Whose::Ours, copied: None, _grant: None }
+    }
+
+    /// What the copy that made this file cost; `None` for a clone, a file of this run's own, or one read in place.
+    pub(in crate::unified_tier) fn copied(&self) -> Option<KvCopied> {
+        self.copied
     }
 
     pub(in crate::unified_tier) fn path(&self) -> &Path {
@@ -125,7 +150,7 @@ impl KvFile {
 
     /// No longer this core's to remove: something still maps it, so it stays where it is.
     pub(in crate::unified_tier) fn disown(&mut self) {
-        if matches!(self.whose, Whose::Ours(_)) {
+        if matches!(self.whose, Whose::Ours) {
             self.whose = Whose::Mapped;
         }
     }
@@ -142,13 +167,14 @@ impl KvFile {
         continuum_host::durable::replace(&self.path, to)?;
         self.path = to.to_path_buf();
         self.whose = Whose::Next;
+        self._grant = None;
         Ok(())
     }
 }
 
 impl Drop for KvFile {
     fn drop(&mut self) {
-        if !matches!(self.whose, Whose::Ours(_)) {
+        if !matches!(self.whose, Whose::Ours) {
             return;
         }
         if let Err(why) = std::fs::remove_file(&self.path) {

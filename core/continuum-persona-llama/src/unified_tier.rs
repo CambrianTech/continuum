@@ -36,7 +36,7 @@ mod paging;
 mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
-pub use kv_home::{KvHome, LiveFiles};
+pub use kv_home::{KvCopied, KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
@@ -152,6 +152,13 @@ pub enum KeptBackRefusal {
 }
 
 impl Blocks {
+    /// What taking her KV file over at this restore cost, where the filesystem makes no clones and it was copied:
+    /// for her restore's owner to report with her restore (bytes on the drive, time). `None` for a clone, for blocks
+    /// made here, and for storage that is no file of hers.
+    pub fn kv_copied(&self) -> Option<KvCopied> {
+        self.memory.copied()
+    }
+
     /// Room for one kept point of this stream, lent to be written in place (UNIFIED-PAGING "A kept point is a
     /// block"): `PersonaCheckpoint::take_into` writes her rows over `bytes_mut()`, and the caller commits it to the
     /// extent its ladder entry holds, or drops it when the take is refused, is stateless or lands off its end.
@@ -496,12 +503,13 @@ impl<'c, 'm> UnifiedTier<'c, 'm> {
         let KvHome::Mapped(files) = &self.home else { return Err(refused(mind, "her KV file needs a mapped home on this node")) };
         // Rust drops locals in reverse declaration order. Keep the mapping alive on every
         // refusal, including a record that fails verification after its storage is attached.
-        let mut memory;
+        let memory;
         let mut native = PersonaBlocks::new(self.ctx, owner_of(mind)).ok_or_else(|| refused(mind, "this context's memory has no persona move"))?;
         let bytes = native.file_storage(self.ctx, record, generation).map_err(|e| self::native(mind, "the fork refused her storage layout", e))?;
         let (mapped, at, len) = KvMemory::restored(mind, kv, files, bytes).map_err(|why| match why {
             kv_home::TakeoverRefusal::NoGrant { .. } => refused(mind, "the drive has no room for this core's copy of her KV file; the stop's stays as it is"),
             kv_home::TakeoverRefusal::File(_) => refused(mind, "her KV file is absent or not the length her storage maps"),
+            kv_home::TakeoverRefusal::NoLinks => refused(mind, "this drive gives a file no second name"), // a KV file is copied, never read in place: not reached
         })?;
         memory = mapped;
         // SAFETY: `memory` owns the mapping and is held in her `Blocks` after `native`, so it outlives the fork
