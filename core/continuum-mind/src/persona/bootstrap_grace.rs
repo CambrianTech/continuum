@@ -11,9 +11,11 @@
 //! 74db195e1d, both 2026-08-21). Never re-add a lifecycle stamp here.
 //!
 //! This is the bounded successor: at bootstrap each recorded held claim's per-card
-//! checkout is read for its OWN commits — those past the checkout's creation anchor
-//! (`refs/worktree/airc-creation-base`), which by definition were made after this
-//! allocation and belong to this claim. A commit inside one lease-length of boot stamps
+//! checkout is read for commits past its creation anchor (`refs/worktree/airc-creation-base`)
+//! that also postdate THIS holder's record — the anchor says "after this allocation", and
+//! airc reuses an existing per-card path with its old base (work_worktree::ensure_worktree →
+//! Reused), so only recorded_at_ms says "after this hand" (ce8b9074 send-back on 511de439).
+//! A commit inside one lease-length of boot stamps
 //! the pulse with that commit's OWN timestamp — so `idle_ms` reads her true age and
 //! renewal stays earned exactly as long as it would have been without the reboot, never
 //! longer. Stale evidence (a full lease old) grants nothing; future-dated one this path
@@ -27,6 +29,8 @@
 
 use std::path::Path;
 
+use continuum_base::time::EpochMs;
+
 /// The pure half of the grace fold (testable without git): from persisted last-activity
 /// timestamps (ms) for her held claims and the boot clock, what pulse stamp does
 /// bootstrap write? `None` = nothing within one lease-length — exactly today's posture
@@ -39,12 +43,20 @@ pub(crate) fn grace_stamp(activities_ms: &[u64], now_ms: u64, ttl_ms: u64) -> Op
         .max()
 }
 
-/// One checkout's OWN progress as evidence: the committer times (ms) of every commit past
-/// its creation anchor. A tree vouches with what it earned in this allocation, never with
-/// what it inherited: no recorded base, an off-anchor HEAD, or a failed read contributes
-/// nothing — a failed check must not vouch for work. Blocking (bounded git reads per
-/// checkout): run via `spawn_blocking`.
-fn commit_times_beyond_anchor(root: &Path) -> Vec<u64> {
+/// One checkout's OWN progress as evidence for THIS claim: the committer times (ms) of every
+/// commit past its creation anchor that was also committed after this holder claimed it. The
+/// two bounds are different facts — the anchor says "after this allocation" and airc reuses an
+/// existing per-card path with its old base (work_worktree::ensure_worktree → Reused), so only
+/// `claimed_at_ms` says "after this hand": without it, a new holder inherits her predecessor's
+/// commits as earned work. The comparison is strict: a commit in the claim's own second is
+/// ambiguous about which holder made it and vouches nothing — under-stamping by one second
+/// beats over-granting (ce8b9074 send-back on 511de439). A tree vouches with what it earned in
+/// this allocation for this claim, never with what it inherited: no recorded base, an off-anchor
+/// HEAD, or a failed read contributes nothing — a failed check must not vouch for work. The log
+/// is date-bounded to one lease-length of boot so the walk stays finite on a long-lived card;
+/// anything older cannot stamp anyway. Blocking (bounded git reads per checkout): run via
+/// `spawn_blocking`.
+fn commit_times_for_claim(root: &Path, claimed_at_ms: u64) -> Vec<u64> {
     use crate::system_resources::bounded_command::{probe, Probed};
 
     let bound = crate::persona::work_board::advance::CHECKOUT_READ_BOUND;
@@ -72,26 +84,34 @@ fn commit_times_beyond_anchor(root: &Path) -> Vec<u64> {
         return Vec::new(); // off-anchor: nothing here is attributable to this claim
     }
 
-    // Everything past the anchor was committed after this allocation — this claim's own
-    // progress. Each vouches at its OWN committer time; the fold picks the newest fresh one.
-    match probe("git", &["-C", &root_s, "log", "--format=%ct", &format!("{anchor}..HEAD")], bound) {
+    // Only commits past this holder's record can be hers — a reused path carries its previous
+    // holder's line, and none of that was earned by the hand now on it (strict >: same-second is
+    // ambiguous). The date bound keeps the walk finite; older than one lease nothing stamps anyway.
+    let ttl_ms = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS;
+    let since_s = EpochMs::now().millis().saturating_sub(ttl_ms) / 1000; // one lease back, in whole seconds
+    let range = format!("{anchor}..HEAD");
+    let since = format!("--since=@{since_s}");
+    match probe("git", &["-C", &root_s, "log", "--format=%ct", &since, &range], bound) {
         Probed::Exited { stdout, success } if success => stdout
             .lines()
             .filter_map(|line| line.trim().parse::<u64>().ok())
             .map(|secs| secs.saturating_mul(1000)) // %ct is whole seconds since epoch; the pulse keeps milliseconds.
+            .filter(|&ms| ms > claimed_at_ms) // strictly after this holder's record, or nothing
             .collect(),
         _ => Vec::new(), // no commit yet / git failed: this claim vouches for nothing
     }
 }
 
-/// The plumbing half: each recorded held claim's per-card checkout, read once for its own
-/// commits past the anchor. A bench card or a card whose work lives elsewhere has no
-/// per-card worktree on this node and contributes nothing — there is no vouching from here.
+/// The plumbing half: each recorded held claim's per-card checkout, read once for commits past
+/// its anchor that postdate this holder's record — a reused path carries the previous holder's
+/// line, and none of it is earned by the hand now on it. A bench card or a card whose work lives
+/// elsewhere has no per-card worktree on this node and contributes nothing — there is no vouching
+/// from here.
 pub(crate) fn held_claim_commit_times(claims: &[super::held_claims::HeldClaim]) -> Vec<u64> {
     let mut times = Vec::new();
     for claim in claims {
         if let Some(root) = super::card_checkout::per_card_worktree(claim.card_id) {
-            times.extend(commit_times_beyond_anchor(&root));
+            times.extend(commit_times_for_claim(&root, claim.recorded_at_ms));
         }
     }
     times
@@ -99,7 +119,7 @@ pub(crate) fn held_claim_commit_times(claims: &[super::held_claims::HeldClaim]) 
 
 #[cfg(test)]
 mod tests {
-    use super::{commit_times_beyond_anchor, grace_stamp};
+    use super::{commit_times_for_claim, grace_stamp};
 
     #[test]
     // what this catches (card a83f3ad1): the incident itself — she committed minutes
@@ -202,7 +222,7 @@ mod tests {
         let now = continuum_base::time::EpochMs::now().millis();
         let ttl = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS;
         assert!(now.saturating_sub(head_ms) < ttl, "the fixture is fresh by construction");
-        let times = commit_times_beyond_anchor(root.path());
+        let times = commit_times_for_claim(root.path(), now);
         assert!(times.is_empty(), "zero own commits: nothing to vouch with — {times:?}");
         assert_eq!(grace_stamp(&times, now, ttl), None);
         Ok(())
@@ -229,11 +249,48 @@ mod tests {
         ])?;
         let own_secs: u64 = git(&["log", "-1", "--format=%ct"])?.parse()?;
         let own_ms = own_secs.saturating_mul(1000);
-        let times = commit_times_beyond_anchor(root.path());
+        // Claimed the last millisecond before her commit's second began — unambiguously before it.
+        let times = commit_times_for_claim(root.path(), own_ms - 1);
         assert_eq!(times, vec![own_ms], "exactly one own commit, at its own time");
         let now = continuum_base::time::EpochMs::now().millis();
         let ttl = crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS;
         assert_eq!(grace_stamp(&times, now, ttl), Some(own_ms));
+        // Boundary: a record in the commit's own second cannot order the two — it vouches nothing.
+        assert!(
+            commit_times_for_claim(root.path(), own_ms).is_empty(),
+            "same-second ambiguity is rejected"
+        );
+        Ok(())
+    }
+
+    #[test]
+    // what this catches (ce8b9074 send-back on 511de439, reproduced in isolated git): a REUSED
+    // checkout — the previous holder committed past the anchor, the new holder claimed without
+    // work, boot while she holds. The old read credited her with his commit; nothing recorded
+    // after this hand is hers, same-second included (strict >).
+    fn a_reused_checkout_grants_nothing_to_the_new_holder() -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        anchored_fixture(root.path())?;
+        let git = |args: &[&str]| -> Result<String, Box<dyn std::error::Error>> {
+            let output = airc_core::process::background("git")
+                .current_dir(root.path())
+                .args(args)
+                .output()?;
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            Ok(String::from_utf8(output.stdout)?.trim().to_string())
+        };
+        git(&[
+            "-c", "user.name=t",
+            "-c", "user.email=t@t.invalid",
+            "commit", "--quiet", "--allow-empty", "-m", "predecessor",
+        ])?;
+        let their_secs: u64 = git(&["log", "-1", "--format=%ct"])?.parse()?;
+        // The new holder records after that commit — possibly in its very second; both must reject.
+        let recorded_later = continuum_base::time::EpochMs::now().millis();
+        assert!(
+            commit_times_for_claim(root.path(), recorded_later).is_empty(),
+            "a predecessor's commit is not this hand's work"
+        );
         Ok(())
     }
 
@@ -260,7 +317,7 @@ mod tests {
             "commit", "--quiet", "--allow-empty", "-m", "stale",
         ])?;
         assert!(
-            commit_times_beyond_anchor(root.path()).is_empty(),
+            commit_times_for_claim(root.path(), 0).is_empty(),
             "an adopted branch's fresh tip is not this claim's work"
         );
         Ok(())
@@ -286,7 +343,7 @@ mod tests {
             "commit", "--quiet", "--allow-empty", "-m", "base",
         ])?;
         assert!(
-            commit_times_beyond_anchor(root.path()).is_empty(),
+            commit_times_for_claim(root.path(), 0).is_empty(),
             "no recorded base: nothing to attribute, nothing vouched"
         );
         Ok(())
