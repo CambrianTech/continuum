@@ -1,4 +1,8 @@
 use super::*;
+// The verdict's own failure-text grant: git's words ride inside a verdict error exactly as
+// test-failure excerpts do, so stderr_tail takes its size from there (ONE-BUDGET slice 0 —
+// a touched file takes its sizes from the consumer, never a private literal).
+use super::split_node_outcome::FAILURE_EXCERPT_MAX;
 
 /// Every path a unified diff targets, read off its `+++ b/<path>` headers.
 ///
@@ -13,13 +17,13 @@ pub(super) fn diff_target_paths(diff: &str) -> Vec<String> {
             continue;
         };
         // Trailing tab-separated timestamp is legal in unified diffs; git omits it, others don't.
-        let rest = rest.split('\t').next().unwrap_or(rest).trim();
+        let rest = rest.split('\t').next().unwrap_or(rest).trim(); // split yields at least one item (the line itself), so next() is Some — the fallback is unreachable, not a guess
         let rest = rest.strip_prefix('"').map_or(rest, |r| r.trim_end_matches('"'));
         if rest == "/dev/null" {
             continue;
         }
         // `b/` prefix under the default `--src-prefix`/`--dst-prefix`; `-p1` strips it.
-        let path = rest.strip_prefix("b/").unwrap_or(rest);
+        let path = rest.strip_prefix("b/").unwrap_or(rest); // an empty --src-prefix makes git omit the prefix; then rest IS the repo-relative path already
         if !path.is_empty() && !out.iter().any(|p| p == path) {
             out.push(path.to_string());
         }
@@ -46,19 +50,98 @@ pub(super) async fn restore_paths_to_base(repo_dir: &Path, patch: &str) -> Resul
     Ok(())
 }
 
-/// Apply a patch, tolerating the whitespace drift that trips a strict apply.
-pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), String> {
+/// Why an apply was refused — the typed cause a caller can match on (card aa1a81ca part 2:
+/// "refuse with a typed message naming the mismatch"). The variant carries the facts; `Display`
+/// renders the sentences. Shape precedent: `SubmitRefusal` in continuum-mind's work store and
+/// `FileEngineError` in continuum-hands — never text built to be grepped.
+#[derive(Debug)]
+pub enum PatchApplyRefusal {
+    /// The patch text did not end with a newline, so its final bytes were stripped or truncated
+    /// IN TRANSIT (shell command substitution and CLI string paths do exactly that). Never
+    /// repaired here: a re-appended byte would grade bytes the caller never supplied,
+    /// laundering corruption into a verdict.
+    NotByteFaithful { what: String, last_byte: u8 },
+    /// The patch is well-formed but its preimage is not what the tree holds. `git_word` carries
+    /// the last failed rung's own stderr — git's diagnostic is the only thing that tells transit
+    /// damage from a genuine overlap ("an instrument that knows the answer and drops it is worse
+    /// than one that never looked").
+    TreeMismatch { what: String, git_word: Option<String> },
+    /// The patch could not be staged for git to consume — durable placement failed.
+    Staging { what: String, cause: std::io::Error },
+}
+
+impl std::fmt::Display for PatchApplyRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotByteFaithful { what, last_byte } => write!(
+                f,
+                "{what} patch is not byte-faithful: it does not end with a newline, so its \
+                 final bytes were stripped or truncated in transit — every unified diff ends \
+                 with one. Last byte seen: {last_byte:#04x}. Re-supply the artifact's exact \
+                 bytes through a path that preserves them."
+            ),
+            Self::TreeMismatch { what, git_word } => {
+                let said = match git_word {
+                    Some(word) if !word.is_empty() => format!("; git said: {word}"),
+                    _ => String::new(),
+                };
+                write!(f, "could not apply {what} patch — the tree is not what the patch expects{said}")
+            }
+            Self::Staging { what, cause } => write!(f, "could not stage {what} patch: {cause}"),
+        }
+    }
+}
+
+impl std::error::Error for PatchApplyRefusal {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Staging { cause, .. } => Some(cause),
+            _ => None,
+        }
+    }
+}
+
+/// Apply a patch, tolerating the whitespace drift that trips a strict apply. Refusals are
+/// TYPED ([`PatchApplyRefusal`]): which patch, and why, as facts a caller matches on.
+pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), PatchApplyRefusal> {
     if text.trim().is_empty() {
         return Ok(());
     }
+    // BYTE FAITHFULNESS IS CHECKED, NOT ASSUMED (card aa1a81ca). Every producer of a
+    // unified diff terminates its last line — git marks a content file missing its own
+    // newline as "\ No newline at end of file", itself terminated. Text that does not end
+    // in '\n' lost bytes IN TRANSIT, and the classic loss is exactly one trailing newline:
+    // shell command substitution and CLI string paths strip those. Measured 2026-12-30 on
+    // a byte-faithful grading artifact (pydata__xarray-7393): one byte short, git apply
+    // refused it at ALL FOUR ladder rungs with "corrupt patch", and this function flattened
+    // that into an opaque tree mismatch — transit damage read as solver error. Refuse by
+    // name instead, before spending any rung. Never silently re-append the missing byte: a
+    // repaired patch grades bytes the caller never supplied, laundering corruption into a
+    // verdict.
+    if !text.ends_with('\n') {
+        return Err(PatchApplyRefusal::NotByteFaithful {
+            what: what.to_string(),
+            last_byte: text.as_bytes().last().copied().unwrap_or_default(), // the trim guard above returned every empty or whitespace-only text, so this slice is non-empty and last() is always Some — the default is unreachable
+        });
+    }
     let path = repo_dir.join(format!(".{what}.patch"));
-    std::fs::write(&path, text).map_err(|e| format!("could not stage {what} patch: {e}"))?;
+    // Staged through durable placement — the writes rule's owner for a file this crate hands
+    // to another program: sync-then-rename, so a crash leaves git the old patch or the new
+    // one, never a torn read mid-write.
+    continuum_host::durable::write_replace(&path, text.as_bytes())
+        .map_err(|e| PatchApplyRefusal::Staging { what: what.to_string(), cause: e })?;
     let p = path.to_string_lossy().to_string();
     // Last arm is --3way: when the candidate patch already edited lines the test_patch's
     // context touches, exact/relaxed apply fails ("tree is not what the patch expects" —
     // flask-4992 + sphinx-10451 graded INFRA on this, Round A). 3-way merges against the
     // blob ids in the patch header instead, succeeding wherever the edits don't genuinely
     // overlap — and a genuine overlap still fails loudly, which is the honest outcome.
+    // EVERY rung's own words are carried to the final error: "the tree is not what the
+    // patch expects" without git's diagnostic is a conclusion with its evidence deleted —
+    // transit damage and a genuine overlap read identically until stderr is in view (this
+    // module's own rule: an instrument that knows the answer and drops it is worse than one
+    // that never looked).
+    let mut last_word = String::new();
     for extra in [
         vec![],
         vec!["--ignore-whitespace"],
@@ -68,16 +151,37 @@ pub async fn apply_patch(repo_dir: &Path, text: &str, what: &str) -> Result<(), 
         let mut args = vec!["apply"];
         args.extend(extra);
         args.push(&p);
-        if let Ok(out) = run("git", &args, Some(repo_dir)).await {
-            if out.status.success() {
+        match run("git", &args, Some(repo_dir)).await {
+            Ok(out) if out.status.success() => {
                 let _ = std::fs::remove_file(&path);
                 return Ok(());
             }
+            Ok(out) => last_word = stderr_tail(&out.stderr),
+            Err(e) => last_word = e,
         }
     }
-    Err(format!(
-        "could not apply {what} patch — the tree is not what the patch expects"
-    ))
+    Err(PatchApplyRefusal::TreeMismatch {
+        what: what.to_string(),
+        git_word: if last_word.is_empty() { None } else { Some(last_word) },
+    })
+}
+
+/// A failed subprocess's stderr, trimmed and capped at its LAST `FAILURE_EXCERPT_MAX`
+/// characters — git's own words on a refused apply, small enough to ride inside a verdict
+/// error without a page of context lines. The tail is the half that names the fault; git
+/// prints context first. The size comes from the consumer's grant (ONE-BUDGET slice 0: no
+/// private literal in a touched file) — these words ride inside a verdict error exactly as
+/// test-failure excerpts do, so they take the verdict's own failure-text cap.
+fn stderr_tail(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let text = text.trim();
+    if text.chars().count() <= FAILURE_EXCERPT_MAX {
+        return text.to_string();
+    }
+    format!(
+        "…{}",
+        text.chars().skip(text.chars().count() - FAILURE_EXCERPT_MAX).collect::<String>()
+    )
 }
 
 /// The interpreter an instance's own code could actually have run on.
@@ -234,7 +338,7 @@ pub(super) async fn ensure_test_extra(
     // and would need a human to know which files to delete. They self-heal instead.
     if std::fs::read_to_string(&marker)
         .map(|m| !m.trim().is_empty() && m.trim() != "none-declared")
-        .unwrap_or(false)
+        .unwrap_or(false) // a missing or unreadable marker means the extra was never confirmed installed — false IS that fact, not a stand-in
     {
         return;
     }
@@ -267,7 +371,9 @@ pub(super) async fn ensure_test_extra(
          dependency makes every instance in the repo ungradeable"
     );
     if ok {
-        let _ = std::fs::write(&marker, format!("{extra}\n"));
+        // Through durable placement like every other file this crate writes (the writes
+        // rule's owner); best-effort still — a failed marker just re-heals next use.
+        let _ = continuum_host::durable::write_replace(&marker, format!("{extra}\n").as_bytes());
     }
 }
 
@@ -290,7 +396,7 @@ pub(super) fn build_requires(repo_dir: &Path) -> Vec<String> {
                 .map(|s| s.to_string())
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default() // no [build-system].requires table means the repo declares none — the empty vec is that fact, not a guess
 }
 
 /// Era C code vs MODERN clang (#383 cause 2's second head, measured live 2026-08-16 on
@@ -550,7 +656,7 @@ pub(super) fn repo_build_env(instance: &SweInstance, env_dir: &Path) -> Result<V
         let cfg = env_dir.join("mplsetup.cfg");
         std::fs::create_dir_all(env_dir)
             .map_err(|e| format!("could not create {}: {e}", env_dir.display()))?;
-        std::fs::write(&cfg, "[libs]\nsystem_freetype = true\n")
+        continuum_host::durable::write_replace(&cfg, b"[libs]\nsystem_freetype = true\n")
             .map_err(|e| format!("could not write {}: {e}", cfg.display()))?;
         return Ok(vec![(
             "MPLSETUPCFG".to_string(),
@@ -616,13 +722,9 @@ pub async fn ensure_env(instance: &SweInstance, repo_dir: &Path) -> Result<PathB
         .clone();
     let _held = lock.lock().await;
     let env_dir = swe_cache_dir().join("envs").join(&instance.instance_id);
-    // uv creates a native venv: Windows puts its interpreter under Scripts,
-    // Unix under bin. Use the same path for cache reuse and initial installation.
-    let py = env_dir.join(if cfg!(windows) {
-        "Scripts/python.exe"
-    } else {
-        "bin/python"
-    });
+    // The interpreter's spelling is the host capability's alone (continuum_host::venv_python):
+    // one path for cache reuse and initial installation, no OS branch interleaved in logic.
+    let py = continuum_host::venv_python::interpreter(&env_dir);
     if py.exists() {
         // THE EDITABLE POINTS SOMEWHERE (root cause of the "2019-pytest era" + "flask-2.2
         // era" env-void classes, glass-boxed 2026-08-12): the env is cached per INSTANCE,
