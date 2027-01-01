@@ -1,0 +1,31 @@
+[package]
+name = "continuum-plasticity"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+description = "The plasticity domain: head scoring, compaction planning, mixed-precision quantization and GGUF export, with its plasticity/* commands."
+
+[dependencies]
+continuum-base = { workspace = true }
+continuum-kernel = { workspace = true } # runtime (ServiceModule), the command substrate, paths
+continuum-model-registry = { workspace = true } # ModelArchConfig
+async-trait.workspace = true
+candle-core.workspace = true # tensors and the GGUF writer
+half = { workspace = true } # f16/bf16 weights
+inventory = { workspace = true } # command registration
+safetensors.workspace = true # the model weight files compaction reads and writes
+schemars = { workspace = true }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+ts-rs.workspace = true
+
+[dev-dependencies]
+continuum-kernel = { workspace = true, features = ["test-fixtures"] }
+tempfile = { workspace = true }
+
+[features]
+default = []
+cuda = ["candle-core/cuda", "continuum-kernel/cuda", "continuum-model-registry/cuda"] # forwarded: the crates this is built on change with it

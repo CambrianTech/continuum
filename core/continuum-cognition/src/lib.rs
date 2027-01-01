@@ -9,7 +9,7 @@
 
 pub use continuum_hands::code;
 pub use continuum_engine::{
-    ai, capacity, inference, inference_capability, model_registry, plasticity, sensory, serving_pin_store,
+    ai, capacity, inference, inference_capability, model_registry, sensory, serving_pin_store,
     serving_tier_down,
 };
 pub use continuum_live::*;

@@ -19,7 +19,6 @@ pub use continuum_types::dispatch_without_thinking;
 pub mod ai;
 pub mod capacity;
 pub mod inference;
-pub mod plasticity;
 pub mod sensory;
 pub mod serving_pin_store;
 pub mod serving_tier_down;

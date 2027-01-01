@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use ts_rs::TS;
 
 use crate::model_registry::ModelArchConfig;
-use crate::modules::plasticity::types::{AnalysisResult, CompactionConfig, CompactionResult};
-use crate::modules::plasticity::{build_topology, compactor, quantizer, scoring, topology};
+use crate::types::{AnalysisResult, CompactionConfig, CompactionResult};
+use crate::{build_topology, compactor, quantizer, scoring, topology};
 
 use super::effective_config;
 

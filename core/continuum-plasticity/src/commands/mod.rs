@@ -5,7 +5,7 @@
 //! plasticity engine holds no per-instance state, so each command self-registers
 //! via the unit-struct `action_command!` form and needs no module `commands()`
 //! wiring. The topology-construction domain logic stays in
-//! [`crate::modules::plasticity`] (`build_topology`); architecture dims are sourced
+//! [`crate`] (`build_topology`); architecture dims are sourced
 //! from the base model artifact via [`crate::model_registry::ModelArchConfig::from_artifact`]
 //! — never guessed from the model name. These command bodies orchestrate over it.
 //!
@@ -19,7 +19,7 @@ pub mod compress;
 pub mod pipeline;
 pub mod topology;
 
-use crate::modules::plasticity::types::CompactionConfig;
+use crate::types::CompactionConfig;
 
 /// Fold the optional top-level `targetSizeGb` convenience override into the
 /// config block. A caller may pass `targetSizeGb` either inside `config` (the

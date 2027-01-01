@@ -83,6 +83,7 @@ members = [
     "core/continuum-kernel",
     "core/continuum-capability",
     "core/continuum-model-registry",
+    "core/continuum-plasticity",
     "core/continuum-lived",
     "core/continuum-experience",
     "core/continuum-grounding",
@@ -167,6 +168,7 @@ continuum-machine = { path = "core/continuum-machine" }
 continuum-kernel = { path = "core/continuum-kernel" }
 continuum-capability = { path = "core/continuum-capability" }
 continuum-model-registry = { path = "core/continuum-model-registry" }
+continuum-plasticity = { path = "core/continuum-plasticity" }
 continuum-experience = { path = "core/continuum-experience" }
 continuum-grounding = { path = "core/continuum-grounding" }
 continuum-process = { path = "core/continuum-process" }
