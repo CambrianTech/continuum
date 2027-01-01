@@ -204,6 +204,19 @@ function deriveCrates(workspace, policy) {
   const features = Object.fromEntries(tested.map(name => [name, FEATURE_OVERRIDES[name]
     ?? (members.find(c => c.name === name).features.includes('test-fixtures') ? 'test-fixtures' : '')]));
   const libTests = Object.fromEntries(tested.map(name => [name, !policy.own_lib_test_step.includes(name)]));
+  // Whose job restores the shared target cache: the crates whose build reaches the engine's native
+  // library (`llama`). On #6789 (2027-01-01, every job cold) those lib jobs took 6.4 to 23.9 minutes
+  // and all but one of the others 3.7 or less. What a restore costs a job is not measured yet (no
+  // job has restored one since the cache outgrew the allowance); until the first pull request after
+  // this lands reports it, a crate below the engine keeps the cold build whose time is known.
+  // Grown from the engine outward to a fixed point, so a cycle in the graph (a dev-dependency can
+  // close one) cannot make the answer depend on the order crates are visited in (Codex on #6785).
+  const aboveEngine = new Set(workspace.crates.filter(c => c.name === 'llama').map(c => c.dir));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const c of workspace.crates) if (!aboveEngine.has(c.dir) && c.deps.some(dep => aboveEngine.has(dep))) { aboveEngine.add(c.dir); grew = true; }
+  }
+  const restoresTarget = Object.fromEntries(tested.map(name => [name, aboveEngine.has(members.find(c => c.name === name).dir)]));
   // What the warnings ratchet counts: both spellings, since rustc reports the underscore form.
   const warned = tested.filter(name => !policy.warnings_uncounted.includes(name));
   // The per-file ratchets audit (by directory) every tested crate but the unaudited: the split
@@ -211,7 +224,7 @@ function deriveCrates(workspace, policy) {
   const audited = members.filter(c => !policy.unaudited.includes(c.name));
   const split = audited.filter(c => policy.split_prefixed.includes(c.name)).map(c => path.posix.basename(c.dir));
   const modules = audited.filter(c => c.name !== 'continuum-core' && !policy.split_prefixed.includes(c.name)).map(c => path.posix.basename(c.dir));
-  return { tested, features, libTests, split, modules, warned: warned.flatMap(name => [name, name.replace(/-/g, '_')]) };
+  return { tested, features, libTests, restoresTarget, split, modules, warned: warned.flatMap(name => [name, name.replace(/-/g, '_')]) };
 }
 
 const repoRoot = path.resolve(__dirname, '../..');
@@ -221,6 +234,8 @@ const TESTED_CRATES = derived.tested;
 const TEST_FEATURES = derived.features;
 // Whether the generic `cargo test -p <crate> --lib` step runs it (false: its own steps do).
 const LIB_TESTS = derived.libTests;
+// Whether the crate's job restores the shared target cache (see deriveCrates).
+const RESTORES_TARGET = derived.restoresTarget;
 
 // Paths whose effect on compilation is not confined to one crate: they select every crate.
 const global = p => p === 'Cargo.lock' || p === 'Cargo.toml' || p === 'rust-toolchain.toml'
@@ -319,7 +334,7 @@ function selectChecks(files, evidence = {}) {
   const targets = selectTargets(rustPaths.filter(p => present.has(p)), workspace, scope.crates);
   return { rust, installer: rust || paths.some(windows), publication: selectPublication(paths, evidence, files), ...scope, ...targets };
 }
-module.exports = { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS };
+module.exports = { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET };
 
 // Shell and Rust readers take the derived sets from here, as JSON: `warning-crates` (the warnings
 // ratchet), `crate-sets` (source-hygiene's guard, which checks its own Rust derivation against it).
