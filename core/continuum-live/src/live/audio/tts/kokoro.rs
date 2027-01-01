@@ -12,7 +12,7 @@ use super::{SynthesisResult, TTSError, TextToSpeech, VoiceInfo};
 use crate::gpu::memory_manager::{GpuPriority, GpuSubsystem};
 use crate::gpu::tracker::GpuModelTracker;
 use crate::live::audio::reloadable::ReloadableModel;
-use crate::live::audio::voice_catalog::{NoHome, KOKORO_MODEL, KOKORO_TOKENIZER, KOKORO_VOICE_AF};
+use crate::live::audio::voice_catalog::{NoHome, KOKORO_MODEL, KOKORO_SPEAKERS, KOKORO_TOKENIZER};
 use crate::{clog_info, clog_warn};
 use async_trait::async_trait;
 use ndarray;
@@ -128,18 +128,10 @@ impl KokoroTTS {
         voices_dir: &PathBuf,
         voice_id: &str,
     ) -> Result<Vec<Vec<f32>>, TTSError> {
+        // Each voice has its own speaker file; a speaker not fetched yet is said, never replaced by another's.
         let voice_path = voices_dir.join(format!("{voice_id}.bin"));
         if !voice_path.exists() {
-            // Try default voice
-            let default_path = voices_dir.join("af.bin");
-            if !default_path.exists() {
-                return Err(TTSError::VoiceNotFound(format!(
-                    "Voice file not found: {} (and default af.bin also missing)",
-                    voice_path.display()
-                )));
-            }
-            clog_warn!("Voice '{}' not found, using default 'af'", voice_id);
-            return Self::load_voice_embedding(voices_dir, "af");
+            return Err(TTSError::VoiceNotFound(format!("Kokoro's speaker {voice_id} is not on this node yet")));
         }
 
         let bytes = std::fs::read(&voice_path).map_err(TTSError::IoError)?;
@@ -378,7 +370,7 @@ impl TextToSpeech for KokoroTTS {
         Self::phonemize("a")?;
 
         // Its voices are the files beside the catalogued one.
-        let voice = KOKORO_VOICE_AF.path().map_err(no_home)?;
+        let voice = KOKORO_SPEAKERS[0].path().map_err(no_home)?;
         let Some(voices_dir) = voice.parent().map(PathBuf::from) else {
             return Err(TTSError::ModelNotLoaded(format!("{} has no directory", voice.display())));
         };
@@ -582,6 +574,18 @@ mod tests {
         let mut short = vec![0, 10, 0];
         KokoroTTS::fit(&mut short, 512);
         assert_eq!(short, [0, 10, 0], "a line the voice holds is said whole");
+    }
+
+    // what this catches: a voice the adapter offers with no speaker file in the catalog, so a resident
+    // given that voice is never heard (before 2027-01-01 she was silently given `af`, and every resident
+    // on a node sounded the same).
+    #[test]
+    fn every_voice_offered_has_its_own_speaker_file() {
+        for (voice, _, _) in KOKORO_VOICES {
+            let file = crate::live::audio::voice_catalog::kokoro_speaker(voice);
+            assert!(file.is_some_and(|file| file.place.ends_with(&format!("voices/{voice}.bin"))), "{voice} has no speaker file");
+        }
+        assert_eq!(KOKORO_VOICES.len(), KOKORO_SPEAKERS.len(), "a speaker file no voice uses");
     }
 
     #[test]

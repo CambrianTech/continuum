@@ -138,8 +138,8 @@ read from the host's listing: the first live fetch is their check.
 
 | Part | Owner | How it arrives |
 |---|---|---|
-| Kokoro's model, tokenizer and speaker (three pinned files) | `live/audio/voice_catalog.rs`, projected by `provisioning::VoiceSource` | `modules/floor_fetch.rs` fetches the absent ones into `~/.continuum/genome/models/kokoro-82m`, verifies each sha256 and length, then starts the speech engine; no restart, no command, no working directory involved |
-| `espeak-ng`, the phonemizer Kokoro calls | `tools/scripts/install-manifest.toml`, module `espeak-ng` | `tools/scripts/install.sh` installs it (Homebrew, apt); the three core runtime images carry it; the Windows row is still owed |
+| Kokoro's model, tokenizer and eleven speakers (thirteen pinned files; one speaker per voice id, so two residents given two voices sound like two people, and a speaker not fetched yet is reported, never replaced by another's) | `live/audio/voice_catalog.rs`, projected by `provisioning::VoiceSource` | `modules/floor_fetch.rs` fetches the absent ones into `~/.continuum/genome/models/kokoro-82m`, verifies each sha256 and length, then starts the speech engine; no restart, no command, no working directory involved |
+| `espeak-ng`, the phonemizer Kokoro calls | `tools/scripts/install-manifest.toml`, module `espeak-ng` | `tools/scripts/install.sh` installs it (Homebrew, apt); the three core runtime images carry it; on Windows the manifest's winget row (machine scope; install not yet run-verified) |
 
 A node without the phonemizer says so when the adapter starts ("Failed to run espeak-ng", in the adapter's start line), never at a resident's first line. `ESPEAK_NG_BIN` names the program when it is not on the service's `PATH`. Measured on the M5 (build a92cc19691, service working directory `~/.continuum`, which is not the repository): first tick 04:39:42Z named the three files as lacking, second tick 04:41:45Z placed all three (`provisioning.fetched`, no error), the adapter was serving at 04:41:47Z (`provisioning.voice started=true`).
 

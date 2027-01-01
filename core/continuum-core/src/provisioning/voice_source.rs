@@ -3,9 +3,9 @@
 //! models root; the adapters read the same entries for the file they open.
 
 use super::{disk_state_of, ArtifactKind, ArtifactSource, ArtifactSpec, Content, DiskState, SourceKind};
-use crate::live::audio::voice_catalog::{VoiceFile, VOICE_CATALOG};
+use crate::live::audio::voice_catalog::{catalog, VoiceFile};
 
-/// Provisions speech and voice-activity model files from `VOICE_CATALOG`.
+/// Provisions speech and voice-activity model files from the voice catalog.
 pub struct VoiceSource;
 
 /// The catalog entry as provisioning fetches it.
@@ -25,11 +25,11 @@ impl ArtifactSource for VoiceSource {
     }
 
     fn catalog(&self) -> Vec<ArtifactSpec> {
-        VOICE_CATALOG.iter().map(|file| spec_of(file)).collect()
+        catalog().map(spec_of).collect()
     }
 
     fn disk_state(&self, id: &str) -> DiskState {
-        match VOICE_CATALOG.iter().find(|file| file.id == id).map(|file| file.path()) {
+        match catalog().find(|file| file.id == id).map(|file| file.path()) {
             Some(Ok(path)) => disk_state_of(path),
             Some(Err(_)) | None => DiskState::Absent, // no home, or not a voice file: nothing of it is on disk
         }
@@ -47,8 +47,8 @@ mod tests {
         let source = VoiceSource;
         assert_eq!(source.kind(), ArtifactKind::Voice);
         let specs = source.catalog();
-        assert_eq!(specs.len(), VOICE_CATALOG.len());
-        for (spec, file) in specs.iter().zip(VOICE_CATALOG) {
+        assert_eq!(specs.len(), catalog().count());
+        for (spec, file) in specs.iter().zip(catalog()) {
             assert_eq!(spec.content, Content::Pinned(file.identity()));
             assert_eq!(source.disk_state(&spec.id), DiskState::Absent, "a test home holds no voice file");
         }

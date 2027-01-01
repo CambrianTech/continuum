@@ -87,14 +87,16 @@ extract = "strip-top-dir"
 
 # The phonemizer a resident's floor voice needs: Kokoro (and Piper) turn text into phonemes by
 # calling it. The model files arrive on their own (provisioning VoiceSource); this program is the
-# one part of a voice that is a system package, so it is installed here. Windows row owed by the
-# Windows runner's owner (not added unverified).
+# one part of a voice that is a system package, so it is installed here.
 [[module]]
 id = "espeak-ng"
 order = 72
 tier = 2
-platforms = ["macos", "linux"]
+platforms = ["windows", "macos", "linux"]
 accept = "espeak-ng --version"
+[module.sources.windows]
+type = "winget"          # id and layout read from the winget catalog and the MSI's tables (1.52.0): machine scope
+id = "eSpeak-NG.eSpeak-NG"   # only, installs to Program Files\eSpeak NG and adds it to the machine PATH; run-verify pending
 [module.sources.macos]
 type = "brew"            # PROVEN (M5 mac: eSpeak NG 1.52.0 at /opt/homebrew/bin, no-sudo)
 formula = "espeak-ng"
