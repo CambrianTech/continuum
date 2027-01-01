@@ -81,7 +81,7 @@ const fn speaker(id: &'static str, place: &'static str, url: &'static str, sha25
 }
 
 /// The Kokoro speech model (82M; 8-bit weights, 16-bit activations).
-pub const KOKORO_04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0: VoiceFile = VoiceFile {
+pub const KOKORO_MODEL: VoiceFile = VoiceFile {
     id: "kokoro-82m",
     place: "kokoro-82m/model_q8f16.onnx",
     url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/onnx/model_q8f16.onnx",
@@ -91,7 +91,7 @@ pub const KOKORO_04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd
 };
 
 /// Kokoro's phoneme vocabulary.
-pub const KOKORO_77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34ENIZER: VoiceFile = VoiceFile {
+pub const KOKORO_TOKENIZER: VoiceFile = VoiceFile {
     id: "kokoro-82m-tokenizer",
     place: "kokoro-82m/tokenizer.json",
     url: "https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX/resolve/main/tokenizer.json",
@@ -123,7 +123,7 @@ pub fn kokoro_speaker(voice: &str) -> Option<&'static VoiceFile> {
 
 /// Every file fetched, in the order it is brought: what speaks first, then each further speaker.
 pub fn catalog() -> impl Iterator<Item = &'static VoiceFile> {
-    [&KOKORO_04c658aec1b6008857c2ad10f8c589d4180d0ec427e7e6118ceb487e215c3cd0, &KOKORO_77a02c8e164413299b4b4c403b14f8e0e1c1b727db4d46a09d6327b861060a34ENIZER].into_iter().chain(&KOKORO_SPEAKERS)
+    [&KOKORO_MODEL, &KOKORO_TOKENIZER].into_iter().chain(&KOKORO_SPEAKERS)
 }
 
 /// The catalogued files this node does not hold.

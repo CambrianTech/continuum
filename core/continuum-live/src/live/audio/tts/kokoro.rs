@@ -13,7 +13,7 @@ use crate::gpu::memory_manager::{GpuPriority, GpuSubsystem};
 use crate::gpu::tracker::GpuModelTracker;
 use crate::live::audio::reloadable::ReloadableModel;
 use crate::live::audio::voice_catalog::{NoHome, KOKORO_MODEL, KOKORO_SPEAKERS, KOKORO_TOKENIZER};
-use crate::{clog_info, clog_warn};
+use crate::clog_info;
 use async_trait::async_trait;
 use ndarray;
 use ort::session::builder::GraphOptimizationLevel;
