@@ -139,6 +139,26 @@ async fn a_rapid_rehost_gives_her_one_new_pass_the_old_one_cannot_end() {
     assert_eq!(her.facts(), 1);
 }
 
+// what this catches (the M5, 2027-01-01 13:54Z, card 27fa2c58): a dream pass admitted after the stop door closed,
+// asking an engine that is handing its minds over. None is admitted and nothing is asked; what she would have
+// dreamt over is untouched, so the same tick dreams once the door is open.
+#[tokio::test(start_paused = true)]
+async fn no_pass_is_admitted_once_the_node_is_stopping() {
+    let mut her = Dreamer::over(HeuristicInferenceAdapter::new());
+    let passes = std::mem::replace(&mut her.region.passes, Passes::new(None)).behind(|| true);
+    her.region.passes = passes;
+    her.tick().await;
+    assert_eq!(her.asked(), 0, "a stopping node asks its engine nothing");
+    assert!(!her.region.dreaming(), "and runs no pass");
+    let passes = std::mem::replace(&mut her.region.passes, Passes::new(None)).behind(|| false);
+    her.region.passes = passes;
+    her.tick().await;
+    let open = Dreamer::over(HeuristicInferenceAdapter::new());
+    open.tick().await;
+    assert!(open.asked() > 0, "the tick of a node that never stopped asks its engine");
+    assert_eq!(her.asked(), open.asked(), "what she would have dreamt over was left whole for the next tick");
+}
+
 // what this catches: a quiet-day review pass erasing what a failed consolidation waits on, so its episodes are
 // asked again by the next tick.
 #[tokio::test(start_paused = true)]
