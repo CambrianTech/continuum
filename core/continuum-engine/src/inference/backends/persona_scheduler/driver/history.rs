@@ -755,11 +755,12 @@ mod tests {
             room.bytes_mut().fill(fill);
             CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: room.commit(), pending: None }
         };
-        let view_bytes = |history: &History| {
+        // her view end's rows, read where they lie: every byte is `fill`
+        let view_holds = |history: &History, fill: u8| {
             let [view, ..] = &history.kept;
             match view.as_ref().map(|kept| &kept.body) {
-                Some(CheckpointBody::Sealed { rows, .. }) => rows.read(|bytes| bytes.to_vec()), // cold: a test reading one point back
-                _ => Vec::new(),
+                Some(CheckpointBody::Sealed { rows: extent, .. }) => extent.read(|bytes| bytes.len() == rows && bytes.iter().all(|byte| *byte == fill)),
+                _ => false,
             }
         };
         let basis = Basis::default();
@@ -769,7 +770,7 @@ mod tests {
         history.keep_at(Boundary::View, sealed_with(2), 40, &basis);
         history.keep_at(Boundary::View, sealed_with(3), 40, &basis);
         assert_eq!(history.checkpoints().count(), 2, "a take at the end she already keeps replaces it: no previous view end, no rung");
-        assert_eq!(view_bytes(&history), vec![3; rows], "the later take is the one she keeps");
+        assert!(view_holds(&history, 3), "the later take is the one she keeps");
 
         // a refused take: its room was reserved and written, then dropped without a commit; nothing of hers was told
         {
@@ -777,7 +778,7 @@ mod tests {
             refused.bytes_mut().fill(9);
         }
         assert_eq!(history.view_end(), Some(40), "the point a refused take would have replaced still stands");
-        assert_eq!(view_bytes(&history), vec![3; rows], "with its rows as they were");
+        assert!(view_holds(&history, 3), "with its rows as they were");
 
         let expected: Vec<Option<usize>> = (0..100).step_by(7).map(|changed| history.deepest_at_or_below(changed)).collect(); // cold: test bookkeeping
         let leaving = history.leaving_checkpoints(&basis);
@@ -786,9 +787,9 @@ mod tests {
         assert_eq!(places, vec![(20, preserve::CheckpointSlot::Settled.index()), (40, preserve::CheckpointSlot::View.index())], "each boundary leaves in its own place");
         assert!(leaving.iter().all(|kept| matches!(kept.body, CheckpointBody::Sealed { .. })), "as its extent, never a copy");
         let restored = leaving.into_iter().map(|kept| preserve::RestoredCheckpoint { end: kept.end, slot: kept.slot, body: kept.body });
-        let back = History::from(history.tokens().to_vec()).with_checkpoints(restored, &basis);
+        let back = History::from(vec![0; 100]).with_checkpoints(restored, &basis);
         assert_eq!(back.view_end(), Some(40), "her view end comes back as her view end");
-        assert_eq!(view_bytes(&back), vec![3; rows], "holding the rows it left with");
+        assert!(view_holds(&back, 3), "holding the rows it left with");
         for (changed, before) in (0..100).step_by(7).zip(expected) {
             assert_eq!(back.deepest_at_or_below(changed), before, "a change at {changed} rewinds as before the stop");
         }
