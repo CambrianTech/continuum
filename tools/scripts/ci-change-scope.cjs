@@ -334,7 +334,26 @@ function selectChecks(files, evidence = {}) {
   const targets = selectTargets(rustPaths.filter(p => present.has(p)), workspace, scope.crates);
   return { rust, installer: rust || paths.some(windows), publication: selectPublication(paths, evidence, files), ...scope, ...targets };
 }
-module.exports = { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET };
+// The Windows jobs run on labelled pull requests, and a pull request may restore a cache only from its
+// base branch, so one canary push must save theirs. That push is the one that changes what the cache
+// is built from; no other canary push pays for a Windows build. A manual refresh is a bump of the
+// cache key in the workflow, which is itself one of these inputs. (Measured 2027-01-01, #6795: no
+// Windows cache had ever been saved and both legs compiled cold, 28.7 min each.)
+const WINDOWS_CACHE_INPUTS = ['Cargo.lock', 'rust-toolchain.toml', '.github/workflows/continuum-rust-tests.yml', 'core/vendor/LLAMA_CPP_PIN'];
+// The legs a seeding push builds and saves. One leg until its saved size is read against the
+// repository's cache allowance (tools/scripts/ci-cache-budget.cjs); the other joins when both fit.
+const WINDOWS_SEED_LEGS = ['core'];
+const WINDOWS_LEGS = ['custody', 'core'];
+
+/// Which Windows legs this event runs for the cache's sake alone: `WINDOWS_SEED_LEGS` on a canary push
+/// whose files include a cache input, none otherwise. An unreadable file list seeds nothing: the next
+/// input change does, and a pull request meanwhile builds cold as it did before.
+function windowsSeedLegs(files, { eventName, ref } = {}) {
+  if (eventName !== 'push' || ref !== 'refs/heads/canary' || !Array.isArray(files)) return [];
+  return files.some(file => WINDOWS_CACHE_INPUTS.includes(file.filename)) ? WINDOWS_SEED_LEGS : [];
+}
+
+module.exports = { windowsSeedLegs, WINDOWS_LEGS, WINDOWS_CACHE_INPUTS, selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET };
 
 // Shell and Rust readers take the derived sets from here, as JSON: `warning-crates` (the warnings
 // ratchet), `crate-sets` (source-hygiene's guard, which checks its own Rust derivation against it).
