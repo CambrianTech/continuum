@@ -69,10 +69,11 @@ const fn digest(hex: &str) -> [u8; 32] {
 }
 
 const fn nibble(digit: u8) -> u8 {
-    match digit {
-        b'0'..=b'9' => digit - b'0',
-        b'a'..=b'f' => digit - b'a' + 10,
-        _ => panic!("a sha256 is written in lowercase hex"),
+    assert!(matches!(digit, b'0'..=b'9' | b'a'..=b'f'), "a sha256 is written in lowercase hex");
+    if digit <= b'9' {
+        digit - b'0'
+    } else {
+        digit - b'a' + 10
     }
 }
 
