@@ -36,7 +36,7 @@ mod paging;
 mod sampling;
 pub use paging::{worth_a_row, Held};
 pub use gene_block::GeneBlock;
-pub use kv_home::{KvHome, LiveFiles};
+pub use kv_home::{KvCopied, KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
@@ -143,6 +143,13 @@ pub enum HandOverRefusal {
 }
 
 impl Blocks {
+    /// What taking her KV file over at this restore cost, where the filesystem makes no clones and it was copied:
+    /// for her restore's owner to report with her restore (bytes on the drive, time). `None` for a clone, for blocks
+    /// made here, and for storage that is no file of hers.
+    pub fn kv_copied(&self) -> Option<KvCopied> {
+        self.memory.copied()
+    }
+
     /// Room for one kept point of this stream, lent to be written in place (UNIFIED-PAGING "A kept point is a
     /// block"): `PersonaCheckpoint::take_into` writes her rows over `bytes_mut()`, and the caller commits it to the
     /// extent its ladder entry holds, or drops it when the take is refused, is stateless or lands off its end.

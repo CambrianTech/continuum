@@ -786,7 +786,7 @@ mod tests {
         whole(&taken, "after a core dropped a restored point and kept a new one");
         let at_the_dropped = taken.points.iter().find(|point| point.at.slab == was_in && point.at.place == was_at);
         assert!(at_the_dropped.is_some_and(|point| point.rows.read(|rows| rows.iter().all(|byte| *byte == 2))), "a new point was written over a published one");
-        let leaving: Vec<Leaving<'_>> = taken.points.into_iter().map(|point| Leaving { seal: seal(8, point.at.slot), content: KeptContent::Fresh, rows: point.rows }).collect();
+        let leaving = taken.points.into_iter().map(|point| Leaving { seal: seal(8, point.at.slot), content: KeptContent::Fresh, rows: point.rows });
         let unpublished = stopping.hand_over(leaving, left.path(), 8);
         assert!(unpublished.lost.is_empty() && unpublished.kept.len() == 3, "{:?}", unpublished.lost);
         drop(stopping);

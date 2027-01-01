@@ -70,7 +70,7 @@ impl Debug for Granted {
 
 impl Takeover for Granted {
     fn open(&self, kept: &Path, live: &Path, to: Use) -> Result<KvFile, TakeoverRefusal> {
-        let Use::Written { len } = to else { return Ok(KvFile { path: kept.to_path_buf(), whose: Whose::Published }) };
+        let Use::Written { len } = to else { return Ok(KvFile { path: kept.to_path_buf(), whose: Whose::Published, copied: None }) };
         let bytes = MappedRegion::written_bytes(kept, len)?;
         let dir = live.parent().ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "a live file needs its directory"))?;
         // nothing written on the drive has nothing to grant: the copy is one empty sparse file
@@ -82,9 +82,8 @@ impl Takeover for Granted {
         let began = std::time::Instant::now();
         // a copy that stops part way (a drive that filled despite the grant) removes what it made, and the grant
         // drops with this error
-        let copied = MappedRegion::copy_written(kept, live, len)?;
-        continuum_base::probe!(class = "persona.kv_home.copied", bytes = copied, ms = began.elapsed().as_millis() as u64, "a restored mind's KV file was copied: this filesystem makes no clones");
-        Ok(KvFile { path: live.to_path_buf(), whose: Whose::Ours(grant) })
+        let bytes = MappedRegion::copy_written(kept, live, len)?;
+        Ok(KvFile { path: live.to_path_buf(), whose: Whose::Ours(grant), copied: Some(KvCopied { bytes, took: began.elapsed() }) })
     }
 }
 
@@ -107,11 +106,25 @@ enum Whose {
 pub(in crate::unified_tier) struct KvFile {
     path: PathBuf,
     whose: Whose,
+    copied: Option<KvCopied>,
+}
+
+/// What taking a stop's KV file over cost where the filesystem makes no clones: the bytes written to this core's own
+/// copy and how long the copy took. A value for whoever restored her to report with her restore, not a log line here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KvCopied {
+    pub bytes: u64,
+    pub took: std::time::Duration,
 }
 
 impl KvFile {
     pub(in crate::unified_tier) fn ours(path: PathBuf) -> Self {
-        Self { path, whose: Whose::Ours(None) }
+        Self { path, whose: Whose::Ours(None), copied: None }
+    }
+
+    /// What the copy that made this file cost; `None` for a clone, a file of this run's own, or one read in place.
+    pub(in crate::unified_tier) fn copied(&self) -> Option<KvCopied> {
+        self.copied
     }
 
     pub(in crate::unified_tier) fn path(&self) -> &Path {

@@ -10,6 +10,7 @@ use std::ptr::NonNull;
 use continuum_blocks::{Backing, Block, Region, TierKind};
 use continuum_persona_engine::persona::MindId;
 
+pub use takeover::KvCopied;
 pub(super) use takeover::{KvFile, Takeover, TakeoverRefusal, Use};
 #[cfg(test)]
 pub(super) use takeover::{Clones, Granted};
@@ -107,6 +108,14 @@ impl KvMemory {
         let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
         let at = region.as_ptr();
         Ok((Self::Mapped { block: Some(Block::new(mind, region)), file }, at, len))
+    }
+
+    /// What taking her file over cost, where it was copied (`takeover::KvCopied`).
+    pub(super) fn copied(&self) -> Option<KvCopied> {
+        match self {
+            Self::Mapped { file, .. } => file.copied(),
+            Self::Native => None,
+        }
     }
 
     /// Hand her file to the next start at `to`: every dirty page written and the file synced, the
@@ -239,6 +248,7 @@ mod tests {
         let roomy = home(root.path(), "roomy", &granted(Arc::clone(&drive) as Arc<dyn continuum_blocks::Regions>));
         let copied = KvMemory::restored(mind, &kept, &roomy, len).expect("restored");
         assert_eq!(drive.left(), len - written);
+        assert_eq!(copied.0.copied().map(|cost| cost.bytes), Some(written as u64), "the copy reports the bytes it put on the drive");
         // a second takeover of her in the same core finds her live name taken: the copy fails, and its grant goes back
         assert!(matches!(KvMemory::restored(mind, &kept, &roomy, len), Err(TakeoverRefusal::File(_))));
         assert_eq!(drive.left(), len - written, "a failed copy holds nothing");
