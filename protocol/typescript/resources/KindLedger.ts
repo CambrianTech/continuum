@@ -46,6 +46,11 @@ externalBytes: number,
  */
 fixedBytes: number, 
 /**
+ * Sum of the floors consumers reserved of this kind ([`ResourceLeaseLedger::reserve`]): room kept for its
+ * reserver alone, resident or not. A row short of `available` with no lease to show for it reads why here.
+ */
+reservedBytes: number, 
+/**
  * The most one wait could be granted now with everything demotable demoted
  * ([`ResourceLeaseLedger::ceiling`]): what a lesson is sized within.
  */
