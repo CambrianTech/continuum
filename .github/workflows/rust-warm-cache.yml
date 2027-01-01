@@ -10,6 +10,18 @@ name: Warm the shared Rust build cache
 on:
   push:
     branches: [canary]
+  # A change to the cache's own machinery is measured before it lands: the same build, its sizes
+  # against the allowance, and a crate job on what would be cached. Nothing is saved from a pull
+  # request (only a push run's cache is visible to other runs).
+  pull_request:
+    paths:
+      - '.github/workflows/rust-warm-cache.yml'
+      - 'tools/scripts/ci-cargo-freshness.cjs'
+      - 'tools/scripts/ci-cache-budget.cjs'
+
+permissions:
+  contents: read
+  actions: read
 
 env:
   # The same value as Continuum Rust Tests: the cached units' fingerprints must match theirs.
@@ -60,7 +72,9 @@ jobs:
           bash tools/scripts/ci-cargo-build.sh warm.jsonl -- \
             cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
           node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
-          du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git
+          du -sh "$CARGO_TARGET_DIR"
+          node tools/scripts/ci-cargo-freshness.cjs prune-own-crates warm.jsonl
+          du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
           df -h / "$CARGO_TARGET_DIR"
       - name: Retain warm-cache build evidence
         # The raw compiler stream of a RED warm-up is the only place its diagnostics live;
@@ -72,13 +86,25 @@ jobs:
           path: warm.jsonl
           if-no-files-found: ignore
           retention-days: 1
-      - name: Save the engine's native compiler cache
-        uses: actions/cache/save@v4
-        with:
-          path: ~/.cache/native-cc
-          key: ${{ steps.setup.outputs.native-cache-key }}
+      # Compressed as the cache action compresses, before anything is saved: a cache that cannot
+      # stay is not saved, and the job fails here instead of evicting every other cache.
+      - name: The caches fit the repository's allowance together
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+          NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
+        run: |
+          family() { node -p 'require("./tools/scripts/ci-cache-budget.cjs").family(process.argv[1])' "$1"; }
+          packed() { tar --posix -cf - -P "$@" | zstd -T0 --long=30 | wc -c; }
+          target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
+          native=$(packed ~/.cache/native-cc)
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
+            | node tools/scripts/ci-cache-budget.cjs --ref refs/heads/canary \
+                --unsaved "$(family "$TARGET_KEY")=$target" --unsaved "$(family "$NATIVE_KEY")=$native"
 
+      # The compiler cache is saved last: the least recently used cache is the first evicted.
       - name: Save the shared target cache
+        if: github.event_name == 'push'
         uses: actions/cache/save@v4
         with:
           path: |
@@ -87,3 +113,21 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/git/db
           key: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
+
+      - name: Save the engine's native compiler cache
+        if: github.event_name == 'push'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/native-cc
+          key: ${{ steps.setup.outputs.native-cache-key }}
+
+      # What the cache buys a crate job: its own crates compiled on dependencies and a native
+      # build it no longer builds. From nothing, this crate's tests took 393, 489 and 557 s to
+      # build in three pull-request jobs on 2027-01-01.
+      - name: A crate job on what would be cached
+        if: github.event_name == 'pull_request'
+        run: |
+          features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-genome"]')
+          start=$SECONDS
+          cargo test --locked -p continuum-genome --lib --profile dev-fast --features "$features" --no-run
+          echo "::notice title=crate job on the pruned cache::continuum-genome's tests built in $((SECONDS - start)) s"

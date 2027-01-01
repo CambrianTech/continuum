@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
-const { SETTLED, cacheCommit, parseNameStatus, plan, settle, testExecutables } = require('../ci-cargo-freshness.cjs');
+const { SETTLED, cacheCommit, parseNameStatus, plan, settle, testExecutables, ownArtifacts, pruneOwnArtifacts } = require('../ci-cargo-freshness.cjs');
 
 const PREFIX = 'continuum-rust-target-v3-Linux-abc-';
 const A = 'a'.repeat(40);
@@ -43,6 +43,27 @@ test('compiler-artifact test executables are the only ones pruned', () => {
     { reason: 'build-script-executed', out_dir: '/t/build/x' },
   ].map(m => JSON.stringify(m)).join('\n');
   assert.deepEqual(testExecutables(`   Compiling x\n${lines}\nnot json {\n`), ['/t/deps/core-1']);
+});
+
+// what this catches: a third-party crate or a build script (the engine's native build) deleted
+// from the cache, or one of our own crates left in it (the cache then outgrows the allowance).
+test('only what rustc compiled from our own crates is pruned; build scripts and dependencies stay', () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'own-'));
+  const ours = path.join(root, 'core', 'engine', 'Cargo.toml');
+  const theirs = path.join(os.tmpdir(), 'registry', 'src', 'serde', 'Cargo.toml');
+  const file = name => { const full = path.join(root, 'target', name); fs.mkdirSync(path.dirname(full), { recursive: true }); fs.writeFileSync(full, 'x'); return full; };
+  const [rlib, rmeta, script, dep, exe] = ['deps/libengine-1.rlib', 'deps/libengine-1.rmeta', 'build/engine-2/build_script_build-2', 'deps/libserde-3.rlib', 'deps/tool-4'].map(file);
+  const stream = path.join(root, 'build.jsonl');
+  fs.writeFileSync(stream, [
+    { reason: 'compiler-artifact', manifest_path: ours, target: { kind: ['lib'] }, filenames: [rlib, rmeta], executable: null },
+    { reason: 'compiler-artifact', manifest_path: ours, target: { kind: ['custom-build'] }, filenames: [script], executable: null },
+    { reason: 'compiler-artifact', manifest_path: theirs, target: { kind: ['lib'] }, filenames: [dep], executable: null },
+    { reason: 'compiler-artifact', manifest_path: ours, target: { kind: ['bin'] }, filenames: [exe], executable: exe },
+    { reason: 'build-script-executed', out_dir: path.join(root, 'target', 'build', 'engine-2', 'out') },
+  ].map(m => JSON.stringify(m)).join('\n'));
+  assert.deepEqual(ownArtifacts(fs.readFileSync(stream, 'utf8'), root).sort(), [rlib, rmeta, exe].sort());
+  assert.deepEqual(pruneOwnArtifacts([stream], root, () => {}), { count: 3, bytes: 3 });
+  assert.deepEqual([rlib, rmeta, exe, script, dep].map(f => fs.existsSync(f)), [false, false, false, true, true]);
 });
 
 // A real repository: the cache was built at commit C; HEAD changes a lower crate, deletes a
