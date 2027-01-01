@@ -27,6 +27,10 @@ pub(crate) use gene::genes_signature;
 pub use gene::{Artifact, Gene, WornGene};
 mod held_view;
 mod preserve;
+/// Cold stream KV retirement (card c80f527e): relief's holder for superseded top-level `.kv` files in the
+/// persona-blocks store directory. Public because boot wires it into `disk_relief::hold`, and its world trait is
+/// what that wiring answers against.
+pub mod cold_kv;
 mod record;
 pub use record::Progress;
 mod reuse;
