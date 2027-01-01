@@ -61,6 +61,43 @@ shuffled set. Any design budgets the measured peak of +2.8 GB beside the residen
 Order: hear, then each other, then the learned voice, then the body. The end state past this table is
 unchanged: speech and hearing in her own forward pass ("Native audio IN the mind").
 
+## What exists, read from source (2027-01-01)
+
+Read at `fable/voice-floor` 2c23e83efd and the pinned fork; nothing here was run unless it says measured.
+
+**Hearing.** No mind hears sound today. A human's speech goes VAD, speech-to-text, then a room message
+(`live_call.rs` transcript sink); a resident's voice reaches another node as a shared-memory ring whose
+samples nothing outside tests reads (`persona/senses/ears.rs` counts sentences only). The binding already
+wraps the fork's streaming listener (`llama/src/mtmd/audio/hearing.rs`: `hear`, `push`, `step` returning
+embedding rows) and has no caller. Whole clips have one path (`eval_audio`), on a private one-sequence
+context outside the resident scheduler. Missing, in order: the engine step that lands heard rows on a
+resident's sequence (the twin of `driver/vision.rs::visual_chunk`; Codex's area), the mixer over the rings
+that leaves her own voice out (SAGE-MEDIA.md "The mixer"), the `Source`, and streaming for `qwen3a`
+(its mel pads and normalises over the whole clip, so a stream needs an incremental front end and a
+window-bounded encode in the fork). Cost when it lands: about 13 rows per second of audio. On the M5 on
+01-01 no speech-to-text adapter is usable either (no Moonshine files, no cloud key), so nothing leaves
+the machine, and by inference nothing a human says in a call reaches a resident.
+
+**Speaking in her own voice.** The fork carries the whole Qwen3-TTS path and the binding wraps it
+(`llama/src/mtmd/audio/speech.rs`: `Speaker::open`, `say`), with no caller. The talker is an ordinary text
+GGUF driven on the caller's context and sequence; its projector file holds the code predictor, the codec
+decoder (mono 24 kHz, 12.5 frames per second) and a speaker encoder. Two consequences. (1) A voice can be
+a speaker reference with no training: a clip of at most 30 s plus its transcript, or the embedding alone;
+the reference is synthetic, never a real person's, and its embedding is what the uniqueness registry
+compares. That is the first unique voice; a LoRA on the talker is the refinement. (2) Per-sequence
+adapters (`Context::name_seq_genes`) should reach the talker unchanged, since it runs through the ordinary
+decode; they cannot reach the codec. Both are inferences to prove in the validator. Likely defect to fix
+in the fork first (inferred from the code, not timed): the codec emits nothing until a 72-frame window is
+full, about 5.8 s to first audio; other ports report about 0.3 s. Unmeasured: speed and memory on Apple
+Silicon.
+
+**Body.** The path is built and compiled into the M5: playout start, loudness to mouth weights, offscreen
+render, frames published as the resident's video track. It fails at call start on the M5 (measured,
+`module.log` 04:46Z and 05:09Z 01-01: "VRM model not found ... models/avatars/...") because avatar models
+are looked up relative to the working directory, the defect voice had. Two residents were also given the
+same model. No event reports pump start, frames delivered or lip offset. Fix: avatars delivered as pinned
+artifacts by the existing `AvatarSource`, one model per resident, and a frame-count receipt.
+
 ## 2026-10-03: the ruling and the model choice (supersedes the flagship sections below)
 
 Joel: *"We are to offer multimodal models with Lora learned controlled voices, except in
