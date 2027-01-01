@@ -55,12 +55,12 @@ runs:
         # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
         objects=$(find "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
         echo "Pruned $objects object files of the engine's native builds."
-        du -sm "$CARGO_TARGET_DIR"/*/build/llama-*/out/* | sort -rn | head -8
+        du -sm "$CARGO_TARGET_DIR"/*/build/llama-*/out/* | sort -rn | sed -n "1,8p"
         du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
         # What is left, by place and by kind of file: where the next gigabyte to drop is.
-        du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | head -12
-        du -sm "$CARGO_TARGET_DIR"/*/build/* | sort -rn | head -12
-        du -sm "$CARGO_TARGET_DIR"/*/deps/* | sort -rn | head -15
+        du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | sed -n "1,12p"
+        du -sm "$CARGO_TARGET_DIR"/*/build/* | sort -rn | sed -n "1,12p"
+        du -sm "$CARGO_TARGET_DIR"/*/deps/* | sort -rn | sed -n "1,15p"
         find "$CARGO_TARGET_DIR" -type f -printf '%s %f\n' \
           | awk '{ kind = $2; sub(/.*\./, "", kind); bytes[kind] += $1 } END { for (kind in bytes) printf "%8.2f GB  .%s\n", bytes[kind] / 1e9, kind }' \
           | sort -rn | head -10
