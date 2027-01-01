@@ -29,3 +29,11 @@ pub(super) fn held_by_another_process(_: &io::Error) -> bool {
 pub(super) fn sync_placed(dir: &cap_std::fs::Dir, _name: &Path) -> io::Result<()> {
     dir.open_with(".", cap_std::fs::OpenOptions::new().read(true))?.sync_all()
 }
+
+/// A filesystem with no hard links answers `link` with ENOTSUP (exFAT on macOS) or EPERM (vfat on Linux, per link(2):
+/// "the filesystem containing oldpath and newpath does not support the creation of hard links"). From the manual
+/// pages, not measured on such a volume here. The trial's own file was just written in the same directory, so EPERM
+/// is not a missing write permission.
+pub(super) fn links_unsupported(why: &io::Error) -> bool {
+    matches!(why.kind(), io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied)
+}

@@ -42,3 +42,10 @@ fn move_write_through(from: &Path, to: &Path, flags: u32) -> io::Result<()> {
 pub(super) fn sync_placed(dir: &cap_std::fs::Dir, name: &Path) -> io::Result<()> {
     dir.open_with(name, cap_std::fs::OpenOptions::new().read(true).write(true))?.sync_all()
 }
+
+/// A filesystem with no hard links (FAT, exFAT) answers `CreateHardLinkW` with ERROR_INVALID_FUNCTION (1) or
+/// ERROR_NOT_SUPPORTED (50, which the standard library names `Unsupported`). From Microsoft's documentation of
+/// CreateHardLinkW ("supported only on NTFS"), not measured on such a volume here.
+pub(super) fn links_unsupported(why: &io::Error) -> bool {
+    why.kind() == io::ErrorKind::Unsupported || why.raw_os_error() == Some(1)
+}

@@ -148,7 +148,7 @@ mod tests {
     }
 
     fn granted(regions: Arc<dyn continuum_blocks::Regions>) -> Arc<dyn Takeover> {
-        Arc::new(Granted { regions })
+        Arc::new(Granted { regions, links: true })
     }
 
     fn write(to: NonNull<u8>, byte: u8) {
@@ -255,6 +255,12 @@ mod tests {
         assert!(roomy.file(mind).exists(), "and the copy it found is not removed");
         drop(copied);
         assert!(!roomy.file(mind).exists() && drive.left() == len, "her copy gone, its grant is back");
+        // the drive fills inside the copy despite the grant (Codex on #6797: at the same byte every run): what the copy
+        // made is removed, its grant goes back, the stop's file is as it was, and with room again she is restored
+        continuum_host::durable::fault_injection::with_copy_room(1, || {
+            assert!(matches!(KvMemory::restored(mind, &kept, &roomy, len), Err(TakeoverRefusal::File(why)) if why.kind() == io::ErrorKind::StorageFull));
+        });
+        assert!(!roomy.file(mind).exists() && drive.left() == len && first_byte(&kept) == 1, "a copy the drive stopped left nothing and held nothing");
         // handed to the store at a stop, the copy is a generation's file and holds no grant
         let (mut hers, _, _) = KvMemory::restored(mind, &kept, &roomy, len).expect("restored");
         assert!(hers.hand_over(&root.path().join("kept.2")).expect("handed over"));

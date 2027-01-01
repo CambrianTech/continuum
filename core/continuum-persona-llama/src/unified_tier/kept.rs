@@ -58,6 +58,8 @@ pub enum KeptRefusal {
     File(#[from] std::io::Error),
     #[error("no room on the drive for a copy of the {bytes} bytes her kept points' file holds")]
     NoGrant { bytes: u64 },
+    #[error("this drive gives a file no second name: her kept points' file could not cross the next stop")]
+    NoLinks,
     #[error("slab {slab} is recorded as {recorded} bytes and its file holds {found}")]
     Length { slab: u32, recorded: u64, found: u64 },
     #[error("a stop recorded kept points for a stream whose points are host memory, which crosses no stop")]
@@ -337,6 +339,7 @@ impl KeptSlabs {
         let file = takeover.open(kept, &live, Use::Read).map_err(|why| match why {
             TakeoverRefusal::File(why) => KeptRefusal::File(why),
             TakeoverRefusal::NoGrant { bytes } => KeptRefusal::NoGrant { bytes },
+            TakeoverRefusal::NoLinks => KeptRefusal::NoLinks,
         })?;
         let region = Region::opened(TierKind::Unified, continuum_blocks::MappedRegion::open_exact(file.path(), len)?);
         let slab = Slab::new(KeptKey { mind: self.mind, slab: id }, region);
@@ -447,7 +450,7 @@ mod tests {
     fn takeovers() -> Vec<Arc<dyn Takeover>> {
         let probe = tempfile::tempdir().expect("a directory to ask the filesystem in");
         let regions: Arc<dyn continuum_blocks::Regions> = Arc::new(continuum_blocks::fixtures::Pages(TierKind::Ram));
-        let mut every: Vec<Arc<dyn Takeover>> = vec![Arc::new(super::super::kv_home::Granted { regions })];
+        let mut every: Vec<Arc<dyn Takeover>> = vec![Arc::new(super::super::kv_home::Granted { regions, links: true })];
         if matches!(continuum_host::cow_clone::clones_files(probe.path()), Ok(true)) {
             every.push(Arc::new(super::super::kv_home::Clones));
         }
@@ -742,6 +745,32 @@ mod tests {
         for takeover in &takeovers() {
             a_stops_kept_points_outlive_every_death_under(takeover);
         }
+    }
+
+    // what this catches (Codex on #6797): a stop's slab adopted on a drive that gives a file no second name. The next
+    // stop could not name it for its own generation and its points would be lost there; instead the start refuses
+    // them by name, views nothing, and leaves the stop's file as the manifest names it.
+    #[test]
+    fn a_drive_without_second_names_refuses_a_stops_slab_before_adopting_it() {
+        let (first, left, next) = (tempfile::tempdir().expect("the first core"), tempfile::tempdir().expect("the store"), tempfile::tempdir().expect("the next core"));
+        let mut hers = stream(mapped(first.path()));
+        let mind = hers.mind;
+        let seal = Seal { generation: 7, mind, slot: 0, end: 100, basis: "gene:1.0", header: header_of(mind, 99) };
+        let rows = keep(&mut hers, 1);
+        let stop = hers.hand_over([Leaving { seal, rows, content: KeptContent::Fresh }], left.path(), 7);
+        assert!(stop.lost.is_empty() && stop.kept.len() == 1, "{:?}", stop.lost);
+        let regions: Arc<dyn continuum_blocks::Regions> = Arc::new(continuum_blocks::fixtures::Pages(TierKind::Ram));
+        let no_links: Arc<dyn Takeover> = Arc::new(super::super::kv_home::Granted { regions, links: false });
+        let mut starting = KeptSlabs::new(mind, mapped_by(next.path(), &no_links), ROWS, 64);
+        let taken = starting.restored(&stop.kept, left.path(), 7);
+        assert!(taken.points.is_empty(), "nothing of the stop's is viewed");
+        assert!(matches!(taken.lost.as_slice(), [lost] if matches!(lost.why, KeptRefusal::NoLinks) && lost.points.len() == 1), "refused by name: {:?}", taken.lost);
+        assert_eq!(std::fs::read_dir(next.path()).expect("listed").count(), 0, "and nothing was made in this core's directory");
+        // the stop's file is as it was: a core on a drive that links takes it back whole
+        let (again, links) = (tempfile::tempdir().expect("a later core"), takeovers());
+        let mut later = KeptSlabs::new(mind, mapped_by(again.path(), &links[0]), ROWS, 64);
+        let back = later.restored(&stop.kept, left.path(), 7);
+        assert!(back.lost.is_empty() && back.points.len() == 1, "{:?}", back.lost);
     }
 
     fn a_stops_kept_points_outlive_every_death_under(takeover: &Arc<dyn Takeover>) {
