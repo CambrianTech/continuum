@@ -10,8 +10,13 @@
 
 use std::collections::BTreeMap;
 
+use std::sync::Arc;
+
 use parking_lot::Mutex;
 
+use super::WORKING_CONSUMER_ID;
+use crate::resources::daemon::ResourceDaemon;
+use crate::resources::lease::ResourceKind;
 use crate::system_resources::volume::Volume;
 
 /// What working forms hold on one volume now, and the most they held in each of the last two service windows.
@@ -28,45 +33,56 @@ impl Held {
     }
 }
 
-/// Every volume's working forms, as the one board's topology granted and released them.
+/// Every volume's working forms, as the one board's topology granted and released them. Each change to a volume's
+/// floor and its registration on the ledger is one operation under this lock (taken before the governor's, never
+/// after), so a window closing beside a grant cannot register the older floor over the newer.
 #[derive(Debug, Default)]
 pub struct WorkingFloor {
     held: Mutex<BTreeMap<Volume, Held>>,
 }
 
+/// Working bytes counted on a volume from their grant until this drops, whatever became of the region they were for.
+pub(super) struct Counted {
+    daemon: Arc<ResourceDaemon>,
+    volume: Volume,
+    bytes: u64,
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        if let Some(held) = self.daemon.working_floor().held.lock().get_mut(&self.volume) {
+            held.now = held.now.saturating_sub(self.bytes); // the floor stays until its window closes
+        }
+    }
+}
+
 impl WorkingFloor {
-    /// The floor `volume` needs for a request of `bytes` on top of what is held: the measured floor, or the held
-    /// bytes plus this request when that is more. Nothing is recorded: a refused request held nothing.
-    pub(super) fn asking(&self, volume: Volume, bytes: u64) -> u64 {
-        let held = self.held.lock().get(&volume).copied().unwrap_or_default(); // unwrap_or_default: no form was ever held here, so only this request counts
-        held.floor().max(held.now.saturating_add(bytes))
+    /// A request of `bytes` on `volume` is about to be asked: it counts toward this window's peak whether or not it
+    /// is granted (a refused form still needs its room), and the floor is registered before the lease is asked for.
+    pub(super) fn asking(&self, daemon: &ResourceDaemon, volume: Volume, bytes: u64) {
+        let mut all = self.held.lock();
+        let held = all.entry(volume).or_default();
+        held.this_window = held.this_window.max(held.now.saturating_add(bytes));
+        daemon.reserve(WORKING_CONSUMER_ID, ResourceKind::Disk(volume), held.floor());
     }
 
-    /// `bytes` of working forms were granted on `volume`; the volume's floor now.
-    pub(super) fn granted(&self, volume: Volume, bytes: u64) -> u64 {
+    /// `bytes` of working forms were granted on `volume`: counted from here until the returned count drops.
+    pub(super) fn granted(&self, daemon: &Arc<ResourceDaemon>, volume: Volume, bytes: u64) -> Counted {
         let mut all = self.held.lock();
         let held = all.entry(volume).or_default();
         held.now = held.now.saturating_add(bytes);
-        held.this_window = held.this_window.max(held.now);
-        held.floor()
+        Counted { daemon: Arc::clone(daemon), volume, bytes }
     }
 
-    /// `bytes` of working forms left `volume`. The floor stays until its window closes.
-    pub(super) fn released(&self, volume: Volume, bytes: u64) {
-        if let Some(held) = self.held.lock().get_mut(&volume) {
-            held.now = held.now.saturating_sub(bytes);
-        }
-    }
-
-    /// Close the service window: each volume's floor for the window that opens, which starts from what is held now.
-    pub fn close_window(&self) -> Vec<(Volume, u64)> {
+    /// Close the service window on `daemon`'s board: each volume's floor for the window that opens, which starts
+    /// from what is held now, registered as it is decided.
+    pub(super) fn close_window(&self, daemon: &ResourceDaemon) {
         let mut all = self.held.lock();
-        all.iter_mut()
-            .map(|(volume, held)| {
-                held.last_window = held.this_window;
-                held.this_window = held.now;
-                (*volume, held.floor())
-            })
-            .collect()
+        for (volume, held) in all.iter_mut() {
+            held.last_window = held.this_window;
+            held.this_window = held.now;
+            daemon.reserve(WORKING_CONSUMER_ID, ResourceKind::Disk(*volume), held.floor());
+        }
+        all.retain(|_, held| *held != Held::default()); // nothing held for two windows: unknown again, not zero
     }
 }

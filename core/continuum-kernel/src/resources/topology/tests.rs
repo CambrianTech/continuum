@@ -80,6 +80,58 @@ async fn working_forms_keep_a_measured_floor_that_named_files_stop_short_of() {
     assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "no form needed the volume for a window: it is anyone's");
 }
 
+// what this catches (Codex's review of f5d221d0): a refused form's peak republished lower by the next smaller grant, a
+// volume that only ever refused keeping its floor for good, and a form whose scratch file could not be made left on
+// the count so its floor never falls.
+#[tokio::test]
+async fn a_refused_peak_lasts_its_window_and_nothing_uncounted_outlives_it() {
+    const K: usize = 1024;
+    let board = daemon(1 << 20, 64 * K as u64);
+    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let Ok(holds) = topology.create_named(&named.path().join("a"), 16 * K) else { panic!("test: a named file") };
+    assert!(matches!(topology.region(56 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "48 KiB are free");
+    let Ok(smaller) = topology.region(8 * K) else { panic!("test: a smaller form fits") };
+    drop((smaller, holds));
+    assert!(matches!(topology.create_named(&named.path().join("b"), 16 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the refused 56 KiB are still kept after a smaller grant");
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("c"), 60 * K).is_ok(), "a peak nobody asked for again is gone");
+
+    // A volume that only ever refused closes too, and a form whose scratch file cannot be made is not left counted.
+    let board = daemon(1 << 20, 64 * K as u64);
+    let Ok(gone) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let scratch = super::scratch::Scratch::of_test_dir(gone.path());
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[scratch]);
+    assert!(matches!(topology.region(80 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })));
+    drop(gone);
+    assert!(matches!(topology.region(8 * K), Err(refused) if !matches!(refused, RegionRefusal::NoRoom { .. })), "its directory is gone: the grant had no file to back");
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "neither the refusal nor the failed mapping holds the volume");
+}
+
+// what this catches: a window closing beside a grant registering the older, lower floor over the newer one.
+#[tokio::test]
+async fn a_window_closing_beside_grants_never_leaves_a_floor_below_what_is_held() {
+    const K: usize = 1024;
+    let board = daemon(1 << 20, 64 * K as u64);
+    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
+    let topology = Arc::new(Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]));
+    let granting = Arc::clone(&topology);
+    let grants = std::thread::spawn(move || (0..200).filter(|_| granting.region(32 * K).is_ok()).count());
+    for _ in 0..200 {
+        close_working_window(&board);
+    }
+    let Ok(granted) = grants.join() else { panic!("test: the granting thread") };
+    assert_eq!(granted, 200, "a closing window refuses no form");
+    let Ok(held) = topology.region(32 * K) else { panic!("test: a form") };
+    close_working_window(&board);
+    close_working_window(&board);
+    drop(held);
+    assert!(matches!(topology.create_named(&named.path().join("a"), 40 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the form held across both closes is still the floor");
+}
+
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
 // (`settle.inference_failed Region(NoRoom)`) while D: had 7.9 TB free. Each volume is its own disk axis:
 // a region's backing goes to the first volume in placement order whose axis has room, and is refused only
