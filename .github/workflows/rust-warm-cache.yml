@@ -19,9 +19,11 @@ on:
       - 'tools/scripts/ci-cargo-freshness.cjs'
       - 'tools/scripts/ci-cache-budget.cjs'
 
+# actions: write deletes the cache entries a save replaces (a pull request's token stays read-only
+# for forks, and a pull-request run deletes nothing).
 permissions:
   contents: read
-  actions: read
+  actions: write
 
 env:
   # The same value as Continuum Rust Tests: the cached units' fingerprints must match theirs.
@@ -93,14 +95,29 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TARGET_KEY: ${{ steps.setup.outputs.cache-prefix }}${{ github.sha }}
           NATIVE_KEY: ${{ steps.setup.outputs.native-cache-key }}
+        shell: bash
         run: |
+          set -euo pipefail
           family() { node -p 'require("./tools/scripts/ci-cache-budget.cjs").family(process.argv[1])' "$1"; }
-          packed() { tar --posix -cf - -P "$@" | zstd -T0 --long=30 | wc -c; }
+          # As the cache action packs: a path that does not exist is left out, and a failure of
+          # tar or zstd is a failure here, never a short count.
+          packed() {
+            local present=()
+            for path in "$@"; do if [ -e "$path" ]; then present+=("$path"); fi; done
+            [ "${#present[@]}" -gt 0 ] || { echo "nothing to cache among: $*" >&2; return 1; }
+            tar --posix -cf - -P "${present[@]}" | zstd -T0 --long=30 | wc -c
+          }
           target=$(packed /ci-target ~/.cargo/registry/index ~/.cargo/registry/cache ~/.cargo/git/db)
           native=$(packed ~/.cache/native-cc)
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" \
-            | node tools/scripts/ci-cache-budget.cjs --ref refs/heads/canary \
-                --unsaved "$(family "$TARGET_KEY")=$target" --unsaved "$(family "$NATIVE_KEY")=$native"
+          saving=(--ref refs/heads/canary --unsaved "$(family "$TARGET_KEY")=$target" --unsaved "$(family "$NATIVE_KEY")=$native")
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/actions/caches?per_page=100" > caches.json
+          node tools/scripts/ci-cache-budget.cjs "${saving[@]}" < caches.json
+          # The entries this save replaces go first, so the peak is the one the budget counted.
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            for id in $(node tools/scripts/ci-cache-budget.cjs "${saving[@]}" --superseded < caches.json); do
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id"
+            done
+          fi
 
       # The compiler cache is saved last: the least recently used cache is the first evicted.
       - name: Save the shared target cache
