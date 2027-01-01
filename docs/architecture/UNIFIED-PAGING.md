@@ -677,8 +677,13 @@ of those same blocks:
       lost, and a point that is never rewound crosses any number of stops as the same unproved claim. A point
       a stop before the two levels left (`KeptSeal::First`, a 76-byte companion) cannot be held as a claim: at
       the start its rows are read once, checked against that stop's digest, and are `Known` or lost. Nothing
-      is rewritten then; the next stop publishes the next generation in the current layout, and nothing writes
-      the first layout again. Its reader is deleted once every node holding such points has stopped once on a
+      is written then; the next stop publishes the next generation in the current layout, and nothing writes
+      the first layout again. This does not make the prior generation recoverable by itself: the read runs
+      after her KV file and slab files are taken over, so a core that dies before its own stop finds that
+      generation again only under `Clones`. Under `Moves` the start has consumed it, for KV and slabs alike,
+      with either layout (not yet built: a recoverable generation before the first destructive takeover on
+      filesystems that cannot clone, inside `Takeover`, charged to a disk grant; until then this layout is
+      not rolled out to a node whose takeover moves). Its reader is deleted once every node holding such points has stopped once on a
       build with two levels. A stream whose points are host memory hands nothing over. Not yet
       built: the wait for transfers in flight (no kept slab is demoted today), and the measured stop time.
   - *What a failure costs.* A kept point is not required for her to come back: one that fails its check is a probe

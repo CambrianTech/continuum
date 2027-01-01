@@ -125,10 +125,12 @@ impl Restored {
     }
 
     /// A point a stop of the first layout left, brought to this one: its rows are read once, checked against the
-    /// digest that stop recorded under `seal`, and hashed alone, so they are known from the bytes. Nothing that stop
-    /// left is rewritten: its generation stays whole as the last good one until this core's own stop publishes the
-    /// next, in this layout, and a core that dies first converts again. `None` is that rung lost; a point already of
-    /// this layout is not one to convert.
+    /// digest that stop recorded under `seal`, and hashed alone, so they are known from the bytes. This writes
+    /// nothing; this core's own stop publishes the next generation in this layout. Whether a core that dies before
+    /// then finds that stop's files again is the takeover's doing, not this function's: under `Clones` they are still
+    /// where the stop left them and the next start converts again; under `Moves` the start took them before this
+    /// ran, as it takes her KV file, and she starts cold. `None` is that rung lost; a point already of this layout
+    /// is not one to convert.
     pub fn converted(&self, seal: &Seal<'_>) -> Option<RowsDigest> {
         let KeptSeal::First(first) = self.at.seal else { return None };
         self.rows.read(|rows| (seal.first_digest(rows) == first).then(|| RowsDigest::of(rows))) // cold: once per point, at a start on what a stop of the first layout left
