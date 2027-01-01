@@ -20,6 +20,9 @@ outputs:
   cache-prefix:
     description: The target cache key prefix; a key is this prefix plus the commit it was built from.
     value: ${{ steps.key.outputs.prefix }}
+  native-cache-key:
+    description: The compiler cache's key for the engine's native build; the warming job saves under it.
+    value: ${{ steps.key.outputs.native }}
 runs:
   using: composite
   steps:
@@ -84,6 +87,15 @@ runs:
         apt="apt-debs-${ImageOS}-$(sha256sum "$GITHUB_ACTION_PATH/action.yml" | cut -c1-16)-"
         echo "apt-prefix=$apt" >> "$GITHUB_OUTPUT"
         echo "apt=$apt${ImageVersion}" >> "$GITHUB_OUTPUT"
+        # The engine's native (cmake) build goes through a compiler cache: 306 s cold against 136 s
+        # with the cache warm, 233 of 239 compiler calls hit, 0.12 GiB (run 53057838253, #6783,
+        # 2026-12-31). ccache itself keys each object by compiler, flags and preprocessed source;
+        # this key only names which line of objects to restore: the image's compiler, the Rust
+        # toolchain, the portable CPU baseline this action sets, and the engine source pin.
+        echo "native=native-cc-portable-${ImageOS}-${RUNNER_ARCH}-$(sha256sum rust-toolchain.toml | cut -c1-16)-$(sha256sum core/vendor/LLAMA_CPP_PIN | cut -c1-16)" >> "$GITHUB_OUTPUT"
+        echo "CCACHE_DIR=$HOME/.cache/native-cc" >> "$GITHUB_ENV"
+        echo "CMAKE_C_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
+        echo "CMAKE_CXX_COMPILER_LAUNCHER=ccache" >> "$GITHUB_ENV"
 
     # The mirror, not apt, is the cost: in #5330's trials 3 of 13 jobs fetched the same 52.9 MB at
     # 65 kB/s (425-1,177 s; run 40056438743 hands: 13m37s). Cached debs come from the Actions
@@ -121,7 +133,7 @@ runs:
         sudo apt-get install -y -o Acquire::Retries=3 -o Dir::Cache::Archives="$HOME/apt-archives" \
           --no-install-recommends \
           cmake pkg-config libssl-dev libpq-dev protobuf-compiler \
-          libclang-dev clang build-essential \
+          libclang-dev clang build-essential ccache \
           libglib2.0-dev libasound2-dev libva-dev
         sudo chown -R "$(id -u):$(id -g)" ~/apt-archives
 
@@ -149,6 +161,14 @@ runs:
         room() { df --output=avail -B1 /ci-target | tail -1 | tr -d ' '; }
         while ps -p "$FREE_TOOLCHAINS_PID" > /dev/null && [ "$(room)" -lt "$need" ]; do sleep 2; done
         echo "::notice title=room for the restore::waited $((SECONDS - start)) s; /ci-target free $(( $(room) / 1024 / 1024 / 1024 )) GiB (needs 29)"
+
+    # Only a push run's cache is visible to other runs, so the warming job alone saves this one
+    # (rust-warm-cache.yml); every job restores it, and a job that finds none builds as before.
+    - name: Restore the engine's native compiler cache
+      uses: actions/cache/restore@v4
+      with:
+        path: ~/.cache/native-cc
+        key: ${{ steps.key.outputs.native }}
 
     - name: Restore the shared target cache
       id: target-cache
