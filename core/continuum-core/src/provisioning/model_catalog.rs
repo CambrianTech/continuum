@@ -558,14 +558,6 @@ async fn place(
     Placed { repo, dest }: Placed<'_>,
     progress: &dyn continuum_fetch::ProgressSink,
 ) -> Result<std::path::PathBuf, ProvisionModelError> {
-    if !dest.exists() {
-        let Some(volume) = dest.parent().and_then(crate::system_resources::DiskPressureMonitor::volume_for) else {
-            return Err(ProvisionModelError::DiskUnmeasured { dest });
-        };
-        if !has_room(volume.total_bytes.saturating_sub(volume.available_bytes), volume.total_bytes, plan.size_bytes) {
-            return Err(ProvisionModelError::NoDisk { size_bytes: plan.size_bytes, dest });
-        }
-    }
     let spec = super::ArtifactSpec {
         id: normalize_repo(repo),
         url: plan.url,
@@ -575,7 +567,25 @@ async fn place(
         content: super::Content::Pinned(continuum_fetch::PartialIdentity { sha256: *plan.sha256.bytes(), length: plan.size_bytes }),
         license: None,
     };
-    super::fetch_and_place(&spec, &dest, downloader, progress).await?;
+    place_with_room(downloader, &spec, dest, progress).await
+}
+
+/// Fetch `spec` to `dest` where its volume keeps room for the length it is pinned at: models, and every other pinned file.
+pub(crate) async fn place_with_room(
+    downloader: &continuum_fetch::Downloader,
+    spec: &super::ArtifactSpec,
+    dest: std::path::PathBuf,
+    progress: &dyn continuum_fetch::ProgressSink,
+) -> Result<std::path::PathBuf, ProvisionModelError> {
+    if let (false, super::Content::Pinned(pinned)) = (dest.exists(), spec.content) {
+        let Some(volume) = dest.parent().and_then(crate::system_resources::DiskPressureMonitor::volume_for) else {
+            return Err(ProvisionModelError::DiskUnmeasured { dest });
+        };
+        if !has_room(volume.total_bytes.saturating_sub(volume.available_bytes), volume.total_bytes, pinned.length) {
+            return Err(ProvisionModelError::NoDisk { size_bytes: pinned.length, dest });
+        }
+    }
+    super::fetch_and_place(spec, &dest, downloader, progress).await?;
     Ok(dest)
 }
 

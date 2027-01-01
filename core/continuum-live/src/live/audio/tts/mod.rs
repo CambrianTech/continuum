@@ -352,6 +352,22 @@ pub fn is_initialized() -> bool {
     get_registry().read().is_initialized()
 }
 
+/// Set when every adapter was tried and none could start: this node has no voice model. Looking
+/// again costs a walk of every adapter, so it is done once per change of the models on this node,
+/// not once per utterance (the M5, 2027-01-01: 438 failed starts in a core log, one set per line
+/// a resident tried to say).
+static NONE_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the adapters were all tried since the models last changed, and none started.
+pub fn none_here() -> bool {
+    NONE_HERE.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// A voice model file arrived on this node: the next utterance looks for a voice again.
+pub fn models_changed() {
+    NONE_HERE.store(false, std::sync::atomic::Ordering::Release);
+}
+
 /// Resolve a voice identifier with explicit gender filtering.
 ///
 /// When `gender_hint` is provided (e.g., "male" or "female"), filters the voice list
@@ -523,6 +539,7 @@ pub async fn initialize_with_preference(preferred: Option<&str>) -> Result<(), T
         }
     }
 
+    NONE_HERE.store(true, std::sync::atomic::Ordering::Release);
     Err(TTSError::ModelNotLoaded(
         "No TTS adapter could be initialized".into(),
     ))

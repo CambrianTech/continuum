@@ -118,7 +118,22 @@ for weights/avatars/voices, the way the ResourceGovernor owns VRAM ([[resource-a
 So `provision(plan)` is really `reconcile(plan, disk_budget)`: ensure the pinned set
 is on disk, evicting unpinned cache as needed, refusing loudly if impossible.
 
-## A node's voice is a provisioned artifact (Proposed, card 197dc8b9)
+## A node's voice is a provisioned artifact (slice 1 built, cards 197dc8b9 and 034d4067)
+
+**Slice 1, 2027-01-01.** Kokoro's three files are `live/audio/voice_catalog.rs` entries, each pinned;
+`provisioning::VoiceSource` projects them; `modules/floor_fetch.rs` brings the absent ones (`Missing::Voice`,
+after a mind, her sight and her embedder) through the room-checked placement models use
+(`model_catalog::place_with_room`), then starts the speech engine. The adapter opens the catalogued files
+under `genome/models/kokoro-82m`; its nine-name ladder, its legacy `vocab.json` reader and the tests that
+changed the working directory are gone, as are Kokoro's stanza in `download-voice-models.sh` and its entry
+in `docker/model-init/models.json`. A node that tried every adapter and started none remembers it until a
+voice file arrives, instead of walking the adapters again for each line said. Found on the M5 the same day:
+its checkout held voice files under `tools/models` that the service-started core, running from its home,
+never looked at. Still to do: hearing and the VAD through the source (slice 2, which deletes
+`model_root.rs`), the typed cause of "no voice here" in `Channels`, and pinning the set in the
+`ProvisionPlan`. The tokenizer's and speaker's digests were measured on files the old script fetched, not
+read from the host's listing: the first live fetch is their check.
+
 
 **Measured, 2026-12-28.** No node of ours can speak. At boot each of the three logs the same lines
 (the M5 14:22:31Z on canary d90e9b6257, the Intel Mac 15:04:42Z, the 5090 14:30:47Z): `kokoro`,
