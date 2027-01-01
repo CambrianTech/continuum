@@ -520,7 +520,11 @@ mod tests {
             assert_eq!(stopped.kind(), io::ErrorKind::StorageFull);
         });
         assert!(!to.exists(), "what the copy made is gone");
-        assert!(std::fs::read(&from).expect("her file")[..3 * 4096].iter().all(|byte| *byte == 5), "and her file is as it was");
+        // read through a mapping, never into memory: this binary's tests run together, and 64 MiB allocated here
+        // moves the footprint `process_usage`'s test measures across its own allocation
+        let hers = MappedRegion::open_exact(&from, len).expect("her file, mapped");
+        assert!(hers.as_slice()[..3 * 4096].iter().all(|byte| *byte == 5), "and her file is as it was");
+        drop(hers);
         assert!(MappedRegion::copy_written(&from, &to, len).is_ok(), "with room again the same copy is whole");
     }
 
