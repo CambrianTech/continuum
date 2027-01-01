@@ -704,8 +704,9 @@ impl PersonaCheckpoint {
     /// [`Self::read_file`] with her rows landed in `dst` (an extent of her slab) in place of buffers of this handle's
     /// own: `dst` is [`Self::rows_bytes`] long and 64-byte aligned, and receives from the file exactly what
     /// [`Self::take_into`] would have written. [`Kept::Rows`] when they landed and the handle holds her header alone;
-    /// [`Kept::Stateless`] when the file holds none to land (a header alone, a point with no recurrent state), the
-    /// handle is as the plain read leaves it and `dst` was not written. A refusal leaves nothing taken and `dst` not
+    /// [`Kept::Stateless`] when none landed (a header alone, a point with no recurrent state, or a file of the first
+    /// record format, whose rows the handle then holds itself): the handle is exactly as the plain read leaves it
+    /// and `dst` was not written. A refusal leaves nothing taken and `dst` not
     /// to be kept: her header is published only after her last row is read.
     pub fn read_file_into(&mut self, blocks: &mut PersonaBlocks, path: &std::path::Path, generation: u64, dst: &mut [u8]) -> Result<Kept, PersonaRefusal> {
         let path = path_c(path)?;
