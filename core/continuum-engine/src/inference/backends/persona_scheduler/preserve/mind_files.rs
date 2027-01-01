@@ -276,7 +276,7 @@ impl Preserved {
             let end = kept.end as usize;
             match self.restore_checkpoint_kept(&mut blocks, kept, mind.generation, held.len()) {
                 // a stateful header holding no rows is a sealed point's file with its companion gone: never Warm
-                Ok(CheckpointBody::Warm(handle)) if sealed_header_without_rows(handle.header().map(|header| header.has_state), handle.bytes()) => lost(kept.slot.index(), end, "her sealed header came back without its companion; a stateful point with no rows cannot rewind from itself".to_owned()),
+                Ok(CheckpointBody::Warm(handle)) if sealed_header_without_rows(handle.header().map(|header| header.has_state), handle.bytes()) => lost(kept.slot.index(), end, "her sealed header came back without its companion; a stateful point with no rows cannot rewind from itself".to_owned()), // cold: a restore-time loss
                 Ok(body) => restored[at] = Some(RestoredCheckpoint { body, end, slot: kept.slot }),
                 Err(reason) => lost(kept.slot.index(), end, reason.to_string()), // cold: a restore-time loss
             }
