@@ -214,6 +214,10 @@ impl ServiceModule for CitizenHealthModule {
         // Each resident's own hour (card 1c157668), judged before the node's so the verdict knows a stopped mind:
         // a mind asked for work and given none is named on the line and on the beacon, never found by asking.
         let stuck = super::resident_service::judge_residents(EpochMs::now().millis()).await;
+        // The same window closes for working forms' floor on each volume (`topology::working_floor`).
+        if let Some(board) = continuum_kernel::resources::daemon::ResourceDaemon::global() {
+            continuum_kernel::resources::topology::close_working_window(&board);
+        }
         let mut h = self.read();
         h.review_queue = super::review_queue::read().await;
         if let Some(hour) = LAST_HOUR.lock().as_mut() {

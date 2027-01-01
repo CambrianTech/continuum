@@ -51,6 +51,83 @@ async fn each_region_is_a_lease_on_the_fastest_tier_the_board_has_room_on_now() 
     Ok(())
 }
 
+// what this catches: the M5 2027-01-01 08:36Z, forms of 39,898 and 45,888 bytes refused for an hour because the
+// drive's last bytes went to files that never asked. A working form's measured peak is a floor a named file's
+// growth stops short of, a refused form's request counts at once, and the floor is gone a window after the need.
+#[tokio::test]
+async fn working_forms_keep_a_measured_floor_that_named_files_stop_short_of() {
+    const K: usize = 1024;
+    let disk = ResourceKind::Disk(crate::system_resources::volume::Volume::temp());
+    let board = daemon(1 << 20, 64 * K as u64);
+    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let Ok(form) = topology.region(48 * K) else { panic!("test: the volume has room for a form") };
+    drop(form);
+    assert_eq!(granted(&board, disk), 0, "the form is gone");
+    assert!(matches!(topology.create_named(&named.path().join("a"), 32 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the peak is still kept for the next form");
+    let Ok(small) = topology.create_named(&named.path().join("b"), 16 * K) else { panic!("test: room beside the floor") };
+    let Ok(again) = topology.region(48 * K) else { panic!("test: the floor is the form's own") };
+    drop(again);
+    // A form larger than any before it, refused: its request is the floor before anything is granted.
+    assert!(matches!(topology.region(56 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })));
+    drop(small);
+    assert!(matches!(topology.create_named(&named.path().join("c"), 16 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the bytes a named file gave back are the refused form's");
+    let Ok(large) = topology.region(56 * K) else { panic!("test: the refused form finds its room") };
+    drop(large);
+    // Two windows with nothing held: the floor follows the need down.
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "no form needed the volume for a window: it is anyone's");
+}
+
+// what this catches (Codex's review of f5d221d0): a refused form's peak republished lower by the next smaller grant, a
+// volume that only ever refused keeping its floor for good, and a form whose scratch file could not be made left on
+// the count so its floor never falls.
+#[tokio::test]
+async fn a_refused_peak_lasts_its_window_and_nothing_uncounted_outlives_it() {
+    const K: usize = 1024;
+    let board = daemon(1 << 20, 64 * K as u64);
+    let (Ok(dir), Ok(named)) = (tempfile::tempdir(), tempfile::tempdir()) else { panic!("test: two temp dirs") };
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[super::scratch::Scratch::of_test_dir(dir.path())]);
+    let Ok(holds) = topology.create_named(&named.path().join("a"), 16 * K) else { panic!("test: a named file") };
+    assert!(matches!(topology.region(56 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "48 KiB are free");
+    let Ok(smaller) = topology.region(8 * K) else { panic!("test: a smaller form fits") };
+    drop((smaller, holds));
+    assert!(matches!(topology.create_named(&named.path().join("b"), 16 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "the refused 56 KiB are still kept after a smaller grant");
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("c"), 60 * K).is_ok(), "a peak nobody asked for again is gone");
+
+    // A volume that only ever refused closes too, and a form whose scratch file cannot be made is not left counted.
+    let board = daemon(1 << 20, 64 * K as u64);
+    let Ok(gone) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let scratch = super::scratch::Scratch::of_test_dir(gone.path());
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[scratch]);
+    assert!(matches!(topology.region(80 * K), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })));
+    drop(gone);
+    assert!(matches!(topology.region(8 * K), Err(refused) if !matches!(refused, RegionRefusal::NoRoom { .. })), "its directory is gone: the grant had no file to back");
+    close_working_window(&board);
+    close_working_window(&board);
+    assert!(topology.create_named(&named.path().join("d"), 60 * K).is_ok(), "neither the refusal nor the failed mapping holds the volume");
+}
+
+// what this catches (Codex's review of f178cc66): two forms asked before either is granted each see nothing held,
+// so the peak read 32 KiB while 64 KiB were held at once.
+#[tokio::test]
+async fn forms_asked_before_either_is_granted_are_both_in_the_peak() {
+    const K: u64 = 1024;
+    let volume = crate::system_resources::volume::Volume::temp();
+    let board = daemon(1 << 20, 64 * K);
+    let Ok(named) = tempfile::tempdir() else { panic!("test: a temp dir") };
+    let floor = board.working_floor();
+    floor.asking(&board, volume, 32 * K);
+    floor.asking(&board, volume, 32 * K);
+    let (first, second) = (floor.granted(&board, volume, 32 * K), floor.granted(&board, volume, 32 * K));
+    drop((first, second));
+    let topology = Topology::new(Arc::clone(&board), TierKind::Ram, &[]);
+    assert!(matches!(topology.create_named(&named.path().join("a"), 4096), Err(RegionRefusal::NoRoom { tier: TierKind::Flash, .. })), "both forms were held at once: the floor is the whole 64 KiB until its window closes");
+}
+
 // what this catches: the 5090 on 2026-12-14, C: past its line refusing every region 1,238 times
 // (`settle.inference_failed Region(NoRoom)`) while D: had 7.9 TB free. Each volume is its own disk axis:
 // a region's backing goes to the first volume in placement order whose axis has room, and is refused only
