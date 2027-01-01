@@ -1,0 +1,225 @@
+//! A run record: entries one per line, append-only, each naming the one before (spec, "Run record" and "Proof").
+//!
+//! For an entry: take it without `id` and `sig`; those canonical bytes are what is hashed and signed. `id` is their
+//! identity, `sig.value` the Ed25519 signature of them by `sig.key`, `prev` the id of the entry before, and the
+//! first entry has `seq` 0 and `prev` null.
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+use crate::canonical::{canonical, NotCanonical};
+use crate::id::Id;
+use crate::proof::{Alg, Proof, Unpadded};
+use crate::signs::{signed_by, Signs, PUBLIC_KEY_LEN};
+
+/// The last entry of a record: what the next one is chained to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Head {
+    pub seq: u64,
+    pub id: Id,
+}
+
+impl Head {
+    /// The `seq` of the entry that follows `before`: the spec's first entry has `seq` 0.
+    fn following(before: Option<&Head>) -> u64 {
+        match before {
+            None => 0,
+            Some(head) => head.seq + 1,
+        }
+    }
+}
+
+/// A record whose every id, link and signature holds.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Verified {
+    pub head: Head,
+    /// The order and recipe its `opened` entry names: compare them with the documents in hand ([`document`]).
+    pub opened: Opened,
+    /// The key that signed each entry, in order. Whose each is, is the trust file's to say.
+    pub signers: Vec<[u8; PUBLIC_KEY_LEN]>,
+}
+
+/// What a run began on: the `opened` entry's body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Opened {
+    pub order: Id,
+    pub recipe: Id,
+}
+
+/// The record does not hold, at this line (counted from 1; 0 for a record with no lines).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("line {line}: {why}")]
+pub struct Broken {
+    pub line: usize,
+    pub why: Why,
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum Why {
+    #[error("the record has no entries")]
+    Empty,
+    #[error("not one JSON object with an `id` and an ed25519 `sig`")]
+    NotAnEntry,
+    #[error("{0}")]
+    NotCanonical(#[from] NotCanonical),
+    #[error("its id is {computed} and it says {recorded}")]
+    Id { recorded: Id, computed: Id },
+    #[error("no `seq`, `prev` and `kind` of the form the chain needs")]
+    NotChained,
+    #[error("seq {found} where {expected} follows")]
+    Seq { expected: u64, found: u64 },
+    #[error("prev does not name the entry before")]
+    Prev,
+    #[error("the signature is not this key's over this entry")]
+    Signature,
+    #[error("the first entry is not `opened` naming an order and a recipe")]
+    NotOpened,
+}
+
+/// The identity of a JSON document (a recipe, an order, a trust file): the hash of its canonical form.
+pub fn document(json: &[u8]) -> Result<Id, Why> {
+    let value: Value = serde_json::from_slice(json).map_err(|_| Why::NotAnEntry)?;
+    Ok(Id::of(&canonical(&value)?))
+}
+
+/// Checks the whole record from the file alone.
+pub fn verify(record: &str) -> Result<Verified, Broken> {
+    let mut at: Option<(Head, Opened)> = None;
+    let mut signers = Vec::new();
+    for (line, text) in record.split_terminator('\n').enumerate() {
+        let before = at.as_ref().map(|(head, _)| head);
+        let entry = entry(text, before).map_err(|why| Broken { line: line + 1, why })?;
+        signers.push(entry.key);
+        let opened = match (at, entry.opened) {
+            (Some((_, opened)), _) | (None, Some(opened)) => opened,
+            (None, None) => return Err(Broken { line: line + 1, why: Why::NotOpened }),
+        };
+        at = Some((entry.head, opened));
+    }
+    let (head, opened) = at.ok_or(Broken { line: 0, why: Why::Empty })?;
+    Ok(Verified { head, opened, signers })
+}
+
+/// A line as it is written: its proof, and everything else exactly as it was signed.
+#[derive(Deserialize)]
+struct Line {
+    id: Id,
+    sig: Proof,
+    #[serde(flatten)]
+    signed: Map<String, Value>,
+}
+
+/// What the chain reads of an entry. `prev` must be written, as null or an id: an entry without one is not chained.
+#[derive(Deserialize)]
+struct Chained {
+    seq: u64,
+    #[serde(default, deserialize_with = "written")]
+    prev: Option<Option<Id>>,
+    kind: Kind,
+}
+
+fn written<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Option<Id>>, D::Error> {
+    Option::<Id>::deserialize(from).map(Some)
+}
+
+/// The one kind the proof itself acts on. Every other kind, core or open, is the same to the chain.
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+enum Kind {
+    Opened,
+    #[serde(other)]
+    Another,
+}
+
+#[derive(Deserialize)]
+struct Opening {
+    body: Opened,
+}
+
+/// One entry that holds against the one before it.
+#[derive(Debug)]
+pub(crate) struct Held {
+    pub(crate) head: Head,
+    key: [u8; PUBLIC_KEY_LEN],
+    /// What it opened, when it is the first entry.
+    opened: Option<Opened>,
+}
+
+/// One line against the entry before it: the cheap checks first (id, seq, prev), the signature last.
+pub(crate) fn entry(line: &str, before: Option<&Head>) -> Result<Held, Why> {
+    let Line { id: recorded, sig, signed } = serde_json::from_str(line).map_err(|_| Why::NotAnEntry)?;
+    let signed = Value::Object(signed);
+    let bytes = canonical(&signed)?;
+    let computed = Id::of(&bytes);
+    if computed != recorded {
+        return Err(Why::Id { recorded, computed });
+    }
+    let Chained { seq, prev: Some(prev), kind } = Chained::deserialize(&signed).map_err(|_| Why::NotChained)? else { return Err(Why::NotChained) };
+    let expected = Head::following(before);
+    if seq != expected {
+        return Err(Why::Seq { expected, found: seq });
+    }
+    if prev != before.map(|before| before.id) {
+        return Err(Why::Prev);
+    }
+    if !signed_by(&sig.key.0, &bytes, &sig.value.0) {
+        return Err(Why::Signature);
+    }
+    let opened = match (before, kind) {
+        (None, Kind::Opened) => Some(Opening::deserialize(&signed).map_err(|_| Why::NotOpened)?.body),
+        (None, Kind::Another) => return Err(Why::NotOpened),
+        (Some(_), _) => None,
+    };
+    Ok(Held { head: Head { seq, id: computed }, key: sig.key.0, opened })
+}
+
+/// What an identity wants to add to a run: everything of an entry but its place in the chain and its proof.
+#[derive(Debug)]
+pub struct Draft<'a> {
+    pub run: &'a str,
+    /// UTC, as the spec writes times (`2026-12-16T09:00:00Z`). The caller's clock: this crate has none.
+    pub at: &'a str,
+    pub by: &'a str,
+    pub kind: &'a str,
+    pub body: Map<String, Value>,
+}
+
+/// An entry as it is signed: the spec's fields, in no particular order (the canonical form orders them).
+#[derive(Serialize)]
+struct Unsigned<'a> {
+    #[serde(rename = "forge-alloy")]
+    spec: &'static str,
+    is: &'static str,
+    run: &'a str,
+    seq: u64,
+    prev: Option<Id>,
+    at: &'a str,
+    by: &'a str,
+    kind: &'a str,
+    body: Map<String, Value>,
+}
+
+#[derive(Serialize)]
+struct Proved<'a> {
+    #[serde(flatten)]
+    entry: &'a Unsigned<'a>,
+    id: Id,
+    sig: Proof,
+}
+
+/// The next entry of a run after `head` (`None` opens it), signed by `signer`: its line for the record, and the
+/// record's new head. The line is written canonically, id and proof included.
+pub fn next(head: Option<&Head>, draft: Draft<'_>, signer: &dyn Signs) -> Result<(String, Head), NotCanonical> {
+    let seq = Head::following(head);
+    let entry = Unsigned { spec: "1", is: "entry", run: draft.run, seq, prev: head.map(|head| head.id), at: draft.at, by: draft.by, kind: draft.kind, body: draft.body };
+    let signed = canonical(&as_value(&entry)?)?;
+    let id = Id::of(&signed);
+    let sig = Proof { alg: Alg::Ed25519, key: Unpadded(signer.key()), value: Unpadded(signer.sign(&signed)) };
+    let line = canonical(&as_value(&Proved { entry: &entry, id, sig })?)?;
+    let line = String::from_utf8(line).map_err(|why| NotCanonical::Write(why.to_string()))?; // cold: canonical JSON is UTF-8
+    Ok((line, Head { seq, id }))
+}
+
+fn as_value(entry: &impl Serialize) -> Result<Value, NotCanonical> {
+    serde_json::to_value(entry).map_err(|why| NotCanonical::Write(why.to_string())) // cold: one entry being written; these types do not fail to serialize
+}

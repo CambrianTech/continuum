@@ -1,0 +1,15 @@
+[package]
+name = "continuum-workspec"
+version = "0.1.0"
+edition = "2021"
+license.workspace = true
+publish = false
+description = "The work spec's proof part (CambrianTech/forge-alloy, spec/formats.md): canonical form, entry identity, signatures and the chain of a run record. The spec is documents; this crate is how continuum reads and writes them. A leaf: no runtime, no store, no keys of its own."
+
+[dependencies]
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }

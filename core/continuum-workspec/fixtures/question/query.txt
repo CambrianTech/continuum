@@ -1,0 +1,1 @@
+count orders shipped on 2026-12-15; count those shipped after promised_date

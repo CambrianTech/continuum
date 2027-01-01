@@ -1,0 +1,16 @@
+{
+  "forge-alloy": "1",
+  "is": "order",
+  "order": "question-2026-12-15-late-orders",
+  "recipe": "question",
+  "recipe_id": "sha256:cd338fccf95627cbdd0ef5aac547e4b615b30620844abe913071e1eef32cfc4b",
+  "fill": {
+    "subject": "orders",
+    "span": "15 December 2026",
+    "question": "What share of orders shipped late?"
+  },
+  "reader": {
+    "knows": "the business, not the records",
+    "wants": "the short answer first"
+  }
+}
