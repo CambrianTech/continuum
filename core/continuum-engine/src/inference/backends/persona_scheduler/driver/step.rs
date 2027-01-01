@@ -177,8 +177,9 @@ impl Driver<'_, '_> {
         Ok(rewound?)
     }
 
-    /// Checkpoint the active mind at `end` tokens held: at a boundary into her checkpoint's buffers, or as a rung on her
-    /// ladder. A refused take keeps none, so a later act restarts instead of rewinding to a stale one; a refused rung
+    /// Checkpoint the active mind at `end` tokens held: at a boundary of her turn, or as a rung on her ladder. Either
+    /// way her recurrent rows are taken into an extent of her own slab (UNIFIED-PAGING "A kept point is a block"). A
+    /// refused take changes nothing she keeps: the point it would have replaced still rewinds her. A refused rung
     /// ends this turn's rungs (Codex on 9d3c458026: an unmeasured take read as due at every chunk, so a failing capture
     /// would be retried in the serving path at every step). Every attempt's cost is hers, paced or not.
     pub(super) fn keep_checkpoint(&mut self, turn: &mut Turn, keep: Keep, end: usize) -> Result<(), TurnError> {
@@ -187,39 +188,30 @@ impl Driver<'_, '_> {
         // a view end this turn prefilled past is its own, withdrawn if it goes unanswered; one where it started (a follow's
         // seam) she had already answered, and stays hers
         let advances = matches!(keep, Keep::At(Boundary::View)) && end > turn.spent.reused && history.view_end().is_none_or(|current| current < end);
-        let buffer = match keep {
-            Keep::At(kind) => history.capture_buffer(kind, end),
-            Keep::Rung => llama::PersonaCheckpoint::new(),
-        };
-        let kept = match buffer {
+        let kept = match llama::PersonaCheckpoint::new() {
             None => {
                 continuum_base::probe!(class = "persona.engine.checkpoint_allocation_failed", persona = %turn.id.0,
                     expected_end = end as u64, "native checkpoint buffer allocation failed");
                 false
             }
             Some(mut blocks) => {
-                // A rung's take seals into her slab (card ef91d28c): its recurrent rows lie committed in one extent of
-                // it, the point is a header plus that extent, and no ~63 MiB owned buffer per rung is ever allocated —
-                // what parked minds' 85 whole copies cost on the M5 goes with the take itself. A boundary's take stays
-                // warm in its reusable buffer: an extent cannot cross a stop yet (a restored point needs a header-
-                // carrying handle the fork does not offer; asked of Fable), and her boundaries are what every act
-                // rewinds to — they cross stops as their files, exactly as ever.
-                let taken = if matches!(keep, Keep::Rung) {
-                    self.engine.checkpoint_active_into(&mut blocks)
-                } else {
-                    self.engine.checkpoint_active(&mut blocks).map(|pos| (pos, continuum_persona_llama::KeptTake::Ordinary))
-                };
+                // Every take seals into her slab (cards ef91d28c, 27fa2c58): its recurrent rows lie committed in one
+                // extent of it and the point is a header plus that extent, so no owned ~63 MiB buffer exists per point
+                // and a stop hands her points over with her slab's rename instead of writing each one out (the M5,
+                // 2027-01-01: 230 boundary points written whole, 15 GB of a 232 s stop). The handle is new each take:
+                // the point this one replaces stands until this one is kept.
+                let taken = self.engine.checkpoint_active_into(&mut blocks);
                 match taken {
                     Ok((pos, taken)) if pos as usize + 1 == end => {
                         let took = taking.elapsed();
-                        // A sequence that decoded nothing (Stateless) or a context without recurrent rows (Ordinary —
-                        // every boundary take here) keeps its handle warm; only a rung's Rows seals.
+                        // A sequence that decoded nothing (Stateless) or a context without recurrent rows (Ordinary)
+                        // has no rows to seal: its handle is the whole point.
                         let body = match taken {
                             continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, pending: None }, // a fresh take was taken under this core's hands: nothing to prove
                             continuum_persona_llama::KeptTake::Stateless | continuum_persona_llama::KeptTake::Ordinary => super::history::CheckpointBody::Warm(blocks),
                         };
                         self.record(|her| match keep {
-                            Keep::At(kind) => her.tokens.save(kind, body, end, &turn.basis),
+                            Keep::At(kind) => her.tokens.keep_at(kind, body, end, &turn.basis),
                             Keep::Rung => her.tokens.save_rung(body, end, &turn.basis),
                         })?;
                         self.record(|her| her.tokens.took_checkpoint(took))?;
