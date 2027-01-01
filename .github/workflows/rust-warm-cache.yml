@@ -72,6 +72,12 @@ jobs:
           path: warm.jsonl
           if-no-files-found: ignore
           retention-days: 1
+      - name: Save the engine's native compiler cache
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/native-cc
+          key: ${{ steps.setup.outputs.native-cache-key }}
+
       - name: Save the shared target cache
         uses: actions/cache/save@v4
         with:

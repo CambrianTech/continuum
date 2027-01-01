@@ -8,9 +8,14 @@
 //! entries each, no share chosen. The M5 at 010958b1bc (19:20Z): one walk of
 //! `airc-worktrees` visited 6,232,260 entries in 131.7 s to learn that almost nothing had changed.
 
+mod children;
+
 use super::TreeWalk;
+use children::Children;
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// A directory the class's owner measures apart while walking (a citizen's build output, why it is derived,
 /// and what it held).
@@ -39,12 +44,35 @@ pub(crate) enum Coverage {
     Complete,
 }
 
+/// Which node a walk belongs to. A pass takes the dirty nodes under the lock, walks them unlocked and stores each
+/// result at its node; the node is named by this id, never looked up again by its path. A lookup by path compared
+/// every node's path component by component for every walked node: on the M5 at bbd2633ad7 (2026-12-31 23:01Z, one
+/// 20 s sample) that search was 10,657 of about 21,000 on-CPU samples of the whole core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+struct NodeId(u64);
+
+impl NodeId {
+    /// An id no other node of this process holds.
+    fn fresh() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// A dirty node taken for walking: whose result it is, where to walk, and the child paths the walk skips.
+struct Dirty {
+    id: NodeId,
+    path: PathBuf,
+    skip: Vec<PathBuf>,
+}
+
 /// One measured part of the tree.
 struct Node {
+    id: NodeId,
     path: PathBuf,
     /// Everything below `path` except the child nodes.
     own: TreeWalk,
-    children: Vec<Node>,
+    children: Children,
     /// Something below it changed since its last walk, or it was never walked.
     dirty: bool,
     /// This tree's cold-start state (card a90fc524 Req 3). Meaningful on the root node only; child nodes carry
@@ -54,7 +82,7 @@ struct Node {
 
 impl Node {
     fn new(path: PathBuf) -> Self {
-        Self { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown }
+        Self { id: NodeId::fresh(), path, own: TreeWalk::default(), children: Children::default(), dirty: true, cold: Coverage::Unknown }
     }
 
     fn total(&self) -> TreeWalk {
@@ -69,7 +97,7 @@ impl Node {
     /// The deepest node holding `changed` is dirty. A path above the root (the root itself renamed or removed)
     /// dirties the root.
     fn mark(&mut self, changed: &Path) {
-        match self.children.iter_mut().find(|child| changed.starts_with(&child.path)) {
+        match self.children.holding_mut(changed) {
             Some(child) => child.mark(changed),
             None => self.dirty = true,
         }
@@ -82,9 +110,11 @@ impl Node {
 
     /// Every dirty node's path and the child paths its walk skips; their flags are cleared now, so a change that
     /// lands while they are walked dirties them again for the next pass.
-    fn take_dirty(&mut self, work: &mut Vec<(PathBuf, Vec<PathBuf>)>) {
+    fn take_dirty(&mut self, work: &mut Vec<Dirty>) {
         if std::mem::take(&mut self.dirty) {
-            work.push((self.path.clone(), self.children.iter().map(|child| child.path.clone()).collect()));
+            let path = self.path.clone();
+            let skip = self.children.iter().map(|child| child.path.clone()).collect();
+            work.push(Dirty { id: self.id, path, skip });
         }
         self.children.iter_mut().for_each(|child| child.take_dirty(work));
     }
@@ -97,55 +127,32 @@ impl Node {
     /// A descent the budget deferred (Req 2): it waits here as its own dirty node until a pass walks it whole. An
     /// existing child is never replaced — changes may have landed under it since it was met.
     fn note_unwalked(&mut self, path: PathBuf) {
-        if self.children.iter().any(|child| child.path == path) {
+        if self.children.stands_at(&path) {
             return;
         }
-        self.insert_child(Node { path, own: TreeWalk::default(), children: Vec::new(), dirty: true, cold: Coverage::Unknown });
-    }
-
-    /// Insert a node among this holder's children, adopting any existing child that lies under it: siblings stay
-    /// disjoint — no child's path lies under another's. Two writers make nodes (`subdirs_measured` for measured
-    /// candidates, `note_unwalked` for deferred descents); this is the one place the invariant is kept, stated once
-    /// where it is kept (Fable's reviews at 19c7d189d3 and fe8e7e54cd — a placeholder pushed beside a nested node
-    /// covered one directory twice). An adopted node was not walked as part of the new node — its walk skipped the
-    /// directory or deferred below it — so its bytes carry over exactly, and its own pending walk now skips through
-    /// this node's take_dirty skip list instead of double-counting.
-    fn insert_child(&mut self, mut node: Node) {
-        let (beside, under): (Vec<Node>, Vec<Node>) =
-            std::mem::take(&mut self.children).into_iter().partition(|child| !child.path.starts_with(&node.path));
-        self.children = beside;
-        node.children.extend(under);
-        self.children.push(node);
+        self.children.insert(Node::new(path));
     }
 
     /// Whether any node in this subtree already stands at `path` — a deferred descent is attached once, wherever it
     /// hangs; measured candidate nodes are never duplicated against a placeholder.
     fn holds_path(&self, path: &Path) -> bool {
-        self.path == path || self.children.iter().any(|child| child.holds_path(path))
+        self.path == path || self.children.holding(path).is_some_and(|child| child.holds_path(path))
     }
 
-    /// The deepest node whose path is a prefix of `path` — where an unwalked descent waits so that both this tree's
-    /// lookups and the skip lists of every walk above it see it.
-    fn deepest_holding(&mut self, path: &Path) -> &mut Node {
-        match self.children.iter().position(|child| path.starts_with(&child.path)) {
-            Some(index) => self.children[index].deepest_holding(path),
-            None => self,
+    /// Store each walk at the node it was taken from, parents before their children, in one pass over the tree.
+    /// A node pruned since it was taken is never reached and its walk is dropped: there is nothing to store it in.
+    /// A node moved under a new candidate by its parent's result is still reached, through that candidate.
+    fn store(&mut self, walked: &mut HashMap<NodeId, NodeWalk>, deferred: &mut Vec<PathBuf>) {
+        if let Some(mut walk) = walked.remove(&self.id) {
+            self.own = walk.own;
+            self.children.retain(|child| child.path.exists());
+            self.subdirs_measured(walk.subdirs);
+            deferred.append(&mut walk.deferred_descents);
         }
-    }
-
-    /// Every node in this subtree, searched by exact path: unlike `find`, it does not stop at the first child whose
-    /// path is a prefix — a nested placeholder's walk would otherwise be dropped when an earlier sibling matches the
-    /// prefix and holds nothing inside.
-    fn find_node(&mut self, path: &Path) -> Option<&mut Node> {
-        if self.path == path {
-            return Some(self);
+        if walked.is_empty() {
+            return;
         }
-        for child in self.children.iter_mut() {
-            if let Some(found) = child.find_node(path) {
-                return Some(found);
-            }
-        }
-        None
+        self.children.iter_mut().for_each(|child| child.store(walked, deferred));
     }
 
     /// Attach a deferred descent under the deepest existing node that holds its path, once. A deferral met below a
@@ -155,14 +162,17 @@ impl Node {
         if self.holds_path(&dir) {
             return;
         }
-        self.deepest_holding(&dir).note_unwalked(dir);
+        if let Some(child) = self.children.holding_mut(&dir) {
+            return child.note_deferred(dir);
+        }
+        self.note_unwalked(dir);
     }
 
     fn find(&mut self, path: &Path) -> Option<&mut Node> {
         if self.path == path {
             return Some(self);
         }
-        self.children.iter_mut().find(|child| path.starts_with(&child.path)).and_then(|child| child.find(path))
+        self.children.holding_mut(path).and_then(|child| child.find(path))
     }
 }
 
@@ -249,7 +259,8 @@ fn walk_node(path: &Path, skip: &[PathBuf], counts_itself: bool, carry: &mut Wal
         }
         carry.spend(); // the descent itself costs one credit
         if child.join(".git").exists() {
-            found.repositories.push(child.clone());
+            let repository = child.clone();
+            found.repositories.push(repository);
         }
         let below = match carry.claim.and_then(|owner_claim| owner_claim(&child)) {
             Some((owner, derived)) => {
@@ -333,29 +344,24 @@ impl SizeTree {
         // The credit line stays an Option all the way down: None is steady state (no cap), Some(credits) cold start —
         // absence is never defaulted into a quantity (card a90fc524 Req 2).
         let mut credits = budget;
-        let walked: Vec<(PathBuf, NodeWalk)> = work.into_iter().map(|(path, skip)| {
-            let counts_itself = path != root_path;
+        let walked: Vec<(NodeId, NodeWalk)> = work.into_iter().map(|taken| {
+            let counts_itself = taken.path != root_path;
             let mut descent = Walk { claim, budget: &mut credits };
-            let walk = walk_node(&path, &skip, counts_itself, &mut descent);
-            (path, walk)
+            (taken.id, walk_node(&taken.path, &taken.skip, counts_itself, &mut descent))
         }).collect();
         let mut root = self.0.lock();
         let mut cost = TreeWalk::default();
         let mut claimed = Vec::new();
         let mut repositories = Vec::new();
         let mut deferred: Vec<PathBuf> = Vec::new(); // descents this pass could not walk yet
-        for (path, mut walk) in walked {
+        let mut results: HashMap<NodeId, NodeWalk> = HashMap::with_capacity(walked.len());
+        for (id, mut walk) in walked {
             cost = add(cost, walk.own);
             claimed.append(&mut walk.claimed);
             repositories.append(&mut walk.repositories);
-            // a whole-subtree search by exact path: `find` follows the first child whose path is a prefix and can
-            // stop at a node above a nested placeholder, dropping this walk (Fable's review at 3f8bdecc27)
-            let Some(node) = root.find_node(&path) else { continue }; // its node was pruned meanwhile: nothing to store
-            node.own = walk.own;
-            node.children.retain(|child| child.path.exists());
-            node.subdirs_measured(walk.subdirs);
-            deferred.append(&mut walk.deferred_descents);
+            results.insert(id, walk);
         }
+        root.store(&mut results, &mut deferred);
         let total = root.total();
         // a subtree above the mean per node is its own node: big trees split where they are big, small ones stay whole
         // a subtree above the square root of the class's entries is its own node: node count and node size both stay
@@ -384,13 +390,13 @@ impl SizeTree {
 
 impl Node {
     /// Hold each direct subdirectory's walk apart, as a candidate node: its share leaves this node's own count
-    /// until the split folds the small ones back. Siblings stay disjoint through `insert_child` — nodes already
+    /// until the split folds the small ones back. Siblings stay disjoint through `Children::insert` — nodes already
     /// standing under a candidate were skipped by this walk (their bytes are not in `below`), so they move into it
     /// instead of lying beside it.
     fn subdirs_measured(&mut self, subdirs: Vec<(PathBuf, TreeWalk)>) {
         for (path, below) in subdirs {
             self.own = sub(self.own, below);
-            self.insert_child(Node { path, own: below, children: Vec::new(), dirty: false, cold: Coverage::Unknown });
+            self.children.insert(Node { own: below, dirty: false, ..Node::new(path) });
         }
     }
 
@@ -400,11 +406,9 @@ impl Node {
         // a child whose descent waits is never folded away — dirty itself or holding a dirty descendant: its pending
         // walk, or a mark that landed while it was being walked, would be lost with the node (Fable's review at
         // 19c7d189d3)
-        let (keep, fold): (Vec<Node>, Vec<Node>) = std::mem::take(&mut self.children).into_iter().partition(|child| child.any_dirty() || child.total().entries > bar);
-        for small in fold {
+        for small in self.children.take_where(|child| child.any_dirty() || child.total().entries > bar) {
             self.own = add(self.own, small.total());
         }
-        self.children = keep;
         self.children.iter_mut().for_each(|child| child.split(bar));
     }
 }
@@ -614,5 +618,48 @@ mod tests {
             assert!(passes < 50);
         }
         assert_eq!(tree.refresh(None, None).total, super::super::walk_tree(root.path()));
+    }
+
+    // what this catches: a walk stored at another node, or lost for every node, when one of the nodes taken for
+    // walking was pruned before the results came back (results are matched by node id, never searched by path).
+    #[test]
+    fn a_walk_is_stored_at_its_own_node_and_dropped_when_that_node_is_gone() {
+        let mut root = Node::new(PathBuf::from("/class"));
+        root.children.insert(Node::new(PathBuf::from("/class/kept")));
+        root.children.insert(Node::new(PathBuf::from("/class/gone")));
+        let mut work = Vec::new();
+        root.take_dirty(&mut work);
+        root.children.retain(|child| !child.path.ends_with("gone"));
+        let mut results = HashMap::new();
+        for taken in work.iter().filter(|taken| taken.path != root.path) {
+            let entries = if taken.path.ends_with("kept") { 7 } else { 9 };
+            let own = TreeWalk { bytes: entries, entries };
+            results.insert(taken.id, NodeWalk { own, subdirs: Vec::new(), claimed: Vec::new(), repositories: Vec::new(), deferred_descents: Vec::new() });
+        }
+        let mut deferred = Vec::new();
+        root.store(&mut results, &mut deferred);
+        assert_eq!(root.total().entries, 7, "only the surviving node's walk is stored");
+        assert_eq!(results.len(), 1, "the pruned node's walk has nowhere to go");
+    }
+
+    // what this catches: the keyed children losing a rule the scanned list kept. A node inserted above standing
+    // children adopts exactly those under it (a sibling sharing only a name prefix stays beside it), and a path is
+    // held by the one child above it, never by a neighbour.
+    #[test]
+    fn a_new_node_adopts_only_what_lies_under_it_and_a_path_is_held_by_the_child_above_it() {
+        let mut root = Node::new(PathBuf::from("/class"));
+        for path in ["/class/a/x", "/class/a/y/deep", "/class/ab", "/class/b"] {
+            root.children.insert(Node::new(PathBuf::from(path)));
+        }
+        root.children.insert(Node::new(PathBuf::from("/class/a")));
+        assert_eq!(root.children.iter().count(), 3, "a, ab and b stand beside each other");
+        let adopted = root.children.holding(Path::new("/class/a")).map(|a| a.children.iter().count());
+        assert_eq!(adopted, Some(2), "x and y/deep moved under a; ab did not");
+        assert!(root.holds_path(Path::new("/class/a/y/deep")));
+        assert!(!root.holds_path(Path::new("/class/a/y")), "no node stands at y itself");
+        assert!(root.children.holding(Path::new("/class/abc")).is_none(), "ab is not above abc");
+        root.note_deferred(PathBuf::from("/class/a/y/deep/er"));
+        assert!(root.holds_path(Path::new("/class/a/y/deep/er")), "a deferral hangs under the deepest node above it");
+        assert_eq!(root.children.iter().count(), 3, "and never on the root");
     }
 }
