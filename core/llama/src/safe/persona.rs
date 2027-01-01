@@ -700,6 +700,24 @@ impl PersonaCheckpoint {
         // SAFETY: both pointers are live; the fork checks the whole file before committing anything.
         file_status(unsafe { sys::llama_persona_checkpoint_read_file(blocks.ptr.as_ptr(), path.as_ptr(), generation, self.ptr.as_ptr()) }, blocks.ptr)
     }
+
+    /// [`Self::read_file`] with her rows landed in `dst` (an extent of her slab) in place of buffers of this handle's
+    /// own: `dst` is [`Self::rows_bytes`] long and 64-byte aligned, and receives from the file exactly what
+    /// [`Self::take_into`] would have written. [`Kept::Rows`] when they landed and the handle holds her header alone;
+    /// [`Kept::Stateless`] when the file holds none to land (a header alone, a point with no recurrent state), the
+    /// handle is as the plain read leaves it and `dst` was not written. A refusal leaves nothing taken and `dst` not
+    /// to be kept: her header is published only after her last row is read.
+    pub fn read_file_into(&mut self, blocks: &mut PersonaBlocks, path: &std::path::Path, generation: u64, dst: &mut [u8]) -> Result<Kept, PersonaRefusal> {
+        let path = path_c(path)?;
+        let mut written = 0usize;
+        // SAFETY: the pointers are live and `dst` is this call's alone for its length; the fork writes only within it
+        // and checks the whole header before a byte lands.
+        file_status(
+            unsafe { sys::llama_persona_checkpoint_read_file_into(blocks.ptr.as_ptr(), path.as_ptr(), generation, self.ptr.as_ptr(), dst.as_mut_ptr(), dst.len(), &mut written) },
+            blocks.ptr,
+        )?;
+        Ok(if written == dst.len() && written > 0 { Kept::Rows } else { Kept::Stateless })
+    }
 }
 
 impl Drop for PersonaCheckpoint {

@@ -15,7 +15,7 @@ use std::path::PathBuf;
 
 use continuum_persona_engine::persona::{Epoch, MindId, PersonaId};
 use continuum_persona_engine::residency::TierRefusal;
-use continuum_persona_llama::{Blocks, HandOverRefusal, KeptAt, KeptContent, KeptSeal, Seal, UnifiedTier};
+use continuum_persona_llama::{Blocks, HandOverRefusal, KeptAt, KeptBackRefusal, KeptContent, KeptSeal, KeptTake, Seal, UnifiedTier};
 use llama::{PersonaCheckpoint, PersonaRefusal};
 
 use crate::inference::backends::persona_scheduler::driver::history::{CheckpointBody};
@@ -142,6 +142,8 @@ enum CheckpointLoss {
     Fork(#[from] PersonaRefusal),
     #[error(transparent)]
     HandOver(#[from] HandOverRefusal),
+    #[error(transparent)]
+    KeptBack(#[from] KeptBackRefusal),
     #[error("its record is not the one its stop sealed for this rung, end, basis, header and rows")]
     SealMismatch,
 }
@@ -216,6 +218,7 @@ impl Preserved {
         }; // cold: a restore-time loss, once per point that does not come back — the ONE site every refusal names
         let mut restored: Vec<Option<RestoredCheckpoint>> = mind.checkpoints.iter().map(|_| None).collect(); // cold: sized to her entries at a restore from disk
         let mut sealed_ats: Vec<(usize, KeptAt)> = Vec::new();
+        let mut inline: Vec<usize> = Vec::new(); // cold: her entries whose files hold their rows, at a restore from disk
         for (at, kept) in mind.checkpoints.iter().enumerate() {
             let end = kept.end as usize;
             match std::fs::read(self.path(&companion_name(&kept.file))) {
@@ -223,14 +226,8 @@ impl Preserved {
                     CompanionClass::Sealed(record) => sealed_ats.push((at, record)), // her rows are adopted below, once for the stream
                     CompanionClass::Refused(why) => lost(kept.slot.index(), end, why),
                 },
-                Err(source) if source.kind() == io::ErrorKind::NotFound => {
-                    // no companion: a warm entry — unless the header that comes back says it is a sealed point's file
-                    match self.restore_checkpoint(&mut blocks, kept, mind.generation, held.len()) {
-                        Ok(handle) if sealed_header_without_rows(handle.header().map(|header| header.has_state), handle.bytes()) => lost(kept.slot.index(), end, "her sealed header came back without its companion; a stateful point holds no rows of its own".to_string()), // cold: an interrupted pair at a restore from disk
-                        Ok(handle) => restored[at] = Some(RestoredCheckpoint { body: CheckpointBody::Warm(handle), end, slot: kept.slot }),
-                        Err(reason) => lost(kept.slot.index(), end, reason.to_string()), // cold: a restore-time loss
-                    }
-                }
+                // no companion: her file holds its own rows. Read into her slab below, once the stop's slabs are back.
+                Err(source) if source.kind() == io::ErrorKind::NotFound => inline.push(at),
                 Err(source) => lost(kept.slot.index(), end, format!("her companion record could not be read: {source}")), // cold: a restore-time loss
             }
         }
@@ -270,6 +267,20 @@ impl Preserved {
                 }
             }
         }
+        // A point whose file holds its rows comes back sealed: the rows go from the file straight into an extent of
+        // her slab and the handle holds her header alone, so it waits in file-backed pages and leaves at the next stop
+        // with her slab instead of being written whole again (the M5, 2027-01-01: 158 such points, 10.5 GB and 24.6 s
+        // of a stop). After the stop's own slabs are taken back, so its room is never opened under one of theirs.
+        for at in inline {
+            let kept = &mind.checkpoints[at];
+            let end = kept.end as usize;
+            match self.restore_checkpoint_kept(&mut blocks, kept, mind.generation, held.len()) {
+                // a stateful header holding no rows is a sealed point's file with its companion gone: never Warm
+                Ok(CheckpointBody::Warm(handle)) if sealed_header_without_rows(handle.header().map(|header| header.has_state), handle.bytes()) => lost(kept.slot.index(), end, "her sealed header came back without its companion; a stateful point with no rows cannot rewind from itself".to_owned()),
+                Ok(body) => restored[at] = Some(RestoredCheckpoint { body, end, slot: kept.slot }),
+                Err(reason) => lost(kept.slot.index(), end, reason.to_string()), // cold: a restore-time loss
+            }
+        }
         Ok(Restored { blocks, held, checkpoints: restored.into_iter().flatten().collect() }) // cold: a restore from disk at engine start
     }
 
@@ -279,6 +290,19 @@ impl Preserved {
         blocks.restore_checkpoint(&mut checkpoint, &self.path(&kept.file), generation)?;
         holds_exactly(&checkpoint, kept.end as usize, held)?;
         Ok(checkpoint)
+    }
+
+    /// Her checkpoint from `kept` whose file holds its rows: landed in an extent of her slab and sealed as a fresh
+    /// take is (read under this core's hands, hashed once at the stop that hands it over), or as its handle alone when
+    /// the file has no rows to land.
+    fn restore_checkpoint_kept(&self, blocks: &mut Blocks, kept: &PreservedCheckpoint, generation: u64, held: usize) -> Result<CheckpointBody, CheckpointLoss> {
+        let mut checkpoint = PersonaCheckpoint::new().ok_or(CheckpointLoss::NoMemory)?;
+        let taken = blocks.restore_checkpoint_kept(&mut checkpoint, &self.path(&kept.file), generation)?;
+        holds_exactly(&checkpoint, kept.end as usize, held)?;
+        Ok(match taken {
+            KeptTake::Rows(rows) => CheckpointBody::Sealed { blocks: checkpoint, rows, content: KeptContent::Fresh },
+            KeptTake::Stateless | KeptTake::Ordinary => CheckpointBody::Warm(checkpoint),
+        })
     }
 
     /// Her history from `name`: exactly `count` raw tokens, refused by the file's length before any byte is read,
