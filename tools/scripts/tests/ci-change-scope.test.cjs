@@ -376,3 +376,17 @@ test('a dependency cycle beside a route to the engine still restores, in either 
     assert.deepEqual([got.a, got.b, got.c], [true, true, false], order.join());
   }
 });
+
+// what this catches: every canary push paying for a Windows build (billed double), a pull request or
+// main push treated as the saver, or a lockfile change that leaves labelled pull requests compiling cold.
+test('only a canary push that changes a cache input seeds the Windows cache', () => {
+  const { windowsSeedLegs, WINDOWS_LEGS } = require('../ci-change-scope.cjs');
+  const canary = { eventName: 'push', ref: 'refs/heads/canary' };
+  const lock = [{ filename: 'core/continuum-kernel/src/lib.rs' }, { filename: 'Cargo.lock' }];
+  const seeded = windowsSeedLegs(lock, canary);
+  assert.ok(seeded.length > 0 && seeded.every(leg => WINDOWS_LEGS.includes(leg)));
+  assert.deepEqual(windowsSeedLegs([{ filename: 'core/continuum-kernel/src/lib.rs' }], canary), []);
+  assert.deepEqual(windowsSeedLegs(lock, { eventName: 'pull_request', ref: 'refs/pull/1/merge' }), []);
+  assert.deepEqual(windowsSeedLegs(lock, { eventName: 'push', ref: 'refs/heads/main' }), []);
+  assert.deepEqual(windowsSeedLegs(null, canary), []);
+});
