@@ -1,7 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const path = require('node:path');
-const { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS } = require('../ci-change-scope.cjs');
+const { selectChecks, readWorkspace, readPolicy, deriveCrates, publishedBinaries, TESTED_CRATES, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET } = require('../ci-change-scope.cjs');
 const ALL = { crates: TESTED_CRATES, cli: true };
 const NONE = { crates: [], cli: false };
 const select = (...paths) => {
@@ -355,4 +355,12 @@ test('a new crate selects only itself, and only a provable addition narrows', ()
   assert.deepEqual(every({ filename: 'Cargo.lock' }), TESTED_CRATES, 'a lock diff too large to carry its patch');
   assert.deepEqual(select(files, 'push'), TESTED_CRATES, 'after a merge every crate runs');
   assert.equal(selectChecks(leafPR.map(f => f.filename === 'Cargo.toml' ? withEntry : f), proof).publication, false, 'and the binaries skip a leaf crate with its path entry');
+});
+
+// what this catches: a crate job above the engine building cold (the 24 minute core job of #6789),
+// or a crate below it paying to unpack a cache its one-minute build never needed.
+test('the crates whose build reaches the engine restore the shared target cache, the others build cold', () => {
+  assert.deepEqual(Object.keys(RESTORES_TARGET), TESTED_CRATES);
+  for (const above of ['continuum-core', 'continuum-engine', 'continuum-mind', 'continuum-persona-llama']) assert.equal(RESTORES_TARGET[above], true, above);
+  for (const below of ['continuum-kernel', 'continuum-base', 'continuum-store']) assert.equal(RESTORES_TARGET[below], false, below);
 });

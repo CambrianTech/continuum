@@ -49,7 +49,6 @@ runs:
           cargo test --locked -p continuum-core --bin continuum --profile dev-fast --features "$core_features" --no-run --message-format=json
         node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
         du -sh "$CARGO_TARGET_DIR"
-        node tools/scripts/ci-cargo-freshness.cjs prune-own-crates warm.jsonl
         # The engine's native build trees were most of what was left (26 of 35 GB on 2027-01-01: four
         # feature sets at 6.5 GB each). A later job links their static libraries; the object files those
         # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
@@ -137,4 +136,4 @@ runs:
         features=$(node -p 'require("./tools/scripts/ci-change-scope.cjs").TEST_FEATURES["continuum-genome"]')
         start=$SECONDS
         cargo test --locked -p continuum-genome --lib --profile dev-fast --features "$features" --no-run
-        echo "::notice title=crate job on the pruned cache::continuum-genome's tests built in $((SECONDS - start)) s"
+        echo "::notice title=crate job on the cache::continuum-genome's tests built in $((SECONDS - start)) s"

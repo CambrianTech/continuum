@@ -24,6 +24,7 @@ jobs:
       crates: ${{ steps.select.outputs.crates }}
       features: ${{ steps.select.outputs.features }}
       lib_tests: ${{ steps.select.outputs.lib_tests }}
+      restores_target: ${{ steps.select.outputs.restores_target }}
       cli: ${{ steps.select.outputs.cli }}
       bins: ${{ steps.select.outputs.bins }}
       examples: ${{ steps.select.outputs.examples }}
@@ -34,7 +35,7 @@ jobs:
         id: select
         with:
           script: |
-            const { selectChecks, readWorkspace, TEST_FEATURES, LIB_TESTS } = require('./tools/scripts/ci-change-scope.cjs');
+            const { selectChecks, readWorkspace, TEST_FEATURES, LIB_TESTS, RESTORES_TARGET } = require('./tools/scripts/ci-change-scope.cjs');
             let selection = selectChecks(null);
             try {
               let files;
@@ -63,6 +64,7 @@ jobs:
             core.setOutput('crates', JSON.stringify(selection.crates));
             core.setOutput('features', JSON.stringify(TEST_FEATURES));
             core.setOutput('lib_tests', JSON.stringify(LIB_TESTS));
+            core.setOutput('restores_target', JSON.stringify(RESTORES_TARGET));
             core.setOutput('cli', String(selection.cli));
             core.setOutput('bins', JSON.stringify(selection.bins));
             core.setOutput('examples', JSON.stringify(selection.examples));
@@ -98,6 +100,10 @@ jobs:
           submodules: recursive
 
       - uses: ./.github/actions/rust-ci-setup
+        with:
+          # The crates above the engine take the shared target cache; one below it builds cold (the
+          # selector's restoresTarget says why).
+          restore-target: ${{ fromJSON(needs.changes.outputs.restores_target)[matrix.crate] }}
 
       # Integration targets, not part of --lib, in one invocation sharing one build: the signed-grant
       # loop, and the engine log relay as the real `continuum-core-server --log-relay` binary
@@ -295,6 +301,10 @@ jobs:
           submodules: recursive
 
       - uses: ./.github/actions/rust-ci-setup
+        with:
+          # The crates above the engine take the shared target cache; one below it builds cold (the
+          # selector's restoresTarget says why).
+          restore-target: ${{ fromJSON(needs.changes.outputs.restores_target)[matrix.crate] }}
 
       # Phase 3 locks (CLAUDE.md), on every crate, alone (--no-deps: its dependencies' lints are
       # their own crate's job). Two kinds of lint run here:

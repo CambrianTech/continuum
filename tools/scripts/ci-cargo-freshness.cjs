@@ -21,12 +21,12 @@
 // cached. A crate job only runs when that crate or a dependency changed, so its test binary is
 // always rebuilt; caching it only made every restore slower.
 //
-// `prune-own-crates` deletes what rustc compiled from this repository's own crates, and keeps
-// every third-party crate and every build script's output (the engine's native build). The whole
-// target dir was 12,256,983,763 bytes compressed (warm run 53065897814, 2027-01-01 02:28Z) against
-// a 10 GB repository allowance: the save evicted every other cache and then itself, so no job
-// restored anything (three of three PR jobs checked that day). What is left fits, and a crate
-// job compiles our crates, which it did anyway, on top of dependencies it no longer builds.
+// Our own crates stay in the cache: a job then compiles the crates a pull request changed and their
+// dependents, nothing else. They were dropped while the whole target dir was 12,256,983,763 bytes
+// compressed (warm run 53065897814, 2027-01-01 02:28Z) against a 10 GB repository allowance; with
+// the test executables and the engine's native object files gone it is 2.27 GB without them (run
+// 53107910508), and our crates add 4.27 GB before compression. The warming job's budget step
+// refuses a save that does not fit.
 
 const fs = require('node:fs');
 const path = require('node:path');
@@ -168,16 +168,6 @@ function testExecutables(jsonl) {
     .map(msg => msg.executable))];
 }
 
-// Files rustc wrote for a crate whose manifest is under `root`: this repository's own crates. A
-// build script is left in place: deleting it would rerun it, and the engine's is the native build.
-function ownArtifacts(jsonl, root) {
-  const inside = path.resolve(root) + path.sep;
-  return [...new Set(artifacts(jsonl)
-    .filter(msg => typeof msg.manifest_path === 'string' && msg.manifest_path.startsWith(inside))
-    .filter(msg => !(msg.target?.kind ?? []).includes('custom-build'))
-    .flatMap(msg => [...(msg.filenames ?? []), ...(typeof msg.executable === 'string' ? [msg.executable] : [])]))];
-}
-
 // Deletes what `named` reads out of each build stream; reports the count and the bytes.
 function prune(files, named, what, log = console.log) {
   let count = 0; let bytes = 0;
@@ -189,7 +179,6 @@ function prune(files, named, what, log = console.log) {
 }
 
 const pruneTestExecutables = (files, log) => prune(files, testExecutables, 'test executables', log);
-const pruneOwnArtifacts = (files, root, log) => prune(files, jsonl => ownArtifacts(jsonl, root), 'artifacts of our own crates', log);
 
 if (require.main === module) {
   const [command, ...args] = process.argv.slice(2);
@@ -202,14 +191,11 @@ if (require.main === module) {
       crateDirs: readWorkspace(root).crates.map(c => c.dir) });
   } else if (command === 'prune-test-executables') {
     pruneTestExecutables(args);
-  } else if (command === 'prune-own-crates') {
-    pruneOwnArtifacts(args, '.');
   } else {
     console.error('usage: ci-cargo-freshness.cjs settle --prefix P --matched-key K [--root DIR]\n'
-      + '       ci-cargo-freshness.cjs prune-test-executables build.jsonl...\n'
-      + '       ci-cargo-freshness.cjs prune-own-crates build.jsonl...');
+      + '       ci-cargo-freshness.cjs prune-test-executables build.jsonl...');
     process.exit(2);
   }
 }
 
-module.exports = { SETTLED, cacheCommit, parseNameStatus, plan, settle, testExecutables, ownArtifacts, pruneTestExecutables, pruneOwnArtifacts };
+module.exports = { SETTLED, cacheCommit, parseNameStatus, plan, settle, testExecutables, pruneTestExecutables };
