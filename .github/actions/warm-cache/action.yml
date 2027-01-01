@@ -44,6 +44,12 @@ runs:
         node tools/scripts/ci-cargo-freshness.cjs prune-test-executables warm.jsonl
         du -sh "$CARGO_TARGET_DIR"
         node tools/scripts/ci-cargo-freshness.cjs prune-own-crates warm.jsonl
+        # The engine's native build trees were most of what was left (26 of 35 GB on 2027-01-01: four
+        # feature sets at 6.5 GB each). A later job links their static libraries; the object files those
+        # were archived from are never read again, and the compiler cache rebuilds them if a build script reruns.
+        objects=$(find "$CARGO_TARGET_DIR"/*/build/llama-*/out -type f \( -name '*.o' -o -name '*.obj' \) -print -delete | wc -l)
+        echo "Pruned $objects object files of the engine's native builds."
+        du -sm "$CARGO_TARGET_DIR"/*/build/llama-*/out/* | sort -rn | head -8
         du -sh "$CARGO_TARGET_DIR" ~/.cargo/registry ~/.cargo/git ~/.cache/native-cc
         # What is left, by place and by kind of file: where the next gigabyte to drop is.
         du -sm "$CARGO_TARGET_DIR"/*/* | sort -rn | head -12
