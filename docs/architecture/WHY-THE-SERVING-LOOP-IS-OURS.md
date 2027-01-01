@@ -40,7 +40,7 @@ return from disk hit the reset path and re-prefilled from token zero.
 | First request after the restore, our fork with the checkpoint sidecar | `cache_n 1317` of 1321, 163 ms |
 | On the live serve after the deploy | `restore_verdict: reuses`, `after_restore_cache_n 620/624` |
 
-**The fix is 73 lines in `tools/server/server-context.cpp`** (CambrianTech/llama.cpp #2): the
+**The fix is 73 lines in `tools/server/server-context.cpp`** (CambrianTech/sage #2): the
 checkpoints ride in a sidecar beside the slot state and come back with it. There is no API
 parameter for this. A Python client of llama-server, vLLM, SGLang or Ollama cannot ask for it;
 the state that matters is not exposed. Owning the fork is what made the register file real.

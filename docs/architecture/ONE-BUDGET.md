@@ -409,7 +409,7 @@ work, plus it's less code and easier"; "it lets you do really advanced predictio
 (or world models) are entirely under the same systems"; "You can then prioritize both caching and collapsing,
 expansion, in the flexbox or any of your memory constraints."
 
-**What the engine holds, by its own report** (fork `resident_state`, CambrianTech/llama.cpp#91, read live on the M5
+**What the engine holds, by its own report** (fork `resident_state`, CambrianTech/sage#91, read live on the M5
 2026-11-03 12:51Z, Qwen3.6-35B-A3B at 2 x 128,768): target weights 20.69 GB, target KV and recurrent state 2.14 GB
 (8,317 B/token as one figure; it is two holders, below), one compute graph 1.87 GB, the draft model 3.15 GB, the projector 0.90 GB, one checkpoint 94.6 MB
 (x 32 per slot at today's `--ctx-checkpoints` = 3.0 GB per mind). Before #91 the plan saw only the first three and
