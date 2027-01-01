@@ -417,7 +417,7 @@ fn run() -> Result<(), String> {
         let differs = after2.iter().zip(&control).position(|(a, b)| a != b);
         return Err(format!("next-token continuity broken in the two-places act: first difference at token {differs:?}"));
     }
-    let refused_clause = if seal_refused_checked { ", another place's seal was tried and refused" } else { String::new() };
+    let refused_clause = if seal_refused_checked { ", another place's seal was tried and refused" } else { "" };
     println!(
         "checkpoint_handoff[two-places]: View+Settled share end {e_end}, Learned+Rung share end {f_end} | {} .ckp files named by end and place through the production helper (under the old naming each shared end was one file: {old_way}), {} sealed extent(s) crossed digest-bound to their slot{} | all four headers restored where they were taken{refused_clause}, and she resumed with {} tokens equal the control's",
         on_disk,
