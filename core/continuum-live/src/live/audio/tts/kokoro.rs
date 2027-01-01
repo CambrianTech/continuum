@@ -374,6 +374,9 @@ impl TextToSpeech for KokoroTTS {
             return Err(TTSError::ModelNotLoaded(format!("Kokoro's model ({}) is not on this node yet", KOKORO_MODEL.place)));
         };
 
+        // A voice that cannot phonemize cannot speak: say so at the start, naming the program, not at her first line.
+        Self::phonemize("a")?;
+
         // Its voices are the files beside the catalogued one.
         let voice = KOKORO_VOICE_AF.path().map_err(no_home)?;
         let Some(voices_dir) = voice.parent().map(PathBuf::from) else {

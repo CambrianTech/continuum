@@ -134,6 +134,15 @@ never looked at. Still to do: hearing and the VAD through the source (slice 2, w
 `ProvisionPlan`. The tokenizer's and speaker's digests were measured on files the old script fetched, not
 read from the host's listing: the first live fetch is their check.
 
+**What a fresh clone gets, with no step by hand** (2027-01-01). A voice has two kinds of parts and each has one owner:
+
+| Part | Owner | How it arrives |
+|---|---|---|
+| Kokoro's model, tokenizer and speaker (three pinned files) | `live/audio/voice_catalog.rs`, projected by `provisioning::VoiceSource` | `modules/floor_fetch.rs` fetches the absent ones into `~/.continuum/genome/models/kokoro-82m`, verifies each sha256 and length, then starts the speech engine; no restart, no command, no working directory involved |
+| `espeak-ng`, the phonemizer Kokoro calls | `tools/scripts/install-manifest.toml`, module `espeak-ng` | `tools/scripts/install.sh` installs it (Homebrew, apt); the three core runtime images carry it; the Windows row is still owed |
+
+A node without the phonemizer says so when the adapter starts ("Failed to run espeak-ng", in the adapter's start line), never at a resident's first line. `ESPEAK_NG_BIN` names the program when it is not on the service's `PATH`. Measured on the M5 (build a92cc19691, service working directory `~/.continuum`, which is not the repository): first tick 04:39:42Z named the three files as lacking, second tick 04:41:45Z placed all three (`provisioning.fetched`, no error), the adapter was serving at 04:41:47Z (`provisioning.voice started=true`).
+
 
 **Measured, 2026-12-28.** No node of ours can speak. At boot each of the three logs the same lines
 (the M5 14:22:31Z on canary d90e9b6257, the Intel Mac 15:04:42Z, the 5090 14:30:47Z): `kokoro`,

@@ -225,7 +225,8 @@ install_system_deps() {
     macos)
       preflight_check_build_tools
       # Homebrew packages
-      for pkg in jq git; do
+      # espeak-ng: the phonemizer a resident's voice calls (install-manifest.toml, module espeak-ng)
+      for pkg in jq git espeak-ng; do
         if ! command -v "$pkg" &>/dev/null; then
           echo -e "  Installing $pkg..."
           brew install "$pkg"
@@ -258,6 +259,7 @@ install_system_deps() {
       command -v jq &>/dev/null || needed+=("jq")
       command -v curl &>/dev/null || needed+=("curl")
       command -v git &>/dev/null || needed+=("git")
+      command -v espeak-ng &>/dev/null || needed+=("espeak-ng")  # the phonemizer a resident's voice calls
       # Python3 (may be missing on minimal images)
       command -v python3 &>/dev/null || needed+=("python3")
       # Python venv support
