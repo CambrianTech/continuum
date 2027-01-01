@@ -44,7 +44,7 @@ pub(in crate::unified_tier) fn on(dir: &Path, regions: Arc<dyn Regions>) -> io::
 /// She runs on a copy-on-write clone of every file (the M5, 2026-12-17 14:17Z: five minds' files, moved by the core
 /// before and 51.7 GB in all, went with its directory, and ~892k tokens were prefilled again).
 #[derive(Debug)]
-pub(super) struct Clones;
+pub(in crate::unified_tier) struct Clones;
 
 impl Takeover for Clones {
     fn open(&self, kept: &Path, live: &Path, _to: Use) -> Result<KvFile, TakeoverRefusal> {
@@ -58,8 +58,8 @@ impl Takeover for Clones {
 /// is copied and the stop's file is not opened. A file that is only read is mapped where it lies and copied nowhere.
 /// This replaces the move both kinds of file used to make, after which a core that died took her last generation
 /// along (Codex on #6797, 2027-01-01).
-pub(super) struct Granted {
-    pub(super) regions: Arc<dyn Regions>,
+pub(in crate::unified_tier) struct Granted {
+    pub(in crate::unified_tier) regions: Arc<dyn Regions>,
 }
 
 impl Debug for Granted {
