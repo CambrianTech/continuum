@@ -46,6 +46,18 @@ Not shown by this: noisy or overlapping speech, real microphones, long clips, st
 stream path does not admit `qwen3a`), who trained the audio projection and on what, and any of it inside
 our own engine path. Seven clips is a smoke test, not a quality number.
 
+**Provenance of that projector (read 2027-01-01).** Repository `LibraryofCelsus/Qwen4-35B-A3B-Omni-Input-mmproj`
+at revision `d5b5b3bd4bfcce00d819faee50875f4fd19c2754` (last modified 2026-12-30), Apache-2.0 on the card and in
+the file. Sight: all 334 tensors of the upstream F16 vision projector (`unsloth/Qwen4-35B-A3B-GGUF`
+`mmproj-F16.gguf`, sha256 `3805de49141d2695d7d399ec67766b9f9d9b5f7b00050c1f3e78b3793be77ac6`) are in it byte for
+byte, so it cannot see differently at F16. Hearing: 522 audio-encoder tensors and 4 projection tensors
+(`mm.a.mlp.1`, `mm.a.mlp.2`) are the whole addition. The card names the audio tower's origin
+(Qwen3-Omni-30B-A3B-Instruct, Apache-2.0) and says its author trained the encoder and the projection further;
+it publishes no training data and no recipe. **That lineage is not reproducible, so this file is a proof that
+the shape works, not yet the artifact a node adopts.** Adoption needs either the author's recipe or our own
+projection trained on the forge over the upstream audio tower, compared against this one on a paired and
+shuffled set. Any design budgets the measured peak of +2.8 GB beside the residents' workspaces.
+
 Order: hear, then each other, then the learned voice, then the body. The end state past this table is
 unchanged: speech and hearing in her own forward pass ("Native audio IN the mind").
 
