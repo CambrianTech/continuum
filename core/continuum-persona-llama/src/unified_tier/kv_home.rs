@@ -222,7 +222,7 @@ mod tests {
         let kept = root.path().join("kept");
         let unbounded = granted(Arc::new(Pages(TierKind::Ram)));
         let first = home(root.path(), "first", &unbounded);
-        let (mut hers, bytes, len) = KvMemory::mapped(mind, first.file(mind), 4 * MAPPING_GRANULE).expect("mapped");
+        let (mut hers, bytes, len) = KvMemory::mapped(mind, first.file(mind), 1024 * MAPPING_GRANULE).expect("mapped"); // large enough that the drive keeps its untouched part as a hole (APFS reported a 256 KiB file as written end to end)
         write(bytes, 1);
         assert!(hers.hand_over(&kept).expect("handed over"));
         let written = continuum_blocks::MappedRegion::written_bytes(&kept, len).expect("what the drive holds") as usize;
