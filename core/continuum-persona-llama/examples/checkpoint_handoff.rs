@@ -43,7 +43,10 @@ fn arg(args: &[String], i: usize, what: &str) -> Result<usize, String> {
 }
 
 /// A manifest row's one field: what it names, when it is missing or not a number.
-fn field<T: std::str::FromStr>(text: Option<&str>, what: &str) -> Result<T, String> {
+fn field<T: std::str::FromStr>(text: Option<&str>, what: &str) -> Result<T, String>
+where
+    <T as std::str::FromStr>::Err: std::fmt::Display,
+{
     text.ok_or(format!("a manifest row without {what}"))?.parse().map_err(|e| format!("{what}: {e}"))
 }
 
@@ -221,9 +224,12 @@ fn run() -> Result<(), String> {
 
     let ladder = MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) };
     let (gen2, basis) = (0x5ace_u64, "gene:ladder-example"); // this stop's generation; the value her seals bind
-                                                                 // The places as the engine issues them (CheckpointSlot::index in driver/history.rs): View 0, Learned 2, Settled
-                                                                 // 4, Rung 5 — declaration order, once issued never renumbered.
-    const (VIEW, LEARNED, SETTLED, RUNG): (u32, u32, u32, u32) = (0, 2, 4, 5);
+    // The places as the engine issues them (CheckpointSlot::index in driver/history.rs): View 0, Learned 2, Settled
+    // 4, Rung 5 — declaration order, once issued never renumbered.
+    const VIEW: u32 = 0;
+    const LEARNED: u32 = 2;
+    const SETTLED: u32 = 4;
+    const RUNG: u32 = 5;
     let ladder_dir = preserved.join("ladder");
     std::fs::create_dir_all(&ladder_dir).map_err(|e| e.to_string())?;
     let (ladder_record, ladder_kv) = (preserved.join("ladder.cpb"), preserved.join("ladder.kv"));
@@ -263,7 +269,7 @@ fn run() -> Result<(), String> {
         // boundary's ordinary take and the Rung's sealed take at that one end.
         let at_e = Cursor { pos: Pos::ZERO.advanced(e_end as usize + 1).map_err(|e| e.to_string())?, last: 0 };
         let at = prefill(&mut tier, ladder, &old_tail, at_e)?;
-        let at = decode(&mut tier, ladder, 1, at)?;
+        decode(&mut tier, ladder, 1, at)?;
         let f_end = tier.checkpoint(ladder, &mut cp_learned).map_err(|e| e.to_string())?;
         let (rung_end, rung_take) = tier.checkpoint_into(ladder, &mut cp_rung, &mut blocks).map_err(|e| e.to_string())?;
         if rung_end != f_end {
@@ -357,8 +363,8 @@ fn run() -> Result<(), String> {
         if !ladder_dir.join(&file).exists() {
             return Err(format!("manifest row {} names {file}, which is not on disk", n + 1));
         }
-        let digest = unhex(field(fields.next(), "digest")?)?;
-        kept_ats.push(KeptAt { slot, end, slab: field(fields.next(), "slab")?, slab_bytes: field(fields.next(), "slab_bytes")?, place: Place { at: field(fields.next(), "place.at")?, len: field(fields.next(), "place.len")? }, digest });
+        let digest_text: String = field(fields.next(), "digest")?;
+        kept_ats.push(KeptAt { slot, end, slab: field(fields.next(), "slab")?, slab_bytes: field(fields.next(), "slab_bytes")?, place: Place { at: field(fields.next(), "place.at")?, len: field(fields.next(), "place.len")? }, digest: unhex(&digest_text)? });
     }
 
     // The extents back into a fresh stream of her own, each verified under the seal its place was handed over
