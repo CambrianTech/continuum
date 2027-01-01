@@ -308,7 +308,7 @@ impl Preserved {
         for LeavingCheckpoint { end, slot, body } in checkpoints {
             match body {
                 CheckpointBody::Warm(warm) => {
-                    let file = generation.checkpoint(persona, end);
+                    let file = generation.checkpoint(persona, end, slot);
                     let writing = std::time::Instant::now();
                     cost.warm_attempted += 1;
                     let written = holds_exactly(&warm, end, held.len()).and_then(|()| blocks.hand_over_checkpoint(&warm, &self.path(&file), generation_number).map_err(CheckpointLoss::from));
@@ -324,7 +324,7 @@ impl Preserved {
                 // A restored point's proof travels with its extent but is stale once she surrenders it: the next
                 // stop's handover recomputes the digest under this generation's seal, and `..` drops what remains.
                 CheckpointBody::Sealed { blocks: warm, rows, .. } => {
-                    let file = generation.checkpoint(persona, end);
+                    let file = generation.checkpoint(persona, end, slot);
                     let heading = std::time::Instant::now();
                     cost.sealed_attempted += 1;
                     let written = holds_exactly(&warm, end, held.len())
@@ -349,7 +349,7 @@ impl Preserved {
         let pairing = std::time::Instant::now();
         for at in handed.kept {
             let Some(slot) = CheckpointSlot::from_index(at.slot) else { continue }; // a number we did not issue is not ours — cold: never today
-            let file = generation.checkpoint(persona, at.end as usize);
+            let file = generation.checkpoint(persona, at.end as usize, slot);
             match continuum_host::durable::write_replace(&self.path(&companion_name(&file)), &companion_bytes(&at)) {
                 Ok(()) => {
                     cost.sealed_crossed += 1;

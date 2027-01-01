@@ -605,6 +605,10 @@ of those same blocks:
       reusable take buffer (`capture_buffer`) is deleted. Owed after deploy: the per-kind split of
       `persona.engine.checkpoints_preserved` on the next stop (warm crossed should read 0 for a recurrent context),
       and the count of points lost as `Outlived`.
+      A point's file is named by its end and its place (`Generation::checkpoint`): two places can hold one end,
+      and named by end alone they were one header file and one companion, which a sealed pair cannot share.
+      History keeps at most one point per end today (a resume cuts to where it starts and every later take is at
+      a greater end), but nothing enforced it, so the name no longer depends on it.
   - *The capture API* (amended 2026-12-20 after reading `preserve/mind_files.rs`, the stop's call in
     `driver/intake.rs` and the fork's `persona_check_checkpoint_rows` / `persona_commit_checkpoint_rows`; Aiko's three
     corrections and Codex's answers are in it). Three pieces, each the diff over what exists:
