@@ -451,7 +451,9 @@ mod tests {
         let Some(bytes) = companion_bytes(&at) else { panic!("test: a record of this layout is written") }; // expect: the record her stop would have written
         assert_eq!(companion_record(&bytes), Some(at), "both digests read back as written");
         // a stop of the first layout wrote one digest: it reads back as that layout's, and nothing writes it again
-        let first: Vec<u8> = 1u32.to_le_bytes().iter().chain(&bytes[4..44]).chain(&[5; 32]).copied().collect();
+        let mut first = [5u8; 76];
+        first[..4].copy_from_slice(&1u32.to_le_bytes());
+        first[4..44].copy_from_slice(&bytes[4..44]);
         let old = companion_record(&first);
         assert_eq!(old, Some(KeptAt { seal: KeptSeal::First([5; 32]), ..at }));
         assert_eq!(old.as_ref().and_then(companion_bytes), None);

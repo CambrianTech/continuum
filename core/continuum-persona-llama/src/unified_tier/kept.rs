@@ -608,8 +608,8 @@ mod tests {
     // was proved is sealed unread and proves again; rows altered in the file are refused at that rewind too.
     #[test]
     fn a_claim_carried_across_two_stops_is_never_blessed_until_its_bytes_prove_it() {
-        let dirs: Vec<tempfile::TempDir> = (0..5).map(|_| tempfile::tempdir().expect("a directory")).collect();
-        let [live, left, next, left_again, last] = dirs.as_slice() else { panic!("test: five directories") };
+        let dirs: [tempfile::TempDir; 5] = std::array::from_fn(|_| tempfile::tempdir().expect("a directory"));
+        let [live, left, next, left_again, last] = &dirs;
         let mut hers = stream(mapped(live.path()));
         let mind = hers.mind;
         let seal = |generation: u64, slot: u32, end: u64| Seal { generation, mind, slot, end, basis: "gene:1.0", header: header_of(mind, end as i32 - 1) };
