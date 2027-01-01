@@ -123,7 +123,17 @@ pub fn checkout_path_for(peer: &Uuid, card: &airc_lib::WorkCard) -> Option<PathB
             root.is_dir().then_some(root)
         };
     }
-    airc_lib::work_worktree::worktree_path_for(card.card_id).filter(|p| checkout_present(p))
+    per_card_worktree(card.card_id.as_uuid())
+}
+
+/// The per-card worktree from a claim record's card id ALONE — the same answer as
+/// [`checkout_path_for`]'s non-benchmark branch, for callers holding only an id (a held-claim
+/// read at boot, before any board fetch; card a83f3ad1). A benchmark card resolves `None`
+/// here rather than guess its title's instance: it has no per-card worktree to vouch from,
+/// and guessing one would be inventing evidence.
+pub(crate) fn per_card_worktree(card_id: Uuid) -> Option<PathBuf> {
+    airc_lib::work_worktree::worktree_path_for(airc_work::WorkCardId::from_uuid(card_id))
+        .filter(|p| checkout_present(p))
 }
 
 /// A clone directory is not a checkout until Git has populated its index.

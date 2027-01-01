@@ -55,6 +55,19 @@ pub fn touch(persona_id: Uuid, now_ms: u64) {
     }
 }
 
+/// Stamp from disk evidence at boot (card a83f3ad1, gap B of 1fc73f18): what her
+/// checkouts still know about work the process she just died had been doing. The caller
+/// computes it — one bounded HEAD-commit read per recorded held claim, keeping only commits
+/// inside one lease-length of boot ([`crate::persona::bootstrap_grace`]; a lifecycle stamp in
+/// disguise would be exactly what this module exists to prevent). Lands only if nothing has
+/// stamped her yet in this process: an already-stamped pulse means she is thinking here now,
+/// and that reading beats disk evidence.
+pub fn touch_from_evidence(persona_id: Uuid, ts_ms: u64) {
+    if let Ok(mut map) = pulse().lock() {
+        map.entry(persona_id).or_insert(ts_ms);
+    }
+}
+
 /// Whether her COGNITION LOOP is running right now: a different fact from recent work.
 /// A resting citizen has a live loop and no recent turn; a citizen whose loop exited has
 /// neither, yet her airc runtime kept beaconing "ready" every minute (Kimi after the 5090
