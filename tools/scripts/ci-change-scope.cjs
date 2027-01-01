@@ -209,17 +209,14 @@ function deriveCrates(workspace, policy) {
   // and all but one of the others 3.7 or less. What a restore costs a job is not measured yet (no
   // job has restored one since the cache outgrew the allowance); until the first pull request after
   // this lands reports it, a crate below the engine keeps the cold build whose time is known.
-  const byDir = new Map(workspace.crates.map(c => [c.dir, c]));
-  const reached = new Map();
-  const reachesEngine = dir => {
-    if (reached.has(dir)) return reached.get(dir);
-    reached.set(dir, false); // a cycle adds nothing
-    const crate = byDir.get(dir);
-    const found = !!crate && (crate.name === 'llama' || crate.deps.some(reachesEngine));
-    reached.set(dir, found);
-    return found;
-  };
-  const restoresTarget = Object.fromEntries(tested.map(name => [name, reachesEngine(members.find(c => c.name === name).dir)]));
+  // Grown from the engine outward to a fixed point, so a cycle in the graph (a dev-dependency can
+  // close one) cannot make the answer depend on the order crates are visited in (Codex on #6785).
+  const aboveEngine = new Set(workspace.crates.filter(c => c.name === 'llama').map(c => c.dir));
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const c of workspace.crates) if (!aboveEngine.has(c.dir) && c.deps.some(dep => aboveEngine.has(dep))) { aboveEngine.add(c.dir); grew = true; }
+  }
+  const restoresTarget = Object.fromEntries(tested.map(name => [name, aboveEngine.has(members.find(c => c.name === name).dir)]));
   // What the warnings ratchet counts: both spellings, since rustc reports the underscore form.
   const warned = tested.filter(name => !policy.warnings_uncounted.includes(name));
   // The per-file ratchets audit (by directory) every tested crate but the unaudited: the split

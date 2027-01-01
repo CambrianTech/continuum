@@ -364,3 +364,15 @@ test('the crates whose build reaches the engine restore the shared target cache,
   for (const above of ['continuum-core', 'continuum-engine', 'continuum-mind', 'continuum-persona-llama']) assert.equal(RESTORES_TARGET[above], true, above);
   for (const below of ['continuum-kernel', 'continuum-base', 'continuum-store']) assert.equal(RESTORES_TARGET[below], false, below);
 });
+
+// what this catches: a crate's answer depending on visit order when the graph has a cycle (two
+// crates naming each other, one of them also naming the engine).
+test('a dependency cycle beside a route to the engine still restores, in either order', () => {
+  const crate = (name, deps) => ({ name, dir: `core/${name}`, deps: deps.map(d => `core/${d}`), features: [], bins: [], examples: [] });
+  const policy = { ...readPolicy(path.resolve(__dirname, '../../..')), untested: [], longest_first: [], own_lib_test_step: [], warnings_uncounted: [], unaudited: [], split_prefixed: [] };
+  for (const order of [['a', 'b'], ['b', 'a']]) {
+    const crates = [crate('llama', []), ...order.map(name => crate(name, name === 'a' ? ['b'] : ['a', 'llama'])), crate('c', [])];
+    const got = deriveCrates({ crates }, policy).restoresTarget;
+    assert.deepEqual([got.a, got.b, got.c], [true, true, false], order.join());
+  }
+});
