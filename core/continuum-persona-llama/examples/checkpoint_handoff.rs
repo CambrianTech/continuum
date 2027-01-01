@@ -301,7 +301,7 @@ fn run() -> Result<(), String> {
         // write leaves its extent to drop with this arm, and no pair is interrupted.
         let mut leaving = Vec::new();
         let mut header_only = 0usize;
-        for (cp, take, end, slot) in [(&cp_settled, settled_take, e_end, SETTLED), (&cp_rung, rung_take, f_end, RUNG)] {
+        for (cp, take, end, slot) in [(&cp_settled, settled_take, e_end, CheckpointSlot::Settled), (&cp_rung, rung_take, f_end, CheckpointSlot::Rung)] {
             let sealed = match take {
                 KeptTake::Rows(rows) => Some((rows, cp.header().ok_or("a sealed place without a header")?)),
                 // A sequence that decoded nothing holds no rows (her point is a header rewinding from zero
@@ -311,7 +311,7 @@ fn run() -> Result<(), String> {
             };
             blocks.hand_over_checkpoint(cp, &ladder_dir.join(ckp_name(end, slot)), gen2).map_err(|e| e.to_string())?;
             match sealed {
-                Some((rows, header)) => leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot, end: u64::from(end), basis, header }, rows }),
+                Some((rows, header)) => leaving.push(Leaving { seal: Seal { generation: gen2, mind: ladder, slot: slot.index(), end: u64::from(end), basis, header }, rows }),
                 None => header_only += 1,
             }
         }
@@ -322,11 +322,16 @@ fn run() -> Result<(), String> {
             return Err(format!("a place of the shared ends did not cross the stop: {}", handed.lost.iter().map(|lost| lost.why.to_string()).collect::<Vec<_>>().join("; ")));
         }
         let crossed = handed.kept.len();
+        // Codex on #6794: every sealed place ends kept-as-extent or header-only — a sum short of two is a silent loss.
+        if crossed + header_only != 2 {
+            return Err(format!("{crossed} extents crossed and {header_only} held no rows: the two sealed places were not fully accounted for"));
+        }
         // The manifest the stop would publish: every crossed extent with the file its end and place name — a
         // round trip through disk skips no filename here.
         let mut manifest = String::new();
         for at in &handed.kept {
-            manifest.push_str(&format!("{} {} {} {} {} {} {} {}\n", at.slot, at.end, ckp_name(at.end as u32, at.slot), at.slab, at.slab_bytes, at.place.at, at.place.len, hex_of(&at.digest)));
+            let place = CheckpointSlot::from_index(at.slot).ok_or(format!("a kept point names place {}, which is not one of ours", at.slot))?;
+            manifest.push_str(&format!("{} {} {} {} {} {} {} {}\n", at.slot, at.end, ckp_name(at.end as u32, place), at.slab, at.slab_bytes, at.place.at, at.place.len, hex_of(&at.digest)));
         }
         continuum_host::durable::write_replace(&ladder_dir.join("manifest.txt"), manifest.as_bytes()).map_err(|e| e.to_string())?;
         let in_kv2 = blocks.hand_over(&ladder_record, &ladder_kv, gen2).map_err(|e| e.to_string())?;
@@ -350,10 +355,10 @@ fn run() -> Result<(), String> {
     let mut cp_settled2 = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
     let mut cp_learned2 = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
     let mut cp_rung2 = PersonaCheckpoint::new().ok_or("no memory for a checkpoint")?;
-    restore_place(&mut blocks, &mut cp_view2, &ladder_dir, ckp_name(e_end, VIEW), gen2, e_end)?;
-    restore_place(&mut blocks, &mut cp_settled2, &ladder_dir, ckp_name(e_end, SETTLED), gen2, e_end)?;
-    restore_place(&mut blocks, &mut cp_learned2, &ladder_dir, ckp_name(f_end, LEARNED), gen2, f_end)?;
-    restore_place(&mut blocks, &mut cp_rung2, &ladder_dir, ckp_name(f_end, RUNG), gen2, f_end)?;
+    restore_place(&mut blocks, &mut cp_view2, &ladder_dir, ckp_name(e_end, CheckpointSlot::View), gen2, e_end)?;
+    restore_place(&mut blocks, &mut cp_settled2, &ladder_dir, ckp_name(e_end, CheckpointSlot::Settled), gen2, e_end)?;
+    restore_place(&mut blocks, &mut cp_learned2, &ladder_dir, ckp_name(f_end, CheckpointSlot::Learned), gen2, f_end)?;
+    restore_place(&mut blocks, &mut cp_rung2, &ladder_dir, ckp_name(f_end, CheckpointSlot::Rung), gen2, f_end)?;
 
     // The manifest back off disk: every crossed extent with the filename its record names, each name checked to
     // be the one its end and place issue — and present.
@@ -363,7 +368,8 @@ fn run() -> Result<(), String> {
         let mut fields = line.split_whitespace();
         let (slot, end) = (field(fields.next(), "slot")?, field(fields.next(), "end")?);
         let file = fields.next().ok_or(format!("manifest row {}: no filename", n + 1))?.to_owned();
-        if file != ckp_name(end as u32, slot) {
+        let place = CheckpointSlot::from_index(slot).ok_or(format!("manifest row {} names place {}, which is not one of ours", n + 1, slot))?;
+        if file != ckp_name(end as u32, place) {
             return Err(format!("manifest row {} names {file}, which is not the name end {end} place {slot} issues", n + 1));
         }
         if !ladder_dir.join(&file).exists() {
@@ -382,11 +388,14 @@ fn run() -> Result<(), String> {
     if taken.points.len() != crossed {
         return Err(format!("{} of {} handed-over extents came back", taken.points.len(), crossed));
     }
+    // Codex on #6794: the refusal below is claimed only when a negative check actually ran — with every extent
+    // header-only (crossed == 0) none did, and this line must not speak for it.
+    let mut seal_refused_checked = false;
     for restored in &taken.points {
-        let header = match restored.at.slot {
-            SETTLED => cp_settled2.header().ok_or("a restored place without a header")?,
-            RUNG => cp_rung2.header().ok_or("a restored place without a header")?,
-            other => return Err(format!("an extent crossed for slot {other}, a place this act never sealed")),
+        let header = match CheckpointSlot::from_index(restored.at.slot) {
+            Some(CheckpointSlot::Settled) => cp_settled2.header().ok_or("a restored place without a header")?,
+            Some(CheckpointSlot::Rung) => cp_rung2.header().ok_or("a restored place without a header")?,
+            _ => return Err(format!("an extent crossed for slot {}, a place this act never sealed", restored.at.slot)),
         };
         let own = Seal { generation: gen2, mind: ladder, slot: restored.at.slot, end: restored.at.end, basis, header };
         if !restored.sealed_by(&own) {
@@ -396,6 +405,7 @@ fn run() -> Result<(), String> {
         if restored.sealed_by(&elsewhere) {
             return Err(format!("the rows of slot {} verified under another place's seal — the digest does not carry the place", restored.at.slot));
         }
+        seal_refused_checked = true; // the negative check ran for this extent, and the other place's seal did NOT verify it
     }
 
     // She resumes from her restored View@E exactly as the control does: the tail, never her view.
@@ -407,8 +417,9 @@ fn run() -> Result<(), String> {
         let differs = after2.iter().zip(&control).position(|(a, b)| a != b);
         return Err(format!("next-token continuity broken in the two-places act: first difference at token {differs:?}"));
     }
+    let refused_clause = if seal_refused_checked { ", another place's seal was tried and refused" } else { String::new() };
     println!(
-        "checkpoint_handoff[two-places]: View+Settled share end {e_end}, Learned+Rung share end {f_end} | {} .ckp files named by end and place (under the old naming each shared end was one file: {old_way}), {} sealed extent(s) crossed digest-bound to their slot{} | all four headers restored where they were taken, another place's seal refused, and she resumed with {} tokens equal the control's",
+        "checkpoint_handoff[two-places]: View+Settled share end {e_end}, Learned+Rung share end {f_end} | {} .ckp files named by end and place through the production helper (under the old naming each shared end was one file: {old_way}), {} sealed extent(s) crossed digest-bound to their slot{} | all four headers restored where they were taken{refused_clause}, and she resumed with {} tokens equal the control's",
         on_disk,
         crossed,
         if header_only > 0 { format!(" ({header_only} of them held no recurrent rows and crossed as headers alone)") } else { String::new() },
