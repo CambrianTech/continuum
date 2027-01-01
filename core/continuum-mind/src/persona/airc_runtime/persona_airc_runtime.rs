@@ -255,14 +255,20 @@ impl PersonaAircRuntime {
                 // What her disk still knows about work THIS process died mid-doing: each
                 // recorded held claim's checkout read for its OWN commits past the anchor,
                 // off the async thread. An untouched fresh branch vouches nothing (ce8b9074).
-                let stamped_at = tokio::task::spawn_blocking(move || {
-                    let times = crate::persona::bootstrap_grace::held_claim_commit_times(&claims);
-                    crate::persona::bootstrap_grace::grace_stamp(
-                        &times,
-                        EpochMs::now().millis(),
-                        crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
-                    )
-                })
+                // The evidence read is bounded blocking IO: it rides the crate's one shared
+                // blocking worker rather than adding its own spawn site — no new worker, and the
+                // outside-sage count stays where base left it (card a83f3ad1, send-back on 7371c3ca).
+                let stamped_at = crate::modules::cognition::on_blocking_worker(
+                    "held-claim commit evidence",
+                    move || {
+                        let times = crate::persona::bootstrap_grace::held_claim_commit_times(&claims);
+                        crate::persona::bootstrap_grace::grace_stamp(
+                            &times,
+                            EpochMs::now().millis(),
+                            crate::cognition::card_facts::DEFAULT_CLAIM_TTL_MS,
+                        )
+                    },
+                )
                 .await
                 .ok()
                 .flatten(); // a check that never ran vouches nothing — exactly the unstamped posture

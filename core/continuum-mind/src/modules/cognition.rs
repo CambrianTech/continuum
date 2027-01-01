@@ -133,7 +133,7 @@ enum CheckpointBoundary {
 
 /// The node state this module reads and writes (residents' checkpoints, the call history) is file IO: it runs on a
 /// blocking worker, never an async one, through this one place.
-async fn on_blocking_worker<R: Send + 'static>(what: &str, work: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
+pub(crate) async fn on_blocking_worker<R: Send + 'static>(what: &str, work: impl FnOnce() -> R + Send + 'static) -> Result<R, String> {
     tokio::task::spawn_blocking(work).await.map_err(|error| format!("{what} task failed: {error}"))
 }
 
