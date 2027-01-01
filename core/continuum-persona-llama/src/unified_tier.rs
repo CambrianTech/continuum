@@ -22,6 +22,7 @@ use llama::{Batch, BindRefusal, ChatRefusal, Context, IoStep, LoraAdapter, Perso
 
 mod kv_home;
 mod kept;
+mod seal;
 mod visual;
 pub use visual::{Sight, SightError, SightStep, ViewInput};
 mod batch;
@@ -39,7 +40,8 @@ pub use kv_home::{KvHome, LiveFiles};
 pub use lesson::Learns;
 use graphs::{KeptGraphs, Resident};
 use kv_home::KvMemory;
-pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, Seal, SealedName, TakenBack};
+pub use kept::{HandedOver, KeptAt, KeptKey, KeptRefusal, KeptTake, Leaving, Lost, Restored, SealedName, TakenBack};
+pub use seal::{KeptContent, KeptSeal, RowsDigest, Seal};
 pub use learn::LearnReply;
 
 
@@ -156,8 +158,8 @@ impl Blocks {
     }
 
     /// Her kept points back, after her blocks are restored from the same stop: the manifest's `kept`, each as its
-    /// extent where the stop recorded it. No row is read here; the ladder checks each point's digest
-    /// ([`Restored::sealed_by`]) with the header it read back and the basis it matched, before its first rewind.
+    /// extent where the stop recorded it. No row is read here; the ladder holds each point's claim
+    /// ([`Restored::claim`]) with the header it read back and the basis it matched, and proves it before its first rewind.
     pub fn restore_kept(&mut self, kept: &[KeptAt], from: &std::path::Path, generation: u64) -> TakenBack {
         self.kept.restored(kept, from, generation)
     }

@@ -207,7 +207,7 @@ impl Driver<'_, '_> {
                         // A sequence that decoded nothing (Stateless) or a context without recurrent rows (Ordinary)
                         // has no rows to seal: its handle is the whole point.
                         let body = match taken {
-                            continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, pending: None }, // a fresh take was taken under this core's hands: nothing to prove
+                            continuum_persona_llama::KeptTake::Rows(rows) => super::history::CheckpointBody::Sealed { blocks, rows, content: continuum_persona_llama::KeptContent::Fresh }, // a fresh take was taken under this core's hands: nothing to prove
                             continuum_persona_llama::KeptTake::Stateless | continuum_persona_llama::KeptTake::Ordinary => super::history::CheckpointBody::Warm(blocks),
                         };
                         self.record(|her| match keep {

@@ -10,10 +10,8 @@ use std::sync::{Arc, Weak};
 use continuum_blocks::slab::{Extent, Place, Reserved, Slab, SlabRefusal};
 use continuum_blocks::{Region, RegionRefusal, TierKind};
 use continuum_persona_engine::persona::MindId;
-use llama::CheckpointHeader;
-use sha2::{Digest, Sha256};
-
 use super::kv_home::{KvFile, KvMemory, Takeover};
+use super::seal::{KeptContent, KeptSeal, RowsDigest, Seal};
 
 /// Which of a stream's slabs an extent lies in. Ids only grow, so a slab's file is never another's by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -72,58 +70,12 @@ pub enum KeptRefusal {
     SlabLive { slab: u32 },
 }
 
-/// What a kept point's rows are bound to: the stop that handed them over, whose they are, which rung, the basis the
-/// ladder kept it under and the header it rewinds with. The digest covers these values and the rows, so rows paired
-/// with another header, rung, basis or stop are refused before a rewind (file length cannot say whose rows they are).
-#[derive(Clone, Copy, Debug)]
-pub struct Seal<'a> {
-    pub generation: u64,
-    pub mind: MindId,
-    pub slot: u32,
-    pub end: u64,
-    /// The ladder's basis identity, exact bytes (an empty basis is its own value).
-    pub basis: &'a str,
-    pub header: CheckpointHeader,
-}
-
-/// The digest's layout. A change to what is hashed or its order is a new number: an older digest never matches.
-const SEAL_VERSION: u32 = 1;
-
-impl Seal<'_> {
-    /// The digest of `rows` under this seal: every value by itself in a fixed little-endian order, variable parts
-    /// length-prefixed, never a struct's memory.
-    pub fn digest(&self, rows: &[u8]) -> [u8; 32] {
-        let header = &self.header;
-        let mut hash = Sha256::new();
-        hash.update(b"continuum.kept");
-        hash.update(SEAL_VERSION.to_le_bytes());
-        hash.update(self.generation.to_le_bytes());
-        hash.update(self.mind.persona.0.as_bytes());
-        hash.update(self.mind.epoch.0.to_le_bytes());
-        hash.update(self.slot.to_le_bytes());
-        hash.update(self.end.to_le_bytes());
-        hash.update((self.basis.len() as u64).to_le_bytes());
-        hash.update(self.basis.as_bytes());
-        hash.update(header.owner.persona.to_le_bytes());
-        hash.update(header.owner.epoch.to_le_bytes());
-        hash.update(header.layout.to_le_bytes());
-        hash.update(header.pos.to_le_bytes());
-        hash.update(header.rs_pos.to_le_bytes());
-        hash.update(header.rs_idx.to_le_bytes());
-        hash.update(header.rs_pend.to_le_bytes());
-        hash.update(header.rs_max.to_le_bytes());
-        hash.update([u8::from(header.has_state)]);
-        hash.update((rows.len() as u64).to_le_bytes());
-        hash.update(rows);
-        hash.finalize().into()
-    }
-}
-
 /// A kept point leaving at a stop: the ladder surrenders its extent (a slab's mapping lives while any extent does)
-/// with what it is bound to.
+/// with what it is bound to and what is known of its rows.
 pub struct Leaving<'a> {
     pub seal: Seal<'a>,
     pub rows: Extent<KeptKey>,
+    pub content: KeptContent,
 }
 
 /// A kept point as a stop's manifest records it: which rung, where its rows lie, and what they must hash to.
@@ -135,7 +87,7 @@ pub struct KeptAt {
     /// The slab file's exact length: a file of any other length is not that slab.
     pub slab_bytes: u64,
     pub place: Place,
-    pub digest: [u8; 32],
+    pub seal: KeptSeal,
 }
 
 /// The points of one slab that did not cross a stop or a start, and why.
@@ -161,10 +113,25 @@ pub struct Restored {
 }
 
 impl Restored {
-    /// Whether her rows are the ones `seal` was handed over with: checked by the ladder before the point's first
-    /// rewind, with the header it read back and the basis it matched. False is that rung lost.
-    pub fn sealed_by(&self, seal: &Seal<'_>) -> bool {
-        self.rows.read(|rows| seal.digest(rows)) == self.at.digest
+    /// The claim this point's record makes of its rows, held only when the record is whole: its outer digest must be
+    /// the one `seal` (the stop it was handed over at, the header read back, the basis matched) gives for an extent
+    /// of exactly this length and that rows digest. No row is read. `None` is that rung lost: a record whose rung,
+    /// end, header, basis, stop, length or rows digest is another's is never carried to a later stop.
+    pub fn claim(&self, seal: &Seal<'_>) -> Option<RowsDigest> {
+        match self.at.seal {
+            KeptSeal::Rows { rows, outer } => (seal.digest(self.rows.len() as u64, rows) == outer).then_some(rows),
+            KeptSeal::First(_) => None,
+        }
+    }
+
+    /// A point a stop of the first layout left, brought to this one: its rows are read once, checked against the
+    /// digest that stop recorded under `seal`, and hashed alone, so they are known from the bytes. Nothing that stop
+    /// left is rewritten: its generation stays whole as the last good one until this core's own stop publishes the
+    /// next, in this layout, and a core that dies first converts again. `None` is that rung lost; a point already of
+    /// this layout is not one to convert.
+    pub fn converted(&self, seal: &Seal<'_>) -> Option<RowsDigest> {
+        let KeptSeal::First(first) = self.at.seal else { return None };
+        self.rows.read(|rows| (seal.first_digest(rows) == first).then(|| RowsDigest::of(rows))) // cold: once per point, at a start on what a stop of the first layout left
     }
 }
 
@@ -286,9 +253,10 @@ impl KeptSlabs {
 impl KeptSlabs {
     /// Hand her kept points to the next start (as her KV file is handed over): each slab that holds a surrendered
     /// point has every changed page written and its file synced, its mapping dropped, and one durable rename into
-    /// `dir` under a name of this stop's `generation`. The digests are taken here, the one time her rows leave this
-    /// core's custody, so keeping a point costs no hash. A slab a handle still views is never unmapped: its points are
-    /// reported lost. Slabs with nothing surrendered go with her blocks. The caller publishes its manifest after.
+    /// `dir` under a name of this stop's `generation`. Rows never hashed are hashed here, so keeping a point costs no
+    /// hash; rows whose digest is known or claimed are sealed over it unread. A slab a handle still views is never
+    /// unmapped: its points are reported lost. Slabs with nothing surrendered go with her blocks. The caller
+    /// publishes its manifest after.
     pub(super) fn hand_over<'a>(&mut self, leaving: impl IntoIterator<Item = Leaving<'a>>, dir: &Path, generation: u64) -> HandedOver {
         let mut done = HandedOver::default();
         let held = std::mem::take(&mut self.slabs);
@@ -296,9 +264,10 @@ impl KeptSlabs {
         // each surrendered point is recorded against the slab its rows actually lie in (the handle's own slab, never
         // a number), and only when it is sealed for this mind and this stop: every one ends kept or lost
         let mut recorded: Vec<(usize, KeptAt)> = Vec::new();
-        for Leaving { seal, rows } in leaving {
+        for Leaving { seal, rows, content } in leaving {
             let slab = rows.slab();
-            let at = KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), digest: rows.read(|bytes| seal.digest(bytes)) };
+            let hashed = content.sealed().unwrap_or_else(|| rows.read(RowsDigest::of)); // rows never hashed are hashed here, once — cold: a stop
+            let at = KeptAt { slot: seal.slot, end: seal.end, slab: slab.key().slab, slab_bytes: slab.capacity() as u64, place: rows.place(), seal: KeptSeal::Rows { rows: hashed, outer: seal.digest(rows.len() as u64, hashed) } };
             let hers = held.iter().position(|held| Arc::ptr_eq(&held.slab, slab));
             let sealed_here = seal.mind == self.mind && seal.generation == generation && seal.header.owner == owner;
             match hers {
@@ -326,7 +295,7 @@ impl KeptSlabs {
     /// Her kept points back from what the stop of `generation` left in `from`, for the manifest's `kept`. Each slab's
     /// file is refused unless it is exactly the length recorded, then taken over the way her KV file is and mapped;
     /// each point is its extent where the stop recorded it, two never sharing a byte. No row is read: the ladder
-    /// checks a point's digest before its first rewind. A slab that cannot be taken back loses its points, never
+    /// holds a point's claim ([`Restored::claim`]) and proves it from the bytes before its first rewind. A slab that cannot be taken back loses its points, never
     /// the others.
     pub(super) fn restored(&mut self, kept: &[KeptAt], from: &Path, generation: u64) -> TakenBack {
         let mut points = Vec::with_capacity(kept.len());
@@ -454,6 +423,7 @@ impl std::fmt::Display for SealedName {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use llama::CheckpointHeader;
     use continuum_persona_engine::persona::{Epoch, PersonaId};
 
     const ROWS: usize = 4096;
@@ -537,7 +507,7 @@ mod tests {
         // a handle the ladder kept back views the slab: it is never unmapped, its points are lost, the handle reads on
         let mut viewed = stream(mapped(live.path()));
         let (gone, held_back) = (keep(&mut viewed, 2), keep(&mut viewed, 3));
-        let refused = viewed.hand_over([Leaving { seal: seal_of(viewed.mind, 1, 200), rows: gone }], left.path(), 7);
+        let refused = viewed.hand_over([Leaving { seal: seal_of(viewed.mind, 1, 200), rows: gone, content: KeptContent::Fresh }], left.path(), 7);
         assert!(refused.kept.is_empty());
         assert!(matches!(refused.lost.as_slice(), [Lost { points, why: KeptRefusal::Outlived { slab: 0 } }] if points.len() == 1 && points[0].slot == 1), "{:?}", refused.lost);
         assert_eq!(held_back.read(|rows| rows[0]), 3, "and that handle still reads its rows");
@@ -548,7 +518,7 @@ mod tests {
         let mind = hers.mind;
         let seal = |slot: u32, end: u64| seal_of(mind, slot, end);
         let (a, b) = (keep(&mut hers, 1), keep(&mut hers, 2));
-        let done = hers.hand_over([Leaving { seal: seal(0, 100), rows: a }, Leaving { seal: seal(1, 200), rows: b }], left.path(), 7);
+        let done = hers.hand_over([Leaving { seal: seal(0, 100), rows: a, content: KeptContent::Fresh }, Leaving { seal: seal(1, 200), rows: b, content: KeptContent::Fresh }], left.path(), 7);
         assert!(done.lost.is_empty(), "every point was surrendered: {:?}", done.lost);
         assert_eq!(done.kept.len(), 2);
         assert_eq!(std::fs::read_dir(left.path()).expect("read").count(), 1, "one file, named for the stop");
@@ -581,15 +551,19 @@ mod tests {
         assert!(again.points.is_empty());
         assert!(matches!(again.lost.as_slice(), [Lost { why: KeptRefusal::SlabLive { slab: 0 }, .. }]));
         let [point, other] = back.points.as_slice() else { panic!("test: both handed-over points are taken back") };
-        assert!(other.rows.read(|rows| rows.iter().all(|byte| *byte == 2)) && other.sealed_by(&seal(1, 200)));
+        assert!(other.rows.read(|rows| rows.iter().all(|byte| *byte == 2)) && other.claim(&seal(1, 200)).is_some());
         assert!(point.rows.read(|rows| rows.len() == ROWS && rows.iter().all(|byte| *byte == 1)), "her rows are where the stop recorded them");
-        assert!(point.sealed_by(&seal(0, 100)), "the same values read back make the same digest");
+        assert_eq!(point.claim(&seal(0, 100)), Some(point.rows.read(RowsDigest::of)), "the same values read back make the same seal, over her rows' own digest");
         let other_header = Seal { header: header_of(mind, 42), ..seal(0, 100) };
         let other_basis = Seal { basis: "", ..seal(0, 100) };
         let other_stop = Seal { generation: 8, ..seal(0, 100) };
         for (wrong, what) in [(seal(1, 100), "rung"), (seal(0, 101), "end"), (other_header, "header"), (other_basis, "basis"), (other_stop, "stop")] {
-            assert!(!point.sealed_by(&wrong), "identical rows under another {what} are not hers");
+            assert!(point.claim(&wrong).is_none(), "identical rows under another {what} are not hers");
         }
+        // this point's rung and end over the other point's digests: refused unread, so no later stop seals it
+        let crossed = Restored { at: KeptAt { seal: other.at.seal, ..point.at }, rows: keep(&mut stream(KeptHome::Native), 0) };
+        assert!(crossed.claim(&seal(0, 100)).is_none());
+        drop(crossed);
 
         // another stream's point (its slab has the same number), and points sealed for another mind, owner or stop:
         // each is reported lost by name, none is recorded against this stream's file, and her own point still goes
@@ -601,11 +575,11 @@ mod tests {
         let wrong_owner = Seal { header: CheckpointHeader { owner: llama::PersonaOwner { persona: 1, epoch: 9 }, ..header(99) }, ..seal_of(me, 4, 100) }; // an owner that is not this mind's
         let mixed = mine.hand_over(
             [
-                Leaving { seal: seal_of(me, 0, 100), rows: own },
-                Leaving { seal: seal_of(me, 1, 100), rows: foreign },
-                Leaving { seal: seal_of(theirs.mind, 2, 100), rows: other_mind },
-                Leaving { seal: Seal { generation: 8, ..seal_of(me, 3, 100) }, rows: other_stop },
-                Leaving { seal: wrong_owner, rows: other_owner },
+                Leaving { seal: seal_of(me, 0, 100), rows: own, content: KeptContent::Fresh },
+                Leaving { seal: seal_of(me, 1, 100), rows: foreign, content: KeptContent::Fresh },
+                Leaving { seal: seal_of(theirs.mind, 2, 100), rows: other_mind, content: KeptContent::Fresh },
+                Leaving { seal: Seal { generation: 8, ..seal_of(me, 3, 100) }, rows: other_stop, content: KeptContent::Fresh },
+                Leaving { seal: wrong_owner, rows: other_owner, content: KeptContent::Fresh },
             ],
             left.path(),
             7,
@@ -622,9 +596,89 @@ mod tests {
         let mut native = stream(KeptHome::Native);
         let rows = keep(&mut native, 9);
         let mind = native.mind;
-        let none = native.hand_over([Leaving { seal: seal_of(mind, 0, 100), rows }], left.path(), 7);
+        let none = native.hand_over([Leaving { seal: seal_of(mind, 0, 100), rows, content: KeptContent::Fresh }], left.path(), 7);
         assert!(none.kept.is_empty());
         assert!(matches!(none.lost.as_slice(), [Lost { why: KeptRefusal::NoFile, .. }]));
+    }
+
+    // what this catches (Codex, 2027-01-01): a stop that seals rows it did not read, blessing whatever a record
+    // pointed at. Two points' places are exchanged between stops, so each record's digests name the other's bytes.
+    // Neither is rewound before the next stop: that stop must carry the claims as claims (it reads no row), the start
+    // after it must hold them as claims again, and the first rewind must refuse both from the bytes. A point that
+    // was proved is sealed unread and proves again; rows altered in the file are refused at that rewind too.
+    #[test]
+    fn a_claim_carried_across_two_stops_is_never_blessed_until_its_bytes_prove_it() {
+        let dirs: Vec<tempfile::TempDir> = (0..5).map(|_| tempfile::tempdir().expect("a directory")).collect();
+        let [live, left, next, left_again, last] = dirs.as_slice() else { panic!("test: five directories") };
+        let mut hers = stream(mapped(live.path()));
+        let mind = hers.mind;
+        let seal = |generation: u64, slot: u32, end: u64| Seal { generation, mind, slot, end, basis: "gene:1.0", header: header_of(mind, end as i32 - 1) };
+        let rows = [keep(&mut hers, 1), keep(&mut hers, 2), keep(&mut hers, 3)];
+        let leaving = rows.into_iter().zip(0u32..).map(|(rows, slot)| Leaving { seal: seal(7, slot, 100 * (u64::from(slot) + 1)), rows, content: KeptContent::Fresh });
+        let first = hers.hand_over(leaving, left.path(), 7);
+        let at = |kept: &[KeptAt], slot: u32| kept.iter().find(|at| at.slot == slot).copied();
+        let (Some(a), Some(b), Some(c)) = (at(&first.kept, 0), at(&first.kept, 1), at(&first.kept, 2)) else { panic!("test: three points cross the first stop: {:?}", first.lost) };
+        // between the stops: a's record is made to name where b's rows lie, and b's where a's do; c is left as it was
+        let exchanged = [KeptAt { slab: b.slab, slab_bytes: b.slab_bytes, place: b.place, ..a }, KeptAt { slab: a.slab, slab_bytes: a.slab_bytes, place: a.place, ..b }, c];
+
+        let mut second = KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        let back = second.restored(&exchanged, left.path(), 7);
+        assert!(back.lost.is_empty(), "{:?}", back.lost);
+        let mut leaving = Vec::new();
+        for point in back.points {
+            let (slot, end) = (point.at.slot, point.at.end);
+            let Some(claimed) = point.claim(&seal(7, slot, end)) else { panic!("test: each record is whole under its own stop's seal") };
+            assert!(point.claim(&seal(8, slot, end)).is_none(), "and under no other stop's");
+            let mut content = KeptContent::Claimed(claimed);
+            if slot == 2 {
+                assert!(content.proved_by(&point.rows) && content == KeptContent::Known(claimed), "the untouched point proves at its rewind");
+            }
+            leaving.push(Leaving { seal: seal(8, slot, end), rows: point.rows, content });
+        }
+        let again = second.hand_over(leaving, left_again.path(), 8);
+        assert_eq!(again.kept.len(), 3, "{:?}", again.lost);
+        for then in &exchanged {
+            let Some(now) = at(&again.kept, then.slot) else { panic!("test: slot {} crossed the second stop", then.slot) };
+            let (KeptSeal::Rows { rows: now_rows, outer: now_outer }, KeptSeal::Rows { rows: then_rows, outer: then_outer }) = (now.seal, then.seal) else { panic!("test: this layout") };
+            assert_eq!(now_rows, then_rows, "the second stop carried each rows digest as it was recorded, reading nothing");
+            assert_ne!(now_outer, then_outer, "under its own generation's seal");
+        }
+
+        let mut third = KeptSlabs::new(mind, mapped(last.path()), ROWS, 64);
+        let back = third.restored(&again.kept, left_again.path(), 8);
+        assert!(back.lost.is_empty(), "{:?}", back.lost);
+        for point in &back.points {
+            let Some(claimed) = point.claim(&seal(8, point.at.slot, point.at.end)) else { panic!("test: the second stop's records are whole") };
+            let mut content = KeptContent::Claimed(claimed);
+            let proved = content.proved_by(&point.rows);
+            assert_eq!(proved, point.at.slot == 2, "slot {}: exchanged rows are refused at the first rewind, two stops later", point.at.slot);
+            assert_eq!(content, if proved { KeptContent::Known(claimed) } else { KeptContent::Claimed(claimed) }, "a refused claim is never promoted");
+        }
+    }
+
+    // what this catches: a point a stop of the first layout left coming back unread (its one digest cannot be held as
+    // a claim), accepted under another rung, or lost when its rows are hers; and a conversion that writes, which a
+    // core dying mid-way would leave half done. It reads and returns: what that stop left is as it was.
+    #[test]
+    fn a_point_of_the_first_layout_is_read_once_and_known_or_lost() {
+        let (live, left, next) = (tempfile::tempdir().expect("live"), tempfile::tempdir().expect("left"), tempfile::tempdir().expect("next"));
+        let mut hers = stream(mapped(live.path()));
+        let mind = hers.mind;
+        let seal = |slot: u32| Seal { generation: 7, mind, slot, end: 100, basis: "gene:1.0", header: header_of(mind, 99) };
+        let rows = keep(&mut hers, 4);
+        let first_digest = rows.read(|bytes| seal(0).first_digest(bytes));
+        let done = hers.hand_over([Leaving { seal: seal(0), rows, content: KeptContent::Fresh }], left.path(), 7);
+        let [at] = done.kept.as_slice() else { panic!("test: the point crosses: {:?}", done.lost) };
+        let old = [KeptAt { seal: KeptSeal::First(first_digest), ..*at }]; // as the stop before this layout recorded it
+        let mut start = KeptSlabs::new(mind, mapped(next.path()), ROWS, 64);
+        let back = start.restored(&old, left.path(), 7);
+        let [point] = back.points.as_slice() else { panic!("test: the point is taken back: {:?}", back.lost) };
+        assert!(point.claim(&seal(0)).is_none(), "one digest over everything is no claim to carry unread");
+        assert!(point.converted(&seal(1)).is_none(), "her rows under another rung are not that point");
+        assert_eq!(point.converted(&seal(0)), Some(point.rows.read(RowsDigest::of)), "read once, known from the bytes");
+        assert_eq!(point.at, old[0], "and nothing of what that stop recorded was rewritten");
+        let now = Restored { at: *at, rows: keep(&mut stream(KeptHome::Native), 4) };
+        assert!(now.converted(&seal(0)).is_none() && now.claim(&seal(0)).is_some(), "a point of this layout is claimed, never converted");
     }
 
     // what this catches: a working slab's file (four parts), a staging file, a companion record or an altered number

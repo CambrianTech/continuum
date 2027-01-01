@@ -138,10 +138,15 @@ pub(super) fn companion_name(checkpoint_file: &str) -> String {
 /// rows lie in, that file's exact length, where the run is inside it, and the digest they must hash to. Fixed-layout
 /// little-endian bytes under their own format number, written beside her `.ckp` header file (the manifest's FORMAT 11
 /// struct stays as Codex ruled); never rows — a start reads them back into `Blocks::restore_kept`.
-const COMPANION_FORMAT: u32 = 1;
+/// 2 (2027-01-01): the rows' own digest, then the seal over it (`KeptSeal::Rows`). 1 held one digest over both.
+const COMPANION_FORMAT: u32 = 2;
+/// What the stops before 2 wrote: read into `KeptSeal::First`, which only the one conversion at a start accepts.
+const FIRST_COMPANION_FORMAT: u32 = 1;
 
-pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Vec<u8> {
-    let mut out = Vec::with_capacity(76);
+/// The record a stop writes. `None` for a point of the first layout: nothing writes that layout again.
+pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Option<Vec<u8>> {
+    let continuum_persona_llama::KeptSeal::Rows { rows, outer } = at.seal else { return None };
+    let mut out = Vec::with_capacity(108);
     out.extend_from_slice(&COMPANION_FORMAT.to_le_bytes());
     out.extend_from_slice(&at.slot.to_le_bytes());
     out.extend_from_slice(&at.end.to_le_bytes());
@@ -149,8 +154,9 @@ pub(super) fn companion_bytes(at: &continuum_persona_llama::KeptAt) -> Vec<u8> {
     out.extend_from_slice(&at.slab_bytes.to_le_bytes());
     out.extend_from_slice(&(at.place.at as u64).to_le_bytes());
     out.extend_from_slice(&(at.place.len as u64).to_le_bytes());
-    out.extend_from_slice(&at.digest);
-    out
+    out.extend_from_slice(rows.bytes());
+    out.extend_from_slice(&outer);
+    Some(out)
 }
 
 /// Her companion record back: `None` when the bytes are not one of ours (length or format), which loses the point —
@@ -162,16 +168,19 @@ pub(super) fn companion_record(bytes: &[u8]) -> Option<continuum_persona_llama::
     fn u64_at(bytes: &[u8], at: usize) -> Option<u64> {
         bytes[at..at + 8].try_into().ok().map(u64::from_le_bytes)
     }
-    if bytes.len() != 76 || u32_at(bytes, 0)? != COMPANION_FORMAT {
-        return None;
-    }
+    use continuum_persona_llama::{KeptSeal, RowsDigest};
+    let seal = match (bytes.len(), u32_at(bytes.get(..4)?, 0)?) {
+        (108, COMPANION_FORMAT) => KeptSeal::Rows { rows: RowsDigest::recorded(bytes[44..76].try_into().ok()?), outer: bytes[76..108].try_into().ok()? },
+        (76, FIRST_COMPANION_FORMAT) => KeptSeal::First(bytes[44..76].try_into().ok()?),
+        _ => return None,
+    };
     Some(continuum_persona_llama::KeptAt {
         slot: u32_at(bytes, 4)?,
         end: u64_at(bytes, 8)?,
         slab: u32_at(bytes, 16)?,
         slab_bytes: u64_at(bytes, 20)?,
         place: continuum_blocks::slab::Place { at: u64_at(bytes, 28)? as usize, len: u64_at(bytes, 36)? as usize },
-        digest: bytes[44..76].try_into().ok()?,
+        seal,
     })
 }
 

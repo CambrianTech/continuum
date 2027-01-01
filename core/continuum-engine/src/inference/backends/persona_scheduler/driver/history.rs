@@ -76,40 +76,12 @@ pub(in crate::inference::backends::persona_scheduler) enum CheckpointBody {
     Sealed {
         blocks: llama::PersonaCheckpoint,
         rows: continuum_blocks::slab::Extent<continuum_persona_llama::KeptKey>,
-        /// What a restored point's first rewind must prove before the engine reads a byte (§548): built at restore
-        /// from all-local material, cleared there on success. A fresh take carries none — it was taken under this
-        /// core's hands, with nothing to prove to itself.
-        pending: Option<PendingProof>,
+        /// What this core knows of her rows (`KeptContent`): a fresh take is hashed once, at the stop that hands it
+        /// over; a restored point holds the claim its stop recorded, under an outer seal checked at restore, and her
+        /// first rewind proves it from the bytes before the engine reads one (§548, lazy per Codex on #6502). A stop
+        /// seals over a known or claimed digest without reading her rows again. An unproved point never serves.
+        content: continuum_persona_llama::KeptContent,
     },
-}
-
-/// The proof a restored sealed point carries until its first rewind pays for it (§548, lazy in production per Codex
-/// on #6502): the seal her stop signed and the digest it committed over these rows. Boot reads no row for it — the
-/// bytes are read when, and if, she rewinds here first; a match clears the proof so no later rewind pays again, and
-/// a mismatch loses that rung by typed refusal. An unverified point never serves.
-pub(in crate::inference::backends::persona_scheduler) struct PendingProof {
-    pub generation: u64,
-    pub persona: uuid::Uuid,
-    pub epoch: u64,
-    pub slot: u32,
-    pub end: u64,
-    pub basis: String, // cold: owned once at a restore from disk, never copied in service
-    pub header: llama::CheckpointHeader,
-    pub digest: [u8; 32],
-}
-
-impl PendingProof {
-    /// The seal these rows were committed under, rebuilt for the digest check at her first rewind.
-    fn seal(&self) -> continuum_persona_llama::Seal<'_> {
-        continuum_persona_llama::Seal {
-            generation: self.generation,
-            mind: MindId { persona: PersonaId(self.persona), epoch: Epoch(self.epoch) },
-            slot: self.slot,
-            end: self.end,
-            basis: &self.basis,
-            header: self.header,
-        }
-    }
 }
 
 /// Her checkpoint and what makes it valid: she held exactly `held[..end]` under `basis` when it was
@@ -476,16 +448,12 @@ impl Snapshot {
     }
 
     /// §548's check at the only moment laziness can pay for it: a restored point proves its rows here — before her
-    /// first rewind reads them — and clears the proof so no later rewind pays again. A warm body or a fresh take has
-    /// nothing to prove; `false` is that rung lost (the caller drops this snapshot, never putting it back).
+    /// first rewind reads them — and is known from then on, so no later rewind and no later stop reads them for a
+    /// digest again. A warm body or a fresh take has nothing to prove; `false` is that rung lost (the caller drops
+    /// this snapshot, never putting it back).
     pub(super) fn prove_pending(&mut self) -> bool {
-        let CheckpointBody::Sealed { rows, pending, .. } = &mut self.checkpoint.body else { return true };
-        let Some(proof) = pending.as_ref() else { return true };
-        let verified = rows.read(|bytes| proof.seal().digest(bytes) == proof.digest); // cold: a restore's first rewind only
-        if verified {
-            *pending = None;
-        }
-        verified
+        let CheckpointBody::Sealed { rows, content, .. } = &mut self.checkpoint.body else { return true };
+        content.proved_by(rows)
     }
 }
 
@@ -715,7 +683,7 @@ mod tests {
         let key = continuum_persona_llama::KeptKey { mind: MindId { persona: PersonaId(uuid::Uuid::new_v4()), epoch: Epoch(1) }, slab: 0 };
         let region = Region::host(TierKind::Unified, rows * 2, llama::PersonaCheckpoint::ROWS_ALIGN).expect("a host region");
         let slab = std::sync::Arc::new(Slab::new(key, region));
-        let sealed = |extent: continuum_blocks::slab::Extent<continuum_persona_llama::KeptKey>| CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: extent, pending: None };
+        let sealed = |extent: continuum_blocks::slab::Extent<continuum_persona_llama::KeptKey>| CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: extent, content: continuum_persona_llama::KeptContent::Fresh };
         let basis = Basis::default();
         let mut history = History::from(vec![0; 100]);
 
@@ -753,7 +721,7 @@ mod tests {
         let sealed_with = |fill: u8| {
             let mut room = slab.reserve(rows, align).expect("room for one point");
             room.bytes_mut().fill(fill);
-            CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: room.commit(), pending: None }
+            CheckpointBody::Sealed { blocks: llama::PersonaCheckpoint::new().expect("a handle"), rows: room.commit(), content: continuum_persona_llama::KeptContent::Fresh }
         };
         // her view end's rows, read where they lie: every byte is `fill`
         let view_holds = |history: &History, fill: u8| {
