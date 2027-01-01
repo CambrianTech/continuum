@@ -30,6 +30,9 @@ pub(super) struct History {
     /// Her last answered generation, while nothing below its end has changed: the one mark an act that follows it
     /// appends at, here beside her tokens and preserved with them, so a restart follows like a swap.
     answered: Option<Answered>,
+    /// Restored points whose claim her rewinds proved from the bytes since this core started: the one direct count of
+    /// them, reported at her stop (a proved point she later drops is in no stop's count of what left).
+    proved: u64,
 }
 
 /// The generation she was last answered with (its request id) and where it ended in her tokens. Her tokens only
@@ -178,6 +181,16 @@ impl History {
     /// Her turn for `request` was answered: her blocks end with it now.
     pub(super) fn answered(&mut self, request: RequestId) {
         self.answered = Some(Answered { request, end: self.held.len(), said: Said::Answered });
+    }
+
+    /// A rewind proved one restored point's claim from its bytes.
+    pub(super) fn proved_one(&mut self) {
+        self.proved += 1;
+    }
+
+    /// How many claims her rewinds have proved since this core started.
+    pub(super) fn proved(&self) -> u64 {
+        self.proved
     }
 
     /// Her last answered generation and where it ends, while it stands.
@@ -450,10 +463,24 @@ impl Snapshot {
     /// first rewind reads them — and is known from then on, so no later rewind and no later stop reads them for a
     /// digest again. A warm body or a fresh take has nothing to prove; `false` is that rung lost (the caller drops
     /// this snapshot, never putting it back).
-    pub(super) fn prove_pending(&mut self) -> bool {
-        let CheckpointBody::Sealed { rows, content, .. } = &mut self.checkpoint.body else { return true };
-        content.proved_by(rows)
+    pub(super) fn prove_pending(&mut self) -> Proof {
+        let CheckpointBody::Sealed { rows, content, .. } = &mut self.checkpoint.body else { return Proof::NothingToProve };
+        if !matches!(content, continuum_persona_llama::KeptContent::Claimed(_)) {
+            return Proof::NothingToProve;
+        }
+        if content.proved_by(rows) { Proof::Proved } else { Proof::Refused }
     }
+}
+
+/// What a rewind's check of a point found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Proof {
+    /// A warm body, a fresh take, or rows already known from their bytes.
+    NothingToProve,
+    /// A claim a stop recorded, and the bytes are the ones it names.
+    Proved,
+    /// A claim the bytes do not answer to: that rung is lost.
+    Refused,
 }
 
 /// A preserved mark ending past the tokens she was preserved with.
